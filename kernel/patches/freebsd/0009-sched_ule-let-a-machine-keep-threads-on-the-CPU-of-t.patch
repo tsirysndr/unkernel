@@ -1,0 +1,54 @@
+From 06676ef58d9c6522977c4ec17b79cdef6cd6ca8c Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 18:05:00 +0300
+Subject: [PATCH] sched_ule: let a machine keep threads on the CPU of their
+ first run
+
+A machine that defines SCHED_MD_STUCK(td) (wasm: a thread's kernel stack
+is a stack of its CPU's host thread, which no other CPU can resume) has
+those threads never migrated, and sched_bind() of one to another CPU
+binds it where it is. Threads that have not run yet are placed as
+before.
+---
+ sys/kern/sched_ule.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/sys/kern/sched_ule.c b/sys/kern/sched_ule.c
+index 1d59ec14..96f057e5 100644
+--- a/sys/kern/sched_ule.c
++++ b/sys/kern/sched_ule.c
+@@ -109,7 +109,16 @@ struct td_sched {
+ #define	TSF_BOUND	0x0001		/* Thread can not migrate. */
+ #define	TSF_XFERABLE	0x0002		/* Thread was added as transferable. */
+ 
++#ifdef SCHED_MD_STUCK
++/*
++ * The machine cannot move a thread that has run (wasm: its kernel stack is
++ * a stack of the host thread of its CPU): such a thread is never migrated,
++ * and a bind to another CPU leaves it where it is (sched_bind).
++ */
++#define	THREAD_CAN_MIGRATE(td)	((td)->td_pinned == 0 && !SCHED_MD_STUCK(td))
++#else
+ #define	THREAD_CAN_MIGRATE(td)	((td)->td_pinned == 0)
++#endif
+ #define	THREAD_CAN_SCHED(td, cpu)	\
+     CPU_ISSET((cpu), &(td)->td_cpuset->cs_mask)
+ 
+@@ -3103,6 +3112,14 @@ sched_bind(struct thread *td, int cpu)
+ 	ts = td_get_sched(td);
+ 	if (ts->ts_flags & TSF_BOUND)
+ 		sched_unbind(td);
++#ifdef SCHED_MD_STUCK
++	if (SCHED_MD_STUCK(td)) {
++		/* Bound, but where it is: the work is done on this CPU. */
++		ts->ts_flags |= TSF_BOUND;
++		sched_pin();
++		return;
++	}
++#endif
+ 	KASSERT(THREAD_CAN_MIGRATE(td), ("%p must be migratable", td));
+ 	ts->ts_flags |= TSF_BOUND;
+ 	sched_pin();
+-- 
+2.53.0
+

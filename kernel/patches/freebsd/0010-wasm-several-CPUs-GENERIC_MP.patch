@@ -1,0 +1,909 @@
+From f9d3920818d07fdd0960299761c77ef96d0fd41d Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 18:10:00 +0300
+Subject: [PATCH] wasm: several CPUs (GENERIC_MP)
+
+Each CPU is another instance of the module on the shared memory, started
+by the host (wasm_cpu_start) and entered at kw_secondary_entry with its
+pcpu: its own boot stack, kwemu state and pending word; IPIs are bits of
+that word, polled at idle, slice ends and in spin loops; secondaries idle
+in memory.atomic.wait32. A thread stays on the CPU of its first run
+(md_stuck, reset for every new thread). TLB shootdowns kick a CPU out of
+kw_run and wait; the device software interrupts run on CPU 0, where the
+host serves the device imports. GENERIC_MP links with shared memory and
+atomics.
+---
+ sys/conf/files.wasm        |   1 +
+ sys/wasm/conf/GENERIC_MP   |  13 +++
+ sys/wasm/dev/if_kwnet.c    |  10 ++-
+ sys/wasm/dev/kwblk.c       |  15 +++-
+ sys/wasm/dev/kwcons.c      |   4 +-
+ sys/wasm/include/machdep.h |   9 ++
+ sys/wasm/include/pcpu.h    |   5 +-
+ sys/wasm/include/proc.h    |   8 ++
+ sys/wasm/include/smp.h     |   2 +-
+ sys/wasm/wasm/intr.c       | 156 ++++++++++++++++++++++++++++++--
+ sys/wasm/wasm/locore.S     |   7 +-
+ sys/wasm/wasm/machdep.c    |  54 +++++++++--
+ sys/wasm/wasm/mp_machdep.c | 177 +++++++++++++++++++++++++++++++++++++
+ sys/wasm/wasm/pmap.c       |  37 +++++++-
+ sys/wasm/wasm/swtch.c      |  10 ++-
+ sys/wasm/wasm/trap.c       |  19 ++++
+ sys/wasm/wasm/vm_machdep.c |   5 ++
+ 17 files changed, 500 insertions(+), 32 deletions(-)
+ create mode 100644 sys/wasm/conf/GENERIC_MP
+ create mode 100644 sys/wasm/wasm/mp_machdep.c
+
+diff --git a/sys/conf/files.wasm b/sys/conf/files.wasm
+index 1b2bf48b..4a5afbc8 100644
+--- a/sys/conf/files.wasm
++++ b/sys/conf/files.wasm
+@@ -34,3 +34,4 @@ wasm/wasm/locore.S		standard	no-obj
+ wasm/wasm/compiler_rt.c		standard
+ wasm/dev/kwblk.c		standard
+ wasm/dev/if_kwnet.c		standard
++wasm/wasm/mp_machdep.c		optional	smp
+diff --git a/sys/wasm/conf/GENERIC_MP b/sys/wasm/conf/GENERIC_MP
+new file mode 100644
+index 00000000..4b734343
+--- /dev/null
++++ b/sys/wasm/conf/GENERIC_MP
+@@ -0,0 +1,13 @@
++#
++# GENERIC_MP -- GENERIC on several CPUs: each is another instance of the
++# module on a shared memory, in a host thread of its own (wasm_cpu_start).
++# Linked with shared memory and wasm atomics (makeoptions KW_SMP), with
++# kwemu built with atomics.
++#
++# SPDX-License-Identifier: BSD-2-Clause
++
++include 	GENERIC
++ident		GENERIC_MP
++
++options 	SMP			# Symmetric MultiProcessor Kernel
++makeoptions	KW_SMP=1
+diff --git a/sys/wasm/dev/if_kwnet.c b/sys/wasm/dev/if_kwnet.c
+index e688d728..8f9822d5 100644
+--- a/sys/wasm/dev/if_kwnet.c
++++ b/sys/wasm/dev/if_kwnet.c
+@@ -73,6 +73,8 @@ kwnet_host(void)
+ 	return (kwnet_present);
+ }
+ 
++static void kwnet_start(struct ifnet *);
++
+ static void
+ kwnet_start(struct ifnet *ifp)
+ {
+@@ -81,6 +83,10 @@ kwnet_start(struct ifnet *ifp)
+ 
+ 	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0)
+ 		return;
++	if (PCPU_GET(cpuid) != 0) {
++		swi_sched(sc->sc_ih, 0);	/* CPU 0 sends it (kwnet_rx) */
++		return;
++	}
+ 	mtx_lock(&sc->sc_mtx);
+ 	for (;;) {
+ 		m = if_dequeue(ifp);
+@@ -110,6 +116,7 @@ kwnet_rx(void *arg)
+ 	struct epoch_tracker et;
+ 	long len;
+ 
++	kwnet_start(ifp);	/* what other CPUs had to send */
+ 	NET_EPOCH_ENTER(et);
+ 	while ((len = wasm_driver_net_rx_len()) > 0) {
+ 		struct mbuf *m;
+@@ -206,8 +213,7 @@ kwnet_attach(device_t dev)
+ 	mtx_init(&sc->sc_mtx, "kwnet", NULL, MTX_DEF);
+ 	sc->sc_txbuf = malloc(KWNET_MAX_FRAME, M_KWNET, M_WAITOK);
+ 	sc->sc_rxbuf = malloc(KWNET_MAX_FRAME, M_KWNET, M_WAITOK);
+-	if (swi_add(NULL, "kwnet", kwnet_rx, sc, SWI_NET, INTR_MPSAFE,
+-	    &sc->sc_ih) != 0)
++	if (wasm_swi_add_cpu0("kwnet", kwnet_rx, sc, SWI_NET, &sc->sc_ih) != 0)
+ 		return (ENXIO);
+ 
+ 	ifp = sc->sc_ifp = if_alloc(IFT_ETHER);
+diff --git a/sys/wasm/dev/kwblk.c b/sys/wasm/dev/kwblk.c
+index 046f19d1..c8b13319 100644
+--- a/sys/wasm/dev/kwblk.c
++++ b/sys/wasm/dev/kwblk.c
+@@ -175,7 +175,7 @@ kwblk_segs(struct kwblk_req *req, struct bio *bp)
+ 	return (0);
+ }
+ 
+-/* Start what the queue holds while there are slots (sc_mtx held). */
++/* Start what the queue holds while there are slots (sc_mtx held; CPU 0). */
+ static void
+ kwblk_start(struct kwblk_softc *sc)
+ {
+@@ -240,7 +240,10 @@ kwblk_strategy(struct bio *bp)
+ 	}
+ 	mtx_lock_spin(&sc->sc_mtx);
+ 	bioq_insert_tail(&sc->sc_queue, bp);
+-	kwblk_start(sc);
++	if (PCPU_GET(cpuid) == 0)
++		kwblk_start(sc);
++	else
++		swi_sched(kwblk_ih, 0);	/* CPU 0 submits it (kwblk_done) */
+ 	mtx_unlock_spin(&sc->sc_mtx);
+ }
+ 
+@@ -252,6 +255,10 @@ kwblk_done(void *arg)
+ 	struct kwblk_slot *s;
+ 
+ 	LIST_FOREACH(sc, &kwblk_all, sc_all) {
++		/* Requests other CPUs queued. */
++		mtx_lock_spin(&sc->sc_mtx);
++		kwblk_start(sc);
++		mtx_unlock_spin(&sc->sc_mtx);
+ 		for (;;) {
+ 			struct bio *bp;
+ 			int status;
+@@ -322,8 +329,8 @@ kwblk_attach(device_t dev)
+ 		TAILQ_INSERT_TAIL(&sc->sc_free, &sc->sc_slots[i], s_list);
+ 	}
+ 	if (kwblk_ih == NULL) {
+-		if (swi_add(NULL, "kwblk", kwblk_done, NULL, SWI_CAMBIO,
+-		    INTR_MPSAFE, &kwblk_ih) != 0)
++		if (wasm_swi_add_cpu0("kwblk", kwblk_done, NULL, SWI_CAMBIO,
++		    &kwblk_ih) != 0)
+ 			return (ENXIO);
+ 		wasm_irq_establish(WASM_IRQ_BLOCK, kwblk_intr, NULL);
+ 	}
+diff --git a/sys/wasm/dev/kwcons.c b/sys/wasm/dev/kwcons.c
+index b6ebef55..6e0f333e 100644
+--- a/sys/wasm/dev/kwcons.c
++++ b/sys/wasm/dev/kwcons.c
+@@ -88,7 +88,7 @@ kwcons_drvinit(void *unused)
+ 	kwcons_tp = tty_alloc(&kwcons_ttydevsw, NULL);
+ 	tty_init_console(kwcons_tp, 0);
+ 	tty_makedev(kwcons_tp, NULL, "%s", "kwcons");
+-	if (swi_add(NULL, "kwcons", kwcons_input, NULL, SWI_TTY, INTR_MPSAFE,
++	if (wasm_swi_add_cpu0("kwcons", kwcons_input, NULL, SWI_TTY,
+ 	    &kwcons_ih) != 0)
+ 		panic("kwcons: no software interrupt");
+ 	wasm_irq_establish(WASM_IRQ_CONSOLE, kwcons_intr, NULL);
+@@ -131,6 +131,8 @@ kwcons_cngetc(struct consdev *cp)
+ {
+ 	char c;
+ 
++	if (PCPU_GET(cpuid) != 0)
++		return (-1);	/* stdin is CPU 0's host's */
+ 	if (wasi_console_read(&c, 1) == 1)
+ 		return ((u_char)c);
+ 	wasi_idle(1000000);	/* let the host's event loop run */
+diff --git a/sys/wasm/include/machdep.h b/sys/wasm/include/machdep.h
+index 4ca2e739..650fc593 100644
+--- a/sys/wasm/include/machdep.h
++++ b/sys/wasm/include/machdep.h
+@@ -21,6 +21,15 @@ void	wasm_irq_establish(int irq, void (*fn)(void *), void *arg);
+ 
+ extern vm_paddr_t wasm_mem_end;
+ 
++/* IPIs: bits 24 and up of a CPU's pending word (machine/smp.h). */
++#define	WASM_IPI_BASE		24
++#define	WASM_IRQ_HOST_MASK	((1u << WASM_IPI_BASE) - 1)
++
++int	wasm_swi_add_cpu0(const char *, void (*)(void *), void *, int,
++	    void **);
++void	wasm_ipi_send(struct pcpu *, u_int ipi);
++void	wasm_kick(struct pcpu *);
++
+ /* The host's pending IRQs, polled by kwemu too (exported; intr.c). */
+ extern volatile uint32_t wasm_host_irqs[];
+ 
+diff --git a/sys/wasm/include/pcpu.h b/sys/wasm/include/pcpu.h
+index ce0c4178..8a6a600d 100644
+--- a/sys/wasm/include/pcpu.h
++++ b/sys/wasm/include/pcpu.h
+@@ -17,7 +17,10 @@ struct kw_cpu;
+ 	uint32_t pc_pending_ipis;	/* IPIs pending to this CPU */	\
+ 	uint64_t pc_clock;		/* next clock deadline, ns */	\
+ 	int64_t pc_last_yield;		/* last host yield, ns */	\
+-	char __pad[24]			/* pad to a factor of PAGE_SIZE */
++	struct pmap *pc_user_pmap;	/* inside kw_run with it */	\
++	uint32_t pc_tlb_req;		/* TLB flushes others asked */	\
++	uint32_t pc_tlb_seen;		/* the last one this CPU did */	\
++	char __pad[8]			/* pad to a factor of PAGE_SIZE */
+ 
+ #ifdef _KERNEL
+ 
+diff --git a/sys/wasm/include/proc.h b/sys/wasm/include/proc.h
+index 29bf0e2a..c2034e11 100644
+--- a/sys/wasm/include/proc.h
++++ b/sys/wasm/include/proc.h
+@@ -6,8 +6,16 @@
+ struct mdthread {
+ 	int	md_spinlock_count;	/* (k) */
+ 	register_t md_saved_intr;	/* (k) */
++	int	md_stuck;		/* has run: its stack is its CPU's */
+ };
+ 
++/*
++ * A thread's kernel stack is a wasm stack of the host thread of the CPU
++ * it first ran on, which no other CPU can resume: the scheduler never
++ * moves it from there (kern/sched_ule.c).
++ */
++#define	SCHED_MD_STUCK(td)	((td)->td_md.md_stuck != 0)
++
+ struct mdproc {
+ 	int dummy;
+ };
+diff --git a/sys/wasm/include/smp.h b/sys/wasm/include/smp.h
+index 7e8fe709..fbbd8d29 100644
+--- a/sys/wasm/include/smp.h
++++ b/sys/wasm/include/smp.h
+@@ -7,7 +7,7 @@
+ 
+ /* IPIs are bits 24 and up of a CPU's pending word (intr.c). */
+ enum {
+-	IPI_AST,
++	IPI_AST,		/* also: only end kw_run (a TLB shootdown) */
+ 	IPI_PREEMPT,
+ 	IPI_RENDEZVOUS,
+ 	IPI_STOP,
+diff --git a/sys/wasm/wasm/intr.c b/sys/wasm/wasm/intr.c
+index 8486ed22..83bfd704 100644
+--- a/sys/wasm/wasm/intr.c
++++ b/sys/wasm/wasm/intr.c
+@@ -16,19 +16,35 @@
+ #include <sys/kernel.h>
+ #include <sys/proc.h>
+ #include <sys/pcpu.h>
++#include <sys/bus.h>
++#include <sys/interrupt.h>
++
++#include <sys/sched.h>
++#include <sys/smp.h>
+ 
+ #include <machine/cpufunc.h>
+ #include <machine/frame.h>
+ #include <machine/machdep.h>
++#include <machine/smp.h>
+ 
+-/* A cache line of its own: kwemu polls it at every block end. */
++/*
++ * A cache line each: kwemu polls a CPU's word at every block end. CPU 0's
++ * is wasm_host_irqs (exported: the host sets device bits there); the other
++ * CPUs only get IPIs (bits 24 and up), which any CPU sets.
++ */
+ volatile uint32_t wasm_host_irqs[128 / sizeof(uint32_t)] __aligned(128);
++#ifdef SMP
++volatile uint32_t wasm_cpu_irq_words[MAXCPU][128 / sizeof(uint32_t)]
++    __aligned(128);
++#endif
+ 
+ /* Interrupt counters (vmstat -i): the host's lines are not counted. */
+-u_long intrcnt[1];
+-char intrnames[1];
+-size_t sintrcnt = sizeof(intrcnt);
+-size_t sintrnames = sizeof(intrnames);
++static u_long wasm_intrcnt[1];
++static char wasm_intrnames[1];
++u_long *intrcnt = wasm_intrcnt;
++char *intrnames = wasm_intrnames;
++size_t sintrcnt = sizeof(wasm_intrcnt);
++size_t sintrnames = sizeof(wasm_intrnames);
+ 
+ static struct {
+ 	void	(*fn)(void *);
+@@ -70,6 +86,32 @@ wasm_irq_establish(int irq, void (*fn)(void *), void *arg)
+ 
+ void wasm_clock_poll(void);
+ 
++/* Set ipi in pc's word and wake pc if it waits on it (an idle secondary). */
++void
++wasm_ipi_send(struct pcpu *pc, u_int ipi)
++{
++
++	__atomic_fetch_or(pc->pc_irq_word, 1u << (WASM_IPI_BASE + ipi),
++	    __ATOMIC_SEQ_CST);
++#ifdef SMP
++	/* A secondary in memory.atomic.wait32; CPU 0's host watches its word. */
++	(void)__builtin_wasm_memory_atomic_notify(
++	    (int *)__DEVOLATILE(uint32_t *, pc->pc_irq_word), 1);
++#endif
++}
++
++/* Make pc leave kw_run (kwemu polls its word) without anything to run. */
++void
++wasm_kick(struct pcpu *pc)
++{
++
++	wasm_ipi_send(pc, IPI_AST);
++}
++
++#ifdef SMP
++static void wasm_ipi_dispatch(uint32_t ipis);
++#endif
++
+ /*
+  * Run what is pending: the clock, then the host's IRQs. frame is the
+  * interrupted user context (the user loop), or NULL in the kernel (idle).
+@@ -90,9 +132,13 @@ wasm_poll_irqs_frame(struct trapframe *frame)
+ 	td->td_intr_frame = frame != NULL ? frame : &wasm_kernel_tf;
+ 	wasm_clock_poll();
+ 	bits = __atomic_exchange_n(pc->pc_irq_word, 0, __ATOMIC_SEQ_CST);
+-	for (int i = 1; i < 24; i++)
++	for (int i = 1; i < WASM_IPI_BASE; i++)
+ 		if ((bits & (1u << i)) != 0 && wasm_irqs[i].fn != NULL)
+ 			wasm_irqs[i].fn(wasm_irqs[i].arg);
++#ifdef SMP
++	if ((bits >> WASM_IPI_BASE) != 0)
++		wasm_ipi_dispatch(bits >> WASM_IPI_BASE);
++#endif
+ 	td->td_intr_frame = oldframe;
+ 	td->td_intr_nesting_level--;
+ 	critical_exit();
+@@ -104,3 +150,101 @@ wasm_poll_irqs(void)
+ 
+ 	wasm_poll_irqs_frame(NULL);
+ }
++
++#ifdef SMP
++static void
++wasm_ipi_stop(void)
++{
++	u_int cpu = PCPU_GET(cpuid);
++
++	CPU_SET_ATOMIC(cpu, &stopped_cpus);
++	while (!CPU_ISSET(cpu, &started_cpus))
++		(void)__builtin_wasm_memory_atomic_wait32(
++		    (int *)__DEVOLATILE(uint32_t *, PCPU_GET(irq_word)), 0,
++		    1000000);
++	CPU_CLR_ATOMIC(cpu, &started_cpus);
++	CPU_CLR_ATOMIC(cpu, &stopped_cpus);
++}
++
++/* The IPIs that arrived (machine/smp.h), in the poll's interrupt context. */
++static void
++wasm_ipi_dispatch(uint32_t ipis)
++{
++
++	/* IPI_AST: the sender set td_ast; returning to user mode runs it. */
++	if (ipis & (1u << IPI_RENDEZVOUS))
++		smp_rendezvous_action();
++	if (ipis & (1u << IPI_PREEMPT))
++		sched_preempt(curthread);
++	if (ipis & (1u << IPI_HARDCLOCK))
++		hardclockintr();
++	if (ipis & ((1u << IPI_STOP) | (1u << IPI_STOP_HARD)))
++		wasm_ipi_stop();
++}
++
++void
++ipi_cpu(int cpu, u_int ipi)
++{
++
++	wasm_ipi_send(cpuid_to_pcpu[cpu], ipi);
++}
++
++void
++ipi_selected(cpuset_t cpus, u_int ipi)
++{
++	int cpu;
++
++	CPU_FOREACH_ISSET(cpu, &cpus)
++		ipi_cpu(cpu, ipi);
++}
++
++void
++ipi_all_but_self(u_int ipi)
++{
++	int cpu;
++
++	CPU_FOREACH(cpu)
++		if (cpu != PCPU_GET(cpuid))
++			ipi_cpu(cpu, ipi);
++}
++
++/*
++ * cpu_spinwait(): a CPU waiting in a loop takes its IPIs (a rendezvous,
++ * a stop), as a CPU spinning with interrupts open would.
++ */
++void
++wasm_spin_hook(void)
++{
++	struct pcpu *pc = get_pcpu();
++
++	if (pc->pc_intr_off ||
++	    (*pc->pc_irq_word >> WASM_IPI_BASE) == 0)
++		return;
++	wasm_poll_irqs();
++}
++#else
++void
++wasm_spin_hook(void)
++{
++}
++#endif
++
++/*
++ * A software interrupt for a host device: its ithread runs on CPU 0 only,
++ * where the host serves the device imports (bound before it ever runs, so
++ * its stack is made there).
++ */
++int
++wasm_swi_add_cpu0(const char *name, driver_intr_t handler, void *arg, int pri,
++    void **cookiep)
++{
++	struct intr_event *ie = NULL;
++	int error;
++
++	error = swi_add(&ie, name, handler, arg, pri, INTR_MPSAFE, cookiep);
++#ifdef SMP
++	if (error == 0 && mp_ncpus > 1)
++		error = intr_event_bind_ithread(ie, 0);
++#endif
++	return (error);
++}
+diff --git a/sys/wasm/wasm/locore.S b/sys/wasm/wasm/locore.S
+index 8706063d..155c4d78 100644
+--- a/sys/wasm/wasm/locore.S
++++ b/sys/wasm/wasm/locore.S
+@@ -85,18 +85,19 @@ ret_from_fork:
+ 
+ #ifdef SMP
+ 	.functype	wasm_secondary_start(i64) -> ()
++	.functype	wasm_secondary_sp(i64) -> (i64)
+ 
+ /*
+- * void kw_secondary_entry(struct thread *idle): where the host enters a
++ * void kw_secondary_entry(struct pcpu *pc): where the host enters a
+  * secondary CPU's new instance (a "promising" export, wasm_cpu_start). The
+  * C stack pointer starts as the linker's, which CPU 0 uses: move to the
+- * idle thread's kernel stack before any C code.
++ * AP's own boot stack before any C code (mp_machdep.c).
+  */
+ 	.globl	kw_secondary_entry
+ kw_secondary_entry:
+ 	.functype	kw_secondary_entry(i64) -> ()
+ 	local.get	0
+-	call		wasm_thread_sp
++	call		wasm_secondary_sp
+ 	global.set	__stack_pointer
+ 	local.get	0
+ 	call		wasm_secondary_start
+diff --git a/sys/wasm/wasm/machdep.c b/sys/wasm/wasm/machdep.c
+index c3a651e8..d563532a 100644
+--- a/sys/wasm/wasm/machdep.c
++++ b/sys/wasm/wasm/machdep.c
+@@ -86,6 +86,10 @@ static char static_kenv[PAGE_SIZE];
+ static char wasm_cmdline[1024];
+ 
+ void wasm_kwemu_init(struct pcpu *);
++#ifdef SMP
++uint64_t wasm_init_flag(void)
++    __attribute__((import_module("unkernel"), import_name("wasm_init_flag")));
++#endif
+ void mi_startup(void);
+ 
+ /* Boot memory: a bump allocator from __heap_base, before vm_page_startup. */
+@@ -216,6 +220,7 @@ init_proc0(void)
+ 	thread0.td_kstack_pages = (__stack_high - __stack_low) / PAGE_SIZE;
+ 	thread0.td_pcb = &pcb0;
+ 	thread0.td_frame = &proc0_tf;
++	thread0.td_md.md_stuck = 1;	/* the boot stack is CPU 0's */
+ 	pcpup->pc_curpcb = thread0.td_pcb;
+ }
+ 
+@@ -233,6 +238,19 @@ _start(void)
+ 
+ 	wasm_mem_end = (vm_paddr_t)__builtin_wasm_memory_size(0) * 65536;
+ 	boot_free = heap;
++#ifdef SMP
++	/*
++	 * A shared memory's data segments are initialised by the first
++	 * instance while the word __wasm_init_memory_flag (past the image)
++	 * says so: keep its page out of the allocator.
++	 */
++	{
++		vm_paddr_t flag = (vm_paddr_t)wasm_init_flag();
++
++		if (flag + 4 > boot_free)
++			boot_free = round_page(flag + 4);
++	}
++#endif
+ 
+ 	wasm_parse_args();
+ 	wasm_preload_init();
+@@ -297,8 +315,19 @@ cpu_idle(int busy)
+ 	spinlock_enter();
+ 	if (!busy)
+ 		cpu_idleclock();
+-	if (!sched_runnable())
+-		wasi_idle(wasm_clock_idle_ns());
++	if (!sched_runnable()) {
++#ifdef SMP
++		if (PCPU_GET(cpuid) != 0) {
++			/* A secondary's host has no poll_oneoff: wait on its word. */
++			int64_t ns = wasm_clock_idle_ns();
++
++			(void)__builtin_wasm_memory_atomic_wait32(
++			    (int *)__DEVOLATILE(uint32_t *, PCPU_GET(irq_word)),
++			    0, ns < 0 || ns > 1000000000 ? 1000000000 : ns);
++		} else
++#endif
++			wasi_idle(wasm_clock_idle_ns());
++	}
+ 	/* The idle thread runs with interrupts "on" for the poll. */
+ 	intr_enable();
+ 	wasm_poll_irqs();
+@@ -313,6 +342,14 @@ void
+ cpu_halt(void)
+ {
+ 
++#ifdef SMP
++	if (PCPU_GET(cpuid) != 0) {
++		static int never;
++
++		for (;;)
++			(void)__builtin_wasm_memory_atomic_wait32(&never, 0, -1);
++	}
++#endif
+ 	wasi_exit(1);
+ }
+ 
+@@ -361,7 +398,14 @@ cpu_est_clockrate(int cpu_id, uint64_t *rate)
+ void
+ cpu_pcpu_init(struct pcpu *pcpu, int cpuid, size_t size)
+ {
++#ifdef SMP
++	extern volatile uint32_t wasm_cpu_irq_words[][128 / sizeof(uint32_t)];
+ 
++	if (cpuid != 0) {
++		pcpu->pc_irq_word = &wasm_cpu_irq_words[cpuid][0];
++		return;
++	}
++#endif
+ 	pcpu->pc_irq_word = &wasm_host_irqs[0];
+ }
+ 
+@@ -396,12 +440,6 @@ spinlock_exit(void)
+ 	}
+ }
+ 
+-/* Busy loops (DELAY, spin mutexes): take the interrupts they wait for. */
+-void
+-wasm_spin_hook(void)
+-{
+-}
+-
+ uint64_t
+ wasm_cycles(void)
+ {
+diff --git a/sys/wasm/wasm/mp_machdep.c b/sys/wasm/wasm/mp_machdep.c
+new file mode 100644
+index 00000000..ac14c1eb
+--- /dev/null
++++ b/sys/wasm/wasm/mp_machdep.c
+@@ -0,0 +1,177 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. FreeBSD on wasm (unkernel). */
++
++/*
++ * Several CPUs (options SMP): every CPU is another instance of the module
++ * on the shared memory, in a host thread of its own, as for Linux and
++ * NetBSD (the host's wasm_cpu_start). Wasm globals are per instance, so
++ * the pcpu pointer and the C stack pointer are per CPU. A thread's kernel
++ * stack is a wasm stack of its CPU's host thread: a thread stays on the CPU
++ * of its first run (SCHED_MD_STUCK, machine/proc.h); placement at creation
++ * is all the balancing there is. Devices are the host's on CPU 0 only.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/bus.h>
++#include <sys/cpuset.h>
++#include <sys/kernel.h>
++#include <sys/lock.h>
++#include <sys/malloc.h>
++#include <sys/mutex.h>
++#include <sys/pcpu.h>
++#include <sys/proc.h>
++#include <sys/sched.h>
++#include <sys/smp.h>
++
++#include <vm/vm.h>
++#include <vm/pmap.h>
++#include <vm/vm_extern.h>
++#include <vm/vm_kern.h>
++#include <vm/vm_map.h>
++
++#include <machine/kw_emu.h>
++#include <machine/machdep.h>
++#include <machine/smp.h>
++
++#define	WASM_UNKERNEL(name) \
++	__attribute__((import_module("unkernel"), import_name(#name)))
++int	wasm_cpu_count(void) WASM_UNKERNEL(wasm_cpu_count);
++int	wasm_cpu_start(int cpu, uint64_t arg) WASM_UNKERNEL(wasm_cpu_start);
++
++void	wasm_kwemu_setup(struct pcpu *, void *);
++void	wasm_secondary_start(uint64_t);
++uint64_t wasm_secondary_sp(uint64_t);
++
++extern volatile uint32_t wasm_cpu_irq_words[][128 / sizeof(uint32_t)];
++
++#define	WASM_AP_STACK	(4 * PAGE_SIZE)
++
++static void *ap_stack[MAXCPU];		/* each AP's first C stack */
++static void *ap_kwemu[MAXCPU];		/* each AP's kwemu state */
++static volatile int aps_started;	/* APs that reached their C code */
++static volatile int aps_ready;		/* release_aps: go on */
++static struct mtx ap_boot_mtx;
++
++/* How many CPUs: the host's (--cpus N), at most MAXCPU and hw.ncpu. */
++void
++cpu_mp_setmaxid(void)
++{
++	int n = wasm_cpu_count(), limit;
++
++	if (n < 1)
++		n = 1;
++	if (n > MAXCPU)
++		n = MAXCPU;
++	if (TUNABLE_INT_FETCH("hw.ncpu", &limit) && limit > 0 && limit < n)
++		n = limit;
++	mp_ncpus = n;
++	mp_maxid = n - 1;
++}
++
++int
++cpu_mp_probe(void)
++{
++
++	return (mp_ncpus > 1);
++}
++
++struct cpu_group *
++cpu_topo(void)
++{
++
++	return (smp_topo_none());
++}
++
++void
++cpu_mp_announce(void)
++{
++}
++
++/* SI_SUB_CPU: give each AP its pcpu, dpcpu, stacks and kwemu, and start it. */
++void
++cpu_mp_start(void)
++{
++	mtx_init(&ap_boot_mtx, "ap boot", NULL, MTX_SPIN);
++	CPU_SET(0, &all_cpus);
++	for (int cpu = 1; cpu < mp_ncpus; cpu++) {
++		struct pcpu *pc = &__pcpu[cpu];
++		void *dpcpu;
++		int error;
++
++		pcpu_init(pc, cpu, sizeof(struct pcpu));
++		dpcpu = kmem_malloc(DPCPU_SIZE, M_WAITOK | M_ZERO);
++		dpcpu_init(dpcpu, cpu);
++		ap_stack[cpu] = kmem_malloc(WASM_AP_STACK, M_WAITOK | M_ZERO);
++		ap_kwemu[cpu] = kmem_malloc(KW_CPU_SIZE, M_WAITOK | M_ZERO);
++		CPU_SET(cpu, &all_cpus);
++		error = wasm_cpu_start(cpu, (uint64_t)(uintptr_t)pc);
++		if (error != 0)
++			panic("cpu%d: the host did not start it (%d)", cpu, error);
++	}
++}
++
++/* kw_secondary_entry (locore.S): the AP's first C stack. */
++uint64_t
++wasm_secondary_sp(uint64_t pcp)
++{
++	struct pcpu *pc = (struct pcpu *)(uintptr_t)pcp;
++
++	return (((uint64_t)(uintptr_t)ap_stack[pc->pc_cpuid] + WASM_AP_STACK) &
++	    ~(uint64_t)15);
++}
++
++/*
++ * An AP's first C code, in its own instance and host thread: wait for
++ * release_aps, then enter the scheduler as its idle thread does.
++ */
++void
++wasm_secondary_start(uint64_t pcp)
++{
++	struct pcpu *pc = (struct pcpu *)(uintptr_t)pcp;
++
++	wasm_set_pcpu(pc);
++	/* kw_cpu_init asks this instance's host about the JIT: here. */
++	wasm_kwemu_setup(pc, ap_kwemu[pc->pc_cpuid]);
++	atomic_add_int(&aps_started, 1);
++	while (!atomic_load_acq_int(&aps_ready))
++		(void)__builtin_wasm_memory_atomic_wait32(
++		    (int *)__DEVOLATILE(int *, &aps_ready), 0, 10000000);
++
++	KASSERT(pc->pc_idlethread != NULL, ("no idle thread"));
++	pc->pc_curthread = pc->pc_idlethread;
++	sched_init_ap();
++	cpu_initclocks_ap();
++	pmap_activate_boot(vmspace_pmap(proc0.p_vmspace));
++
++	mtx_lock_spin(&ap_boot_mtx);
++	atomic_add_rel_32(&smp_cpus, 1);
++	if (smp_cpus == mp_ncpus)
++		atomic_store_rel_int(&smp_started, 1);
++	mtx_unlock_spin(&ap_boot_mtx);
++
++	sched_ap_entry();
++	panic("sched_ap_entry returned");
++}
++
++/* SI_SUB_SMP: let the APs into the scheduler and wait until they are in. */
++static void
++release_aps(void *dummy __unused)
++{
++
++	if (mp_ncpus == 1)
++		return;
++	atomic_store_rel_int(&aps_ready, 1);
++	(void)__builtin_wasm_memory_atomic_notify(
++	    (int *)__DEVOLATILE(int *, &aps_ready), -1);
++	for (int i = 0; i < 30 * hz; i++) {
++		if (atomic_load_acq_int(&smp_started)) {
++			printf("SMP: %d CPUs\n", mp_ncpus);
++			return;
++		}
++		pause("apwait", 1);
++	}
++	printf("SMP: only %d of %d CPUs came up (%d reached C)\n", smp_cpus,
++	    mp_ncpus, aps_started);
++}
++SYSINIT(start_aps, SI_SUB_SMP, SI_ORDER_FIRST, release_aps, NULL);
+diff --git a/sys/wasm/wasm/pmap.c b/sys/wasm/wasm/pmap.c
+index b07e8ce8..0f9689ec 100644
+--- a/sys/wasm/wasm/pmap.c
++++ b/sys/wasm/wasm/pmap.c
+@@ -243,7 +243,10 @@ pmap_pte(pmap_t pmap, vm_offset_t va, bool create, bool nowait)
+ 
+ /*
+  * After a change to pmap's tables: kwemu's TLB holds only the pmap its
+- * CPU has loaded (dropped on every switch), so flush the range there.
++ * CPU has loaded (dropped on every switch), so flush the range there. On
++ * another CPU that has the pmap loaded, ask for a flush (pc_tlb_req; its
++ * user loop flushes before it runs user code again) and, if it is inside
++ * kw_run with the pmap now, kick it out and wait until it has left.
+  */
+ static void
+ pmap_flush(pmap_t pmap, vm_offset_t sva, vm_offset_t eva)
+@@ -252,6 +255,31 @@ pmap_flush(pmap_t pmap, vm_offset_t sva, vm_offset_t eva)
+ 
+ 	if (PCPU_GET(curpmap) == pmap && cpu != NULL)
+ 		kw_flush_tlb_range(cpu, sva, eva);
++#ifdef SMP
++	if (mp_ncpus > 1) {
++		struct pcpu *pc;
++		int me = PCPU_GET(cpuid), id;
++
++		/* The PTE stores before the loads of the others' state. */
++		__atomic_thread_fence(__ATOMIC_SEQ_CST);
++		CPU_FOREACH(id) {
++			if (id == me)
++				continue;
++			pc = cpuid_to_pcpu[id];
++			if (__atomic_load_n(&pc->pc_curpmap, __ATOMIC_SEQ_CST) !=
++			    pmap)
++				continue;
++			__atomic_fetch_add(&pc->pc_tlb_req, 1, __ATOMIC_SEQ_CST);
++			if (__atomic_load_n(&pc->pc_user_pmap, __ATOMIC_SEQ_CST) !=
++			    pmap)
++				continue;
++			wasm_kick(pc);
++			while (__atomic_load_n(&pc->pc_user_pmap,
++			    __ATOMIC_SEQ_CST) == pmap)
++				cpu_spinwait();
++		}
++	}
++#endif
+ }
+ 
+ static bool
+@@ -520,6 +548,7 @@ pmap_remove_pages(pmap_t pmap)
+ 	pmap_remove_pages_level(pmap, pmap->pm_top, 0, 0);
+ 	if (PCPU_GET(curpmap) == pmap && cpu != NULL)
+ 		kw_flush_tlb_all(cpu);
++	pmap_flush(pmap, 0, 0);		/* the other CPUs' (a whole flush there) */
+ 	pmap_unlock();
+ }
+ 
+@@ -894,9 +923,9 @@ pmap_activate_sw(struct thread *td)
+ 	if (old == pmap)
+ 		return;
+ 	if (old != NULL)
+-		CPU_CLR(PCPU_GET(cpuid), &old->pm_active);
+-	CPU_SET(PCPU_GET(cpuid), &pmap->pm_active);
+-	PCPU_SET(curpmap, pmap);
++		CPU_CLR_ATOMIC(PCPU_GET(cpuid), &old->pm_active);
++	CPU_SET_ATOMIC(PCPU_GET(cpuid), &pmap->pm_active);
++	__atomic_store_n(PCPU_PTR(curpmap), pmap, __ATOMIC_SEQ_CST);
+ 	if (cpu != NULL)
+ 		kw_set_pgd(cpu, pmap->pm_top == NULL ? 0 :
+ 		    DMAP_TO_PHYS(pmap->pm_top));
+diff --git a/sys/wasm/wasm/swtch.c b/sys/wasm/wasm/swtch.c
+index d07995af..71e43e47 100644
+--- a/sys/wasm/wasm/swtch.c
++++ b/sys/wasm/wasm/swtch.c
+@@ -61,12 +61,16 @@ cpu_switch(struct thread *old, struct thread *new, struct mtx *mtx)
+ 	    curthread, old));
+ }
+ 
+-/* Switch to new for good: old (exiting, or NULL at boot) never runs again. */
++/*
++ * Switch to new for good: old (exiting) never runs again. With NULL (an
++ * AP entering the scheduler) the current stack is the AP's boot stack,
++ * which belongs to no thread: name it by the pcpu.
++ */
+ void
+ cpu_throw(struct thread *old, struct thread *new)
+ {
+ 
+-	wasm_switch(old != NULL ? old : curthread, new, 1);
++	wasm_switch(old != NULL ? old : (struct thread *)get_pcpu(), new, 1);
+ 	panic("cpu_throw: a dead thread was resumed");
+ }
+ 
+@@ -93,6 +97,8 @@ wasm_thread_start(uint64_t prevp, uint64_t tdp)
+ 
+ 	KASSERT(curthread == td, ("wasm_thread_start: curthread %p, not %p",
+ 	    curthread, td));
++	/* This CPU's host thread made the stack: the thread stays here. */
++	td->td_md.md_stuck = 1;
+ 	fork_exit(pcb->pcb_func, pcb->pcb_arg, td->td_frame);
+ 	wasm_user_loop(td);
+ }
+diff --git a/sys/wasm/wasm/trap.c b/sys/wasm/wasm/trap.c
+index 2722c932..7712961d 100644
+--- a/sys/wasm/wasm/trap.c
++++ b/sys/wasm/wasm/trap.c
+@@ -152,7 +152,26 @@ wasm_user_loop(struct thread *td)
+ 
+ 		kw_clear_reservation(cpu);
+ 		cpu->budget = budget;
++#ifdef SMP
++		/*
++		 * Say we are in kw_run with pm before looking for flushes other
++		 * CPUs asked for: one side always sees the other (pmap_flush).
++		 */
++		__atomic_store_n(&pc->pc_user_pmap, pm, __ATOMIC_SEQ_CST);
++		{
++			uint32_t req = __atomic_load_n(&pc->pc_tlb_req,
++			    __ATOMIC_SEQ_CST);
++
++			if (req != pc->pc_tlb_seen) {
++				pc->pc_tlb_seen = req;
++				kw_flush_tlb_all(cpu);
++			}
++		}
++#endif
+ 		ev = kw_run(cpu, &tf->tf_regs);
++#ifdef SMP
++		__atomic_store_n(&pc->pc_user_pmap, NULL, __ATOMIC_SEQ_CST);
++#endif
+ 		budget = cpu->budget;
+ 		tf->tf_esr = (uint64_t)ev << 32 | cpu->ev.access;
+ 		tf->tf_far = cpu->ev.addr;
+diff --git a/sys/wasm/wasm/vm_machdep.c b/sys/wasm/wasm/vm_machdep.c
+index ac34a0d0..4ca53b5a 100644
+--- a/sys/wasm/wasm/vm_machdep.c
++++ b/sys/wasm/wasm/vm_machdep.c
+@@ -46,6 +46,11 @@ wasm_new_context(struct thread *td, void (*func)(void *, struct trapframe *),
+ 	/* fork_exit() releases the scheduler lock: a spin count of 1. */
+ 	td->td_md.md_spinlock_count = 1;
+ 	td->td_md.md_saved_intr = 0;
++	/*
++	 * Not run yet, so free to go to any CPU. td_md is neither copied nor
++	 * zeroed at fork: a recycled thread would keep a dead one's flag.
++	 */
++	td->td_md.md_stuck = 0;
+ }
+ 
+ void
+-- 
+2.53.0
+
