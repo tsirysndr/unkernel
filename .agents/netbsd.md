@@ -3,50 +3,59 @@
 A NetBSD kernel compiled to wasm that runs on unkernel's stack: kwemu for
 user space, the `js/` host, the same build pipeline. The source is a
 NetBSD tree (`vendor/src/netbsd`, sparse, branch `kw-wasm`) with
-`kernel/patches/netbsd/` applied: a small machine-independent patch and
-the new `sys/arch/wasm`. `kernel/netbsd.sh` clones, builds the host tools
-and the kernel, and boots it. The model is NetBSD's `sys/arch/usermode`
-(the kernel as a hosted process) with its three host mechanisms replaced.
+`kernel/patches/netbsd/` applied: machine-independent patches and the
+new `sys/arch/wasm`. `kernel/netbsd.sh` clones, builds the host tools,
+kwemu, the kernel and a root file system, and boots it. The model is
+NetBSD's `sys/arch/usermode` (the kernel as a hosted process) with its
+three host mechanisms replaced.
 
-State (2026-11-28): the GENERIC kernel builds and boots on the SDK host
-(`kernel/netbsd.sh run`) through autoconf (`mainbus0`, `cpu0`, `kwcons0`,
-`clock0`), forks process 1, fails to mount the empty `md0a` and stops at
-NetBSD's `root device (default md0a):` prompt, where the console works
-(`halt` halts). kwemu is not linked yet and there is no user mode: the
-pmap has only the kernel side, `trap.c` and `copy.c` are stubs.
+State (2026-11-28): `kernel/netbsd.sh run` boots the GENERIC kernel on
+the SDK host to NetBSD's single-user shell, from an FFS root made of
+NetBSD 11.1's evbarm64 rescue set: unmodified aarch64 NetBSD binaries
+under kwemu (with its JIT). Checked by hand: `sysctl`, `mount`, `df`,
+`ps`, `dmesg`, pipes, tmpfs, `sleep`, `date`, a signal handler and its
+return, job control (`&`, `kill %1`, `wait`), a fatal SIGSEGV, `halt`
+(syncs and unmounts). Not there: block and network devices, multi-user
+(`/etc/rc`), the lowered 32-bit build, a bundle, the page.
 
 ## Goal and non-goals
 
 - Boot an unmodified NetBSD user space (aarch64 ELF, `evbarm64`
   binaries) on a NetBSD kernel that is itself a wasm module, in Node,
-  Bun and browsers, through the existing SDK and page without host
-  changes.
+  Bun and browsers, through the existing SDK and page.
 - Reuse kwemu, the host imports and the build pipeline as they are. The
   kernel speaks `wasi_snapshot_preview1` and the `unkernel.*` imports
   exactly as Linux does, so `createKernel()` and `cli.ts --kernel` load
-  either.
+  either. The one host change: `js/core/kernel.ts` takes the end of the
+  image from `__heap_base` when the module has no `_end`.
 - Not a goal: running NetBSD's own aarch64 kernel under emulation (kwemu
-  has no EL1), SMP in the first version, snapshots in the first version,
-  or any change to `kw_emu.h`.
+  has no EL1), SMP or snapshots in the first version, any change to
+  `kw_emu.h`.
 
 ## Building and running
 
 ```sh
-kernel/netbsd.sh all            # clone (sparse, pinned), apply the patches, build nbmake/nbconfig, build the kernel
-kernel/netbsd.sh kernel         # config + make after a source change (sys/arch/wasm/compile/GENERIC/netbsd)
-kernel/netbsd.sh run --timeout 20 --input $'halt\n' --input-delay 3   # boot on js/cli.ts
+kernel/netbsd.sh all            # clone (sparse, pinned), patch, host tools, kwemu + kernel, root.fs
+kernel/netbsd.sh kernel         # after a source change: zig build, config, make
+kernel/netbsd.sh rootfs         # vendor/build/netbsd/root.fs from the rescue set (SHA512-pinned)
+kernel/netbsd.sh run --timeout 60 --input $'\nls /\nhalt\n' --input-delay 8
 kernel/netbsd.sh export         # kernel/patches/netbsd/ from the kw-wasm branch
 ```
 
-- The toolchain is Homebrew's clang 22 and lld 22 (`LLVM_BIN`, `WASM_LD`);
-  no patched wasm-ld is needed: stock `wasm-ld` resolves
-  `__start_link_set_*`/`__stop_link_set_*`, so NetBSD's link sets work
-  without a linker script. Node needs `--experimental-wasm-jspi` (the
-  script passes it). The module is wasm64 (`-mwasm64`); the lowered 32-bit
-  build and the bundle are not set up yet.
+- `run` boots single-user (`--append -s`) with `--initrd root.fs`.
+  init has no `/etc/pwd.db` and asks "Enter pathname of shell or RETURN
+  for /rescue/sh": answer with an empty line (scripted input starts with
+  `\n`). It sleeps 2 s before opening the console (`setctty`).
+- The toolchain is Homebrew's clang 22 and lld 22 (`LLVM_BIN`, `WASM_LD`)
+  and Zig 0.16 for kwemu (`zig build -Dkwemu-jit=true`, the library is
+  `zig-out/lib/libkwemu.a`; `KWEMU=none` builds the stubs). No patched
+  wasm-ld: stock `wasm-ld` resolves `__start_link_set_*`, so NetBSD's link
+  sets work without a linker script. Node needs `--experimental-wasm-jspi`
+  (the script passes it). The module is wasm64 (`-mwasm64`).
 - NetBSD's host tools come from `build.sh ... -V TOOLS_BUILDRUMP=yes
-  tools` (no cross compiler), and `nbmake-wasm` is the evbarm wrapper with
-  `MACHINE=wasm` (`MACHINE_ARCH` stays `aarch64`: user space is).
+  tools` (no cross compiler) plus `tools/pax` and `tools/makefs`;
+  `nbmake-wasm` is the evbarm wrapper with `MACHINE=wasm` (`MACHINE_ARCH`
+  stays `aarch64`: user space is).
 - `config` copies `conf/Makefile.wasm` into the build directory: after
   editing it, rerun `nbconfig` (`kernel/netbsd.sh kernel` does). Objects
   are not rebuilt when a header changes (no `make depend`); delete the
@@ -58,21 +67,18 @@ kernel/netbsd.sh export         # kernel/patches/netbsd/ from the kw-wasm branch
 - Changing NetBSD: commit on `kw-wasm` in `vendor/src/netbsd`, then
   `kernel/netbsd.sh export` so that `kernel/patches/netbsd/` equals
   `format-patch 02172b2d..kw-wasm`. The new files are BSD-2-Clause
-  (derived from usermode), the MI patch keeps NetBSD's licence.
+  (derived from usermode); the MI patches keep NetBSD's licence.
 
 ## What is reused unchanged
 
 - **kwemu** (`src/a64`, `src/emu`) through `include/kw_emu.h` (ABI 4,
-  copied to `sys/arch/wasm/include/kw_emu.h` by hand for now). The
-  contract is OS-neutral: the kernel owns `struct kw_cpu` and a
-  `struct kw_regs` per LWP (`l_md.md_regs`), writes Sv48 page tables,
-  calls `kw_run()` and handles the event it returns.
-- **The host** (`js/core/kernel.ts`, `wasi.ts`, `jit.ts`, the devices).
-  It knows imports, exports and `wasm_host_irqs`; `.agents/kernel.md`
-  (Host interface, IRQs and time) and `kernel/devices.md` are the
-  specification. The one host change pending: it reads `linux_banner`
-  as the fingerprint and `_end` for the initrd check (this kernel
-  exports `__heap_base`; `--initrd none` avoids the check).
+  copied into `sys/arch/wasm/include/` by `kernel/netbsd.sh kernel`).
+  The kernel owns `struct kw_cpu` (`kw_cpu_storage`, `KW_CPU_SIZE`, in
+  `kwemu.c`) and a `struct kw_regs` per LWP (`l_md.md_regs`), writes Sv48
+  page tables, calls `kw_run()` and handles the event it returns.
+- **The host** (`js/core/kernel.ts`, `wasi.ts`, `jit.ts`): imports,
+  exports and `wasm_host_irqs`; `.agents/kernel.md` (Host interface, IRQs
+  and time) and `kernel/devices.md` are the specification.
 
 ## What changed: three mechanisms
 
@@ -84,11 +90,11 @@ replaces the mechanisms:
 | Mechanism | usermode | `sys/arch/wasm` |
 | --- | --- | --- |
 | LWP switch | `makecontext`/`swapcontext` (`dev/cpu.c`) | JSPI: suspending import `wasm_switch_to`, promising export `ret_from_fork` (`locore.S`, `process.c`) |
-| Trap delivery | `SIGSEGV`/`SIGILL`/`SIGALRM`/`SIGIO` handlers (`trap.c`) | the `kw_run()` return code (`trap.c`, milestone 3) |
-| User memory | software pmap over host `mmap` | Sv48 page tables that kwemu walks (`pmap.c`, milestone 3) |
+| Trap delivery | `SIGSEGV`/`SIGILL`/`SIGALRM`/`SIGIO` handlers | the `kw_run()` return code (`trap.c`) |
+| User memory | software pmap over host `mmap` | Sv48 page tables that kwemu walks (`pmap.c`) |
 | Kernel memory | the host's address space | the direct map, `__HAVE_FLAT_KMEM` (below) |
 | User ISA | the host's | AArch64 EL0 under kwemu |
-| `copyin` | `memcpy` (shared address space) | software page-table walk with fault-in (milestone 3) |
+| `copyin` | `memcpy` (shared address space) | page-table walk with fault-in (`copy.c`) |
 | Host calls | `thunk_*` (~80 libc wrappers) | WASI preview 1 + `unkernel.*` imports (`wasi.c`) |
 
 ## Source layout
@@ -97,10 +103,10 @@ replaces the mechanisms:
 sys/arch/wasm/
   conf/      Makefile.wasm files.wasm std.wasm GENERIC majors.wasm
   include/   the MD headers (usermode's, adapted to 64-bit): param.h types.h
-             vmparam.h pmap.h pcb.h proc.h cpu.h intr.h machdep.h kwbus.h ...;
-             reg.h/mcontext.h/elf_machdep.h wrap <aarch64/...> with __aarch64__
-             defined; kw_emu.h; std/ has limits.h, stdint.h, stdbool.h, float.h
-             for compiler_rt and kw_emu.h
+             vmparam.h pmap.h (Sv48 PTE bits) pcb.h proc.h (kw_regs) cpu.h intr.h
+             machdep.h kwbus.h ...; reg.h/mcontext.h/elf_machdep.h wrap
+             <aarch64/...> with __aarch64__ defined; kw_emu.h; std/ has limits.h,
+             stdint.h, stdbool.h, float.h for compiler_rt and kw_emu.h
   wasm/      locore.S machdep.c wasi.c intr.c process.c trap.c syscall.c copy.c
              pmap.c process_machdep.c sys_machdep.c vm_machdep.c kwemu.c stubs.c
              genassym.cf
@@ -117,11 +123,11 @@ sys/lib/libkern/arch/wasm/   empty Makefile.inc: generic C libkern
 `WebAssembly.promising`) reads the boot arguments with `args_get`
 (`-s`, `-d`, ... as boot(8) passes them), sets the memory layout from
 `__heap_base` and `memory.size` (64 KiB wasm pages), runs `consinit()`,
-`uvm_md_init()`, `pmap_bootstrap()`, takes lwp0's u-area and the message
-buffer from boot memory (both before `uvm_init()`: `pmap_steal_memory`
-after it corrupts the free lists), then `kernmain()` (`init_main.c`'s
-`main`, renamed with `-Dmain=kernmain`). lwp0's C stack is the linker's
-(`--stack-first`, 64 KiB, below the data).
+`uvm_md_init()`, `pmap_bootstrap()`, takes lwp0's u-area, the message
+buffer and the root image from boot memory (all before `uvm_init()`:
+`pmap_steal_memory` after it corrupts the free lists), then `kernmain()`
+(`init_main.c`'s `main`, renamed with `-Dmain=kernmain`). lwp0's C stack
+is the linker's (`--stack-first`, 64 KiB, below the data).
 
 `wasi.c` wraps the preview 1 imports: pointers and sizes are `u32`, so
 anything passed lives below 4 GiB (the image does; other buffers bounce).
@@ -129,57 +135,70 @@ anything passed lives below 4 GiB (the image does; other buffers bounce).
 | Host import | Used for |
 | --- | --- |
 | `clock_time_get` | timecounter (monotonic), TODR (realtime at boot) |
-| `random_get` | entropy (not wired yet: "system needs entropy") |
+| `random_get` | declared; entropy is not wired yet ("system needs entropy") |
 | `fd_write` 1 / 2 | console / panic text |
 | `fd_read` 0, `poll_oneoff` | console input (after IRQ 1, or a poll), `cpu_idle()` |
-| `sched_yield` | the yield while user code is busy (milestone 3) |
+| `sched_yield` | the yield every 20 ms while user code is busy |
 | `proc_exit` | 0 power off, 1 halt, 2 reboot (`cpu_reboot`); a panic traps instead, so the host prints the wasm stack |
-| `args_sizes_get`, `args_get` | boot arguments |
+| `args_*` | boot arguments |
+| `fd_prestat_get`, `path_open`, `fd_filestat_get`, `fd_read`, `fd_close` | the root image: the file `initrd` in a preopened directory (`--initrd FILE`) |
 | `unkernel.wasm_switch_to` | LWP switch (suspending) |
-| `unkernel.wasm_dump_stacktrace` | declared; the host's version gives only "Error" |
+| `unkernel.kw_host_jit_caps/compile/free` | kwemu's JIT (linked from libkwemu) |
 
 **Exports** the host reads: `_start`, `ret_from_fork`, the address
 globals `wasm_host_irqs` and `__heap_base`, `__indirect_function_table`
-(for kwemu's JIT). Not imported yet: the device imports (block, net),
-`kw_host_jit_*`, `wasm_driver_console_size`. The host detects SMP by the
-`wasm_cpu_start` import, which a UP module must not have.
+(for kwemu's JIT). The host detects SMP by the `wasm_cpu_start` import,
+which a UP module must not have.
 
 **Idle**: `cpu_idle()` is a suspending `poll_oneoff` on stdin and the
-next timer deadline, a second at most. A zero timeout never suspends, so
-a kernel that waits for the console with zero-timeout polls spins and
-the host's event loop (input, timers) never runs; `wasi_idle(-1)` polls
-a second at a time for that reason.
+next timer deadline (a second at most; a zero timeout never suspends, so
+the host's event loop would never run), then `wasm_poll_irqs()`, which
+runs the clock and the IRQ handlers. Without the poll after the wait,
+nothing advances `hardclock` while every LWP sleeps, and `nanosleep`
+never returns.
 
 ## Memory
 
 - **Kernel**: direct map only, virtual = physical = linear address,
-  `phys_base` 0, RAM below 4 GiB (`--mem`). `physload` covers
-  `[__heap_base rounded, memory end)`. No UVM kernel mappings exist
-  beyond the direct map; a kernel access to any other address is a
-  wasm trap or garbage.
-- **`__HAVE_FLAT_KMEM`** (the MI patch to `uvm_km.c`, the counterpart of
-  Linux's `vmalloc-flat`): `uvm_km_alloc` (wired and pageable),
+  `phys_base` 0, RAM below 4 GiB (`--mem`). A kernel access to any other
+  address is a wasm trap ("memory access out of bounds") or garbage.
+- **`__HAVE_FLAT_KMEM`** (MI patches to `uvm_km.c`, `uvm_bio.c`,
+  `uvm_pager.c`, `uvm_io.c`, `kern_lwp.c`; the counterpart of Linux's
+  `vmalloc-flat`): `uvm_km_alloc` (wired and pageable) and
   `uvm_km_kmem_alloc` (pools, kmem) return physically contiguous pages
-  (`uvm_pglistalloc`) at their direct address and free them by page;
-  `kernel_map` is a bookkeeping window above RAM (`VM_MIN_KERNEL_ADDRESS`
-  = memory end, 8 GiB, `vmparam.h`) that only VA-only users take
-  addresses from (`pager_map`, UBC's window, `genfs_directio`,
-  `sosend_loan`, which `SOSEND_NO_LOAN` disables). Their
-  `pmap_kenter_pa()` mappings go into a two-level table in `pmap.c`
-  (2 MiB per second-level page) so that `pmap_extract`/`vtophys` give a
-  driver the pages behind a `pager_map` address; the CPU must never
-  dereference a window address. UBC uses the direct map (`ubc_direct`
-  defaults to true under the option). Large contiguous allocations
-  (64 KiB buffers, 256 KiB exec arguments) are a fragmentation risk to
-  watch.
-- **User pmap** (`pmap.c`): `pmap_create` allocates a zeroed Sv48 root
-  table (direct-mapped) and `pmap_destroy` frees it; `pmap_enter` and
-  friends panic on a user pmap (milestone 3). The plan is NetBSD's MI
-  pmap (`uvm/pmap/pmap.c` with `PMAP_HWPAGEWALKER`, as riscv, with the
-  Sv48 `XSEGSHIFT`) and riscv's `trap_pagefault_fixup()` for the A/D
-  bits kwemu does not set; it was not needed to reach the root prompt.
-- **kwemu state**: `kw_cpu_storage` (`KW_CPU_SIZE`) is not reserved yet;
-  `kwemu.c` has the ABI check and stubs for a kernel without kwemu.
+  (`uvm_pglistalloc`) at their direct address. `kernel_map` is a
+  bookkeeping window above RAM (`VM_MIN_KERNEL_ADDRESS` = memory end,
+  8 GiB, `vmparam.h`); `pmap_kenter_pa` and kernel `pmap_enter` record
+  its mappings in a two-level table (`pmap.c`) so `pmap_extract` works,
+  but the CPU must never dereference a window address. Each MI user of
+  the window either goes direct or bounces:
+  - `uvm_pagermapin` (genfs, swap): one page is direct (`PMAP_DIRECT`);
+    more get a contiguous bounce buffer, filled from the pages for a
+    write and copied back by `uvm_pagermapout` for a read.
+  - UBC (`ubc_uiomove`, `ubc_zerorange`): always direct.
+  - `uvm_io` (ptrace, `ps` reading another process's arguments): fault
+    each page of the extracted range in, copy through the direct map.
+  - lwpctl pages: `lcp_kbase` is the wired page's direct address.
+  - `sosend_loan`: off (`SOSEND_NO_LOAN`).
+  A trap with "memory access out of bounds" in a stack with
+  `uvm_map`/`uvm_km_alloc(..., UVM_KMF_VAONLY)` or a `kernel_map` address
+  in it means another such user.
+- **User pmap** (`pmap.c`): Sv48 tables (four levels of 512 8-byte
+  entries, 4 KiB pages; `PTE_V/R/W/X/U/G/A/D` at bits 0-7, `PTE_WIRED`
+  bit 8, PPN at 10), intermediate tables allocated on demand and freed
+  with the pmap. Every change to the current pmap calls
+  `kw_flush_tlb_range`; `pmap_activate` (MI calls it around switches and
+  in `lwp_startup`) sets `ci_pmap_cur` and `kw_set_pgd`. kwemu never sets
+  A or D but faults: `pmap_fault()` sets them and kwemu retries.
+  `pmap_enter` sets A (and D for a write) for the access that caused the
+  fault. Managed pages keep pv entries (`vm_page_md`) for
+  `pmap_page_protect` and the referenced/modified bits. Not used: the MI
+  `uvm/pmap` (the direct implementation was smaller than its MD glue).
+- **copyin/copyout** (`copy.c`): a page at a time through
+  `pmap_user_lookup` (which sets A/D as the access would); on a miss
+  `uvm_fault` and retry (at most 10000 rounds). proc0 and kernel threads
+  (the kernel pmap) copy directly. `_ufetch_*`/`_ustore_*` are copies;
+  `_ucas_*` come from `kern/subr_copy.c`.
 
 ## LWPs and context switch
 
@@ -190,37 +209,69 @@ calls `wasm_arch_switch(prev, next, next_is_new, prev_dead)`, which saves
 (`pcb_new`, set by `cpu_lwp_fork`) is started by the host through the
 promising export `ret_from_fork(prev, next)`, which points
 `__stack_pointer` at the top of the LWP's u-area (`wasm_lwp_sp`) and
-calls `wasm_lwp_start` → `lwp_startup(prev, l)` → `pcb_func(pcb_arg)`.
-`oldlwp == NULL` (an exiting LWP) sets `prev_dead`. `curlwp` is
-`cpu_info_store.ci_curlwp` (`__HAVE_CPU_CURLWP`); one `struct cpu_info`.
-No kernel preemption (`kern_stub.c`'s `cpu_kpreempt_*`); `spl` is a
-variable (`intr.c`). Kernel threads (pagedaemon, softints) run; the
-`[ 1.0000030]` timestamps show `hardclock` ticking.
+calls `wasm_lwp_start` → `lwp_startup` → `pcb_func(pcb_arg)`; a kernel
+thread never returns from it, a user LWP (fork's `child_return`,
+`start_init`, `startlwp`) does and enters `wasm_user_loop()`, which never
+returns. `oldlwp == NULL` (an exiting LWP) sets `prev_dead`. `curlwp` is
+`cpu_info_store.ci_curlwp`; one `struct cpu_info`. No kernel preemption;
+`spl` is a variable (`intr.c`).
+
+## User mode, syscalls and signals
+
+`trap.c`'s `wasm_user_loop()` runs the LWP's guest code (`kw_run`, after
+`kw_clear_reservation` as ERET clears the monitor) and handles the event,
+then `userret()` (`mi_userret`: preemption, signals):
+
+- `KW_EV_SYSCALL` → `syscall()` (`syscall.c`, NetBSD/aarch64's
+  convention): the number is the **SVC immediate**, which kwemu does not
+  report, so it is read from the instruction at `pc - 4` through the
+  pmap; `SYS_syscall`/`SYS___syscall` take it from `x17`; arguments
+  `x0`-`x7` then the stack; results in `x0`/`x1`; the carry
+  (`kw_regs.nzcv` bit 29) flags an error; `ERESTART` sets `pc -= 4`.
+- `KW_EV_FAULT` → `pmap_fault` (A/D), else `uvm_fault` + `uvm_grow`, else
+  SIGSEGV (`SEGV_MAPERR`/`ACCERR`), SIGBUS, or SIGKILL on ENOMEM.
+- `KW_EV_ILLEGAL` SIGILL, `KW_EV_BREAKPOINT` SIGTRAP, `KW_EV_MISALIGNED`
+  SIGBUS.
+- `KW_EV_BUDGET`/`KW_EV_INTERRUPT` → slice end: `wasm_poll_irqs()` (the
+  clock, the IRQs) and a `sched_yield` to the host every 20 ms. A slice
+  is 200k instructions; each syscall and fault costs 1000 of it (as the
+  Linux port's `traps.c`, for the same reason).
+- Signal frames (`sendsig_siginfo`) are NetBSD/aarch64's: ucontext and
+  siginfo on the (alternate) stack, `x0`-`x2` = signo, siginfo,
+  ucontext, `x28` = ucontext, `lr` = the trampoline libc registered.
+  `cpu_getmcontext`/`setmcontext` map `kw_regs` to `__gregs` (`_REG_SPSR`
+  = NZCV) and `__fregs`. `setregs` puts `ps_strings` in `x2`.
+- ptrace: `process_machdep.c` reads and writes `kw_regs`; `PT_STEP`
+  returns `EINVAL` (kwemu has no single step).
 
 ## Interrupts and time
 
-`intr.c`: IRQs are bits in the exported word `wasm_host_irqs`, polled by
-`wasm_poll_irqs()` (from idle; from the user-mode loop in milestone 3)
-with handlers registered by `wasm_irq_establish(irq, fn, arg)`: console
-1 (`kwcons`), net 2, block 3, sync 4. `dev/clock.c`: a one-shot deadline
-against `clock_time_get(monotonic)`; `wasm_clock_poll()` runs
+`intr.c`: IRQs are bits in the exported word `wasm_host_irqs` (also
+kwemu's `irq_pending`), polled by `wasm_poll_irqs()` from idle and slice
+ends, handlers registered with `wasm_irq_establish(irq, fn, arg)`:
+console 1 (`kwcons`), net 2, block 3, sync 4. `dev/clock.c`: a one-shot
+deadline against `clock_time_get(monotonic)`; `wasm_clock_poll()` runs
 `hardclock()` once per elapsed tick (at most a second's worth), the
 timecounter is the same clock in nanoseconds, the TODR the realtime
-clock. `cpu_initclocks` arms the first deadline.
+clock (`date` shows the host's time).
 
 ## Devices
 
 `dev/kwbus.c` (`mainbus`) attaches `cpu0`, `kwcons0` and `clock0` by
 type (`machine/kwbus.h`). `kwcons` is a tty on WASI stdio: output through
 `fd_write`, input through IRQ 1 → softint → `fd_read` until empty, and
-`cngetc` (the root-device prompt, DDB would) through `wasi_idle`. Not
-there yet: `ld_kwblk` (`wasm_driver_block_*`, IRQ 3; the driver must
-translate `b_data` per page with `vtophys` for `pager_map` addresses),
-`if_kwnet`, window size (`wasm_driver_console_size`).
+`cngetc` (the root-device prompt) through `wasi_idle`. `/dev/console` is
+`cons` (major 240, `conf/majors.std`). The root is `md0`
+(`MEMORY_DISK_DYNAMIC`, `MEMORY_DISK_IS_ROOT`), loaded from the host's
+`initrd` file by `_start`. Not there yet: `ld_kwblk`
+(`wasm_driver_block_*`, IRQ 3), `if_kwnet`, the window size
+(`wasm_driver_console_size`).
 
-## What the MI patch changes and why (kernel/patches/netbsd/0001)
+## The MI patches and why (kernel/patches/netbsd/)
 
-All under `#ifdef __wasm__` or `__HAVE_FLAT_KMEM`:
+0001 makes the MI kernel buildable for wasm, 0003-0004 make flat kernel
+memory work with user processes; all under `#ifdef __wasm__` or
+`__HAVE_FLAT_KMEM`:
 
 - **`sys/cdefs_elf.h`**: wasm's assembler has no symbol aliases (`alias
   = sym`), no `.weak` of an undefined symbol, no `.pushsection`, no
@@ -239,64 +290,56 @@ All under `#ifdef __wasm__` or `__HAVE_FLAT_KMEM`:
   sites (`kern_hook.c`, `subr_vmem.c`, `if_ethersubr.c`, `kern_veriexec.c`,
   `sys/sdt.h`) cast back before calling or are not reached; a trap with
   that message means another one.
-- **`kern_stub.c`**: the SA compat aliases are skipped (nothing declares
-  them); **`kern_lock.c`**: `kernel_lock` is an alias with a complete
-  type; **`libkern.h`**: `__LIBKERN_STRING_IMPL` lets the C `strlen.c`
-  etc. not see the builtin macros (clang refuses to define
-  `__builtin_strlen`).
-- **`uvm_km.c`, `uvm_bio.c`**: `__HAVE_FLAT_KMEM` (Memory).
-- Build-system facts worth knowing: `-D__NetBSD__ -D__ELF__` are needed
-  (the triple is `wasm64-unknown-unknown`); config's unused-option check
-  is an absolute `.equiv` symbol, which `Makefile.wasm`'s `.BEGIN` strips
-  from the generated headers; `vers.c`'s ELF note is off (`NVFLAGS=-n`);
+- **`kern_stub.c`**: the SA compat aliases are skipped; **`kern_lock.c`**:
+  `kernel_lock` is an alias with a complete type; **`libkern.h`**:
+  `__LIBKERN_STRING_IMPL` lets the C `strlen.c` etc. not see the builtin
+  macros (clang refuses to define `__builtin_strlen`).
+- **`uvm_km.c`, `uvm_bio.c`, `uvm_pager.c`, `uvm_io.c`, `kern_lwp.c`,
+  `sys/lwpctl.h`**: `__HAVE_FLAT_KMEM` (Memory).
+- Build-system facts: `-D__NetBSD__ -D__ELF__` are needed (the triple is
+  `wasm64-unknown-unknown`); config's unused-option check is an absolute
+  `.equiv` symbol, which `Makefile.wasm`'s `.BEGIN` strips from the
+  generated headers; `vers.c`'s ELF note is off (`NVFLAGS=-n`);
   `LIBKERN_ARCH=wasm` and `COMMON_MACHINE_ARCH=wasm` select the generic C
-  libkern and `common/lib/libc` (the aarch64 assembly would be picked
-  otherwise); `__builtin_return_address` is 0 (`machine/cdefs.h`).
+  libkern and `common/lib/libc`; `__builtin_return_address` is 0
+  (`machine/cdefs.h`); `SYSTEM_LD_TAIL_DEBUG` is off (llvm-objcopy cannot
+  split a wasm module), so `netbsd` carries its DWARF (25 MB).
 
 ## Milestones
 
-1. **Link and banner** (done 2026-11-28): the MI tree compiles and links
-   with stock wasm-ld; the copyright banner prints through `fd_write`.
+1. **Link and banner** (done 2026-11-28).
 2. **MI boot** (done 2026-11-28): autoconf, kernel threads, the clock,
-   `fork1` of process 1, `cpu_rootconf`, the `root device:` prompt with a
-   working console. `--mem 128`: "total memory = 128 MB, avail 116 MB".
-3. **First user process**: link kwemu (`zig build`'s wasm64 library, as
-   `kernel/build.sh` does for Linux), reserve `kw_cpu_storage`, the user
-   pmap (MI pmap or a direct Sv48 implementation), `copy.c` (walk and
-   fault in), the `kw_run` loop in `trap.c` with the event switch
-   (syscall `x17`, carry flag, `ERESTART` as `pc -= 4`), `sendsig_siginfo`,
-   `startlwp`/`md_child_return`. Then `/sbin/init` from an `md0` image
-   (`MEMORY_DISK_IMAGE`, filled with `mdsetimage` or embedded) runs
-   `/bin/sh` on `kwcons`.
-4. **Disks and distro**: `ld_kwblk`, root on `ld0a` from a NetBSD image
-   (FFS read-only, or `cd9660`), the lowered 32-bit module and a bundle.
-5. **Network**, **ptrace**, **snapshots** (parking), **SMP**.
+   process 1, the root device prompt with a working console.
+3. **User mode** (done 2026-11-28): kwemu linked, the Sv48 user pmap,
+   copyin/copyout, the `kw_run` loop, syscalls and signals, the root
+   image from the host's initrd; the rescue set's `init -s` and `sh` run.
+4. **Disks and multi-user**: `ld_kwblk`, root on `ld0a` from a NetBSD
+   image (base and etc sets, FFS), `/etc/rc`, the lowered 32-bit module
+   and a bundle; entropy from `random_get`.
+5. **Network**, **snapshots** (parking), **SMP**, the page.
 
 ## Risks and open questions
 
 - **Typed calls** are the systemic wasm incompatibility: any remaining
   cast of a function pointer to a different prototype traps when called.
-  They show up one at a time as a `RuntimeError: null function or
-  function signature mismatch` with a stack; each needs a typed stub.
-- **Fragmentation**: every kernel allocation is physically contiguous.
-- **`kw_emu.h`** is copied by hand into `sys/arch/wasm/include`; the Linux
-  build's "copy and warn" step has no NetBSD equivalent yet.
-- **License**: kwemu is GPL-2.0-or-later and will be linked into the
-  kernel; the result is GPL-covered as a whole. Decide before publishing
-  images.
-- **Single stepping**: kwemu has no step mode; `PT_STEP` returns `EINVAL`.
-- **The debug split**: `SYSTEM_LD_TAIL_DEBUG` is off (llvm-objcopy cannot
-  split a wasm module), so `netbsd` carries its DWARF (23 MB); strip it
-  for a bundle.
+- **Window users**: any MI code that maps pages into `kernel_map` and
+  dereferences the address breaks the same way `pager_map`, UBC, uvm_io
+  and lwpctl did (Memory). Known not yet handled: `vmapbuf` (physio into
+  user buffers) panics; `kmem` above `MAXPHYS`-sized requests is
+  physically contiguous and may fail when memory is fragmented.
+- **UBC always direct**: a `read(2)` into a mapping of the same file
+  (`UBC_ISMAPPED`) may fault on a page UBC holds busy; untested.
+- **The SVC immediate** costs a page-table walk per syscall; a kwemu
+  event field for it would avoid that (an ABI change).
+- **License**: kwemu is GPL-2.0-or-later and is linked into the kernel;
+  the module is GPL-covered as a whole. Decide before publishing images.
 
 ## FreeBSD
 
 The same design applies with a `sys/wasm` machine directory, but
 FreeBSD has no hosted-process port to start from and fewer MD layers to
-imitate (`sys/riscv` is the closest for the pmap, which is per-arch
-rather than MI). Expect the MD layer to be written from scratch:
-`locore`, `machdep.c`, `pmap.c` (FreeBSD's riscv `pmap.c` is 5k lines
-and Sv39/Sv48 selectable), `trap.c`, `vm_machdep.c`, `swtch` over JSPI,
-the devices on `nexus`. Syscall convention: number in `x8`, arguments
-`x0..x7`, error in the carry. The typed-call and alias lessons above
-transfer directly.
+imitate (`sys/riscv` is the closest for the pmap). Expect the MD layer
+to be written from scratch: `locore`, `machdep.c`, `pmap.c`, `trap.c`,
+`vm_machdep.c`, `swtch` over JSPI, the devices on `nexus`. Syscall
+convention: number in `x8`, arguments `x0..x7`, error in the carry. The
+typed-call, alias and flat-kmem lessons above transfer directly.
