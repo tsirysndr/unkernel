@@ -9,10 +9,13 @@
 #
 #   kernel/netbsd.sh src       clone NetBSD (sparse) into vendor/src/netbsd, apply the patches
 #   kernel/netbsd.sh tools     build nbmake, nbconfig, nbmakefs, ... into vendor/build/netbsd-tools
-#   kernel/netbsd.sh kernel    zig build (kwemu), config + build sys/arch/wasm/compile/GENERIC/netbsd
+#   kernel/netbsd.sh kernel    zig build (kwemu), config + build GENERIC/netbsd (wasm64), lower it to
+#                              vendor/build/netbsd/netbsd32.wasm (what run and boot load)
 #   kernel/netbsd.sh rootfs    vendor/build/netbsd/root.fs: FFS image of the evbarm64 rescue set
-#   kernel/netbsd.sh all       src, tools, kernel, rootfs
-#   kernel/netbsd.sh run [ARGS]  boot single-user on the SDK host (node js/cli.ts --kernel ...)
+#   kernel/netbsd.sh image     vendor/build/netbsd/netbsd.img: FFS disk of the base and etc sets
+#   kernel/netbsd.sh all       src, tools, kernel, rootfs, image
+#   kernel/netbsd.sh run [ARGS]  boot single-user from root.fs on the SDK host
+#   kernel/netbsd.sh boot [ARGS] boot multi-user from netbsd.img (--disk) to a login prompt
 #   kernel/netbsd.sh export    re-export kernel/patches/netbsd from branch kw-wasm
 #
 # Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
@@ -29,10 +32,15 @@ NETBSD_REPO=${NETBSD_REPO:-https://github.com/NetBSD/src}
 NETBSD_COMMIT=${NETBSD_COMMIT:-02172b2d}	# trunk, 2026-11-28
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
 WASM_LD=${WASM_LD:-/opt/homebrew/bin/wasm-ld}
+WASM_OPT=${WASM_OPT:-wasm-opt}		# Binaryen >= 133 (--table64-lowering)
 # The root file system: NetBSD 11.1's rescue set (one static aarch64 binary
 # under 154 names, sh and init among them).
 RESCUE_URL=${RESCUE_URL:-https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/evbarm-aarch64/binary/sets/rescue.tar.xz}
 RESCUE_SHA512=6480a08c405c69db275e52f8f3a49362c05e7b4dafaede34b3d0350d86b0b9205c31a7702b274f915f710cb6ef62c3ddc3fc70b03e79c3681d4629bdf2eed6c0
+# The disk image: the same release's base and etc sets.
+SETS_URL=${SETS_URL:-https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/evbarm-aarch64/binary/sets}
+BASE_SHA512=e39dd71119b207c8dedd03875ec2eac6b11674acfba1ba33312ac98ed0aa77726a24b16e19db1bd1013dad64c399f6a68aaccedc8c3a2aa1d5ac2e2bcac391fe
+ETC_SHA512=d2254b0d1e7f9cbf643959afb03e7145228af57eab355888c2c0328bc2f2edecf8dcdf47ced8594bf43d111f625dbf79da2994b79409d8c75c871c65939de194
 
 # What the kernel and the host tools (makefs among them) need from the tree.
 sparse="sys tools usr.bin usr.sbin share/mk include common etc bin lib/libc lib/libutil
@@ -86,7 +94,13 @@ do_kernel() {
 	"$tools/bin/nbconfig" -s ../../../.. -b . ../../conf/GENERIC
 	"$tools/bin/nbmake-wasm" -j8 LLVM_BIN="$LLVM_BIN" WASM_LD="$WASM_LD" \
 		KWEMU="$root/zig-out/lib/libkwemu.a"
-	ls -l "$compile/netbsd"
+	# The 32-bit-memory build, as kernel/build.sh lower does for Linux: no
+	# memory64 needed, faster in JavaScriptCore.
+	mkdir -p "$out"
+	"$WASM_OPT" -g --memory64-lowering --table64-lowering -O2 --enable-bulk-memory \
+		--enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals \
+		"$compile/netbsd" -o "$out/netbsd32.wasm"
+	ls -l "$compile/netbsd" "$out/netbsd32.wasm"
 }
 
 # root.fs: /rescue, bin and sbin linking to it, /dev/{console,tty,null}
@@ -135,11 +149,75 @@ PY
 	ls -l "$out/root.fs"
 }
 
+# fetch URL FILE SHA512: download unless FILE is there with that checksum.
+fetch() {
+	if [ ! -f "$2" ] || [ "$(shasum -a 512 "$2" | cut -d' ' -f1)" != "$3" ]; then
+		curl -fL -o "$2.tmp" "$1"
+		[ "$(shasum -a 512 "$2.tmp" | cut -d' ' -f1)" = "$3" ] ||
+			{ echo "$2: checksum mismatch" >&2; exit 1; }
+		mv "$2.tmp" "$2"
+	fi
+}
+
+# netbsd.img: the base and etc sets on FFSv2, configured for this machine
+# (root on ld0a, no swap, no network services), with /dev for this
+# kernel's majors and modes from the sets' mtree lists
+# (kernel/tools/netbsd-image-spec.py). Boots multi-user to a login prompt
+# on the console; root has no password.
+do_image() {
+	mkdir -p "$out"
+	fetch "$SETS_URL/base.tar.xz" "$out/base.tar.xz" "$BASE_SHA512"
+	fetch "$SETS_URL/etc.tar.xz" "$out/etc.tar.xz" "$ETC_SHA512"
+	stage=$out/image
+	rm -rf "$stage"
+	mkdir -p "$stage"
+	tar xpJf "$out/base.tar.xz" -C "$stage"
+	tar xpJf "$out/etc.tar.xz" -C "$stage"
+	# makefs runs as us: let it read everything (the spec has the real modes).
+	chmod -R u+rwX "$stage"
+	mkdir -p "$stage/dev/fd" "$stage/dev/pts" "$stage/kern" "$stage/proc"
+	cat >> "$stage/etc/rc.conf" <<'RC'
+
+# unkernel (kernel/netbsd.sh image)
+rc_configured=YES
+hostname=netbsd
+no_swap=YES
+savecore=NO
+postfix=NO
+inetd=NO
+cron=NO
+makemandb=NO
+update_motd=NO
+virecover=NO
+RC
+	cat > "$stage/etc/fstab" <<'FSTAB'
+/dev/ld0a	/		ffs	rw,log		0 0
+ptyfs		/dev/pts	ptyfs	rw		0 0
+kernfs		/kern		kernfs	rw		0 0
+procfs		/proc		procfs	rw		0 0
+tmpfs		/tmp		tmpfs	rw,-m1777	0 0
+FSTAB
+	python3 -I "$root/kernel/tools/netbsd-image-spec.py" "$stage" > "$out/image.spec"
+	rm -f "$out/netbsd.img"
+	"$tools/bin/nbmakefs" -t ffs -B le -o version=2 -s 512m -N "$stage/etc" \
+		-F "$out/image.spec" "$out/netbsd.img" "$stage"
+	ls -l "$out/netbsd.img"
+}
+
+# Multi-user from netbsd.img: rc, then getty and login on the console.
+# The SDK writes the image in place; --snapshot keeps the writes in memory.
+do_boot() {
+	cd "$root"
+	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+		--kernel "$out/netbsd32.wasm" --initrd none --disk "$out/netbsd.img" \
+		--append "root=ld0a" --distro none --no-net --mem 256 "$@"
+}
+
 # Single user (-s): init asks for a shell; RETURN takes /rescue/sh.
 do_run() {
 	cd "$root"
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
-		--kernel "$compile/netbsd" --initrd "$out/root.fs" --append "-s" \
+		--kernel "$out/netbsd32.wasm" --initrd "$out/root.fs" --append "-s" \
 		--distro none --no-net --mem 128 "$@"
 }
 
@@ -153,8 +231,10 @@ src) do_src ;;
 tools) do_tools ;;
 kernel) do_kernel ;;
 rootfs) do_rootfs ;;
-all) do_src; do_tools; do_kernel; do_rootfs ;;
+image) do_image ;;
+all) do_src; do_tools; do_kernel; do_rootfs; do_image ;;
 run) shift; do_run "$@" ;;
+boot) shift; do_boot "$@" ;;
 export) do_export ;;
-*) echo "usage: $0 src|tools|kernel|rootfs|all|run [ARGS]|export" >&2; exit 2 ;;
+*) echo "usage: $0 src|tools|kernel|rootfs|image|all|run [ARGS]|boot [ARGS]|export" >&2; exit 2 ;;
 esac
