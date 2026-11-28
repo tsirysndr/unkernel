@@ -9,13 +9,14 @@
 #
 #   kernel/netbsd.sh src       clone NetBSD (sparse) into vendor/src/netbsd, apply the patches
 #   kernel/netbsd.sh tools     build nbmake, nbconfig, nbmakefs, ... into vendor/build/netbsd-tools
-#   kernel/netbsd.sh kernel    zig build (kwemu), config + build GENERIC/netbsd (wasm64), lower it to
-#                              vendor/build/netbsd/netbsd32.wasm (what run and boot load)
+#   kernel/netbsd.sh kernel    zig build (kwemu), config + build GENERIC and GENERIC_MP (wasm64),
+#                              lowered to vendor/build/netbsd/netbsd32.wasm and netbsd-mp32.wasm
 #   kernel/netbsd.sh rootfs    vendor/build/netbsd/root.fs: FFS image of the evbarm64 rescue set
 #   kernel/netbsd.sh image     vendor/build/netbsd/netbsd.img: FFS disk of the base and etc sets
 #   kernel/netbsd.sh all       src, tools, kernel, rootfs, image
 #   kernel/netbsd.sh run [ARGS]  boot single-user from root.fs on the SDK host
 #   kernel/netbsd.sh boot [ARGS] boot multi-user from netbsd.img (--disk) to a login prompt
+#   CPUS=N kernel/netbsd.sh boot|run  the same on N CPUs (the GENERIC_MP kernel, --cpus N)
 #   kernel/netbsd.sh export    re-export kernel/patches/netbsd from branch kw-wasm
 #
 # Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
@@ -28,6 +29,8 @@ tools=$root/vendor/build/netbsd-tools
 obj=$root/vendor/build/netbsd-obj
 out=$root/vendor/build/netbsd
 compile=$src/sys/arch/wasm/compile/GENERIC
+compile_mp=$src/sys/arch/wasm/compile/GENERIC_MP
+CPUS=${CPUS:-1}
 NETBSD_REPO=${NETBSD_REPO:-https://github.com/NetBSD/src}
 NETBSD_COMMIT=${NETBSD_COMMIT:-02172b2d}	# trunk, 2026-11-28
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
@@ -84,23 +87,38 @@ do_tools() {
 	done
 }
 
-do_kernel() {
-	# kwemu with its JIT (unkernel.kw_host_jit_*, which the SDK host serves).
-	(cd "$root" && zig build -Dkwemu-jit=true)
-	cp "$root/include/kw_emu.h" "$src/sys/arch/wasm/include/kw_emu.h"
-	mkdir -p "$compile"
-	cd "$compile"
-	unset CPPFLAGS CFLAGS LDFLAGS
-	"$tools/bin/nbconfig" -s ../../../.. -b . ../../conf/GENERIC
-	"$tools/bin/nbmake-wasm" -j8 LLVM_BIN="$LLVM_BIN" WASM_LD="$WASM_LD" \
-		KWEMU="$root/zig-out/lib/libkwemu.a"
+# build_kernel CONF DIR KWEMU OUT: config, make, lower to OUT.
+build_kernel() {
+	mkdir -p "$2"
+	(cd "$2" && unset CPPFLAGS CFLAGS LDFLAGS &&
+		"$tools/bin/nbconfig" -s ../../../.. -b . "../../conf/$1" &&
+		"$tools/bin/nbmake-wasm" -j8 LLVM_BIN="$LLVM_BIN" WASM_LD="$WASM_LD" KWEMU="$3")
 	# The 32-bit-memory build, as kernel/build.sh lower does for Linux: no
 	# memory64 needed, faster in JavaScriptCore.
-	mkdir -p "$out"
 	"$WASM_OPT" -g --memory64-lowering --table64-lowering -O2 --enable-bulk-memory \
 		--enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals \
-		"$compile/netbsd" -o "$out/netbsd32.wasm"
-	ls -l "$compile/netbsd" "$out/netbsd32.wasm"
+		--enable-threads "$2/netbsd" -o "$4"
+	ls -l "$2/netbsd" "$4"
+}
+
+do_kernel() {
+	# kwemu with its JIT (unkernel.kw_host_jit_*, which the SDK host serves),
+	# and with atomics for the MULTIPROCESSOR kernel's shared memory.
+	(cd "$root" && zig build -Dkwemu-jit=true)
+	(cd "$root" && zig build -Dkwemu-jit=true -Dkwemu-atomics=true --prefix vendor/build/kwemu-smp)
+	cp "$root/include/kw_emu.h" "$src/sys/arch/wasm/include/kw_emu.h"
+	mkdir -p "$out"
+	build_kernel GENERIC "$compile" "$root/zig-out/lib/libkwemu.a" "$out/netbsd32.wasm"
+	build_kernel GENERIC_MP "$compile_mp" "$root/vendor/build/kwemu-smp/lib/libkwemu.a" "$out/netbsd-mp32.wasm"
+}
+
+# The kernel and CLI flags for $CPUS: the MP kernel and --cpus N above one.
+kernel_args() {
+	if [ "$CPUS" -gt 1 ]; then
+		echo "--kernel $out/netbsd-mp32.wasm --cpus $CPUS"
+	else
+		echo "--kernel $out/netbsd32.wasm"
+	fi
 }
 
 # root.fs: /rescue, bin and sbin linking to it, /dev/{console,tty,null}
@@ -210,7 +228,7 @@ FSTAB
 do_boot() {
 	cd "$root"
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
-		--kernel "$out/netbsd32.wasm" --initrd none --disk "$out/netbsd.img" \
+		$(kernel_args) --initrd none --disk "$out/netbsd.img" \
 		--append "root=ld0a" --distro none --mem 256 "$@"
 }
 
@@ -218,7 +236,7 @@ do_boot() {
 do_run() {
 	cd "$root"
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
-		--kernel "$out/netbsd32.wasm" --initrd "$out/root.fs" --append "-s" \
+		$(kernel_args) --initrd "$out/root.fs" --append "-s" \
 		--distro none --no-net --mem 128 "$@"
 }
 
