@@ -127,6 +127,11 @@ extern "unkernel" fn kw_host_jit_compile(ptr: [*]const u8, len: usize, slot: u32
 /// kw_host_jit_compile flags: every module returns 0 at once when called
 /// with cpu = 0 (see `emitModule`).
 const compile_warm: u32 = 1;
+/// kw_host_jit_compile flags: the module's code has proven hot (a region
+/// grown along a hot exit, or a self-loop); a host may compile it with its
+/// optimizing tier at once (js/core/jit.ts: V8 would run it in Liftoff
+/// until a background tier-up, which a host with every core busy starves).
+const compile_hot: u32 = 2;
 extern "unkernel" fn kw_host_jit_free(slot: u32) void;
 
 /// Per-block fields. Empty without the JIT, so the default build keeps the
@@ -1381,7 +1386,8 @@ pub fn Jit(comptime I: type) type {
             if (!home) return;
             st.max_bytes = @max(st.max_bytes, @as(u32, @intCast(len)));
             st.size[i] = @intCast(len);
-            if (kw_host_jit_compile(&st.buf, len, tableSlot(i), compile_warm) < 0) {
+            const proven = grow != null or (rg.n == 1 and selfLoop(cpu, b));
+            if (kw_host_jit_compile(&st.buf, len, tableSlot(i), compile_warm | (if (proven) compile_hot else 0)) < 0) {
                 if (hot) b.jx.st = never;
                 st.fails += 1;
                 return;
