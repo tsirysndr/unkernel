@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 20:09:47 +0000
+Subject: [PATCH] fs: hook for an OpenZFS tree built in as fs/zfs
+
+OpenZFS is built into a kernel by copying its module tree to fs/zfs and
+its headers to include/zfs (copy-builtin), which also edits fs/Kconfig
+and fs/Makefile in place. Source that Kconfig optionally and add the
+directory, so a tree with fs/zfs copied in builds it with CONFIG_ZFS=y
+and a tree without one is unchanged.
+---
+ fs/Kconfig     |  1 +
+ fs/Makefile    |  1 +
+ fs/zfs/Kconfig | 19 +++++++++++++++++++
+ 3 files changed, 21 insertions(+)
+ create mode 100644 fs/zfs/Kconfig
+
+diff --git a/fs/Kconfig b/fs/Kconfig
+--- a/fs/Kconfig
++++ b/fs/Kconfig
+@@ -32,6 +32,7 @@ config LEGACY_DIRECT_IO
+ 
+ if BLOCK
+ 
++source "fs/zfs/Kconfig"
+ source "fs/ext2/Kconfig"
+ source "fs/ext4/Kconfig"
+ source "fs/jbd2/Kconfig"
+diff --git a/fs/Makefile b/fs/Makefile
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -124,6 +124,7 @@ obj-$(CONFIG_CEPH_FS)		+= ceph/
+ obj-$(CONFIG_PSTORE)		+= pstore/
+ obj-$(CONFIG_EFIVAR_FS)		+= efivarfs/
+ obj-$(CONFIG_EROFS_FS)		+= erofs/
++obj-$(CONFIG_ZFS)		+= zfs/
+ obj-$(CONFIG_VBOXSF_FS)		+= vboxsf/
+ obj-$(CONFIG_ZONEFS_FS)		+= zonefs/
+ obj-$(CONFIG_BPF_LSM)		+= bpf_fs_kfuncs.o
+diff --git a/fs/zfs/Kconfig b/fs/zfs/Kconfig
+new file mode 100644
+--- /dev/null
++++ b/fs/zfs/Kconfig
+@@ -0,0 +1,19 @@
++# SPDX-License-Identifier: GPL-2.0-only
++# OpenZFS, with its module tree copied in beside this file and its headers as
++# include/zfs (what its copy-builtin does, or kernel/build.sh of unkernel with
++# KW_ZFS=1). Without the tree the option builds nothing: say N.
++config ZFS
++	bool "ZFS filesystem support"
++	depends on BLOCK
++	select ZLIB_INFLATE
++	select ZLIB_DEFLATE
++	help
++	  The ZFS filesystem from the OpenZFS project (https://github.com/openzfs/zfs),
++	  built in.
++
++config ZFS_DEBUG
++	bool "ZFS debugging"
++	depends on ZFS
++	help
++	  Enable ZFS debugging: every ASSERT(), the debug-only code paths, and
++	  warnings as errors. For development only.

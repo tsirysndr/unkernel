@@ -32,9 +32,11 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
  arch/wasm/configs/kw_defconfig  | 209 ++++++++++++++++++++++++++++++++
  arch/wasm/configs/kw_smp.config |   4 +
- 2 files changed, 213 insertions(+)
+ arch/wasm/configs/kw_zfs.config |   3 +
+ 3 files changed, 216 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
+ create mode 100644 arch/wasm/configs/kw_zfs.config
 
 diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
@@ -259,3 +261,11 @@ new file mode 100644
 +# One wasm instance per CPU on a shared memory; see arch/wasm/Kconfig, SMP.
 +CONFIG_SMP=y
 +CONFIG_NR_CPUS=16
+diff --git a/arch/wasm/configs/kw_zfs.config b/arch/wasm/configs/kw_zfs.config
+new file mode 100644
+--- /dev/null
++++ b/arch/wasm/configs/kw_zfs.config
+@@ -0,0 +1,3 @@
++# unkernel ZFS build: merged over kw_defconfig (make kw_defconfig kw_zfs.config),
++# with an OpenZFS tree copied in as fs/zfs (kernel/build.sh, KW_ZFS=1).
++CONFIG_ZFS=y
