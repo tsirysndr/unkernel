@@ -1,0 +1,409 @@
+From 3ad0b33c7b9145f962935fa70d59d68ff5f13508 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+Date: Sat, 28 Nov 2026 12:43:00 +0300
+Subject: [PATCH] wasm: ld at kwbus, the host's disks
+
+ld_kwblk speaks unkernel's kwblk protocol: requests by linear-address
+segments, completed at once or later with IRQ 3 and reap; completions go
+through a softint so lddone never runs inside ld's start routine.
+DIOCCACHESYNC sends a flush. kwbus attaches one ld per host disk
+(--disk), in order.
+---
+ sys/arch/wasm/conf/GENERIC    |   1 +
+ sys/arch/wasm/conf/files.wasm |   4 +
+ sys/arch/wasm/dev/kwbus.c     |  12 ++
+ sys/arch/wasm/dev/ld_kwblk.c  | 325 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 342 insertions(+)
+ create mode 100644 sys/arch/wasm/dev/ld_kwblk.c
+
+diff --git a/sys/arch/wasm/conf/GENERIC b/sys/arch/wasm/conf/GENERIC
+index e08a7324..0aeb2435 100644
+--- a/sys/arch/wasm/conf/GENERIC
++++ b/sys/arch/wasm/conf/GENERIC
+@@ -43,6 +43,7 @@ mainbus0	at root
+ cpu0		at mainbus?
+ clock0		at mainbus?
+ kwcons0		at mainbus?
++ld*		at mainbus?		# the host's disks (--disk)
+ 
+ pseudo-device	md
+ options 	MEMORY_DISK_HOOKS
+diff --git a/sys/arch/wasm/conf/files.wasm b/sys/arch/wasm/conf/files.wasm
+index 4e5a949c..7940b7e8 100644
+--- a/sys/arch/wasm/conf/files.wasm
++++ b/sys/arch/wasm/conf/files.wasm
+@@ -27,6 +27,10 @@ device	kwcons { } : tty
+ attach	kwcons at kwbus
+ file	arch/wasm/dev/kwcons.c			kwcons
+ 
++# The host's disks (unkernel's kwblk protocol).
++attach	ld at kwbus with ld_kwblk
++file	arch/wasm/dev/ld_kwblk.c		ld_kwblk
++
+ file	arch/wasm/wasm/copy.c
+ file	arch/wasm/wasm/intr.c
+ file	arch/wasm/wasm/machdep.c
+diff --git a/sys/arch/wasm/dev/kwbus.c b/sys/arch/wasm/dev/kwbus.c
+index 554a5513..fd875fdf 100644
+--- a/sys/arch/wasm/dev/kwbus.c
++++ b/sys/arch/wasm/dev/kwbus.c
+@@ -9,6 +9,10 @@
+ 
+ #include <machine/kwbus.h>
+ 
++#include "ld.h"
++
++int	kwblk_probe(uint32_t);
++
+ static int	mainbus_match(device_t, cfdata_t, void *);
+ static void	mainbus_attach(device_t, device_t, void *);
+ static int	mainbus_print(void *, const char *);
+@@ -43,6 +47,14 @@ mainbus_attach(device_t parent, device_t self, void *aux)
+ 	config_found(self, &kaa, mainbus_print, CFARGS_NONE);
+ 	kaa.kaa_type = KWBUS_TYPE_CLOCK;
+ 	config_found(self, &kaa, mainbus_print, CFARGS_NONE);
++#if NLD > 0
++	/* The host's disks, in order: ld0 is the first --disk. */
++	for (uint32_t dev = 0; dev < 16 && kwblk_probe(dev); dev++) {
++		kaa.kaa_type = KWBUS_TYPE_BLOCK;
++		kaa.kaa_unit = dev;
++		config_found(self, &kaa, mainbus_print, CFARGS_NONE);
++	}
++#endif
+ }
+ 
+ static int
+diff --git a/sys/arch/wasm/dev/ld_kwblk.c b/sys/arch/wasm/dev/ld_kwblk.c
+new file mode 100644
+index 00000000..b0db54d6
+--- /dev/null
++++ b/sys/arch/wasm/dev/ld_kwblk.c
+@@ -0,0 +1,325 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * ld at kwbus: the host's disks (unkernel's kwblk protocol, .agents/kernel/
++ * devices.md; the host is js/core). A request names the disk, the op, the
++ * 512-byte sector and the memory segments by linear address; the host
++ * completes it at once (submit returns <= 0, the status) or later (returns
++ * 1, writes the status into the request and raises IRQ 3, and reap gives
++ * the finished requests back). Completions go through a softint, so
++ * lddone() never runs inside ld's start routine.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/device.h>
++#include <sys/buf.h>
++#include <sys/bufq.h>
++#include <sys/disk.h>
++#include <sys/dkio.h>
++#include <sys/intr.h>
++#include <sys/kmem.h>
++#include <sys/queue.h>
++#include <sys/kernel.h>
++
++#include <uvm/uvm_extern.h>
++
++#include <dev/ldvar.h>
++
++#include <machine/kwbus.h>
++#include <machine/intr.h>
++#include <machine/pmap.h>
++
++#define	KWBLK_MAX_SEGS		128
++#define	KWBLK_QUEUE_DEPTH	32
++
++#define	KWBLK_OP_READ		0
++#define	KWBLK_OP_WRITE		1
++#define	KWBLK_OP_FLUSH		2
++
++#define	KWBLK_F_RO		(1U << 0)
++#define	KWBLK_F_FLUSH		(1U << 1)
++
++struct kwblk_info {
++	uint64_t size;
++	uint32_t flags;
++	uint32_t block_size;
++} __packed;
++
++struct kwblk_seg {
++	uint64_t addr;
++	uint64_t len;
++} __packed;
++
++struct kwblk_req {
++	uint32_t dev;
++	uint32_t op;
++	uint64_t sector;
++	uint64_t bytes;
++	uint32_t nr_segs;
++	int32_t status;			/* written by the host: 0 or -errno */
++	struct kwblk_seg segs[KWBLK_MAX_SEGS];
++} __packed;
++__CTASSERT(offsetof(struct kwblk_req, segs) == 32);
++
++#define	KWBLK_IMPORT(name) \
++	__attribute__((import_module("unkernel"), import_name(#name)))
++int	wasm_driver_block_info(uint32_t dev, struct kwblk_info *info)
++	KWBLK_IMPORT(wasm_driver_block_info);
++int	wasm_driver_block_submit(struct kwblk_req *req)
++	KWBLK_IMPORT(wasm_driver_block_submit);
++struct kwblk_req *wasm_driver_block_reap(void)
++	KWBLK_IMPORT(wasm_driver_block_reap);
++
++int	kwblk_probe(uint32_t dev);
++
++struct ld_kwblk_slot {
++	struct kwblk_req	s_req;		/* first: reap returns its address */
++	struct ld_kwblk_softc	*s_sc;
++	struct buf		*s_bp;		/* NULL for a flush */
++	volatile bool		s_done;
++	TAILQ_ENTRY(ld_kwblk_slot) s_list;
++};
++
++struct ld_kwblk_softc {
++	struct ld_softc		sc_ld;
++	uint32_t		sc_dev;
++	struct kwblk_info	sc_info;
++	void			*sc_sih;
++	struct ld_kwblk_slot	*sc_slots;
++	TAILQ_HEAD(, ld_kwblk_slot) sc_free, sc_done;
++};
++
++static int	ld_kwblk_match(device_t, cfdata_t, void *);
++static void	ld_kwblk_attach(device_t, device_t, void *);
++static int	ld_kwblk_start(struct ld_softc *, struct buf *);
++static int	ld_kwblk_dump(struct ld_softc *, void *, daddr_t, int);
++static int	ld_kwblk_ioctl(struct ld_softc *, u_long, void *, int32_t, bool);
++static void	ld_kwblk_softintr(void *);
++
++CFATTACH_DECL_NEW(ld_kwblk, sizeof(struct ld_kwblk_softc),
++    ld_kwblk_match, ld_kwblk_attach, NULL, NULL);
++
++static struct kwblk_info kwblk_probe_info;
++
++/* kwbus: does the host have disk dev? */
++int
++kwblk_probe(uint32_t dev)
++{
++	return wasm_driver_block_info(dev, &kwblk_probe_info) == 0;
++}
++
++static int
++ld_kwblk_match(device_t parent, cfdata_t match, void *aux)
++{
++	struct kwbus_attach_args *kaa = aux;
++
++	return kaa->kaa_type == KWBUS_TYPE_BLOCK;
++}
++
++/* IRQ 3: the host finished requests; move them to the done list. */
++static void
++ld_kwblk_intr(void *arg)
++{
++	struct kwblk_req *req;
++
++	while ((req = wasm_driver_block_reap()) != NULL) {
++		struct ld_kwblk_slot *s = (struct ld_kwblk_slot *)req;
++		struct ld_kwblk_softc *sc = s->s_sc;
++
++		s->s_done = true;
++		if (s->s_bp != NULL) {
++			TAILQ_INSERT_TAIL(&sc->sc_done, s, s_list);
++			softint_schedule(sc->sc_sih);
++		}
++	}
++}
++
++static void
++ld_kwblk_attach(device_t parent, device_t self, void *aux)
++{
++	struct ld_kwblk_softc *sc = device_private(self);
++	struct ld_softc *ld = &sc->sc_ld;
++	struct kwbus_attach_args *kaa = aux;
++	static bool irq_established;
++	char pbuf[9];
++
++	ld->sc_dv = self;
++	sc->sc_dev = kaa->kaa_unit;
++	if (wasm_driver_block_info(sc->sc_dev, &sc->sc_info) != 0) {
++		aprint_error(": the host has no disk %u\n", sc->sc_dev);
++		return;
++	}
++	format_bytes(pbuf, sizeof(pbuf), sc->sc_info.size);
++	aprint_naive("\n");
++	aprint_normal(": host disk %u, %s%s\n", sc->sc_dev, pbuf,
++	    (sc->sc_info.flags & KWBLK_F_RO) ? ", read-only" : "");
++
++	sc->sc_slots = kmem_zalloc(sizeof(*sc->sc_slots) * KWBLK_QUEUE_DEPTH, KM_SLEEP);
++	TAILQ_INIT(&sc->sc_free);
++	TAILQ_INIT(&sc->sc_done);
++	for (int i = 0; i < KWBLK_QUEUE_DEPTH; i++) {
++		sc->sc_slots[i].s_sc = sc;
++		TAILQ_INSERT_TAIL(&sc->sc_free, &sc->sc_slots[i], s_list);
++	}
++	sc->sc_sih = softint_establish(SOFTINT_BIO, ld_kwblk_softintr, sc);
++	if (!irq_established) {
++		wasm_irq_establish(WASM_IRQ_BLOCK, ld_kwblk_intr, NULL);
++		irq_established = true;
++	}
++
++	ld->sc_flags = LDF_ENABLED;
++	ld->sc_secsize = sc->sc_info.block_size ? sc->sc_info.block_size : DEV_BSIZE;
++	ld->sc_secperunit = sc->sc_info.size / ld->sc_secsize;
++	ld->sc_maxxfer = MAXPHYS;
++	ld->sc_maxqueuecnt = KWBLK_QUEUE_DEPTH;
++	ld->sc_start = ld_kwblk_start;
++	ld->sc_dump = ld_kwblk_dump;
++	ld->sc_ioctl = ld_kwblk_ioctl;
++	ldattach(ld, BUFQ_DISK_DEFAULT_STRAT);
++}
++
++/* The segments of a kernel buffer: its pages' linear addresses, coalesced. */
++static int
++ld_kwblk_segs(struct kwblk_req *req, void *data, size_t len)
++{
++	vaddr_t va = (vaddr_t)data;
++	uint32_t n = 0;
++
++	while (len > 0) {
++		size_t chunk = MIN(len, PAGE_SIZE - (va & PAGE_MASK));
++		paddr_t pa;
++
++		if (!pmap_extract(pmap_kernel(), va, &pa))
++			return EFAULT;	/* a user buffer (physio): vmapbuf maps nothing */
++		if (n > 0 && req->segs[n - 1].addr + req->segs[n - 1].len == pa)
++			req->segs[n - 1].len += chunk;
++		else {
++			if (n == KWBLK_MAX_SEGS)
++				return E2BIG;
++			req->segs[n].addr = pa;
++			req->segs[n].len = chunk;
++			n++;
++		}
++		va += chunk;
++		len -= chunk;
++	}
++	req->nr_segs = n;
++	return 0;
++}
++
++static int
++ld_kwblk_start(struct ld_softc *ld, struct buf *bp)
++{
++	struct ld_kwblk_softc *sc = (struct ld_kwblk_softc *)ld;
++	struct ld_kwblk_slot *s;
++	struct kwblk_req *req;
++	bool read = (bp->b_flags & B_READ) != 0;
++	int error, ret;
++
++	if (!read && (sc->sc_info.flags & KWBLK_F_RO))
++		return EROFS;
++	s = TAILQ_FIRST(&sc->sc_free);
++	if (s == NULL)
++		return EAGAIN;		/* ld queues it and retries after lddone */
++	req = &s->s_req;
++	req->dev = sc->sc_dev;
++	req->op = read ? KWBLK_OP_READ : KWBLK_OP_WRITE;
++	req->sector = (uint64_t)bp->b_rawblkno * (ld->sc_secsize / DEV_BSIZE);
++	req->bytes = bp->b_bcount;
++	req->status = 0;
++	error = ld_kwblk_segs(req, bp->b_data, bp->b_bcount);
++	if (error)
++		return error;
++	TAILQ_REMOVE(&sc->sc_free, s, s_list);
++	s->s_bp = bp;
++	s->s_done = false;
++	ret = wasm_driver_block_submit(req);
++	if (ret <= 0) {			/* done now */
++		req->status = ret;
++		s->s_done = true;
++		TAILQ_INSERT_TAIL(&sc->sc_done, s, s_list);
++		softint_schedule(sc->sc_sih);
++	}
++	return 0;
++}
++
++static void
++ld_kwblk_softintr(void *arg)
++{
++	struct ld_kwblk_softc *sc = arg;
++	struct ld_kwblk_slot *s;
++	int x = splbio();
++
++	while ((s = TAILQ_FIRST(&sc->sc_done)) != NULL) {
++		struct buf *bp = s->s_bp;
++
++		TAILQ_REMOVE(&sc->sc_done, s, s_list);
++		if (s->s_req.status != 0) {
++			bp->b_error = -s->s_req.status;
++			bp->b_resid = bp->b_bcount;
++		} else
++			bp->b_resid = 0;
++		s->s_bp = NULL;
++		TAILQ_INSERT_TAIL(&sc->sc_free, s, s_list);
++		lddone(&sc->sc_ld, bp);
++	}
++	splx(x);
++}
++
++/* A flush, waited for (DIOCCACHESYNC): the volatile write cache to the medium. */
++static int
++ld_kwblk_flush(struct ld_kwblk_softc *sc, bool poll)
++{
++	struct ld_kwblk_slot *s;
++	int ret, x;
++
++	if ((sc->sc_info.flags & KWBLK_F_FLUSH) == 0)
++		return 0;
++	x = splbio();
++	while ((s = TAILQ_FIRST(&sc->sc_free)) == NULL) {
++		splx(x);
++		kpause("kwblkfl", false, 1, NULL);
++		x = splbio();
++	}
++	TAILQ_REMOVE(&sc->sc_free, s, s_list);
++	splx(x);
++	memset(&s->s_req, 0, offsetof(struct kwblk_req, segs));
++	s->s_req.dev = sc->sc_dev;
++	s->s_req.op = KWBLK_OP_FLUSH;
++	s->s_bp = NULL;
++	s->s_done = false;
++	ret = wasm_driver_block_submit(&s->s_req);
++	if (ret <= 0)
++		s->s_req.status = ret;
++	else
++		while (!s->s_done) {
++			if (poll || cold)
++				wasm_poll_irqs();
++			else
++				kpause("kwblkfl", false, 1, NULL);
++		}
++	ret = s->s_req.status;
++	x = splbio();
++	TAILQ_INSERT_TAIL(&sc->sc_free, s, s_list);
++	splx(x);
++	return -ret;
++}
++
++static int
++ld_kwblk_ioctl(struct ld_softc *ld, u_long cmd, void *addr, int32_t flag, bool poll)
++{
++	switch (cmd) {
++	case DIOCCACHESYNC:
++		return ld_kwblk_flush((struct ld_kwblk_softc *)ld, poll);
++	default:
++		return EPASSTHROUGH;
++	}
++}
++
++static int
++ld_kwblk_dump(struct ld_softc *ld, void *data, daddr_t blkno, int blkcnt)
++{
++	return ENXIO;	/* no crash dumps on wasm */
++}
+-- 
+2.53.0
+

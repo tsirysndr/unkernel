@@ -1,0 +1,155 @@
+From bdf1e981e2d6318cdd7cf899826d1072838d5681 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+Date: Sat, 28 Nov 2026 12:46:00 +0300
+Subject: [PATCH] wasm: choose the root at boot, take entropy from the host
+
+The root is md0 when the host gave an initrd image, the device named by
+root= on the command line, or else ld0a. The host's random_get feeds a
+random source on demand, so getrandom and /dev/random do not block.
+cpu_reboot tests RB_POWERDOWN before RB_HALT (it includes it), so
+shutdown -p powers off (exit 0) instead of halting.
+---
+ sys/arch/wasm/dev/cpu.c      | 40 ++++++++++++++++++++++++++++++++++++
+ sys/arch/wasm/wasm/machdep.c | 28 ++++++++++++++++++-------
+ 2 files changed, 61 insertions(+), 7 deletions(-)
+
+diff --git a/sys/arch/wasm/dev/cpu.c b/sys/arch/wasm/dev/cpu.c
+index 9756b6bd..d305a001 100644
+--- a/sys/arch/wasm/dev/cpu.c
++++ b/sys/arch/wasm/dev/cpu.c
+@@ -8,11 +8,14 @@
+ #include <sys/device.h>
+ #include <sys/cpu.h>
+ #include <sys/conf.h>
++#include <sys/rndsource.h>
++#include <dev/md.h>
+ 
+ #include <machine/kwbus.h>
+ #include <machine/machdep.h>
+ 
+ static int	cpu_match(device_t, cfdata_t, void *);
++static void	wasm_rnd_attach(void);
+ static void	cpu_attach(device_t, device_t, void *);
+ 
+ struct cpu_softc {
+@@ -43,6 +46,35 @@ cpu_attach(device_t parent, device_t self, void *aux)
+ 	sc->sc_ci = ci;
+ 	ci->ci_dev = self;
+ 	wasm_kwemu_init();
++	wasm_rnd_attach();
++}
++
++/* Entropy: the host's random_get (crypto.getRandomValues), on demand. */
++static struct krndsource wasm_rndsource;
++
++static void
++wasm_rnd_get(size_t bytes, void *arg)
++{
++	uint8_t buf[256];
++
++	while (bytes > 0) {
++		size_t n = MIN(bytes, sizeof(buf));
++		int got = wasi_random(buf, n);
++
++		if (got <= 0)
++			break;
++		rnd_add_data_sync(&wasm_rndsource, buf, got, got * NBBY);
++		bytes -= got;
++	}
++	explicit_memset(buf, 0, sizeof(buf));
++}
++
++static void
++wasm_rnd_attach(void)
++{
++	rndsource_setcb(&wasm_rndsource, wasm_rnd_get, NULL);
++	rnd_attach_source(&wasm_rndsource, "wasi", RND_TYPE_RNG,
++	    RND_FLAG_COLLECT_VALUE | RND_FLAG_HASCB);
+ }
+ 
+ void
+@@ -53,8 +85,16 @@ cpu_configure(void)
+ 		panic("configure: mainbus not configured");
+ }
+ 
++/*
++ * The root: md0 when the host gave an image (md_is_root, machdep.c), the
++ * device named by root= (rootspec), or else the first host disk's a.
++ */
+ void
+ cpu_rootconf(void)
+ {
++	if (!md_is_root && rootspec == NULL) {
++		booted_device = device_find_by_xname("ld0");
++		booted_partition = 0;
++	}
+ 	rootconf();
+ }
+diff --git a/sys/arch/wasm/wasm/machdep.c b/sys/arch/wasm/wasm/machdep.c
+index 00b19cd7..0cac07a4 100644
+--- a/sys/arch/wasm/wasm/machdep.c
++++ b/sys/arch/wasm/wasm/machdep.c
+@@ -74,15 +74,26 @@ wasm_parse_bootargs(void)
+ 	char *p = wasm_bootargs;
+ 	int howto = 0;
+ 
+-	/* "-s -d ..." flags as boot(8) passes them; words are kept for root= etc. */
++	/* "-s -d ..." flags as boot(8) passes them, and root=DEV (e.g. ld0a). */
+ 	while (*p != '\0') {
+ 		while (*p == ' ')
+ 			p++;
+ 		if (p[0] == '-' && p[1] != '\0' && (p[2] == ' ' || p[2] == '\0')) {
+-			BOOT_FLAG(p[1], howto);
++			for (const char *f = p + 1; *f != '\0' && *f != ' '; f++)
++				BOOT_FLAG(*f, howto);
+ 			p += 2;
+ 			continue;
+ 		}
++		if (strncmp(p, "root=", 5) == 0) {
++			static char rootbuf[32];
++			size_t n = 0;
++
++			for (p += 5; *p != '\0' && *p != ' ' && n < sizeof(rootbuf) - 1; p++)
++				rootbuf[n++] = *p;
++			rootbuf[n] = '\0';
++			rootspec = rootbuf;
++			continue;
++		}
+ 		while (*p != '\0' && *p != ' ')
+ 			p++;
+ 	}
+@@ -100,8 +111,10 @@ wasm_load_root_image(void)
+ 	size_t size = wasi_initrd_open();
+ 	void *image;
+ 
+-	if (size == 0)
++	if (size == 0) {
++		md_is_root = 0;		/* no image: the root is a disk (cpu_rootconf) */
+ 		return;
++	}
+ 	image = (void *)uvm_pageboot_alloc(round_page(size));
+ 	if (wasi_initrd_read(image, size) != 0) {
+ 		printf("md0: cannot read the root image\n");
+@@ -187,14 +200,15 @@ cpu_reboot(int howto, char *bootstr)
+ 		printf("(no crash dumps on wasm)\n");
+ 	pmf_system_shutdown(boothowto);
+ 	splhigh();
+-	if ((howto & RB_HALT) != 0) {
+-		printf("\nThe operating system has halted.\n");
+-		wasi_exit(1);
+-	}
++	/* RB_POWERDOWN includes RB_HALT: test it first. */
+ 	if ((howto & RB_POWERDOWN) == RB_POWERDOWN) {
+ 		printf("\nPowering down.\n");
+ 		wasi_exit(0);
+ 	}
++	if ((howto & RB_HALT) != 0) {
++		printf("\nThe operating system has halted.\n");
++		wasi_exit(1);
++	}
+ 	printf("rebooting...\n");
+ 	wasi_exit(2);
+ }
+-- 
+2.53.0
+

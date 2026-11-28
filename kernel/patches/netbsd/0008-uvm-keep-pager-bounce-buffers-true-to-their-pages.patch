@@ -1,0 +1,91 @@
+From 32af3f47d0db7ff239c3f42d2ed75bbbea1ff9ee Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+Date: Sat, 28 Nov 2026 12:40:00 +0300
+Subject: [PATCH] uvm: keep pager bounce buffers true to their pages
+
+Two fixes to the __HAVE_FLAT_KMEM bounce buffers of uvm_pagermapin:
+- fill the buffer from the pages for reads too: genfs maps pages that
+  are already valid without reading into them, and the copy-back at
+  uvm_pagermapout overwrote them with stale data (files read back with
+  runs of NULs).
+- uvm_pageratop maps a bounce address to the page it stands for, not to
+  the bounce page: uvm_aio_aiodone recovers an async write's pages that
+  way.
+---
+ sys/uvm/uvm_pager.c | 39 ++++++++++++++++++++++++++++++++-------
+ 1 file changed, 32 insertions(+), 7 deletions(-)
+
+diff --git a/sys/uvm/uvm_pager.c b/sys/uvm/uvm_pager.c
+index 701611ae..a3d4342f 100644
+--- a/sys/uvm/uvm_pager.c
++++ b/sys/uvm/uvm_pager.c
+@@ -185,9 +185,10 @@ uvm_pagermapdirect(void *kva, size_t sz, void *cookie)
+  * A kernel that reaches memory only through its direct map (uvm_km.c)
+  * cannot map a set of scattered pages at consecutive addresses. So for
+  * more than one page, uvm_pagermapin() returns a physically contiguous
+- * bounce buffer: filled from the pages for a write (host -> device) and
+- * copied back to them by uvm_pagermapout() for a read (device -> host).
+- * Code between the two (I/O, zeroing a tail) sees one buffer either way.
++ * bounce buffer, filled from the pages, and for a read (device -> host)
++ * uvm_pagermapout() copies it back to them. The fill matters for reads
++ * too: genfs maps pages that are already valid and does not read into
++ * them, and the copy-back must not clobber them.
+  */
+ struct pager_bounce {
+ 	LIST_ENTRY(pager_bounce) pb_list;
+@@ -228,10 +229,9 @@ uvm_pager_bounce_in(struct vm_page **pps, int npages, int flags)
+ 	for (int i = 0; i < npages; i++) {
+ 		KASSERT(pps[i] != NULL && (pps[i]->flags & PG_BUSY) != 0);
+ 		pb->pb_pages[i] = pps[i];
+-		if (!pb->pb_read)
+-			memcpy((void *)(kva + ptoa(i)),
+-			    (const void *)PMAP_DIRECT_MAP(VM_PAGE_TO_PHYS(pps[i])),
+-			    PAGE_SIZE);
++		memcpy((void *)(kva + ptoa(i)),
++		    (const void *)PMAP_DIRECT_MAP(VM_PAGE_TO_PHYS(pps[i])),
++		    PAGE_SIZE);
+ 	}
+ 	mutex_enter(&pager_bounce_lock);
+ 	LIST_INSERT_HEAD(&pager_bounces, pb, pb_list);
+@@ -239,6 +239,25 @@ uvm_pager_bounce_in(struct vm_page **pps, int npages, int flags)
+ 	return kva;
+ }
+ 
++static struct vm_page *
++uvm_pager_bounce_page(vaddr_t kva)
++{
++	struct pager_bounce *pb;
++	struct vm_page *pg = NULL;
++
++	if (!pager_bounce_init)
++		return NULL;
++	mutex_enter(&pager_bounce_lock);
++	LIST_FOREACH(pb, &pager_bounces, pb_list) {
++		if (kva >= pb->pb_kva && kva < pb->pb_kva + ptoa(pb->pb_npages)) {
++			pg = pb->pb_pages[(kva - pb->pb_kva) >> PAGE_SHIFT];
++			break;
++		}
++	}
++	mutex_exit(&pager_bounce_lock);
++	return pg;
++}
++
+ static void
+ uvm_pager_bounce_out(vaddr_t kva, int npages)
+ {
+@@ -671,6 +690,12 @@ uvm_pageratop(vaddr_t kva)
+ 	paddr_t pa;
+ 	bool rv __diagused;
+ 
++#ifdef __HAVE_FLAT_KMEM
++	/* A bounce buffer's address stands for the pages it was filled from. */
++	pg = uvm_pager_bounce_page(kva);
++	if (pg != NULL)
++		return pg;
++#endif
+ 	rv = pmap_extract(pmap_kernel(), kva, &pa);
+ 	KASSERT(rv);
+ 	pg = PHYS_TO_VM_PAGE(pa);
+-- 
+2.53.0
+
