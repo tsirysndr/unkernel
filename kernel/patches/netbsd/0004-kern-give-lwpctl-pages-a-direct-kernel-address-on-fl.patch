@@ -1,0 +1,92 @@
+From 58b539ee9ee123eb1f08d79987b5b6eecf20503c Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+Date: Sat, 28 Nov 2026 12:15:00 +0300
+Subject: [PATCH] kern: give lwpctl pages a direct kernel address on flat-kmem
+ kernels
+
+lwp_ctl_alloc maps the shared page into kernel_map and then writes to
+it; with __HAVE_FLAT_KMEM that address is not for the CPU. Keep it for
+the unmap and use the wired page's direct address (lcp_kbase) for every
+access.
+---
+ sys/kern/kern_lwp.c | 21 ++++++++++++++++++---
+ sys/sys/lwpctl.h    |  3 +++
+ 2 files changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/sys/kern/kern_lwp.c b/sys/kern/kern_lwp.c
+index f87fd182..5adea8df 100644
+--- a/sys/kern/kern_lwp.c
++++ b/sys/kern/kern_lwp.c
+@@ -1921,6 +1921,12 @@ lwp_find_first(proc_t *p)
+ /*
+  * Allocate a new lwpctl structure for a user LWP.
+  */
++#ifdef __HAVE_FLAT_KMEM
++#define	LCP_KBASE(lcp)	((lcp)->lcp_kbase)
++#else
++#define	LCP_KBASE(lcp)	((lcp)->lcp_kaddr)
++#endif
++
+ int
+ lwp_ctl_alloc(vaddr_t *uaddr)
+ {
+@@ -1941,7 +1947,7 @@ lwp_ctl_alloc(vaddr_t *uaddr)
+ 
+ 	if (l->l_lcpage != NULL) {
+ 		lcp = l->l_lcpage;
+-		*uaddr = lcp->lcp_uaddr + (vaddr_t)l->l_lwpctl - lcp->lcp_kaddr;
++		*uaddr = lcp->lcp_uaddr + (vaddr_t)l->l_lwpctl - LCP_KBASE(lcp);
+ 		return 0;
+ 	}
+ 
+@@ -2027,6 +2033,15 @@ lwp_ctl_alloc(vaddr_t *uaddr)
+ 			return error;
+ 		}
+ 		/* Prepare the page descriptor and link into the list. */
++#ifdef __HAVE_FLAT_KMEM
++		{
++			paddr_t pa;
++
++			if (!pmap_extract(pmap_kernel(), lcp->lcp_kaddr, &pa))
++				panic("lwp_ctl_alloc: wired page not mapped");
++			lcp->lcp_kbase = PMAP_DIRECT_MAP(pa);
++		}
++#endif
+ 		lcp->lcp_uaddr = lp->lp_uva + lp->lp_cur;
+ 		lp->lp_cur += PAGE_SIZE;
+ 		lcp->lcp_nfree = LWPCTL_PER_PAGE;
+@@ -2044,7 +2059,7 @@ lwp_ctl_alloc(vaddr_t *uaddr)
+ 	lcp->lcp_nfree--;
+ 	l->l_lcpage = lcp;
+ 	offset = (i << 5) + bit;
+-	l->l_lwpctl = (lwpctl_t *)lcp->lcp_kaddr + offset;
++	l->l_lwpctl = (lwpctl_t *)LCP_KBASE(lcp) + offset;
+ 	*uaddr = lcp->lcp_uaddr + offset * sizeof(lwpctl_t);
+ 	mutex_exit(&lp->lp_lock);
+ 
+@@ -2076,7 +2091,7 @@ lwp_ctl_free(lwp_t *l)
+ 	KASSERT(lp != NULL);
+ 
+ 	lcp = l->l_lcpage;
+-	offset = (u_int)((lwpctl_t *)l->l_lwpctl - (lwpctl_t *)lcp->lcp_kaddr);
++	offset = (u_int)((lwpctl_t *)l->l_lwpctl - (lwpctl_t *)LCP_KBASE(lcp));
+ 	KASSERT(offset < LWPCTL_PER_PAGE);
+ 
+ 	mutex_enter(&lp->lp_lock);
+diff --git a/sys/sys/lwpctl.h b/sys/sys/lwpctl.h
+index 0bd6dcbf..f17798d3 100644
+--- a/sys/sys/lwpctl.h
++++ b/sys/sys/lwpctl.h
+@@ -66,6 +66,9 @@ typedef struct lcpage {
+ 	TAILQ_ENTRY(lcpage) lcp_chain;
+ 	vaddr_t		lcp_uaddr;
+ 	vaddr_t		lcp_kaddr;
++#ifdef __HAVE_FLAT_KMEM
++	vaddr_t		lcp_kbase;	/* the page's direct address: the window is not for the CPU */
++#endif
+ 	u_int		lcp_nfree;
+ 	u_int		lcp_rotor;
+ 	u_int		lcp_bitmap[1];
+-- 
+2.53.0
+

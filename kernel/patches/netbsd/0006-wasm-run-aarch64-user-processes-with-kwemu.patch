@@ -1,0 +1,673 @@
+From 2777bffe4279c9745ef905a5516609c090a3eee1 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+Date: Sat, 28 Nov 2026 12:21:00 +0300
+Subject: [PATCH] wasm: run aarch64 user processes with kwemu
+
+Link kwemu (KWEMU=libkwemu.a), reserve its state and check its ABI.
+trap.c runs an LWP's guest code with kw_run() and handles the events:
+syscalls (the number in the SVC immediate, read back from the page; x17
+for SYS_syscall; the carry flags an error; ERESTART reruns the SVC),
+faults (A/D fix-up, then uvm_fault and uvm_grow, or a signal), illegal
+instructions, breakpoints and misaligned accesses as signals, and slice
+ends (200k instructions, 1000 per kernel entry, a host yield every
+20 ms). Signal frames are NetBSD/aarch64's. copyin/copyout walk the user
+pmap and fault pages in. New user LWPs enter the loop after their first
+function returns.
+---
+ sys/arch/wasm/conf/Makefile.wasm |   8 ++
+ sys/arch/wasm/wasm/copy.c        | 133 +++++++++++++++++++--
+ sys/arch/wasm/wasm/kwemu.c       |  29 +++--
+ sys/arch/wasm/wasm/process.c     |  11 +-
+ sys/arch/wasm/wasm/syscall.c     |  89 +++++++++++++-
+ sys/arch/wasm/wasm/trap.c        | 198 ++++++++++++++++++++++++++++++-
+ 6 files changed, 439 insertions(+), 29 deletions(-)
+
+diff --git a/sys/arch/wasm/conf/Makefile.wasm b/sys/arch/wasm/conf/Makefile.wasm
+index 241ffad2..6e464a31 100644
+--- a/sys/arch/wasm/conf/Makefile.wasm
++++ b/sys/arch/wasm/conf/Makefile.wasm
+@@ -64,6 +64,14 @@ DEFCOPTS=	-O2
+ OPT_MODULAR=	%MODULAR%
+ 
+ GENASSYM_CONF=	${WASM}/wasm/genassym.cf
++
++# kwemu, the guest CPU: zig build's wasm64 static library (unkernel's
++# zig-out/lib/libkwemu.a); KWEMU=none builds the stubs (no user mode).
++KWEMU?=		${S}/../../../../zig-out/lib/libkwemu.a	# unkernel/zig-out (kernel/netbsd.sh passes it)
++.if ${KWEMU} != "none"
++MD_LIBS=	${KWEMU}
++CPPFLAGS+=	-DKWEMU
++.endif
+ NVFLAGS=	-n		# no ELF note in vers.c
+ 
+ MD_OBJS=	locore.o
+diff --git a/sys/arch/wasm/wasm/copy.c b/sys/arch/wasm/wasm/copy.c
+index 0d440cd9..d0b87589 100644
+--- a/sys/arch/wasm/wasm/copy.c
++++ b/sys/arch/wasm/wasm/copy.c
+@@ -4,8 +4,8 @@
+ /*
+  * copyin/copyout: a user address is only meaningful through the LWP's page
+  * tables (the kernel is direct-mapped, user space is not), so these walk
+- * the pmap in software and fault pages in. Milestone 3; kernel-to-kernel
+- * copies work now.
++ * the pmap a page at a time and fault missing pages in with uvm_fault(),
++ * retrying as a hardware MMU retries the access.
+  */
+ 
+ #include <sys/param.h>
+@@ -14,28 +14,143 @@
+ 
+ #include <uvm/uvm_extern.h>
+ 
++#include <machine/pmap.h>
++
++#define	COPY_RETRIES	10000
++
++/* The kernel address of user byte va, faulting the page in; 0 on success. */
++static int
++user_page(vaddr_t va, bool write, paddr_t *pap)
++{
++	struct proc *p = curproc;
++	struct vm_map *map = &p->p_vmspace->vm_map;
++	pmap_t pmap = vm_map_pmap(map);
++
++	for (int tries = 0; tries < COPY_RETRIES; tries++) {
++		int error;
++
++		if (pmap_user_lookup(pmap, va, write, pap))
++			return 0;
++		if (va >= VM_MAXUSER_ADDRESS)
++			return EFAULT;
++		error = uvm_fault(map, trunc_page(va),
++		    write ? VM_PROT_WRITE : VM_PROT_READ);
++		if (error != 0)
++			return EFAULT;
++	}
++	printf("copy: %#" PRIxVADDR " never stayed mapped\n", va);
++	return EFAULT;
++}
++
++static bool
++kernel_space_p(void)
++{
++	return vm_map_pmap(&curproc->p_vmspace->vm_map) == pmap_kernel();
++}
++
+ int
+ copyin(const void *uaddr, void *kaddr, size_t len)
+ {
+-	panic("copyin: not implemented yet");
++	vaddr_t va = (vaddr_t)uaddr;
++	char *dst = kaddr;
++
++	if (kernel_space_p()) {		/* proc0, kernel threads */
++		memcpy(kaddr, uaddr, len);
++		return 0;
++	}
++	while (len > 0) {
++		size_t n = MIN(len, PAGE_SIZE - (va & PAGE_MASK));
++		paddr_t pa;
++		int error = user_page(va, false, &pa);
++
++		if (error)
++			return error;
++		memcpy(dst, (const void *)(vaddr_t)pa, n);
++		va += n;
++		dst += n;
++		len -= n;
++	}
++	return 0;
+ }
+ 
+ int
+ copyout(const void *kaddr, void *uaddr, size_t len)
+ {
+-	panic("copyout: not implemented yet");
++	vaddr_t va = (vaddr_t)uaddr;
++	const char *src = kaddr;
++
++	if (kernel_space_p()) {
++		memcpy(uaddr, kaddr, len);
++		return 0;
++	}
++	while (len > 0) {
++		size_t n = MIN(len, PAGE_SIZE - (va & PAGE_MASK));
++		paddr_t pa;
++		int error = user_page(va, true, &pa);
++
++		if (error)
++			return error;
++		memcpy((void *)(vaddr_t)pa, src, n);
++		va += n;
++		src += n;
++		len -= n;
++	}
++	return 0;
+ }
+ 
+ int
+ copyinstr(const void *uaddr, void *kaddr, size_t len, size_t *done)
+ {
+-	panic("copyinstr: not implemented yet");
++	vaddr_t va = (vaddr_t)uaddr;
++	char *dst = kaddr;
++	size_t copied = 0;
++
++	if (kernel_space_p())
++		return copystr(uaddr, kaddr, len, done);
++	while (copied < len) {
++		size_t n = MIN(len - copied, PAGE_SIZE - (va & PAGE_MASK));
++		paddr_t pa;
++		const char *src;
++		int error = user_page(va, false, &pa);
++
++		if (error) {
++			if (done)
++				*done = copied;
++			return error;
++		}
++		src = (const char *)(vaddr_t)pa;
++		for (size_t i = 0; i < n; i++) {
++			dst[copied++] = src[i];
++			if (src[i] == '\0') {
++				if (done)
++					*done = copied;
++				return 0;
++			}
++		}
++		va += n;
++	}
++	if (done)
++		*done = copied;
++	return ENAMETOOLONG;
+ }
+ 
+ int
+ copyoutstr(const void *kaddr, void *uaddr, size_t len, size_t *done)
+ {
+-	panic("copyoutstr: not implemented yet");
++	const char *src = kaddr;
++	size_t n = strnlen(src, len);
++	int error;
++
++	if (n == len) {
++		error = copyout(kaddr, uaddr, len);
++		if (done)
++			*done = error ? 0 : len;
++		return error ? error : ENAMETOOLONG;
++	}
++	error = copyout(kaddr, uaddr, n + 1);
++	if (done)
++		*done = error ? 0 : n + 1;
++	return error;
+ }
+ 
+ int
+@@ -47,10 +162,10 @@ kcopy(const void *src, void *dst, size_t len)
+ 
+ #define	UFETCH(n, t)							\
+ int _ufetch_##n(const t *uaddr, t *valp)				\
+-{ panic("_ufetch_" #n ": not implemented yet"); }
++{ return copyin(uaddr, valp, sizeof(t)); }
+ #define	USTORE(n, t)							\
+ int _ustore_##n(t *uaddr, t val)					\
+-{ panic("_ustore_" #n ": not implemented yet"); }
++{ return copyout(&val, uaddr, sizeof(t)); }
+ UFETCH(8, uint8_t)
+ UFETCH(16, uint16_t)
+ UFETCH(32, uint32_t)
+@@ -59,3 +174,5 @@ USTORE(8, uint8_t)
+ USTORE(16, uint16_t)
+ USTORE(32, uint32_t)
+ USTORE(64, uint64_t)
++
++/* _ucas_32/_ucas_64: kern/subr_copy.c builds them on ufetch/ustore (no __HAVE_UCAS_FULL). */
+diff --git a/sys/arch/wasm/wasm/kwemu.c b/sys/arch/wasm/wasm/kwemu.c
+index be5147e2..1def979d 100644
+--- a/sys/arch/wasm/wasm/kwemu.c
++++ b/sys/arch/wasm/wasm/kwemu.c
+@@ -2,9 +2,9 @@
+ /* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
+ 
+ /*
+- * kwemu glue: the ABI check, the per-CPU state, and stubs for a kernel
+- * built without kwemu (as the Linux port's kwemu_stub.c): then there is no
+- * user mode, and the first attempt to run one panics.
++ * kwemu glue: the per-CPU state (KW_CPU_SIZE, reserved statically), the
++ * ABI check and the ISA, and stubs for a kernel built without kwemu (as
++ * the Linux port's kwemu_stub.c): then there is no user mode.
+  */
+ 
+ #include <sys/param.h>
+@@ -13,8 +13,11 @@
+ 
+ #include <machine/kw_emu.h>
+ #include <machine/machdep.h>
++#include <machine/intr.h>
+ 
+-#ifndef KWEMU
++#ifdef KWEMU
++static uint64_t kw_cpu_storage[KW_CPU_SIZE / sizeof(uint64_t)] __aligned(64);
++#else
+ uint32_t
+ kw_abi_version(void)
+ {
+@@ -44,12 +47,22 @@ void kw_host_reset(struct kw_cpu *cpu) {}
+ void
+ wasm_kwemu_init(void)
+ {
++#ifdef KWEMU
++	struct cpu_info *ci = curcpu();
++	struct kw_cpu *cpu = (struct kw_cpu *)kw_cpu_storage;
+ 	uint32_t v = kw_abi_version();
++	uint64_t isa;
+ 
+-	if (v == 0) {
+-		aprint_normal("kwemu: not linked; no user mode\n");
+-		return;
+-	}
+ 	if (v != KW_ABI_VERSION)
+ 		panic("kwemu ABI %u, kernel expects %u", v, KW_ABI_VERSION);
++	kw_cpu_init(cpu);
++	cpu->phys_base = 0;
++	cpu->irq_pending = &wasm_host_irqs;
++	cpu->budget = 0;
++	isa = kw_set_isa(cpu, kw_isa_supported());
++	ci->ci_kw = cpu;
++	aprint_normal("kwemu: ABI %u, ISA extensions %#" PRIx64 "\n", v, isa);
++#else
++	aprint_normal("kwemu: not linked; no user mode\n");
++#endif
+ }
+diff --git a/sys/arch/wasm/wasm/process.c b/sys/arch/wasm/wasm/process.c
+index 8db1ae0f..885cf956 100644
+--- a/sys/arch/wasm/wasm/process.c
++++ b/sys/arch/wasm/wasm/process.c
+@@ -67,7 +67,8 @@ wasm_lwp_start(uint64_t prevp, uint64_t lp)
+ 	KASSERT(curcpu()->ci_curlwp == l);
+ 	lwp_startup(prev, l);
+ 	pcb->pcb_func(pcb->pcb_arg);
+-	panic("LWP %p's function returned", l);
++	/* A kernel thread never returns; a new user LWP (fork, exec of init) enters user mode. */
++	wasm_user_loop(l);
+ }
+ 
+ /*
+@@ -139,7 +140,6 @@ startlwp(void *arg)
+ 	KASSERT(error == 0);
+ 	kmem_free(uc, sizeof(ucontext_t));
+ 	userret(l);
+-	wasm_user_loop(l);
+ }
+ 
+ void
+@@ -150,14 +150,12 @@ md_child_return(lwp_t *l)
+ 	l->l_md.md_regs.x[1] = 1;
+ 	l->l_md.md_regs.nzcv &= ~PSL_C;
+ 	userret(l);
+-	wasm_user_loop(l);
+ }
+ 
+ void
+ cpu_spawn_return(lwp_t *l)
+ {
+ 	userret(l);
+-	wasm_user_loop(l);
+ }
+ 
+ /* exec: the initial user registers. */
+@@ -168,8 +166,9 @@ setregs(lwp_t *l, struct exec_package *pack, vaddr_t stack)
+ 
+ 	memset(r, 0, sizeof(*r));
+ 	r->pc = pack->ep_entry;
+-	r->sp = stack;
+-	r->x[0] = (uint64_t)l->l_proc->p_psstrp;	/* ps_strings for crt0 */
++	r->sp = stack & -16L;
++	r->x[2] = (uint64_t)l->l_proc->p_psstrp;	/* ps_strings, as NetBSD/aarch64 */
++	l->l_proc->p_flag &= ~PK_32;
+ 	l->l_md.md_flags = 0;
+ }
+ 
+diff --git a/sys/arch/wasm/wasm/syscall.c b/sys/arch/wasm/wasm/syscall.c
+index 1b6ac731..19a8f486 100644
+--- a/sys/arch/wasm/wasm/syscall.c
++++ b/sys/arch/wasm/wasm/syscall.c
+@@ -1,16 +1,101 @@
+ /* SPDX-License-Identifier: BSD-2-Clause */
+ /* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
+ 
+-/* System calls from the guest (milestone 3). */
++/*
++ * System calls from the guest, as NetBSD/aarch64 makes them: the number in
++ * the SVC immediate (x17 for SYS_syscall/SYS___syscall), arguments in
++ * x0-x7 then the stack, results in x0/x1, the error flagged by the carry.
++ * kwemu leaves pc past the SVC and does not report its immediate, so it is
++ * read back from the page the LWP just executed.
++ */
+ 
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <sys/proc.h>
++#include <sys/syscall.h>
++#include <sys/syscallvar.h>
++#include <sys/cpu.h>
++
++#include <uvm/uvm_extern.h>
+ 
+ #include <machine/machdep.h>
++#include <machine/pmap.h>
++#include <machine/psl.h>
++
++#define	NARGREG		8
++#define	SYSCALL_INDIRECT_CODE_REG	17
++
++static uint32_t
++syscall_svc_imm(lwp_t *l, uint64_t pc)
++{
++	pmap_t pmap = vm_map_pmap(&l->l_proc->p_vmspace->vm_map);
++	paddr_t pa;
++	uint32_t insn;
++
++	if (pmap_user_lookup(pmap, pc, false, &pa))
++		insn = *(const uint32_t *)(vaddr_t)pa;
++	else if (copyin((const void *)(uintptr_t)pc, &insn, sizeof(insn)) != 0)
++		return 0;
++	return (insn >> 5) & 0xffff;
++}
+ 
+ void
+ syscall(lwp_t *l)
+ {
+-	panic("syscall: not implemented yet");
++	struct proc * const p = l->l_proc;
++	struct kw_regs * const r = &l->l_md.md_regs;
++	register_t rval[2];
++	register_t args[10];
++	register_t *params = (register_t *)r->x;
++	size_t nargs = NARGREG;
++	size_t code;
++	int error;
++
++	curcpu()->ci_data.cpu_nsyscall++;
++	code = syscall_svc_imm(l, r->pc - 4);
++	switch (code) {
++	case SYS_syscall:
++	case SYS___syscall:
++		code = r->x[SYSCALL_INDIRECT_CODE_REG];
++		break;
++	default:
++		break;
++	}
++	code &= SYS_NSYSENT - 1;
++	const struct sysent * const callp = p->p_emul->e_sysent + code;
++
++	if (__predict_false(callp->sy_narg > nargs)) {
++		const size_t diff = callp->sy_narg - nargs;
++
++		memcpy(args, params, nargs * sizeof(params[0]));
++		error = copyin((const void *)(uintptr_t)r->sp, &args[nargs],
++		    diff * sizeof(register_t));
++		if (error)
++			goto bad;
++		params = args;
++	}
++
++	rval[0] = 0;
++	rval[1] = r->x[1];
++	error = sy_invoke(callp, l, params, rval, code);
++	if (__predict_true(error == 0)) {
++		r->x[0] = rval[0];
++		r->x[1] = rval[1];
++		r->nzcv &= ~PSL_C;
++		return;
++	}
++	switch (error) {
++	case ERESTART:
++		r->pc -= 4;		/* run the SVC again */
++		return;
++	case EJUSTRETURN:
++		return;
++	default:
++	bad:
++		if (p->p_emul->e_errno)
++			error = p->p_emul->e_errno[error];
++		r->x[0] = error;
++		r->nzcv |= PSL_C;
++		return;
++	}
+ }
+diff --git a/sys/arch/wasm/wasm/trap.c b/sys/arch/wasm/wasm/trap.c
+index d45a7703..977febd7 100644
+--- a/sys/arch/wasm/wasm/trap.c
++++ b/sys/arch/wasm/wasm/trap.c
+@@ -2,9 +2,10 @@
+ /* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
+ 
+ /*
+- * User mode: the loop that runs an LWP's guest code with kwemu and handles
+- * what it returns (syscall, fault, illegal instruction, slice end). Mile-
+- * stone 3; until then every entry is a panic.
++ * User mode: the loop that runs an LWP's guest code with kwemu (one per
++ * LWP, on its own wasm stack) and handles what kw_run() returns. This is
++ * usermode's handle_signal() turned inside out: the events are kwemu's,
++ * not host signals.
+  */
+ 
+ #include <sys/param.h>
+@@ -12,8 +13,29 @@
+ #include <sys/proc.h>
+ #include <sys/cpu.h>
+ #include <sys/userret.h>
++#include <sys/signal.h>
++#include <sys/signalvar.h>
++#include <sys/siginfo.h>
++#include <sys/kauth.h>
++
++#include <uvm/uvm_extern.h>
+ 
+ #include <machine/machdep.h>
++#include <machine/intr.h>
++#include <machine/pmap.h>
++#include <machine/kw_emu.h>
++
++/*
++ * A slice is KW_SLICE guest instructions of this CPU; each syscall and
++ * fault costs KW_ENTRY_COST of it, so a loop of cheap syscalls still
++ * reaches a slice end (the clock, IRQs, preemption). While user code is
++ * busy the kernel yields to the host every KW_YIELD_NS.
++ */
++#define	KW_SLICE	200000
++#define	KW_ENTRY_COST	1000
++#define	KW_YIELD_NS	20000000LL
++
++static int64_t wasm_last_yield_ns;
+ 
+ void
+ userret(lwp_t *l)
+@@ -21,14 +43,180 @@ userret(lwp_t *l)
+ 	mi_userret(l);
+ }
+ 
++static void
++wasm_charge(struct kw_cpu *cpu)
++{
++	cpu->budget = cpu->budget > KW_ENTRY_COST ? cpu->budget - KW_ENTRY_COST : 0;
++}
++
++/* A slice ended or the host raised an IRQ: the clock, the IRQs, a yield. */
++static void
++wasm_slice_end(struct kw_cpu *cpu)
++{
++	int64_t now;
++
++	cpu->budget = KW_SLICE;
++	wasm_poll_irqs();
++	now = wasi_clock_monotonic_ns();
++	if (now - wasm_last_yield_ns >= KW_YIELD_NS) {
++		wasm_last_yield_ns = now;
++		wasi_yield();
++	}
++}
++
++static void
++wasm_user_fault(lwp_t *l, vaddr_t va, uint32_t access)
++{
++	struct proc *p = l->l_proc;
++	struct vm_map *map = &p->p_vmspace->vm_map;
++	vm_prot_t atype;
++	ksiginfo_t ksi;
++	int error;
++
++	atype = access == KW_ACCESS_WRITE ? VM_PROT_WRITE :
++	    access == KW_ACCESS_EXEC ? VM_PROT_EXECUTE : VM_PROT_READ;
++	va = trunc_page(va);
++	if (pmap_fault(vm_map_pmap(map), va, atype))
++		return;		/* A/D bits; kwemu retries */
++	error = uvm_fault(map, va, atype);
++	if (error == 0) {
++		uvm_grow(p, va);
++		return;
++	}
++	KSI_INIT_TRAP(&ksi);
++	ksi.ksi_addr = (void *)va;
++	ksi.ksi_trap = access;
++	if (error == ENOMEM) {
++		printf("UVM: pid %d.%d (%s), uid %d killed: out of swap\n",
++		    p->p_pid, l->l_lid, p->p_comm,
++		    l->l_cred ? kauth_cred_geteuid(l->l_cred) : -1);
++		ksi.ksi_signo = SIGKILL;
++	} else if (error == EACCES) {
++		ksi.ksi_signo = SIGSEGV;
++		ksi.ksi_code = SEGV_ACCERR;
++	} else if (error == EINVAL) {
++		ksi.ksi_signo = SIGBUS;
++		ksi.ksi_code = BUS_ADRERR;
++	} else {
++		ksi.ksi_signo = SIGSEGV;
++		ksi.ksi_code = SEGV_MAPERR;
++	}
++	trapsignal(l, &ksi);
++}
++
++static void
++wasm_user_signal(lwp_t *l, int signo, int code, vaddr_t addr, uint64_t trap)
++{
++	ksiginfo_t ksi;
++
++	KSI_INIT_TRAP(&ksi);
++	ksi.ksi_signo = signo;
++	ksi.ksi_code = code;
++	ksi.ksi_addr = (void *)addr;
++	ksi.ksi_trap = (int)trap;
++	trapsignal(l, &ksi);
++}
++
++/* Run the current LWP's guest code until it exits; never returns. */
+ void
+ wasm_user_loop(lwp_t *l)
+ {
+-	panic("user mode not implemented yet (lwp %p)", l);
++	struct cpu_info *ci = curcpu();
++	struct kw_cpu *cpu = ci->ci_kw;
++
++	if (cpu == NULL)
++		panic("user mode needs kwemu (this kernel was built without it)");
++	for (;;) {
++		struct kw_regs *r = &l->l_md.md_regs;
++		uint32_t ev;
++
++		KASSERT(curlwp == l);
++		KASSERT(ci->ci_pmap_cur == vm_map_pmap(&l->l_proc->p_vmspace->vm_map));
++		kw_clear_reservation(cpu);	/* as ERET does */
++		ev = kw_run(cpu, r);
++		switch (ev) {
++		case KW_EV_SYSCALL:
++			wasm_charge(cpu);
++			syscall(l);
++			break;
++		case KW_EV_FAULT:
++			wasm_charge(cpu);
++			wasm_user_fault(l, cpu->ev.addr, cpu->ev.access);
++			break;
++		case KW_EV_ILLEGAL:
++			wasm_user_signal(l, SIGILL, ILL_ILLOPC, r->pc, cpu->ev.insn);
++			break;
++		case KW_EV_BREAKPOINT:
++			wasm_user_signal(l, SIGTRAP, TRAP_BRKPT, r->pc, cpu->ev.insn);
++			break;
++		case KW_EV_MISALIGNED:
++			wasm_user_signal(l, SIGBUS, BUS_ADRALN, cpu->ev.addr, 0);
++			break;
++		case KW_EV_BUDGET:
++		case KW_EV_INTERRUPT:
++			wasm_slice_end(cpu);
++			break;
++		default:
++			panic("kw_run: unknown event %u", ev);
++		}
++		userret(l);
++	}
+ }
+ 
++/*
++ * A signal frame, as NetBSD/aarch64 builds it: the ucontext and siginfo
++ * on the (alternate) stack, x0-x2 = signo, siginfo, ucontext, x28 =
++ * ucontext (callee-saved, for the trampoline), lr = the trampoline.
++ */
+ void
+ sendsig_siginfo(const ksiginfo_t *ksi, const sigset_t *mask)
+ {
+-	panic("sendsig_siginfo: not implemented yet");
++	struct lwp * const l = curlwp;
++	struct proc * const p = l->l_proc;
++	struct kw_regs * const r = &l->l_md.md_regs;
++	stack_t * const ss = &l->l_sigstk;
++	const struct sigact_sigdesc * const sd =
++	    &p->p_sigacts->sa_sigdesc[ksi->ksi_signo];
++	const uintptr_t handler = (uintptr_t)sd->sd_sigact.sa_handler;
++	const bool onstack_p = (ss->ss_flags & (SS_DISABLE | SS_ONSTACK)) == 0
++	    && (sd->sd_sigact.sa_flags & SA_ONSTACK) != 0;
++	vaddr_t sp;
++	ucontext_t uc;
++	int error;
++
++	sp = onstack_p ? ((vaddr_t)ss->ss_sp + ss->ss_size) : r->sp;
++	sp &= -16;
++	__CTASSERT(sizeof(ucontext_t) % 16 == 0);
++	sp -= sizeof(ucontext_t);
++	const vaddr_t ucp = sp;
++	sp -= roundup(sizeof(siginfo_t), 16);
++	const vaddr_t sip = sp;
++
++	memset(&uc, 0, sizeof(uc));
++	uc.uc_flags = _UC_SIGMASK;
++	uc.uc_sigmask = *mask;
++	uc.uc_link = l->l_ctxlink;
++	uc.uc_flags |= (l->l_sigstk.ss_flags & SS_ONSTACK) ? _UC_SETSTACK : _UC_CLRSTACK;
++	sendsig_reset(l, ksi->ksi_signo);
++	mutex_exit(p->p_lock);
++	cpu_getmcontext(l, &uc.uc_mcontext, &uc.uc_flags);
++	error = copyout(&ksi->ksi_info, (void *)sip, sizeof(ksi->ksi_info));
++	if (error == 0)
++		error = copyout(&uc, (void *)ucp, sizeof(uc));
++	mutex_enter(p->p_lock);
++	if (error || sd->sd_vers != __SIGTRAMP_SIGINFO_VERSION) {
++		if (error == 0)
++			printf("pid %d.%d(%s): sig %d: bad trampoline version %d\n",
++			    p->p_pid, l->l_lid, p->p_comm, ksi->ksi_signo, sd->sd_vers);
++		sigexit(l, SIGILL);
++	}
++	r->x[0] = ksi->ksi_signo;
++	r->x[1] = sip;
++	r->x[2] = ucp;
++	r->x[28] = ucp;
++	r->sp = sp;
++	r->x[30] = (uint64_t)(uintptr_t)sd->sd_tramp;
++	r->pc = handler;
++	if (onstack_p)
++		ss->ss_flags |= SS_ONSTACK;
+ }
+-- 
+2.53.0
+

@@ -1,0 +1,674 @@
+From dc606143830f2ee67b3d66df2d73e2391232b9d5 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+Date: Sat, 28 Nov 2026 12:18:00 +0300
+Subject: [PATCH] wasm: user pmaps on Sv48 page tables
+
+The tables kwemu walks (machine/kw_emu.h): four levels of 512 entries,
+4 KiB pages, created on demand, freed with the pmap. Every change to the
+current pmap flushes kwemu's TLB; pmap_activate sets the root with
+kw_set_pgd. kwemu never sets A or D but faults, and pmap_fault() sets
+them (as hardware without Svadu). Managed pages keep pv entries for
+pmap_page_protect and the referenced/modified bits. pmap_remove of the
+kernel pmap drops window mappings.
+---
+ sys/arch/wasm/include/cpu.h  |   1 +
+ sys/arch/wasm/include/pmap.h |  29 ++-
+ sys/arch/wasm/wasm/pmap.c    | 427 +++++++++++++++++++++++++++++++----
+ 3 files changed, 410 insertions(+), 47 deletions(-)
+
+diff --git a/sys/arch/wasm/include/cpu.h b/sys/arch/wasm/include/cpu.h
+index 4c030b13..aac6be2b 100644
+--- a/sys/arch/wasm/include/cpu.h
++++ b/sys/arch/wasm/include/cpu.h
+@@ -19,6 +19,7 @@ struct cpu_info {
+ 	int		ci_mtx_oldspl;
+ 	volatile int	ci_astpending;
+ 	struct kw_cpu	*ci_kw;		/* kwemu state (kw_cpu_storage) */
++	struct pmap	*ci_pmap_cur;	/* the pmap kwemu walks (kw_set_pgd) */
+ };
+ 
+ extern struct cpu_info cpu_info_store;
+diff --git a/sys/arch/wasm/include/pmap.h b/sys/arch/wasm/include/pmap.h
+index cf49ac49..fa2b168c 100644
+--- a/sys/arch/wasm/include/pmap.h
++++ b/sys/arch/wasm/include/pmap.h
+@@ -32,6 +32,24 @@ struct pmap {
+ };
+ typedef struct pmap *pmap_t;
+ 
++/* Sv48 PTE bits (machine/kw_emu.h): what kwemu walks. */
++#define	PTE_V		0x001
++#define	PTE_R		0x002
++#define	PTE_W		0x004
++#define	PTE_X		0x008
++#define	PTE_U		0x010
++#define	PTE_G		0x020
++#define	PTE_A		0x040
++#define	PTE_D		0x080
++#define	PTE_WIRED	0x100		/* software */
++#define	PTE_PPN_SHIFT	10
++#define	PTE_TO_PA(pte)	(((pte) >> PTE_PPN_SHIFT) << PAGE_SHIFT)
++#define	PA_TO_PTE(pa)	(((pd_entry_t)(pa) >> PAGE_SHIFT) << PTE_PPN_SHIFT)
++
++/* copy.c: the page behind a user address, faulting it in is the caller's job. */
++bool	pmap_user_lookup(pmap_t, vaddr_t, bool write, paddr_t *);
++void	pmap_flush_user(pmap_t, vaddr_t, vaddr_t);
++
+ extern struct pmap kernel_pmap_store;
+ #define	pmap_wired_count(pmap)	((pmap)->pm_stats.wired_count)
+ #define	pmap_resident_count(pmap) ((pmap)->pm_stats.resident_count)
+@@ -51,9 +69,16 @@ void	pmap_bootstrap(vaddr_t kstart, vaddr_t kend, paddr_t memend);
+ bool	pmap_fault(pmap_t, vaddr_t, vm_prot_t);
+ 
+ #define	__HAVE_VM_PAGE_MD
++struct pv_entry;
+ struct vm_page_md {
+-	int	mdpg_flags;
++	struct pv_entry	*mdpg_pvh;	/* the mappings of this page */
++	int		mdpg_flags;	/* PMAP_MD_REFERENCED, _MODIFIED */
+ };
+-#define	VM_MDPAGE_INIT(pg)	((pg)->mdpage.mdpg_flags = 0)
++#define	PMAP_MD_REFERENCED	1
++#define	PMAP_MD_MODIFIED	2
++#define	VM_MDPAGE_INIT(pg)	do {					\
++	(pg)->mdpage.mdpg_pvh = NULL;					\
++	(pg)->mdpage.mdpg_flags = 0;					\
++} while (0)
+ #endif /* _KERNEL */
+ #endif /* _WASM_PMAP_H_ */
+diff --git a/sys/arch/wasm/wasm/pmap.c b/sys/arch/wasm/wasm/pmap.c
+index 28082253..177f31c9 100644
+--- a/sys/arch/wasm/wasm/pmap.c
++++ b/sys/arch/wasm/wasm/pmap.c
+@@ -2,10 +2,14 @@
+ /* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
+ 
+ /*
+- * The pmap. Kernel: a direct map, virtual = physical = linear address.
+- * User: Sv48 page tables walked by kwemu (milestone 3; the MI pmap with
+- * PMAP_HWPAGEWALKER is the plan). This version carries the kernel side
+- * only.
++ * The pmap. Kernel: a direct map, virtual = physical = linear address,
++ * plus a bookkeeping window above RAM for VA-only users (vmparam.h).
++ * User: Sv48 page tables (4 levels of 512 8-byte entries, 4 KiB pages,
++ * machine/kw_emu.h) that kwemu walks like hardware; the kernel writes
++ * the entries and flushes kwemu's TLB after every change to the current
++ * pmap. kwemu never sets A or D: it faults, and pmap_fault() sets them.
++ * Managed pages keep a list of their mappings (pv entries) for
++ * pmap_page_protect() and the referenced/modified bits.
+  */
+ 
+ #include <sys/param.h>
+@@ -13,6 +17,7 @@
+ #include <sys/proc.h>
+ #include <sys/pool.h>
+ #include <sys/kmem.h>
++#include <sys/cpu.h>
+ 
+ #include <uvm/uvm.h>
+ #include <uvm/uvm_extern.h>
+@@ -20,10 +25,24 @@
+ 
+ #include <machine/machdep.h>
+ #include <machine/pmap.h>
++#include <machine/kw_emu.h>
+ 
+ struct pmap kernel_pmap_store;
+ struct pmap *const kernel_pmap_ptr = &kernel_pmap_store;
+ 
++struct pv_entry {
++	struct pv_entry	*pv_next;
++	pmap_t		pv_pmap;
++	vaddr_t		pv_va;
++};
++static struct pool pmap_pv_pool;
++static bool pmap_initialized;
++
++#define	NLEVELS		4
++#define	LEVEL_SHIFT(l)	(PAGE_SHIFT + 9 * (NLEVELS - 1 - (l)))	/* 39, 30, 21, 12 */
++#define	LEVEL_INDEX(va, l)	(((va) >> LEVEL_SHIFT(l)) & 511)
++#define	PTE_LEAF_P(pte)	(((pte) & (PTE_R | PTE_W | PTE_X)) != 0)
++
+ /*
+  * Kernel mappings in the window above RAM (vmparam.h): recorded in a
+  * two-level table, 2 MiB per second-level page, so that pmap_extract()
+@@ -34,6 +53,21 @@ struct pmap *const kernel_pmap_ptr = &kernel_pmap_store;
+ #define	KVA_L2_ENTRIES	(1 << (KVA_L2_SHIFT - PAGE_SHIFT))
+ static paddr_t *pmap_kva_l1[WASM_KVA_SIZE >> KVA_L2_SHIFT];
+ 
++static struct vm_page *
++pmap_alloc_page(bool canfail)
++{
++	struct vm_page *pg;
++
++	for (;;) {
++		uint64_t ticket = uvm_wait_prepare();
++
++		pg = uvm_pagealloc(NULL, 0, NULL, UVM_PGA_ZERO);
++		if (pg != NULL || canfail)
++			return pg;
++		uvm_wait("pmap_pg", ticket);
++	}
++}
++
+ static paddr_t *
+ pmap_kva_slot(vaddr_t va, bool create)
+ {
+@@ -43,14 +77,10 @@ pmap_kva_slot(vaddr_t va, bool create)
+ 	KASSERT(va >= wasm_kva_start && va < wasm_kva_end);
+ 	l2 = pmap_kva_l1[i];
+ 	if (l2 == NULL) {
+-		struct vm_page *pg;
+-
+ 		if (!create)
+ 			return NULL;
+-		pg = uvm_pagealloc(NULL, 0, NULL, UVM_PGA_ZERO);
+-		if (pg == NULL)
+-			panic("pmap_kva_slot: out of memory");
+-		l2 = pmap_kva_l1[i] = (paddr_t *)(vaddr_t)VM_PAGE_TO_PHYS(pg);
++		l2 = pmap_kva_l1[i] =
++		    (paddr_t *)(vaddr_t)VM_PAGE_TO_PHYS(pmap_alloc_page(false));
+ 	}
+ 	return &l2[(va >> PAGE_SHIFT) & (KVA_L2_ENTRIES - 1)];
+ }
+@@ -59,7 +89,6 @@ void
+ pmap_bootstrap(vaddr_t kstart, vaddr_t kend, paddr_t memend)
+ {
+ 	physmem = atop(memend);
+-
+ 	kernel_pmap_store.pm_refcnt = 1;
+ 	uvm_page_physload(atop(kend), atop(memend), atop(kend), atop(memend),
+ 	    VM_FREELIST_DEFAULT);
+@@ -98,6 +127,9 @@ pmap_virtual_space(vaddr_t *vstartp, vaddr_t *vendp)
+ void
+ pmap_init(void)
+ {
++	pool_init(&pmap_pv_pool, sizeof(struct pv_entry), 0, 0, 0, "pmappv",
++	    NULL, IPL_NONE);
++	pmap_initialized = true;
+ }
+ 
+ vaddr_t
+@@ -107,35 +139,46 @@ pmap_growkernel(vaddr_t maxkvaddr)
+ }
+ 
+ /*
+- * A user pmap: a zeroed Sv48 root table (level 0, 512 entries), direct-
+- * mapped, which kwemu walks from (kw_set_pgd). Mappings: milestone 3.
++ * A user pmap: a zeroed Sv48 root table (level 0), direct-mapped, which
++ * kwemu walks from (kw_set_pgd).
+  */
+ pmap_t
+ pmap_create(void)
+ {
+ 	pmap_t pmap = kmem_zalloc(sizeof(*pmap), KM_SLEEP);
+-	struct vm_page *pg;
+ 
+-	for (;;) {
+-		uint64_t ticket = uvm_wait_prepare();
+-
+-		pg = uvm_pagealloc(NULL, 0, NULL, UVM_PGA_ZERO);
+-		if (pg != NULL)
+-			break;
+-		uvm_wait("pmap_create", ticket);
+-	}
+-	pmap->pm_pdetab = (pd_entry_t *)(vaddr_t)VM_PAGE_TO_PHYS(pg);
++	pmap->pm_pdetab = (pd_entry_t *)(vaddr_t)VM_PAGE_TO_PHYS(pmap_alloc_page(false));
+ 	pmap->pm_refcnt = 1;
+ 	return pmap;
+ }
+ 
++static void
++pmap_free_tables(pd_entry_t *table, int level)
++{
++	for (int i = 0; i < 512; i++) {
++		pd_entry_t pte = table[i];
++
++		if ((pte & PTE_V) == 0)
++			continue;
++		if (PTE_LEAF_P(pte))
++			panic("pmap_destroy: mapping left at level %d", level);
++		if (level < NLEVELS - 2)
++			pmap_free_tables((pd_entry_t *)(vaddr_t)PTE_TO_PA(pte), level + 1);
++		uvm_pagefree(PHYS_TO_VM_PAGE(PTE_TO_PA(pte)));
++	}
++}
++
+ void
+ pmap_destroy(pmap_t pmap)
+ {
+ 	KASSERT(pmap != pmap_kernel());
+ 	if (--pmap->pm_refcnt > 0)
+ 		return;
+-	KASSERT(pmap->pm_stats.resident_count == 0);
++	KASSERTMSG(pmap->pm_stats.resident_count == 0, "%ld resident",
++	    pmap->pm_stats.resident_count);
++	if (curcpu()->ci_pmap_cur == pmap)
++		curcpu()->ci_pmap_cur = NULL;
++	pmap_free_tables(pmap->pm_pdetab, 0);
+ 	uvm_pagefree(PHYS_TO_VM_PAGE((paddr_t)(vaddr_t)pmap->pm_pdetab));
+ 	kmem_free(pmap, sizeof(*pmap));
+ }
+@@ -146,6 +189,102 @@ pmap_reference(pmap_t pmap)
+ 	pmap->pm_refcnt++;
+ }
+ 
++/* The leaf entry for va, or NULL; allocates the intermediate tables if asked. */
++static pd_entry_t *
++pmap_pte(pmap_t pmap, vaddr_t va, bool create, bool canfail)
++{
++	pd_entry_t *table = pmap->pm_pdetab;
++
++	for (int level = 0; level < NLEVELS - 1; level++) {
++		pd_entry_t *pdep = &table[LEVEL_INDEX(va, level)];
++
++		if ((*pdep & PTE_V) == 0) {
++			struct vm_page *pg;
++
++			if (!create)
++				return NULL;
++			pg = pmap_alloc_page(canfail);
++			if (pg == NULL)
++				return NULL;
++			*pdep = PA_TO_PTE(VM_PAGE_TO_PHYS(pg)) | PTE_V;
++		}
++		KASSERT(!PTE_LEAF_P(*pdep));
++		table = (pd_entry_t *)(vaddr_t)PTE_TO_PA(*pdep);
++	}
++	return &table[LEVEL_INDEX(va, NLEVELS - 1)];
++}
++
++/* kwemu's TLB holds the current pmap only; it is dropped on every switch. */
++void
++pmap_flush_user(pmap_t pmap, vaddr_t sva, vaddr_t eva)
++{
++	struct cpu_info *ci = curcpu();
++
++	if (ci->ci_pmap_cur == pmap && ci->ci_kw != NULL)
++		kw_flush_tlb_range(ci->ci_kw, sva, eva);
++}
++
++static void
++pmap_pv_add(struct vm_page *pg, pmap_t pmap, vaddr_t va)
++{
++	struct pv_entry *pv = pool_get(&pmap_pv_pool, PR_WAITOK);
++
++	pv->pv_pmap = pmap;
++	pv->pv_va = va;
++	pv->pv_next = pg->mdpage.mdpg_pvh;
++	pg->mdpage.mdpg_pvh = pv;
++}
++
++static void
++pmap_pv_remove(struct vm_page *pg, pmap_t pmap, vaddr_t va)
++{
++	struct pv_entry **pvp, *pv;
++
++	for (pvp = &pg->mdpage.mdpg_pvh; (pv = *pvp) != NULL; pvp = &pv->pv_next) {
++		if (pv->pv_pmap == pmap && pv->pv_va == va) {
++			*pvp = pv->pv_next;
++			pool_put(&pmap_pv_pool, pv);
++			return;
++		}
++	}
++	panic("pmap_pv_remove: pmap %p va %#" PRIxVADDR " not mapped", pmap, va);
++}
++
++/* Record the A/D bits of a mapping about to go, and clear it. */
++static void
++pmap_remove_pte(pmap_t pmap, vaddr_t va, pd_entry_t *ptep)
++{
++	pd_entry_t pte = *ptep;
++	paddr_t pa = PTE_TO_PA(pte);
++	struct vm_page *pg = PHYS_TO_VM_PAGE(pa);
++
++	*ptep = 0;
++	if (pg != NULL && pmap_initialized) {
++		if (pte & PTE_A)
++			pg->mdpage.mdpg_flags |= PMAP_MD_REFERENCED;
++		if (pte & PTE_D)
++			pg->mdpage.mdpg_flags |= PMAP_MD_MODIFIED;
++		pmap_pv_remove(pg, pmap, va);
++	}
++	pmap->pm_stats.resident_count--;
++	if (pte & PTE_WIRED)
++		pmap->pm_stats.wired_count--;
++}
++
++static pd_entry_t
++pmap_prot_bits(vm_prot_t prot)
++{
++	pd_entry_t bits = PTE_V | PTE_U;
++
++	if (prot & VM_PROT_READ)
++		bits |= PTE_R;
++	if (prot & VM_PROT_WRITE)
++		bits |= PTE_R | PTE_W;
++	if (prot & VM_PROT_EXECUTE)
++		bits |= PTE_R | PTE_X;
++	return bits;
++}
++
+ /* Kernel mappings: identity below RAM's end, recorded in the window above. */
+ void
+ pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
+@@ -175,30 +314,102 @@ pmap_kremove(vaddr_t va, vsize_t size)
+ int
+ pmap_enter(pmap_t pmap, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
+ {
++	pd_entry_t *ptep, pte;
++	struct vm_page *pg;
++	bool canfail = (flags & PMAP_CANFAIL) != 0;
++
+ 	if (pmap == pmap_kernel()) {
+ 		pmap_kenter_pa(va, pa, prot, flags);
+ 		return 0;
+ 	}
+-	panic("pmap_enter: user pmaps not implemented yet");
++	KASSERT(va < VM_MAXUSER_ADDRESS);
++	ptep = pmap_pte(pmap, va, true, canfail);
++	if (ptep == NULL)
++		return ENOMEM;
++	if ((*ptep & PTE_V) != 0) {
++		if (PTE_TO_PA(*ptep) == pa) {
++			/* A protection or wiring change of the same page. */
++			if (*ptep & PTE_WIRED)
++				pmap->pm_stats.wired_count--;
++			pmap->pm_stats.resident_count--;
++			pg = PHYS_TO_VM_PAGE(pa);
++			if (pg != NULL && pmap_initialized)
++				pmap_pv_remove(pg, pmap, va);
++			*ptep = 0;
++		} else
++			pmap_remove_pte(pmap, va, ptep);
++	}
++	pte = PA_TO_PTE(pa) | pmap_prot_bits(prot);
++	/* The access that caused this fault happened: its A/D bits are set. */
++	if (flags & VM_PROT_ALL)
++		pte |= PTE_A;
++	if (flags & VM_PROT_WRITE)
++		pte |= PTE_D;
++	if (flags & PMAP_WIRED) {
++		pte |= PTE_WIRED;
++		pmap->pm_stats.wired_count++;
++	}
++	pg = PHYS_TO_VM_PAGE(pa);
++	if (pg != NULL && pmap_initialized)
++		pmap_pv_add(pg, pmap, va);
++	*ptep = pte;
++	pmap->pm_stats.resident_count++;
++	pmap_flush_user(pmap, va, va + PAGE_SIZE);
++	return 0;
+ }
+ 
+ void
+ pmap_remove(pmap_t pmap, vaddr_t sva, vaddr_t eva)
+ {
+-	if (pmap != pmap_kernel() && pmap->pm_stats.resident_count != 0)
+-		panic("pmap_remove: user pmaps not implemented yet");
++	if (pmap == pmap_kernel()) {
++		/* Wired window mappings (lwpctl pages, pmap_enter's kernel path). */
++		if (sva >= wasm_kva_start)
++			pmap_kremove(sva, eva - sva);
++		return;
++	}
++	for (vaddr_t va = sva; va < eva; va += PAGE_SIZE) {
++		pd_entry_t *ptep = pmap_pte(pmap, va, false, true);
++
++		if (ptep != NULL && (*ptep & PTE_V) != 0)
++			pmap_remove_pte(pmap, va, ptep);
++	}
++	pmap_flush_user(pmap, sva, eva);
+ }
+ 
+ void
+ pmap_protect(pmap_t pmap, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
+ {
+-	if (pmap != pmap_kernel() && pmap->pm_stats.resident_count != 0)
+-		panic("pmap_protect: user pmaps not implemented yet");
++	if (pmap == pmap_kernel())
++		return;
++	if ((prot & VM_PROT_READ) == 0) {
++		pmap_remove(pmap, sva, eva);
++		return;
++	}
++	for (vaddr_t va = sva; va < eva; va += PAGE_SIZE) {
++		pd_entry_t *ptep = pmap_pte(pmap, va, false, true);
++
++		if (ptep == NULL || (*ptep & PTE_V) == 0)
++			continue;
++		if ((prot & VM_PROT_WRITE) == 0)
++			*ptep &= ~(pd_entry_t)PTE_W;
++		if ((prot & VM_PROT_EXECUTE) == 0)
++			*ptep &= ~(pd_entry_t)PTE_X;
++	}
++	pmap_flush_user(pmap, sva, eva);
+ }
+ 
+ void
+ pmap_unwire(pmap_t pmap, vaddr_t va)
+ {
++	pd_entry_t *ptep;
++
++	if (pmap == pmap_kernel())
++		return;
++	ptep = pmap_pte(pmap, va, false, true);
++	if (ptep != NULL && (*ptep & (PTE_V | PTE_WIRED)) == (PTE_V | PTE_WIRED)) {
++		*ptep &= ~(pd_entry_t)PTE_WIRED;
++		pmap->pm_stats.wired_count--;
++	}
+ }
+ 
+ bool
+@@ -221,7 +432,76 @@ pmap_extract(pmap_t pmap, vaddr_t va, paddr_t *pap)
+ 		}
+ 		return false;
+ 	}
+-	return false;	/* no user mappings yet (milestone 3) */
++	if (va >= VM_MAXUSER_ADDRESS)
++		return false;
++	{
++		pd_entry_t *ptep = pmap_pte(pmap, va, false, true);
++
++		if (ptep == NULL || (*ptep & PTE_V) == 0)
++			return false;
++		if (pap != NULL)
++			*pap = PTE_TO_PA(*ptep) | (va & PAGE_MASK);
++		return true;
++	}
++}
++
++/*
++ * copy.c: the page behind a user address if it is mapped with the needed
++ * permission; marks it referenced (and modified for a write), as the
++ * access the kernel is about to make on the LWP's behalf would.
++ */
++bool
++pmap_user_lookup(pmap_t pmap, vaddr_t va, bool write, paddr_t *pap)
++{
++	pd_entry_t *ptep, pte;
++
++	if (va >= VM_MAXUSER_ADDRESS)
++		return false;
++	ptep = pmap_pte(pmap, va, false, true);
++	if (ptep == NULL)
++		return false;
++	pte = *ptep;
++	if ((pte & (PTE_V | PTE_U | PTE_R)) != (PTE_V | PTE_U | PTE_R))
++		return false;
++	if (write && (pte & PTE_W) == 0)
++		return false;
++	*ptep = pte | PTE_A | (write ? PTE_D : 0);
++	*pap = PTE_TO_PA(pte) | (va & PAGE_MASK);
++	return true;
++}
++
++/*
++ * kwemu faulted on a valid mapping with A clear (or D clear on a store):
++ * set the bits and let it retry, as hardware without Svadu does. False
++ * when the fault is a real one for uvm_fault().
++ */
++bool
++pmap_fault(pmap_t pmap, vaddr_t va, vm_prot_t atype)
++{
++	pd_entry_t *ptep, pte;
++
++	if (pmap == pmap_kernel() || va >= VM_MAXUSER_ADDRESS)
++		return false;
++	ptep = pmap_pte(pmap, va, false, true);
++	if (ptep == NULL)
++		return false;
++	pte = *ptep;
++	if ((pte & (PTE_V | PTE_U)) != (PTE_V | PTE_U))
++		return false;
++	if ((atype & VM_PROT_WRITE) && (pte & PTE_W) == 0)
++		return false;
++	if ((atype & VM_PROT_EXECUTE) && (pte & PTE_X) == 0)
++		return false;
++	if ((atype & VM_PROT_READ) && (pte & PTE_R) == 0)
++		return false;
++	pte |= PTE_A;
++	if (atype & VM_PROT_WRITE)
++		pte |= PTE_D;
++	if (pte == *ptep)
++		return false;	/* bits were set: not ours */
++	*ptep = pte;
++	pmap_flush_user(pmap, va, va + PAGE_SIZE);
++	return true;
+ }
+ 
+ paddr_t
+@@ -242,6 +522,15 @@ pmap_copy(pmap_t dst, pmap_t src, vaddr_t dva, vsize_t len, vaddr_t sva)
+ void
+ pmap_activate(lwp_t *l)
+ {
++	struct cpu_info *ci = curcpu();
++	pmap_t pmap = vm_map_pmap(&l->l_proc->p_vmspace->vm_map);
++
++	if (l != ci->ci_curlwp)
++		return;
++	ci->ci_pmap_cur = pmap;
++	if (ci->ci_kw != NULL)
++		kw_set_pgd(ci->ci_kw, pmap == pmap_kernel() ? 0 :
++		    (uint64_t)(vaddr_t)pmap->pm_pdetab);
+ }
+ 
+ void
+@@ -261,51 +550,99 @@ pmap_copy_page(paddr_t src, paddr_t dst)
+ 	memcpy((void *)(vaddr_t)dst, (const void *)(vaddr_t)src, PAGE_SIZE);
+ }
+ 
++/* Lower every mapping of the page to prot; VM_PROT_NONE removes them. */
+ void
+ pmap_page_protect(struct vm_page *pg, vm_prot_t prot)
+ {
++	struct pv_entry *pv, *next;
++
++	if ((prot & VM_PROT_READ) == 0) {
++		while ((pv = pg->mdpage.mdpg_pvh) != NULL) {
++			pmap_t pmap = pv->pv_pmap;
++			vaddr_t va = pv->pv_va;
++			pd_entry_t *ptep = pmap_pte(pmap, va, false, true);
++
++			KASSERT(ptep != NULL && (*ptep & PTE_V) != 0);
++			pmap_remove_pte(pmap, va, ptep);	/* drops pv */
++			pmap_flush_user(pmap, va, va + PAGE_SIZE);
++		}
++		return;
++	}
++	if ((prot & VM_PROT_WRITE) == 0) {
++		for (pv = pg->mdpage.mdpg_pvh; pv != NULL; pv = next) {
++			pd_entry_t *ptep = pmap_pte(pv->pv_pmap, pv->pv_va, false, true);
++
++			next = pv->pv_next;
++			if (ptep != NULL && (*ptep & PTE_V) != 0) {
++				if (*ptep & PTE_D)
++					pg->mdpage.mdpg_flags |= PMAP_MD_MODIFIED;
++				*ptep &= ~(pd_entry_t)PTE_W;
++				pmap_flush_user(pv->pv_pmap, pv->pv_va, pv->pv_va + PAGE_SIZE);
++			}
++		}
++	}
++}
++
++/* Gather the A/D bits of every mapping into the page; clear them if asked. */
++static int
++pmap_sync_bits(struct vm_page *pg, pd_entry_t clear)
++{
++	struct pv_entry *pv;
++	int flags = pg->mdpage.mdpg_flags;
++
++	for (pv = pg->mdpage.mdpg_pvh; pv != NULL; pv = pv->pv_next) {
++		pd_entry_t *ptep = pmap_pte(pv->pv_pmap, pv->pv_va, false, true);
++
++		if (ptep == NULL || (*ptep & PTE_V) == 0)
++			continue;
++		if (*ptep & PTE_A)
++			flags |= PMAP_MD_REFERENCED;
++		if (*ptep & PTE_D)
++			flags |= PMAP_MD_MODIFIED;
++		if (clear != 0 && (*ptep & clear) != 0) {
++			*ptep &= ~clear;
++			pmap_flush_user(pv->pv_pmap, pv->pv_va, pv->pv_va + PAGE_SIZE);
++		}
++	}
++	return flags;
+ }
+ 
+ bool
+ pmap_clear_modify(struct vm_page *pg)
+ {
+-	bool rv = (pg->mdpage.mdpg_flags & 2) != 0;
++	int flags = pmap_sync_bits(pg, PTE_D);
+ 
+-	pg->mdpage.mdpg_flags &= ~2;
+-	return rv;
++	pg->mdpage.mdpg_flags = flags & ~PMAP_MD_MODIFIED;
++	return (flags & PMAP_MD_MODIFIED) != 0;
+ }
+ 
+ bool
+ pmap_clear_reference(struct vm_page *pg)
+ {
+-	bool rv = (pg->mdpage.mdpg_flags & 1) != 0;
++	int flags = pmap_sync_bits(pg, PTE_A);
+ 
+-	pg->mdpage.mdpg_flags &= ~1;
+-	return rv;
++	pg->mdpage.mdpg_flags = flags & ~PMAP_MD_REFERENCED;
++	return (flags & PMAP_MD_REFERENCED) != 0;
+ }
+ 
+ bool
+ pmap_is_modified(struct vm_page *pg)
+ {
+-	return (pg->mdpage.mdpg_flags & 2) != 0;
++	return (pmap_sync_bits(pg, 0) & PMAP_MD_MODIFIED) != 0;
+ }
+ 
+ bool
+ pmap_is_referenced(struct vm_page *pg)
+ {
+-	return (pg->mdpage.mdpg_flags & 1) != 0;
++	return (pmap_sync_bits(pg, 0) & PMAP_MD_REFERENCED) != 0;
+ }
+ 
++/* Code the kernel wrote into a process (ptrace, exec): kwemu sees it after a flush. */
+ void
+ pmap_procwr(struct proc *p, vaddr_t va, size_t len)
+ {
+-	/* Code the kernel wrote: kwemu sees it after the next flush (milestone 3). */
+-}
+-
+-bool
+-pmap_fault(pmap_t pmap, vaddr_t va, vm_prot_t atype)
+-{
+-	return false;
++	pmap_flush_user(vm_map_pmap(&p->p_vmspace->vm_map), trunc_page(va),
++	    round_page(va + len));
+ }
+ 
+ /* PMAP_DIRECT: UBC and friends work on pages through the direct map. */
+-- 
+2.53.0
+

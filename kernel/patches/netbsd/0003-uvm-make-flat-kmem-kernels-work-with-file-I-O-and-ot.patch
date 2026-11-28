@@ -1,0 +1,197 @@
+From be13250b3344fa0b2ef1e6c3bcb430716a5201c8 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+Date: Sat, 28 Nov 2026 12:12:00 +0300
+Subject: [PATCH] uvm: make flat-kmem kernels work with file I/O and other
+ processes
+
+A __HAVE_FLAT_KMEM kernel reaches memory only through its direct map, so
+kernel_map's window addresses are bookkeeping that the CPU cannot use:
+- uvm_pagermapin: more than one page gets a physically contiguous bounce
+  buffer, filled from the pages for a write and copied back to them by
+  uvm_pagermapout for a read.
+- ubc_uiomove: always the direct path (the windowed one needs mappings).
+- uvm_io: fault each page of the extracted range in and copy through the
+  direct map (ptrace, ps reading another process's arguments).
+---
+ sys/uvm/uvm_bio.c   |  9 +++++
+ sys/uvm/uvm_io.c    | 20 ++++++++++
+ sys/uvm/uvm_pager.c | 90 +++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 119 insertions(+)
+
+diff --git a/sys/uvm/uvm_bio.c b/sys/uvm/uvm_bio.c
+index 9eb063d1..cf253cb1 100644
+--- a/sys/uvm/uvm_bio.c
++++ b/sys/uvm/uvm_bio.c
+@@ -757,6 +757,15 @@ ubc_uiomove(struct uvm_object *uobj, struct uio *uio, vsize_t todo, int advice,
+ 	KASSERT(((flags & UBC_WRITE) != 0 && uio->uio_rw == UIO_WRITE) ||
+ 	    ((flags & UBC_READ) != 0 && uio->uio_rw == UIO_READ));
+ 
++#ifdef __HAVE_FLAT_KMEM
++	/*
++	 * The windowed path needs kernel mappings the CPU can use, which a
++	 * flat-kmem kernel does not have; direct is the only way. (For a file
++	 * that is also mmapped, UBC_ISMAPPED, a uio into the file's own pages
++	 * could fault on a page this holds busy.)
++	 */
++	return ubc_uiomove_direct(uobj, uio, todo, advice, flags);
++#endif
+ #ifdef UBC_USE_PMAP_DIRECT
+ 	/*
+ 	 * during direct access pages need to be held busy to prevent them
+diff --git a/sys/uvm/uvm_io.c b/sys/uvm/uvm_io.c
+index b3255499..8a065359 100644
+--- a/sys/uvm/uvm_io.c
++++ b/sys/uvm/uvm_io.c
+@@ -123,7 +123,27 @@ uvm_io(struct vm_map *map, struct uio *uio, int flags)
+ 		sz = chunksz - pageoffset;
+ 		if (sz > togo)
+ 			sz = togo;
++#ifdef __HAVE_FLAT_KMEM
++		/*
++		 * The extracted range is in kernel_map's window, which the CPU
++		 * cannot use: fault each page in and copy through the direct map.
++		 */
++		for (vsize_t done = 0; error == 0 && done < sz;) {
++			const vaddr_t va = kva + pageoffset + done;
++			const vsize_t n = MIN(sz - done, PAGE_SIZE - (va & PAGE_MASK));
++			paddr_t pa;
++
++			error = uvm_fault(kernel_map, trunc_page(va),
++			    uio->uio_rw == UIO_READ ? VM_PROT_READ : VM_PROT_WRITE);
++			if (error == 0 && !pmap_extract(pmap_kernel(), va, &pa))
++				error = EFAULT;
++			if (error == 0)
++				error = uiomove((void *)PMAP_DIRECT_MAP(pa), n, uio);
++			done += n;
++		}
++#else
+ 		error = uiomove((void *) (kva + pageoffset), sz, uio);
++#endif
+ 		togo -= sz;
+ 		baseva += chunksz;
+ 
+diff --git a/sys/uvm/uvm_pager.c b/sys/uvm/uvm_pager.c
+index 001a78e8..701611ae 100644
+--- a/sys/uvm/uvm_pager.c
++++ b/sys/uvm/uvm_pager.c
+@@ -42,6 +42,7 @@ __KERNEL_RCSID(0, "$NetBSD: uvm_pager.c,v 1.137 2026/07/18 01:06:15 thorpej Exp
+ #include <sys/systm.h>
+ #include <sys/atomic.h>
+ #include <sys/vnode.h>
++#include <sys/kmem.h>
+ #include <sys/buf.h>
+ 
+ #include <uvm/uvm.h>
+@@ -179,6 +180,88 @@ uvm_pagermapdirect(void *kva, size_t sz, void *cookie)
+  * map and then use pmap_enter() to put the mappings in by hand.
+  */
+ 
++#ifdef __HAVE_FLAT_KMEM
++/*
++ * A kernel that reaches memory only through its direct map (uvm_km.c)
++ * cannot map a set of scattered pages at consecutive addresses. So for
++ * more than one page, uvm_pagermapin() returns a physically contiguous
++ * bounce buffer: filled from the pages for a write (host -> device) and
++ * copied back to them by uvm_pagermapout() for a read (device -> host).
++ * Code between the two (I/O, zeroing a tail) sees one buffer either way.
++ */
++struct pager_bounce {
++	LIST_ENTRY(pager_bounce) pb_list;
++	vaddr_t		pb_kva;
++	int		pb_npages;
++	bool		pb_read;
++	struct vm_page	*pb_pages[];
++};
++static LIST_HEAD(, pager_bounce) pager_bounces = LIST_HEAD_INITIALIZER(pager_bounces);
++static kmutex_t pager_bounce_lock;
++static bool pager_bounce_init;
++
++static vaddr_t
++uvm_pager_bounce_in(struct vm_page **pps, int npages, int flags)
++{
++	const bool waitok = (flags & UVMPAGER_MAPIN_WAITOK) != 0 &&
++	    !uvm_lwp_is_pagedaemon(curlwp);
++	const size_t recsz = sizeof(struct pager_bounce) + npages * sizeof(pps[0]);
++	struct pager_bounce *pb;
++	vaddr_t kva;
++
++	if (!pager_bounce_init) {
++		mutex_init(&pager_bounce_lock, MUTEX_DEFAULT, IPL_VM);
++		pager_bounce_init = true;
++	}
++	pb = kmem_intr_alloc(recsz, waitok ? KM_SLEEP : KM_NOSLEEP);
++	if (pb == NULL)
++		return 0;
++	kva = uvm_km_alloc(kernel_map, ptoa(npages), 0,
++	    UVM_KMF_WIRED | (waitok ? 0 : UVM_KMF_NOWAIT));
++	if (kva == 0) {
++		kmem_intr_free(pb, recsz);
++		return 0;
++	}
++	pb->pb_kva = kva;
++	pb->pb_npages = npages;
++	pb->pb_read = (flags & UVMPAGER_MAPIN_READ) != 0;
++	for (int i = 0; i < npages; i++) {
++		KASSERT(pps[i] != NULL && (pps[i]->flags & PG_BUSY) != 0);
++		pb->pb_pages[i] = pps[i];
++		if (!pb->pb_read)
++			memcpy((void *)(kva + ptoa(i)),
++			    (const void *)PMAP_DIRECT_MAP(VM_PAGE_TO_PHYS(pps[i])),
++			    PAGE_SIZE);
++	}
++	mutex_enter(&pager_bounce_lock);
++	LIST_INSERT_HEAD(&pager_bounces, pb, pb_list);
++	mutex_exit(&pager_bounce_lock);
++	return kva;
++}
++
++static void
++uvm_pager_bounce_out(vaddr_t kva, int npages)
++{
++	struct pager_bounce *pb;
++
++	mutex_enter(&pager_bounce_lock);
++	LIST_FOREACH(pb, &pager_bounces, pb_list)
++		if (pb->pb_kva == kva)
++			break;
++	if (pb != NULL)
++		LIST_REMOVE(pb, pb_list);
++	mutex_exit(&pager_bounce_lock);
++	KASSERTMSG(pb != NULL && pb->pb_npages == npages,
++	    "uvm_pagermapout: %#" PRIxVADDR " (%d pages) was not mapped in", kva, npages);
++	if (pb->pb_read)
++		for (int i = 0; i < npages; i++)
++			memcpy((void *)PMAP_DIRECT_MAP(VM_PAGE_TO_PHYS(pb->pb_pages[i])),
++			    (const void *)(kva + ptoa(i)), PAGE_SIZE);
++	uvm_km_free(kernel_map, kva, ptoa(npages), UVM_KMF_WIRED);
++	kmem_intr_free(pb, sizeof(*pb) + npages * sizeof(pb->pb_pages[0]));
++}
++#endif /* __HAVE_FLAT_KMEM */
++
+ vaddr_t
+ uvm_pagermapin(struct vm_page **pps, int npages, int flags)
+ {
+@@ -208,6 +291,9 @@ uvm_pagermapin(struct vm_page **pps, int npages, int flags)
+ 		return kva;
+ 	}
+ #endif
++#ifdef __HAVE_FLAT_KMEM
++	return uvm_pager_bounce_in(pps, npages, flags);
++#endif
+ 
+ 	/*
+ 	 * compute protection.  outgoing I/O only needs read
+@@ -292,6 +378,10 @@ uvm_pagermapout(vaddr_t kva, int npages)
+ 		return;
+ 	}
+ #endif
++#ifdef __HAVE_FLAT_KMEM
++	uvm_pager_bounce_out(kva, npages);
++	return;
++#endif
+ 
+ 	/*
+ 	 * duplicate uvm_unmap, but add in pager_map_wanted handling.
+-- 
+2.53.0
+
