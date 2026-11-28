@@ -65,19 +65,24 @@ do_src() {
 
 # config(8) for the host: a yacc grammar, a lex scanner and C++.
 do_tools() {
+	# Berkeley yacc, as the sources expect (bison's header breaks the C++
+	# files); macOS's yacc is one, Linux has it as byacc.
+	YACC=${YACC:-$(command -v byacc || echo yacc)}
 	c=$src/usr.sbin/config
 	b=$tools/config
 	rm -rf "$b"
 	mkdir -p "$b" "$tools/bin"
 	(cd "$b" &&
-		yacc -d -o config.c "$c/config.y" && mv config.h y.tab.h &&
+		"$YACC" -d -o config.c "$c/config.y" && mv config.h y.tab.h &&
 		lex -o lang.c "$c/lang.l" &&
 		python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read(); open("kernconf.c", "w").write("char kernconfstr[] = {" + ",".join(str(b) for b in d) + ",0};\n")' "$c/kernconf.tmpl" &&
 		for f in config.c lang.c kernconf.c "$c/mkheaders.c"; do
-			cc -c -I. -I"$c" -D'__unused=__attribute__((unused))' -Wno-everything "$f"
+			cc -c -I. -I"$c" -include "$root/kernel/tools/freebsd-config-compat.h" \
+				-Wno-everything "$f" || exit 1
 		done &&
 		for f in main mkmakefile mkoptions; do
-			c++ -std=c++17 -c -I. -I"$c" -D'__unused=__attribute__((unused))' -Wno-everything "$c/$f.cc"
+			c++ -std=c++17 -c -I. -I"$c" -include "$root/kernel/tools/freebsd-config-compat.h" \
+				-Wno-everything "$c/$f.cc" || exit 1
 		done &&
 		c++ -o "$tools/bin/config" ./*.o)
 	ls -l "$tools/bin/config"
