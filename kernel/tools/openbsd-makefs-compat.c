@@ -1,0 +1,76 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tsiry Sandratraina */
+
+/*
+ * OpenBSD's makefs(8) on macOS (kernel/openbsd.sh tools): OpenBSD's libc
+ * functions it calls, and stubs for the file systems left out (only FFS
+ * is built).
+ */
+
+#include <ctype.h>
+#include <err.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+int
+pledge(const char *promises, const char *execpromises)
+{
+	return 0;
+}
+
+int
+unveil(const char *path, const char *permissions)
+{
+	return 0;
+}
+
+void
+srandom_deterministic(unsigned int seed)
+{
+	srandom(seed);
+}
+
+/* scan_scaled(3): "512", "64k", "2g", "1.5M" in bytes. */
+int
+scan_scaled(char *s, long long *result)
+{
+	long double v;
+	char *end;
+
+	errno = 0;
+	v = strtold(s, &end);
+	if (end == s || v < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	switch (toupper((unsigned char)*end)) {
+	case 'E': v *= 1024;	/* FALLTHROUGH */
+	case 'P': v *= 1024;	/* FALLTHROUGH */
+	case 'T': v *= 1024;	/* FALLTHROUGH */
+	case 'G': v *= 1024;	/* FALLTHROUGH */
+	case 'M': v *= 1024;	/* FALLTHROUGH */
+	case 'K': v *= 1024;	/* FALLTHROUGH */
+	case 'B': end++;	/* FALLTHROUGH */
+	case '\0': break;
+	default:
+		errno = EINVAL;
+		return -1;
+	}
+	if (*end != '\0' || v > (long double)INT64_MAX) {
+		errno = *end != '\0' ? EINVAL : ERANGE;
+		return -1;
+	}
+	*result = (long long)v;
+	return 0;
+}
+
+#define	NOT_BUILT(fs) \
+	void fs##_prep_opts(void *o) {} \
+	void fs##_cleanup_opts(void *o) {} \
+	int fs##_parse_opts(const char *opt, void *o) { return 0; } \
+	void fs##_makefs(const char *i, const char *d, void *r, void *o) \
+	{ errx(1, #fs ": not built (kernel/openbsd.sh builds only ffs)"); }
+
+NOT_BUILT(cd9660)
+NOT_BUILT(msdos)

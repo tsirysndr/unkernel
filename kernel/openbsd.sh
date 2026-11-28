@@ -1,0 +1,269 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+#
+# Build the OpenBSD kernel for wasm (.agents/openbsd.md): the OpenBSD
+# source tree (sparse) with kernel/patches/openbsd/ applied, OpenBSD's
+# config(8) built for the host, the GENERIC kernel as a wasm64 module with
+# kwemu linked in, and disks from OpenBSD/arm64's base set.
+#
+#   kernel/openbsd.sh src       clone OpenBSD (sparse) into vendor/src/openbsd, apply the patches
+#   kernel/openbsd.sh tools     build config(8) into vendor/build/openbsd-tools
+#   kernel/openbsd.sh kernel    zig build (kwemu), config + build GENERIC and GENERIC.MP
+#                               (wasm64), lowered to vendor/build/openbsd/openbsd32.wasm
+#                               and openbsd-mp32.wasm
+#   kernel/openbsd.sh rootfs    vendor/build/openbsd/root.fs: FFS image of the base set's
+#                               /bin and /sbin (static), for rd0
+#   kernel/openbsd.sh image     vendor/build/openbsd/openbsd.img: FFS disk of the base set
+#   kernel/openbsd.sh all       src, tools, kernel, rootfs, image
+#   kernel/openbsd.sh run [ARGS]  boot single-user from root.fs on the SDK host
+#   kernel/openbsd.sh boot [ARGS] boot multi-user from openbsd.img (--disk) to a login prompt
+#   CPUS=N kernel/openbsd.sh boot|run  the same on N CPUs (GENERIC.MP, --cpus N)
+#   MEM=MiB kernel/openbsd.sh boot|run  memory (default 1024)
+#   kernel/openbsd.sh export    re-export kernel/patches/openbsd from branch kw-wasm
+#
+# Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
+# bmake, yacc and lex, Zig 0.16, Node 24 with JSPI (--experimental-wasm-jspi),
+# and for image macOS's hdiutil (the base set needs a case-sensitive file
+# system to stage).
+
+set -e
+root=$(cd "$(dirname "$0")/.." && pwd)
+src=$root/vendor/src/openbsd
+tools=$root/vendor/build/openbsd-tools
+out=$root/vendor/build/openbsd
+CPUS=${CPUS:-1}
+MEM=${MEM:-1024}		# MiB: OpenBSD with a few CPUs pages hard in 256
+OPENBSD_REPO=${OPENBSD_REPO:-https://github.com/openbsd/src}
+OPENBSD_COMMIT=${OPENBSD_COMMIT:-53a9b6751d0d}	# master, 2026-11-28
+LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
+WASM_LD=${WASM_LD:-/opt/homebrew/bin/wasm-ld}
+WASM_OPT=${WASM_OPT:-wasm-opt}		# Binaryen >= 133 (--table64-lowering)
+BMAKE=${BMAKE:-bmake}
+MAKEFS=$tools/bin/makefs
+# User space: OpenBSD 8.0/arm64's base set (etc.tgz, /etc, is inside it).
+BASE_URL=${BASE_URL:-https://cdn.openbsd.org/pub/OpenBSD/8.0/arm64/base80.tgz}
+BASE_SHA256=92cfeda3da21d14f10f0687d194a3a6ec99fbf89140f927369e37f917ca35ed9
+
+# What the kernel and config(8) need from the tree.
+sparse="sys usr.sbin/config usr.sbin/makefs"
+
+do_src() {
+	if [ ! -d "$src/.git" ]; then
+		mkdir -p "$root/vendor/src"
+		git clone --filter=blob:none --no-checkout "$OPENBSD_REPO" "$src"
+		git -C "$src" sparse-checkout init --cone
+		# shellcheck disable=SC2086
+		git -C "$src" sparse-checkout set $sparse
+		git -C "$src" checkout -q "$OPENBSD_COMMIT"
+	fi
+	if ! git -C "$src" rev-parse -q --verify kw-wasm >/dev/null; then
+		git -C "$src" checkout -q -b kw-wasm "$OPENBSD_COMMIT"
+		git -C "$src" am "$root"/kernel/patches/openbsd/*.patch
+	fi
+	git -C "$src" checkout -q kw-wasm
+}
+
+# config(8) for the host: a yacc grammar, a lex scanner and C, with shims
+# for what OpenBSD's libc has (kernel/tools/openbsd-config-compat.*);
+# -e, which edits a kernel binary, is left out.
+do_tools() {
+	c=$src/usr.sbin/config
+	b=$tools/config
+	rm -rf "$b"
+	mkdir -p "$b" "$tools/bin"
+	(cd "$b" &&
+		yacc -d -o gram.c "$c/gram.y" &&
+		lex -o scan.c "$c/scan.l" &&
+		for f in gram.c scan.c "$c"/files.c "$c"/hash.c "$c"/main.c \
+		    "$c"/misc.c "$c"/mkheaders.c "$c"/mkioconf.c "$c"/mkmakefile.c \
+		    "$c"/mkswap.c "$c"/pack.c "$c"/sem.c "$c"/util.c \
+		    "$root/kernel/tools/openbsd-config-compat.c"; do
+			cc -c -I. -I"$c" -include "$root/kernel/tools/openbsd-config-compat.h" \
+				-Werror=implicit-function-declaration -Wno-everything "$f"
+		done &&
+		cc -o "$tools/bin/config" ./*.o)
+	# makefs(8), FFS only (cd9660 and msdos are stubbed out), with the
+	# OpenBSD headers it needs, and shims (kernel/tools/openbsd-makefs-compat.*).
+	m=$src/usr.sbin/makefs
+	b=$tools/makefs
+	rm -rf "$b"
+	mkdir -p "$b/inc/sys" "$b/inc/machine"
+	ln -s "$src/sys/ufs" "$b/inc/ufs"
+	cp "$src/sys/sys/disklabel.h" "$b/inc/sys/"
+	cp "$src/sys/arch/arm64/include/disklabel.h" "$b/inc/machine/"
+	# OpenBSD's struct uuid for <sys/disklabel.h>, without its uuid_t
+	# (the host has its own).
+	cat > "$b/inc/sys/uuid.h" <<'UUID'
+#define	_UUID_NODE_LEN	6
+struct uuid {
+	uint32_t	time_low;
+	uint16_t	time_mid;
+	uint16_t	time_hi_and_version;
+	uint8_t		clock_seq_hi_and_reserved;
+	uint8_t		clock_seq_low;
+	uint8_t		node[_UUID_NODE_LEN];
+};
+UUID
+	(cd "$b" &&
+		for f in "$m"/makefs.c "$m"/walk.c "$m"/xmalloc.c "$m"/ffs.c "$m"/ffs/*.c \
+		    "$root/kernel/tools/openbsd-makefs-compat.c"; do
+			cc -c -I"$m" -Iinc -include "$root/kernel/tools/openbsd-makefs-compat.h" \
+				-Werror=implicit-function-declaration -Wno-everything "$f"
+		done &&
+		cc -o "$tools/bin/makefs" ./*.o 2>/dev/null)
+	ls -l "$tools/bin/makefs"
+}
+
+# build_kernel CONF KWEMU OUT: config, make, lower to OUT.
+build_kernel() {
+	compile=$out/compile/$1
+	mkdir -p "$compile"
+	(cd "$src/sys/arch/wasm/conf" &&
+		"$tools/bin/config" -s "$src/sys" -b "$compile" "$1")
+	(cd "$compile" && unset CPPFLAGS CFLAGS LDFLAGS &&
+		"$BMAKE" -j8 LLVM_BIN="$LLVM_BIN" WASM_LD="$WASM_LD" KWEMU="$2")
+	# The 32-bit-memory build, as for Linux, NetBSD and FreeBSD.
+	"$WASM_OPT" -g --memory64-lowering --table64-lowering -O2 --enable-bulk-memory \
+		--enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals \
+		--enable-threads "$compile/bsd" -o "$3"
+	ls -l "$compile/bsd" "$3"
+}
+
+do_kernel() {
+	# kwemu with its JIT (unkernel.kw_host_jit_*, which the SDK host serves),
+	# and with atomics for GENERIC.MP's shared memory.
+	(cd "$root" && zig build -Dkwemu-jit=true)
+	(cd "$root" && zig build -Dkwemu-jit=true -Dkwemu-atomics=true --prefix vendor/build/kwemu-smp)
+	cp "$root/include/kw_emu.h" "$src/sys/arch/wasm/include/kw_emu.h"
+	build_kernel GENERIC "$root/zig-out/lib/libkwemu.a" "$out/openbsd32.wasm"
+	build_kernel GENERIC.MP "$root/vendor/build/kwemu-smp/lib/libkwemu.a" "$out/openbsd-mp32.wasm"
+}
+
+kernel_args() {
+	if [ "$CPUS" -gt 1 ]; then
+		echo "--kernel $out/openbsd-mp32.wasm --cpus $CPUS"
+	else
+		echo "--kernel $out/openbsd32.wasm"
+	fi
+}
+
+fetch_base() {
+	mkdir -p "$out"
+	set=$out/base80.tgz
+	if [ ! -f "$set" ] || [ "$(shasum -a 256 "$set" | cut -d' ' -f1)" != "$BASE_SHA256" ]; then
+		curl -fL -o "$set.tmp" "$BASE_URL"
+		[ "$(shasum -a 256 "$set.tmp" | cut -d' ' -f1)" = "$BASE_SHA256" ] ||
+			{ echo "base80.tgz: checksum mismatch" >&2; exit 1; }
+		mv "$set.tmp" "$set"
+	fi
+}
+
+# An FFS2 image of STAGE (SIZE), with owners, modes and device nodes from
+# SPEC (makefs -F, kernel/tools/openbsd-spec.py) and a disklabel (rdroot:
+# partition a over the image; OpenBSD opens no disk without one). Blocks
+# and fragments are newfs's defaults, an inode per 8 KiB; rdroot leaves
+# no reserve (minfree=0).
+make_ffs() {
+	rm -f "$4"
+	mkdir -p "$1/dev/fd"
+	"$MAKEFS" -t ffs -o version=2,rdroot,minfree=0,bsize=16384,fsize=2048,density=8192 \
+		-s "$3" -F "$2" "$4" "$1"
+	ls -l "$4"
+}
+
+# root.fs: the base set's /bin and /sbin (static) and the password files,
+# for single-user (init asks for a shell; RETURN takes /bin/sh). The
+# kernel reads it as the host's "initrd" into rd0, the root.
+do_rootfs() {
+	fetch_base
+	stage=$out/root
+	rm -rf "$stage" "$out/etc-set"
+	mkdir -p "$stage/etc" "$stage/tmp" "$stage/root" "$stage/mnt" "$out/etc-set"
+	chmod 1777 "$stage/tmp"
+	tar xzf "$set" -C "$stage" ./bin ./sbin ./var/sysmerge/etc.tgz
+	tar xzf "$stage/var/sysmerge/etc.tgz" -C "$out/etc-set"
+	rm -rf "$stage/var"
+	for f in master.passwd passwd pwd.db spwd.db group login.conf; do
+		cp "$out/etc-set/etc/$f" "$stage/etc/$f"
+	done
+	python3 -I "$root/kernel/tools/openbsd-spec.py" "$stage" > "$out/root.spec"
+	make_ffs "$stage" "$out/root.spec" 48m "$out/root.fs"
+}
+
+# openbsd.img: the base set and its /etc on FFS, configured for this
+# machine: root on kwd0a, a getty on the console (kwcons, which has com's
+# major), no relinking at boot (it would take minutes emulated), and no
+# network services that need keys generated first. Staged on a
+# case-sensitive volume: the set has names that differ in case only.
+do_image() {
+	fetch_base
+	vol=$out/stage.sparseimage
+	mnt=$out/stage
+	[ -f "$vol" ] || hdiutil create -size 4g -fs 'Case-sensitive APFS' \
+		-type SPARSE -volname obstage "$vol" >/dev/null
+	mkdir -p "$mnt"
+	mount | grep -q " on $mnt " || hdiutil attach -nobrowse -mountpoint "$mnt" "$vol" >/dev/null
+	stage=$mnt/image
+	[ ! -d "$stage" ] || chmod -R u+rwX "$stage"
+	rm -rf "$stage"
+	mkdir -p "$stage"
+	tar xzf "$set" -C "$stage"
+	chmod -R u+rwX "$stage"	# the spec has the real modes
+	tar xzf "$stage/var/sysmerge/etc.tgz" -C "$stage"
+	chmod -R u+rwX "$stage"
+	rm -rf "$stage/usr/share/relink"
+	echo openbsd > "$stage/etc/myname"
+	cat > "$stage/etc/fstab" <<'FSTAB'
+/dev/kwd0a / ffs rw 1 1
+FSTAB
+	cat > "$stage/etc/rc.conf.local" <<'RC'
+# unkernel (kernel/openbsd.sh image)
+library_aslr=NO
+pf=NO
+sshd_flags=NO
+smtpd_flags=NO
+sndiod_flags=NO
+ntpd_flags=NO
+RC
+	echo "inet autoconf" > "$stage/etc/hostname.kwnet0"
+	python3 -I "$root/kernel/tools/openbsd-spec.py" "$stage" \
+		"$set" "$stage/var/sysmerge/etc.tgz" > "$out/image.spec"
+	make_ffs "$stage" "$out/image.spec" 2g "$out/openbsd.img"
+	hdiutil detach "$mnt" >/dev/null
+}
+
+# Multi-user from openbsd.img: rc, then getty and login on the console.
+# The SDK writes the image in place; --snapshot keeps the writes in memory.
+do_boot() {
+	cd "$root"
+	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+		$(kernel_args) --initrd none --disk "$out/openbsd.img" \
+		--distro none --mem "$MEM" "$@"
+}
+
+# Single user (-s): init asks for a shell; RETURN takes /bin/sh.
+do_run() {
+	cd "$root"
+	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+		$(kernel_args) --initrd "$out/root.fs" --append "-s" \
+		--distro none --no-net --mem "$MEM" "$@"
+}
+
+do_export() {
+	rm -f "$root"/kernel/patches/openbsd/*.patch
+	git -C "$src" format-patch -N -o "$root/kernel/patches/openbsd" "$OPENBSD_COMMIT..kw-wasm"
+}
+
+case "${1:-all}" in
+src) do_src ;;
+tools) do_tools ;;
+kernel) do_kernel ;;
+rootfs) do_rootfs ;;
+image) do_image ;;
+all) do_src; do_tools; do_kernel; do_rootfs; do_image ;;
+run) shift; do_run "$@" ;;
+boot) shift; do_boot "$@" ;;
+export) do_export ;;
+*) echo "usage: $0 src|tools|kernel|rootfs|image|all|run [ARGS]|boot [ARGS]|export" >&2; exit 2 ;;
+esac
