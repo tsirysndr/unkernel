@@ -21,8 +21,9 @@ DNS and HTTP (`ftp -o - http://example.com/`) work through the CLI's
 default backend. `kernel/netbsd.sh run` boots single-user from the
 rescue set instead. Both work in Node and Bun. Checked by hand:
 `uname`, `df`, `mount`, `ps`, `sysctl`, `awk`, `dmesg`, pipes, tmpfs,
-`sleep`, `date`, signal handlers, job control, a fatal SIGSEGV. Not
-there: SMP (one CPU), a bundle, the page.
+`sleep`, `date`, signal handlers, job control, a fatal SIGSEGV. With
+`CPUS=N` the MP kernel brings up N CPUs (2, 4 and 8 tried), but user
+processes still all run on CPU 0 (SMP). Not there: a bundle, the page.
 
 ## Goal and non-goals
 
@@ -51,6 +52,8 @@ kernel/netbsd.sh run --timeout 60 --input $'\nls /\nhalt\n' --input-delay 8
 kernel/netbsd.sh export         # kernel/patches/netbsd/ from the kw-wasm branch
 ```
 
+- `CPUS=N` runs `boot` and `run` on the `GENERIC_MP` kernel with
+  `--cpus N` (SMP, below).
 - `boot` attaches `netbsd.img` with `--disk` (written in place) and
   `root=ld0a`. The image (`do_image`, `kernel/tools/netbsd-image-spec.py`)
   is the sets extracted without root, then `makefs -F spec -N etc`: owner,
@@ -371,21 +374,79 @@ memory work with user processes; all under `#ifdef __wasm__` or
    `random_get`, the lowered 32-bit module.
 5. **Network** (done 2026-11-28): `if_kwnet`, dhcpcd, ICMP, DNS and TCP
    through the SDK's stack.
-6. A **bundle** (the kernel and a disk image the page can fetch), the
-   page, **snapshots** (parking), **SMP** (below).
+6. **SMP** (started: the secondaries come up; below), a **bundle** (the
+   kernel and a disk image the page can fetch), the page, **snapshots**
+   (parking).
 
 ## SMP
 
-The NetBSD kernel is uniprocessor: `MAXCPUS 1`, one `struct cpu_info`,
-`spl` a variable, no kernel preemption, `atomic_wasm.c` built without the
-atomics feature. The Linux port's SMP kernel (kernel/smp.md) is the
-template, and kwemu and the host already support it (a `kw_cpu` per CPU,
-`-Dkwemu-atomics`, `wasm_cpu_start` running each CPU as another instance
-on a shared memory in a worker). NetBSD needs: a link with
-`--shared-memory` and `-matomics`, `wasm_cpu_start` from
-`cpu_boot_secondary_processors`, per-CPU IRQ words and IPIs (xcalls,
-and shootdowns of the other CPUs' kwemu TLBs), real spin locks, and a
-JSPI stack per CPU for its idle LWP. Not started.
+`GENERIC_MP` (`options MULTIPROCESSOR`, `makeoptions KW_SMP="1"`) is the
+same tree linked with `--shared-memory --max-memory=4294967296` and wasm
+atomics (`-matomics -mbulk-memory`), with kwemu built with
+`-Dkwemu-atomics=true` (`vendor/build/kwemu-smp`); `GENERIC` stays
+uniprocessor and never imports `wasm_cpu_start` (the host's sign of an
+SMP kernel). `CPUS=N kernel/netbsd.sh boot|run` loads the MP kernel with
+`--cpus N`. State (2026-11-28): 2, 4 and 8 CPUs come up, single-user and
+multi-user (rc, login, network, power-off); `hw.ncpu` says N. **The
+secondaries are offline to the scheduler** (`cpuctl list`: `offline`):
+they run only the LWPs bound to them (`idle/N`, `xcall/N`, `softnet/N`,
+`softclk/N`, `softbio/N`, `softser/N`, `icmp_wqinput/N`), and every
+unbound LWP, user processes included, runs on CPU 0.
+
+- **Model** (the Linux port's, kernel/smp.md): every CPU is another
+  instance of the module on the shared memory, in a thread of its own
+  (the host's `wasm_cpu_start`). Wasm globals are per instance, so
+  `__stack_pointer` and `curcpu()` (`wasm_curcpu_g`, locore.S; CPU 0 sets
+  it first thing in `_start`) are per CPU. `cpu_info_store[MAXCPUS]`
+  (32) is indexed by `cpu_index`; `CPU_INFO_FOREACH` walks it up to
+  `ncpu` (at least 1: `main` asserts the boot CPU is seen before
+  `mi_cpu_attach`).
+- **Count**: the host's `wasm_cpu_count()` (`--cpus N`), capped by
+  `MAXCPUS` and the `ncpu=` boot argument; kwbus attaches that many
+  `cpu`s.
+- **Shared data**: the first instance's start function initialises the
+  data segments while `__wasm_init_memory_flag` reads 0; it is exported,
+  the host checks it reads 2 before starting a secondary, and `_start`
+  keeps its page out of the allocator (its address from `wasm_init_flag`).
+- **Bring-up**: `cpu_attach` runs `mi_cpu_attach` for each secondary
+  (its idle LWP, softints, xcall thread). After autoconf
+  `cpu_boot_secondary_processors` calls `wasm_cpu_start(cpu, idle)` and
+  waits (`kpause`, up to 30 s) for `ci_hatched`. The new instance enters
+  `kw_secondary_entry(idle)`, which moves to the idle LWP's u-area before
+  any C, then `wasm_secondary_start`: set curcpu, `ci_curlwp`, the clock,
+  `SPCF_OFFLINE`, `kcpuset_running`, then `idle_loop`.
+- **Interrupts**: each CPU polls its own word (`ci_irq_word`); CPU 0's
+  is `wasm_host_irqs`, where all device bits arrive (devices run on
+  CPU 0). IPIs are bits 24-28 (`machine/intr.h`): XCALL
+  (`xc_ipi_handler`, for `xc_send_ipi`), GENERIC (`ipi_cpu_handler`, for
+  `cpu_ipi`), RESCHED (the scheduler already set `ci_want_resched`), HALT
+  (`cpu_reboot`), KICK. `wasm_ipi_send` ORs the bit in atomically and
+  `memory.atomic.notify`s the word. A secondary idles in
+  `memory.atomic.wait32` on its word (it blocks its thread; it has no
+  `poll_oneoff`); CPU 0 idles in `poll_oneoff`, and its host also ends
+  that wait when its word changes. Each CPU runs its own `hardclock`
+  (callouts are per CPU) from its own deadline.
+- **What a secondary's host serves**: `clock_time_get`, `random_get`,
+  `fd_write`, `sched_yield`, `proc_exit`, the task switch and the JIT
+  (js/core/cpu.ts). Anything else (`poll_oneoff`, the devices) is fatal
+  there, so device and console input code must stay on CPU 0.
+
+Next, in order:
+1. **User processes on the secondaries.** A JSPI stack belongs to the
+   host thread that made it, so an LWP may only run where it first ran.
+   Plan: each LWP's stack CPU in `l_md`; the scheduler (`sched_takecpu`,
+   `sched_catchlwp`, `sched_steal`, `sched_idle_migrate` in
+   `kern_runq.c`) never moves an LWP off it; new LWPs placed across
+   online CPUs at creation (fork, `lwp_create`). Then clear
+   `SPCF_OFFLINE`, give each CPU its kwemu state (`KW_CPU_SIZE`, from
+   boot memory), and the uniprocessor shortcuts: `ci_pmap_cur` per CPU
+   is done, but a pmap change must flush every CPU that has the pmap
+   loaded (a per-pmap CPU set and an xcall or IPI, as Linux's
+   `mm_cpumask`).
+2. **Moving LWPs** where their stack can be dropped (on the way to user
+   mode, as Linux's `ARCH_TASKS_STAY_ON_CPU`, with `wasm_stack_drop`).
+3. A **stress test** (parallel CPU-bound jobs, `make -j`, network
+   traffic) and the default.
 
 ## Risks and open questions
 
