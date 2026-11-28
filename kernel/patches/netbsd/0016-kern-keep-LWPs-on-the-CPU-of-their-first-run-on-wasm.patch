@@ -1,0 +1,114 @@
+From e136932391d9fc99e1088b81136bbc371819e2cb Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 14:28:00 +0300
+Subject: [PATCH] kern: keep LWPs on the CPU of their first run on wasm
+
+An LWP's kernel stack is a JSPI stack in the host thread of the CPU that
+first ran it, so the wasm port binds every LWP there (LP_BOUND), and
+the scheduler must place it well when it is new: sched_takecpu puts
+every new LWP, vfork children too (which could only be scattered after
+their execve, when they are already bound), on the online CPU with the
+fewest runnable LWPs. lwp_migrate leaves a bound LWP where it is.
+---
+ sys/kern/kern_lwp.c  | 13 +++++++++++++
+ sys/kern/kern_runq.c | 46 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 59 insertions(+)
+
+diff --git a/sys/kern/kern_lwp.c b/sys/kern/kern_lwp.c
+index 5adea8df..63cda7bc 100644
+--- a/sys/kern/kern_lwp.c
++++ b/sys/kern/kern_lwp.c
+@@ -1378,6 +1378,19 @@ lwp_migrate(lwp_t *l, struct cpu_info *tci)
+ 	KASSERT(lwp_locked(l, NULL));
+ 	KASSERT(tci != NULL);
+ 
++#ifdef __wasm__
++	/*
++	 * On wasm an LWP's kernel stack is a JSPI stack in the host thread of
++	 * the CPU that first ran it, and every such LWP is bound there
++	 * (arch/wasm/wasm/process.c): it cannot move. Affinity changes take
++	 * effect for the LWPs it creates.
++	 */
++	if ((l->l_pflag & LP_BOUND) != 0 && tci != l->l_cpu) {
++		lwp_unlock(l);
++		return;
++	}
++#endif
++
+ 	/* If LWP is still on the CPU, it must be handled like LSONPROC */
+ 	if ((l->l_pflag & LP_RUNNING) != 0) {
+ 		lstat = LSONPROC;
+diff --git a/sys/kern/kern_runq.c b/sys/kern/kern_runq.c
+index b5da452c..d3c75b2f 100644
+--- a/sys/kern/kern_runq.c
++++ b/sys/kern/kern_runq.c
+@@ -559,6 +559,39 @@ sched_bestcpu(struct lwp *l, struct cpu_info *pivot)
+ 	return bestci;
+ }
+ 
++#ifdef __wasm__
++/*
++ * wasm: an LWP stays on the CPU of its first run for good (its kernel
++ * stack is a JSPI stack in that CPU's host thread; arch/wasm), so the
++ * scheduler cannot balance it later, and a new LWP must be placed well
++ * now: the online CPU with the fewest runnable LWPs (its run queue, and
++ * one if it runs something), ties broken by a rotor.
++ */
++static struct cpu_info *
++sched_wasm_place(struct lwp *l)
++{
++	static u_int rotor;
++	struct cpu_info *best = NULL;
++	u_int bestload = UINT_MAX, start = atomic_inc_uint_nv(&rotor);
++
++	for (u_int i = 0; i < ncpu; i++) {
++		struct cpu_info *ci = cpu_lookup((start + i) % ncpu);
++		const struct schedstate_percpu *spc = &ci->ci_schedstate;
++		u_int load;
++
++		if (!sched_migratable(l, ci))
++			continue;
++		load = atomic_load_relaxed(&spc->spc_count) +
++		    (ci->ci_curlwp != ci->ci_data.cpu_idlelwp);
++		if (load < bestload) {
++			best = ci;
++			bestload = load;
++		}
++	}
++	return best != NULL ? best : l->l_cpu;
++}
++#endif
++
+ /*
+  * Estimate the migration of LWP to the other CPU.
+  * Take and return the CPU, if migration is needed.
+@@ -588,13 +621,26 @@ sched_takecpu(struct lwp *l)
+ 	 * across all CPU packages and CPUs.
+ 	 */
+ 	if (l->l_stat == LSIDL) {
++#ifdef __wasm__
++		/*
++		 * Every new LWP, a vfork() child too: it could only be
++		 * scattered after its execve (LP_TELEPORT), by which time it is
++		 * bound to its first CPU. Its parent sleeps meanwhile, so any
++		 * CPU will do.
++		 */
++		return sched_wasm_place(l);
++#endif
+ 		if (curlwp->l_vforkwaiting && l->l_class == SCHED_OTHER) {
+ 			if (sched_migratable(l, curlwp->l_cpu) && eprio >
+ 			    curlwp->l_cpu->ci_schedstate.spc_maxpriority) {
+ 				return curlwp->l_cpu;
+ 			}
+ 		} else {
++#ifdef __wasm__
++			return sched_wasm_place(l);
++#else
+ 			return sched_bestcpu(l, sched_nextpkg());
++#endif
+ 		}
+ 		flags = SPCF_IDLE;
+ 	} else {
+-- 
+2.53.0
+

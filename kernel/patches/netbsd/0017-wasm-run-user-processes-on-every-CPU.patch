@@ -1,0 +1,947 @@
+From 0241149d44b35a9ee881877bc1a23b8698bbb5da Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 14:31:00 +0300
+Subject: [PATCH] wasm: run user processes on every CPU
+
+Secondaries are online: an LWP is bound to the CPU of its first run,
+each CPU has its own kwemu state (allocated at attach, set up on the CPU),
+and the boot CPU counts as hatched, so cross calls and shootdowns reach
+it. The pmap takes a lock (adaptive, allocations under it never sleep)
+and shoots down: a change to a pmap another CPU has loaded marks its TLB
+stale, and if that CPU runs the pmap in kw_run it is kicked out and
+waited for. Spin loops take this CPU's IPIs (SPINLOCK_SPIN_HOOK), as a
+CPU with interrupts open would. CPU 0 halts in poll_oneoff, so its host
+can take the exit of the CPU that powers off. Device work that other
+CPUs start is handed to CPU 0 (wasm_cpu0_request): the host serves the
+device imports there only.
+---
+ sys/arch/wasm/dev/cpu.c         |  20 ++-
+ sys/arch/wasm/include/cpu.h     |   5 +
+ sys/arch/wasm/include/intr.h    |  13 ++
+ sys/arch/wasm/include/lock.h    |  14 ++
+ sys/arch/wasm/include/machdep.h |   1 +
+ sys/arch/wasm/wasm/intr.c       |  74 +++++++-
+ sys/arch/wasm/wasm/kwemu.c      |  26 ++-
+ sys/arch/wasm/wasm/machdep.c    |   3 +
+ sys/arch/wasm/wasm/pmap.c       | 288 ++++++++++++++++++++++++++++----
+ sys/arch/wasm/wasm/process.c    |  12 ++
+ sys/arch/wasm/wasm/trap.c       |  29 +++-
+ 11 files changed, 429 insertions(+), 56 deletions(-)
+
+diff --git a/sys/arch/wasm/dev/cpu.c b/sys/arch/wasm/dev/cpu.c
+index 1949998b..611fa657 100644
+--- a/sys/arch/wasm/dev/cpu.c
++++ b/sys/arch/wasm/dev/cpu.c
+@@ -15,12 +15,15 @@
+ #include <sys/idle.h>
+ #include <sys/lwp.h>
+ #include <sys/proc.h>
++
++#include <uvm/uvm_extern.h>
+ #include <dev/md.h>
+ 
+ #include <machine/kwbus.h>
+ #include <machine/machdep.h>
+ #include <machine/intr.h>
+ #include <machine/pcb.h>
++#include <machine/kw_emu.h>
+ 
+ static int	cpu_match(device_t, cfdata_t, void *);
+ static void	wasm_rnd_attach(void);
+@@ -68,6 +71,13 @@ cpu_attach(device_t parent, device_t self, void *aux)
+ 	ci->ci_irq_word = &ci->ci_irq_own;
+ 	ci->ci_clock_deadline = -1;
+ 	sc->sc_ci = ci;
++	/* kwemu's state for it, set up on the CPU itself (wasm_secondary_start). */
++	ci->ci_kw_storage = (void *)uvm_km_alloc(kernel_map, KW_CPU_SIZE, 0,
++	    UVM_KMF_WIRED | UVM_KMF_ZERO | UVM_KMF_CANFAIL);
++	if (ci->ci_kw_storage == NULL) {
++		aprint_error(": no memory for its kwemu state\n");
++		return;
++	}
+ 	if (mi_cpu_attach(ci) != 0) {
+ 		aprint_error(": mi_cpu_attach failed\n");
+ 		return;
+@@ -116,10 +126,10 @@ cpu_boot_secondary_processors(void)
+ 
+ /*
+  * A secondary's first C code, on its idle LWP's stack (locore.S). It
+- * starts in the idle loop as that LWP, as the ports' cpu_hatch does.
+- * For now a secondary is offline to the scheduler: it runs the threads
+- * bound to it (its softints, its xcall and idle threads) and nothing else
+- * (a JSPI stack belongs to the CPU that made it, so LWPs may not move yet).
++ * starts in the idle loop as that LWP, as the ports' cpu_hatch does, and
++ * takes LWPs like any CPU: a new LWP may start anywhere, and is bound to
++ * the CPU of its first run from then on (process.c: its JSPI stack lives
++ * in that CPU's host thread).
+  */
+ void
+ wasm_secondary_start(struct lwp *idle)
+@@ -132,7 +142,7 @@ wasm_secondary_start(struct lwp *idle)
+ 	ci->ci_onproc = idle;
+ 	ci->ci_ipl = IPL_NONE;
+ 	pcb->pcb_new = 0;
+-	ci->ci_schedstate.spc_flags |= SPCF_OFFLINE;
++	wasm_kwemu_setup(ci, ci->ci_kw_storage);
+ 	wasm_clock_start_cpu(ci);
+ 	kcpuset_atomic_set(kcpuset_running, cpu_index(ci));
+ 	__atomic_store_n(&ci->ci_hatched, 1, __ATOMIC_SEQ_CST);
+diff --git a/sys/arch/wasm/include/cpu.h b/sys/arch/wasm/include/cpu.h
+index 88cf4578..798ba735 100644
+--- a/sys/arch/wasm/include/cpu.h
++++ b/sys/arch/wasm/include/cpu.h
+@@ -30,6 +30,11 @@ struct cpu_info {
+ 	volatile uint32_t *ci_irq_word;	/* pending IRQ and IPI bits: CPU 0's is wasm_host_irqs */
+ 	int64_t		ci_clock_deadline; /* next hardclock (monotonic ns), or -1 */
+ 	volatile uint32_t ci_hatched;	/* a secondary is up (cpu_hatch) */
++	void		*ci_kw_storage;	/* a secondary's KW_CPU_SIZE bytes (cpu_attach) */
++	struct pmap * volatile ci_user_pmap; /* the pmap kw_run() runs now, or NULL */
++	volatile uint64_t ci_tlb_req;	/* other CPUs changed the loaded pmap ... */
++	uint64_t	ci_tlb_done;	/* ... up to here, kwemu's TLB knows */
++	int64_t		ci_last_yield_ns; /* trap.c: the host yield every 20 ms */
+ 	volatile uint32_t ci_irq_own __aligned(64); /* a secondary's pending word */
+ };
+ 
+diff --git a/sys/arch/wasm/include/intr.h b/sys/arch/wasm/include/intr.h
+index c04a7efb..9978fece 100644
+--- a/sys/arch/wasm/include/intr.h
++++ b/sys/arch/wasm/include/intr.h
+@@ -50,10 +50,23 @@ splraiseipl(ipl_cookie_t icookie)
+ #define	WASM_IPI_RESCHED	26	/* ci_want_resched is set: look */
+ #define	WASM_IPI_HALT		27	/* stop this CPU for good */
+ #define	WASM_IPI_KICK		28	/* only end a wait */
++#define	WASM_IPI_DEFER		29	/* device work for CPU 0 (below) */
+ 
+ struct cpu_info;
+ void	wasm_ipi_send(struct cpu_info *, int ipi);
+ 
++/*
++ * The host serves the device imports (block, network) only on CPU 0. A
++ * driver on another CPU asks CPU 0 to run its handler for `what`
++ * (wasm_cpu0_request); CPU 0 runs it from its next poll, in interrupt
++ * context. Requests of one kind coalesce.
++ */
++#define	WASM_DEFER_BLOCK	0
++#define	WASM_DEFER_NET		1
++#define	WASM_DEFER_MAX		8
++void	wasm_defer_establish(int what, void (*)(void *), void *);
++void	wasm_cpu0_request(int what);
++
+ typedef void (*wasm_irq_handler_t)(void *);
+ void	wasm_irq_establish(int irq, wasm_irq_handler_t, void *);
+ void	wasm_poll_irqs(void);
+diff --git a/sys/arch/wasm/include/lock.h b/sys/arch/wasm/include/lock.h
+index f2eb6fb0..f7e1ad70 100644
+--- a/sys/arch/wasm/include/lock.h
++++ b/sys/arch/wasm/include/lock.h
+@@ -1,3 +1,17 @@
+ /* SPDX-License-Identifier: BSD-2-Clause */
+ /* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
+ #include <sys/common_lock.h>
++
++#if defined(_KERNEL) && defined(_KERNEL_OPT)
++#include "opt_multiprocessor.h"
++#endif
++#if defined(_KERNEL) && defined(MULTIPROCESSOR)
++/*
++ * IPIs are bits a CPU polls, not interrupts: a CPU spinning on a lock
++ * takes the IPIs sent to it from the spin loop (intr.c), as a CPU with
++ * interrupts open would, so the holder's cross calls are answered.
++ */
++void	wasm_spin_hook(void);
++#define	SPINLOCK_SPIN_HOOK	wasm_spin_hook()
++#define	SPINLOCK_BACKOFF_HOOK	wasm_spin_hook()
++#endif
+diff --git a/sys/arch/wasm/include/machdep.h b/sys/arch/wasm/include/machdep.h
+index 6b965ffc..9279a6af 100644
+--- a/sys/arch/wasm/include/machdep.h
++++ b/sys/arch/wasm/include/machdep.h
+@@ -11,6 +11,7 @@ extern paddr_t	wasm_avail_start, wasm_avail_end;
+ void	wasm_reboot(int howto);
+ extern u_int	wasm_ncpu;
+ void	wasm_clock_start_cpu(struct cpu_info *);
++void	wasm_kwemu_setup(struct cpu_info *, void *);
+ void	consinit(void);
+ void	kwcons_consinit(void);
+ 
+diff --git a/sys/arch/wasm/wasm/intr.c b/sys/arch/wasm/wasm/intr.c
+index 87228033..df00b9ad 100644
+--- a/sys/arch/wasm/wasm/intr.c
++++ b/sys/arch/wasm/wasm/intr.c
+@@ -25,7 +25,25 @@
+ static struct {
+ 	wasm_irq_handler_t	fn;
+ 	void			*arg;
+-} wasm_irqs[24];
++} wasm_irqs[24], wasm_defers[WASM_DEFER_MAX];
++
++static volatile uint32_t wasm_defer_pending;	/* WASM_DEFER_* bits for CPU 0 */
++
++void
++wasm_defer_establish(int what, void (*fn)(void *), void *arg)
++{
++	KASSERT(what >= 0 && what < WASM_DEFER_MAX);
++	wasm_defers[what].fn = fn;
++	wasm_defers[what].arg = arg;
++}
++
++/* Have CPU 0 run what's handler (the caller is not on CPU 0). */
++void
++wasm_cpu0_request(int what)
++{
++	__atomic_fetch_or(&wasm_defer_pending, 1u << what, __ATOMIC_SEQ_CST);
++	wasm_ipi_send(&cpu_info_store[0], WASM_IPI_DEFER);
++}
+ 
+ void
+ splinit(void)
+@@ -73,15 +91,29 @@ wasm_ipi_send(struct cpu_info *ci, int ipi)
+ #endif
+ }
+ 
++/*
++ * Stop this CPU for good (another CPU reboots). A secondary blocks its
++ * thread; CPU 0 idles in poll_oneoff instead, so that its host still runs
++ * and takes the exit of the CPU that ends the session.
++ */
+ static void __dead
+ wasm_cpu_halted(void)
+ {
++	struct cpu_info *ci = curcpu();
++
+ 	splhigh();
+ 	for (;;) {
++		if (CPU_IS_PRIMARY(ci)) {
++			*ci->ci_irq_word = 0;	/* else the host's idle ends at once */
++			wasi_idle(1000000000);
++			continue;
++		}
+ #ifdef MULTIPROCESSOR
+-		static int never;
++		{
++			static int never;
+ 
+-		(void)__builtin_wasm_memory_atomic_wait32(&never, 0, -1);
++			(void)__builtin_wasm_memory_atomic_wait32(&never, 0, -1);
++		}
+ #endif
+ 	}
+ }
+@@ -111,6 +143,13 @@ wasm_poll_irqs(void)
+ 		xc_ipi_handler();
+ 	if (bits & (1u << WASM_IPI_GENERIC))
+ 		ipi_cpu_handler();
++	if (bits & (1u << WASM_IPI_DEFER)) {
++		uint32_t d = __atomic_exchange_n(&wasm_defer_pending, 0, __ATOMIC_SEQ_CST);
++
++		for (int i = 0; i < WASM_DEFER_MAX; i++)
++			if ((d & (1u << i)) != 0 && wasm_defers[i].fn != NULL)
++				wasm_defers[i].fn(wasm_defers[i].arg);
++	}
+ 	/* WASM_IPI_RESCHED: ci_want_resched is set; idle and userret look. */
+ #endif
+ 	ci->ci_idepth--;
+@@ -118,6 +157,35 @@ wasm_poll_irqs(void)
+ }
+ 
+ #ifdef MULTIPROCESSOR
++/* The IPIs safe to take from a spin loop: everything but device work. */
++#define	WASM_SPIN_IPIS	((1u << WASM_IPI_XCALL) | (1u << WASM_IPI_GENERIC) | \
++			 (1u << WASM_IPI_HALT) | (1u << WASM_IPI_KICK) | \
++			 (1u << WASM_IPI_RESCHED))
++
++/* SPINLOCK_SPIN_HOOK, SPINLOCK_BACKOFF_HOOK (machine/lock.h). */
++void
++wasm_spin_hook(void)
++{
++	struct cpu_info *ci = curcpu();
++	uint32_t bits;
++	int s;
++
++	if ((*ci->ci_irq_word & WASM_SPIN_IPIS) == 0 || ci->ci_idepth > 0)
++		return;
++	bits = __atomic_fetch_and(ci->ci_irq_word, ~WASM_SPIN_IPIS, __ATOMIC_SEQ_CST) &
++	    WASM_SPIN_IPIS;
++	s = splhigh();
++	ci->ci_idepth++;
++	if (bits & (1u << WASM_IPI_HALT))
++		wasm_cpu_halted();
++	if (bits & (1u << WASM_IPI_XCALL))
++		xc_ipi_handler();
++	if (bits & (1u << WASM_IPI_GENERIC))
++		ipi_cpu_handler();
++	ci->ci_idepth--;
++	splx(s);
++}
++
+ static void
+ wasm_ipi_others(struct cpu_info *target, int ipi)
+ {
+diff --git a/sys/arch/wasm/wasm/kwemu.c b/sys/arch/wasm/wasm/kwemu.c
+index ac3d1775..6a8f0f83 100644
+--- a/sys/arch/wasm/wasm/kwemu.c
++++ b/sys/arch/wasm/wasm/kwemu.c
+@@ -44,15 +44,19 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa) { return 0; }
+ void kw_host_reset(struct kw_cpu *cpu) {}
+ #endif
+ 
++/*
++ * Set up kwemu for the current CPU in storage (KW_CPU_SIZE bytes): on that
++ * CPU, since kw_cpu_init asks this instance's host about the JIT.
++ */
+ void
+-wasm_kwemu_init(void)
++wasm_kwemu_setup(struct cpu_info *ci, void *storage)
+ {
+ #ifdef KWEMU
+-	struct cpu_info *ci = curcpu();
+-	struct kw_cpu *cpu = (struct kw_cpu *)kw_cpu_storage;
++	struct kw_cpu *cpu = storage;
+ 	uint32_t v = kw_abi_version();
+ 	uint64_t isa;
+ 
++	KASSERT(ci == curcpu());
+ 	if (v != KW_ABI_VERSION)
+ 		panic("kwemu ABI %u, kernel expects %u", v, KW_ABI_VERSION);
+ 	kw_cpu_init(cpu);
+@@ -61,8 +65,20 @@ wasm_kwemu_init(void)
+ 	cpu->budget = 0;
+ 	isa = kw_set_isa(cpu, kw_isa_supported());
+ 	ci->ci_kw = cpu;
+-	aprint_normal("kwemu: ABI %u, ISA extensions %#" PRIx64 "\n", v, isa);
++	if (CPU_IS_PRIMARY(ci))
++		aprint_normal("kwemu: ABI %u, ISA extensions %#" PRIx64 "\n", v, isa);
++#else
++	if (CPU_IS_PRIMARY(ci))
++		aprint_normal("kwemu: not linked; no user mode\n");
++#endif
++}
++
++void
++wasm_kwemu_init(void)
++{
++#ifdef KWEMU
++	wasm_kwemu_setup(curcpu(), kw_cpu_storage);
+ #else
+-	aprint_normal("kwemu: not linked; no user mode\n");
++	wasm_kwemu_setup(curcpu(), NULL);
+ #endif
+ }
+diff --git a/sys/arch/wasm/wasm/machdep.c b/sys/arch/wasm/wasm/machdep.c
+index 1c7a6fd0..f7f496b3 100644
+--- a/sys/arch/wasm/wasm/machdep.c
++++ b/sys/arch/wasm/wasm/machdep.c
+@@ -50,6 +50,7 @@ struct cpu_info cpu_info_store[MAXCPUS] = {
+ 		.ci_curlwp = &lwp0,
+ 		.ci_irq_word = &wasm_host_irqs,
+ 		.ci_clock_deadline = -1,
++		.ci_hatched = 1,	/* the boot CPU: IPIs and shootdowns reach it */
+ 	},
+ };
+ 
+@@ -161,6 +162,8 @@ _start(void)
+ #ifdef MULTIPROCESSOR
+ 	wasm_set_curcpu(&cpu_info_store[0]);
+ #endif
++	/* lwp0 runs on CPU 0's own stack (the instance's first): bound there. */
++	lwp0.l_pflag |= LP_BOUND;
+ 	wasm_kernel_end = round_page((vaddr_t)__heap_base);
+ 	wasm_memory_end = (vaddr_t)__builtin_wasm_memory_size(0) * 65536;	/* wasm pages */
+ 	wasm_avail_start = wasm_kernel_end;
+diff --git a/sys/arch/wasm/wasm/pmap.c b/sys/arch/wasm/wasm/pmap.c
+index 177f31c9..3bb82771 100644
+--- a/sys/arch/wasm/wasm/pmap.c
++++ b/sys/arch/wasm/wasm/pmap.c
+@@ -10,6 +10,14 @@
+  * pmap. kwemu never sets A or D: it faults, and pmap_fault() sets them.
+  * Managed pages keep a list of their mappings (pv entries) for
+  * pmap_page_protect() and the referenced/modified bits.
++ *
++ * Several CPUs: one adaptive mutex (pmap_mtx) covers user page tables and
++ * pv lists; nothing allocated under it may sleep (pmap_enter drops it to
++ * wait for memory and retries). A change to a pmap that another CPU has
++ * loaded marks that CPU's kwemu TLB stale (ci_tlb_req), and if that CPU
++ * is inside kw_run() with the pmap (ci_user_pmap) it is kicked out of
++ * it, and the change waits for it to leave (trap.c flushes before it
++ * runs user code again).
+  */
+ 
+ #include <sys/param.h>
+@@ -18,6 +26,7 @@
+ #include <sys/pool.h>
+ #include <sys/kmem.h>
+ #include <sys/cpu.h>
++#include <sys/mutex.h>
+ 
+ #include <uvm/uvm.h>
+ #include <uvm/uvm_extern.h>
+@@ -37,6 +46,22 @@ struct pv_entry {
+ };
+ static struct pool pmap_pv_pool;
+ static bool pmap_initialized;
++static kmutex_t pmap_mtx;		/* user page tables and pv lists */
++static kmutex_t pmap_kva_mtx;		/* the window table */
++
++static inline void
++pmap_lock(void)
++{
++	if (pmap_initialized)
++		mutex_enter(&pmap_mtx);
++}
++
++static inline void
++pmap_unlock(void)
++{
++	if (pmap_initialized)
++		mutex_exit(&pmap_mtx);
++}
+ 
+ #define	NLEVELS		4
+ #define	LEVEL_SHIFT(l)	(PAGE_SHIFT + 9 * (NLEVELS - 1 - (l)))	/* 39, 30, 21, 12 */
+@@ -75,12 +100,19 @@ pmap_kva_slot(vaddr_t va, bool create)
+ 	paddr_t *l2;
+ 
+ 	KASSERT(va >= wasm_kva_start && va < wasm_kva_end);
+-	l2 = pmap_kva_l1[i];
++	l2 = __atomic_load_n(&pmap_kva_l1[i], __ATOMIC_ACQUIRE);
+ 	if (l2 == NULL) {
++		paddr_t *new, *old = NULL;
++
+ 		if (!create)
+ 			return NULL;
+-		l2 = pmap_kva_l1[i] =
+-		    (paddr_t *)(vaddr_t)VM_PAGE_TO_PHYS(pmap_alloc_page(false));
++		new = (paddr_t *)(vaddr_t)VM_PAGE_TO_PHYS(pmap_alloc_page(false));
++		if (!__atomic_compare_exchange_n(&pmap_kva_l1[i], &old, new, false,
++		    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++			uvm_pagefree(PHYS_TO_VM_PAGE((paddr_t)(vaddr_t)new));
++			new = old;	/* another CPU made it */
++		}
++		l2 = new;
+ 	}
+ 	return &l2[(va >> PAGE_SHIFT) & (KVA_L2_ENTRIES - 1)];
+ }
+@@ -129,6 +161,8 @@ pmap_init(void)
+ {
+ 	pool_init(&pmap_pv_pool, sizeof(struct pv_entry), 0, 0, 0, "pmappv",
+ 	    NULL, IPL_NONE);
++	mutex_init(&pmap_mtx, MUTEX_DEFAULT, IPL_NONE);
++	mutex_init(&pmap_kva_mtx, MUTEX_SPIN, IPL_VM);
+ 	pmap_initialized = true;
+ }
+ 
+@@ -172,7 +206,7 @@ void
+ pmap_destroy(pmap_t pmap)
+ {
+ 	KASSERT(pmap != pmap_kernel());
+-	if (--pmap->pm_refcnt > 0)
++	if (atomic_dec_uint_nv((volatile u_int *)&pmap->pm_refcnt) > 0)
+ 		return;
+ 	KASSERTMSG(pmap->pm_stats.resident_count == 0, "%ld resident",
+ 	    pmap->pm_stats.resident_count);
+@@ -186,7 +220,7 @@ pmap_destroy(pmap_t pmap)
+ void
+ pmap_reference(pmap_t pmap)
+ {
+-	pmap->pm_refcnt++;
++	atomic_inc_uint((volatile u_int *)&pmap->pm_refcnt);
+ }
+ 
+ /* The leaf entry for va, or NULL; allocates the intermediate tables if asked. */
+@@ -214,7 +248,13 @@ pmap_pte(pmap_t pmap, vaddr_t va, bool create, bool canfail)
+ 	return &table[LEVEL_INDEX(va, NLEVELS - 1)];
+ }
+ 
+-/* kwemu's TLB holds the current pmap only; it is dropped on every switch. */
++/*
++ * After a change to pmap's tables: kwemu's TLB holds only the current
++ * pmap of its CPU (dropped on every switch). Here, flush the range; on a
++ * CPU that has the pmap loaded, mark the TLB stale and, if that CPU is
++ * running the pmap's user code now, kick it out of kw_run() and wait
++ * until it has left (it flushes before it runs user code again).
++ */
+ void
+ pmap_flush_user(pmap_t pmap, vaddr_t sva, vaddr_t eva)
+ {
+@@ -222,17 +262,40 @@ pmap_flush_user(pmap_t pmap, vaddr_t sva, vaddr_t eva)
+ 
+ 	if (ci->ci_pmap_cur == pmap && ci->ci_kw != NULL)
+ 		kw_flush_tlb_range(ci->ci_kw, sva, eva);
++#ifdef MULTIPROCESSOR
++	{
++		CPU_INFO_ITERATOR cii;
++		struct cpu_info *tci;
++
++		/* The PTE stores before the loads of the other CPUs' state (see trap.c). */
++		__atomic_thread_fence(__ATOMIC_SEQ_CST);
++		for (CPU_INFO_FOREACH(cii, tci)) {
++			if (tci == ci || !tci->ci_hatched ||
++			    __atomic_load_n(&tci->ci_pmap_cur, __ATOMIC_SEQ_CST) != pmap)
++				continue;
++			__atomic_fetch_add(&tci->ci_tlb_req, 1, __ATOMIC_SEQ_CST);
++			if (__atomic_load_n(&tci->ci_user_pmap, __ATOMIC_SEQ_CST) != pmap)
++				continue;
++			wasm_ipi_send(tci, WASM_IPI_KICK);	/* kwemu polls its word */
++			while (__atomic_load_n(&tci->ci_user_pmap, __ATOMIC_SEQ_CST) == pmap)
++				;
++		}
++	}
++#endif
+ }
+ 
+-static void
++static bool
+ pmap_pv_add(struct vm_page *pg, pmap_t pmap, vaddr_t va)
+ {
+-	struct pv_entry *pv = pool_get(&pmap_pv_pool, PR_WAITOK);
++	struct pv_entry *pv = pool_get(&pmap_pv_pool, PR_NOWAIT);
+ 
++	if (pv == NULL)
++		return false;
+ 	pv->pv_pmap = pmap;
+ 	pv->pv_va = va;
+ 	pv->pv_next = pg->mdpage.mdpg_pvh;
+ 	pg->mdpage.mdpg_pvh = pv;
++	return true;
+ }
+ 
+ static void
+@@ -295,7 +358,13 @@ pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
+ 			    " (the kernel is direct-mapped)", va, pa);
+ 		return;
+ 	}
+-	*pmap_kva_slot(va, true) = pa | 1;
++	{
++		paddr_t *slot = pmap_kva_slot(va, true);
++
++		mutex_spin_enter(&pmap_kva_mtx);
++		*slot = pa | 1;
++		mutex_spin_exit(&pmap_kva_mtx);
++	}
+ }
+ 
+ void
+@@ -311,19 +380,13 @@ pmap_kremove(vaddr_t va, vsize_t size)
+ 	}
+ }
+ 
+-int
+-pmap_enter(pmap_t pmap, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
++static int
++pmap_enter_locked(pmap_t pmap, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
+ {
+ 	pd_entry_t *ptep, pte;
+ 	struct vm_page *pg;
+-	bool canfail = (flags & PMAP_CANFAIL) != 0;
+ 
+-	if (pmap == pmap_kernel()) {
+-		pmap_kenter_pa(va, pa, prot, flags);
+-		return 0;
+-	}
+-	KASSERT(va < VM_MAXUSER_ADDRESS);
+-	ptep = pmap_pte(pmap, va, true, canfail);
++	ptep = pmap_pte(pmap, va, true, true);
+ 	if (ptep == NULL)
+ 		return ENOMEM;
+ 	if ((*ptep & PTE_V) != 0) {
+@@ -350,16 +413,42 @@ pmap_enter(pmap_t pmap, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
+ 		pmap->pm_stats.wired_count++;
+ 	}
+ 	pg = PHYS_TO_VM_PAGE(pa);
+-	if (pg != NULL && pmap_initialized)
+-		pmap_pv_add(pg, pmap, va);
++	if (pg != NULL && pmap_initialized && !pmap_pv_add(pg, pmap, va)) {
++		if (pte & PTE_WIRED)
++			pmap->pm_stats.wired_count--;
++		return ENOMEM;
++	}
+ 	*ptep = pte;
+ 	pmap->pm_stats.resident_count++;
+ 	pmap_flush_user(pmap, va, va + PAGE_SIZE);
+ 	return 0;
+ }
+ 
+-void
+-pmap_remove(pmap_t pmap, vaddr_t sva, vaddr_t eva)
++/* Without PMAP_CANFAIL, wait for memory (unlocked: the pagedaemon needs the lock). */
++int
++pmap_enter(pmap_t pmap, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
++{
++	int error;
++
++	if (pmap == pmap_kernel()) {
++		pmap_kenter_pa(va, pa, prot, flags);
++		return 0;
++	}
++	KASSERT(va < VM_MAXUSER_ADDRESS);
++	for (;;) {
++		uint64_t ticket = uvm_wait_prepare();
++
++		pmap_lock();
++		error = pmap_enter_locked(pmap, va, pa, prot, flags);
++		pmap_unlock();
++		if (error != ENOMEM || (flags & PMAP_CANFAIL) != 0)
++			return error;
++		uvm_wait("pmapent", ticket);
++	}
++}
++
++static void
++pmap_remove_locked(pmap_t pmap, vaddr_t sva, vaddr_t eva)
+ {
+ 	if (pmap == pmap_kernel()) {
+ 		/* Wired window mappings (lwpctl pages, pmap_enter's kernel path). */
+@@ -377,7 +466,19 @@ pmap_remove(pmap_t pmap, vaddr_t sva, vaddr_t eva)
+ }
+ 
+ void
+-pmap_protect(pmap_t pmap, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
++pmap_remove(pmap_t pmap, vaddr_t sva, vaddr_t eva)
++{
++	if (pmap == pmap_kernel()) {
++		pmap_remove_locked(pmap, sva, eva);
++		return;
++	}
++	pmap_lock();
++	pmap_remove_locked(pmap, sva, eva);
++	pmap_unlock();
++}
++
++static void
++pmap_protect_locked(pmap_t pmap, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
+ {
+ 	if (pmap == pmap_kernel())
+ 		return;
+@@ -399,7 +500,19 @@ pmap_protect(pmap_t pmap, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
+ }
+ 
+ void
+-pmap_unwire(pmap_t pmap, vaddr_t va)
++pmap_protect(pmap_t pmap, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
++{
++	if (pmap == pmap_kernel()) {
++		pmap_protect_locked(pmap, sva, eva, prot);
++		return;
++	}
++	pmap_lock();
++	pmap_protect_locked(pmap, sva, eva, prot);
++	pmap_unlock();
++}
++
++static void
++pmap_unwire_locked(pmap_t pmap, vaddr_t va)
+ {
+ 	pd_entry_t *ptep;
+ 
+@@ -412,8 +525,20 @@ pmap_unwire(pmap_t pmap, vaddr_t va)
+ 	}
+ }
+ 
+-bool
+-pmap_extract(pmap_t pmap, vaddr_t va, paddr_t *pap)
++void
++pmap_unwire(pmap_t pmap, vaddr_t va)
++{
++	if (pmap == pmap_kernel()) {
++		pmap_unwire_locked(pmap, va);
++		return;
++	}
++	pmap_lock();
++	pmap_unwire_locked(pmap, va);
++	pmap_unlock();
++}
++
++static bool
++pmap_extract_locked(pmap_t pmap, vaddr_t va, paddr_t *pap)
+ {
+ 	if (pmap == pmap_kernel()) {
+ 		if (va < wasm_memory_end) {
+@@ -445,13 +570,26 @@ pmap_extract(pmap_t pmap, vaddr_t va, paddr_t *pap)
+ 	}
+ }
+ 
++bool
++pmap_extract(pmap_t pmap, vaddr_t va, paddr_t *pap)
++{
++	if (pmap == pmap_kernel())
++		return pmap_extract_locked(pmap, va, pap);
++	bool rv;
++
++	pmap_lock();
++	rv = pmap_extract_locked(pmap, va, pap);
++	pmap_unlock();
++	return rv;
++}
++
+ /*
+  * copy.c: the page behind a user address if it is mapped with the needed
+  * permission; marks it referenced (and modified for a write), as the
+  * access the kernel is about to make on the LWP's behalf would.
+  */
+-bool
+-pmap_user_lookup(pmap_t pmap, vaddr_t va, bool write, paddr_t *pap)
++static bool
++pmap_user_lookup_locked(pmap_t pmap, vaddr_t va, bool write, paddr_t *pap)
+ {
+ 	pd_entry_t *ptep, pte;
+ 
+@@ -470,13 +608,24 @@ pmap_user_lookup(pmap_t pmap, vaddr_t va, bool write, paddr_t *pap)
+ 	return true;
+ }
+ 
++bool
++pmap_user_lookup(pmap_t pmap, vaddr_t va, bool write, paddr_t *pap)
++{
++	bool rv;
++
++	pmap_lock();
++	rv = pmap_user_lookup_locked(pmap, va, write, pap);
++	pmap_unlock();
++	return rv;
++}
++
+ /*
+  * kwemu faulted on a valid mapping with A clear (or D clear on a store):
+  * set the bits and let it retry, as hardware without Svadu does. False
+  * when the fault is a real one for uvm_fault().
+  */
+-bool
+-pmap_fault(pmap_t pmap, vaddr_t va, vm_prot_t atype)
++static bool
++pmap_fault_locked(pmap_t pmap, vaddr_t va, vm_prot_t atype)
+ {
+ 	pd_entry_t *ptep, pte;
+ 
+@@ -504,6 +653,19 @@ pmap_fault(pmap_t pmap, vaddr_t va, vm_prot_t atype)
+ 	return true;
+ }
+ 
++bool
++pmap_fault(pmap_t pmap, vaddr_t va, vm_prot_t atype)
++{
++	if (pmap == pmap_kernel())
++		return pmap_fault_locked(pmap, va, atype);
++	bool rv;
++
++	pmap_lock();
++	rv = pmap_fault_locked(pmap, va, atype);
++	pmap_unlock();
++	return rv;
++}
++
+ paddr_t
+ vtophys(vaddr_t va)
+ {
+@@ -551,8 +713,8 @@ pmap_copy_page(paddr_t src, paddr_t dst)
+ }
+ 
+ /* Lower every mapping of the page to prot; VM_PROT_NONE removes them. */
+-void
+-pmap_page_protect(struct vm_page *pg, vm_prot_t prot)
++static void
++pmap_page_protect_locked(struct vm_page *pg, vm_prot_t prot)
+ {
+ 	struct pv_entry *pv, *next;
+ 
+@@ -583,6 +745,14 @@ pmap_page_protect(struct vm_page *pg, vm_prot_t prot)
+ 	}
+ }
+ 
++void
++pmap_page_protect(struct vm_page *pg, vm_prot_t prot)
++{
++	pmap_lock();
++	pmap_page_protect_locked(pg, prot);
++	pmap_unlock();
++}
++
+ /* Gather the A/D bits of every mapping into the page; clear them if asked. */
+ static int
+ pmap_sync_bits(struct vm_page *pg, pd_entry_t clear)
+@@ -607,8 +777,8 @@ pmap_sync_bits(struct vm_page *pg, pd_entry_t clear)
+ 	return flags;
+ }
+ 
+-bool
+-pmap_clear_modify(struct vm_page *pg)
++static bool
++pmap_clear_modify_locked(struct vm_page *pg)
+ {
+ 	int flags = pmap_sync_bits(pg, PTE_D);
+ 
+@@ -617,7 +787,18 @@ pmap_clear_modify(struct vm_page *pg)
+ }
+ 
+ bool
+-pmap_clear_reference(struct vm_page *pg)
++pmap_clear_modify(struct vm_page *pg)
++{
++	bool rv;
++
++	pmap_lock();
++	rv = pmap_clear_modify_locked(pg);
++	pmap_unlock();
++	return rv;
++}
++
++static bool
++pmap_clear_reference_locked(struct vm_page *pg)
+ {
+ 	int flags = pmap_sync_bits(pg, PTE_A);
+ 
+@@ -626,17 +807,50 @@ pmap_clear_reference(struct vm_page *pg)
+ }
+ 
+ bool
+-pmap_is_modified(struct vm_page *pg)
++pmap_clear_reference(struct vm_page *pg)
++{
++	bool rv;
++
++	pmap_lock();
++	rv = pmap_clear_reference_locked(pg);
++	pmap_unlock();
++	return rv;
++}
++
++static bool
++pmap_is_modified_locked(struct vm_page *pg)
+ {
+ 	return (pmap_sync_bits(pg, 0) & PMAP_MD_MODIFIED) != 0;
+ }
+ 
+ bool
+-pmap_is_referenced(struct vm_page *pg)
++pmap_is_modified(struct vm_page *pg)
++{
++	bool rv;
++
++	pmap_lock();
++	rv = pmap_is_modified_locked(pg);
++	pmap_unlock();
++	return rv;
++}
++
++static bool
++pmap_is_referenced_locked(struct vm_page *pg)
+ {
+ 	return (pmap_sync_bits(pg, 0) & PMAP_MD_REFERENCED) != 0;
+ }
+ 
++bool
++pmap_is_referenced(struct vm_page *pg)
++{
++	bool rv;
++
++	pmap_lock();
++	rv = pmap_is_referenced_locked(pg);
++	pmap_unlock();
++	return rv;
++}
++
+ /* Code the kernel wrote into a process (ptrace, exec): kwemu sees it after a flush. */
+ void
+ pmap_procwr(struct proc *p, vaddr_t va, size_t len)
+diff --git a/sys/arch/wasm/wasm/process.c b/sys/arch/wasm/wasm/process.c
+index a06149d6..95754570 100644
+--- a/sys/arch/wasm/wasm/process.c
++++ b/sys/arch/wasm/wasm/process.c
+@@ -39,6 +39,11 @@ cpu_switchto(lwp_t *oldlwp, lwp_t *newlwp, bool returning)
+ 	int isnew = npcb->pcb_new;
+ 	lwp_t *from;
+ 
++	/* An LWP that has run lives on its CPU (wasm_lwp_start): see sched_takecpu. */
++	KASSERTMSG(isnew || newlwp->l_cpu == ci,
++	    "lwp %p (%s) runs on %s, its stack is not there", newlwp,
++	    newlwp->l_name ? newlwp->l_name : newlwp->l_proc->p_comm,
++	    ci->ci_data.cpu_name);
+ 	npcb->pcb_new = 0;
+ 	ci->ci_curlwp = newlwp;
+ 	from = wasm_arch_switch(prev, newlwp, isnew, oldlwp == NULL);
+@@ -66,6 +71,13 @@ wasm_lwp_start(uint64_t prevp, uint64_t lp)
+ 	struct pcb *pcb = lwp_getpcb(l);
+ 
+ 	KASSERT(curcpu()->ci_curlwp == l);
++	/*
++	 * The host just made this LWP's wasm stack, in this CPU's thread, and
++	 * only this CPU can resume it: bind the LWP here for good. Its own
++	 * flag, set while it runs (off every run queue, so spc_mcount stays
++	 * right); the scheduler never moves an LP_BOUND LWP.
++	 */
++	l->l_pflag |= LP_BOUND;
+ 	lwp_startup(prev, l);
+ 	pcb->pcb_func(pcb->pcb_arg);
+ 	/* A kernel thread never returns; a new user LWP (fork, exec of init) enters user mode. */
+diff --git a/sys/arch/wasm/wasm/trap.c b/sys/arch/wasm/wasm/trap.c
+index 977febd7..5349b9bc 100644
+--- a/sys/arch/wasm/wasm/trap.c
++++ b/sys/arch/wasm/wasm/trap.c
+@@ -35,7 +35,6 @@
+ #define	KW_ENTRY_COST	1000
+ #define	KW_YIELD_NS	20000000LL
+ 
+-static int64_t wasm_last_yield_ns;
+ 
+ void
+ userret(lwp_t *l)
+@@ -51,15 +50,15 @@ wasm_charge(struct kw_cpu *cpu)
+ 
+ /* A slice ended or the host raised an IRQ: the clock, the IRQs, a yield. */
+ static void
+-wasm_slice_end(struct kw_cpu *cpu)
++wasm_slice_end(struct cpu_info *ci, struct kw_cpu *cpu)
+ {
+ 	int64_t now;
+ 
+ 	cpu->budget = KW_SLICE;
+ 	wasm_poll_irqs();
+ 	now = wasi_clock_monotonic_ns();
+-	if (now - wasm_last_yield_ns >= KW_YIELD_NS) {
+-		wasm_last_yield_ns = now;
++	if (now - ci->ci_last_yield_ns >= KW_YIELD_NS) {
++		ci->ci_last_yield_ns = now;
+ 		wasi_yield();
+ 	}
+ }
+@@ -130,10 +129,28 @@ wasm_user_loop(lwp_t *l)
+ 		struct kw_regs *r = &l->l_md.md_regs;
+ 		uint32_t ev;
+ 
++		pmap_t pmap = vm_map_pmap(&l->l_proc->p_vmspace->vm_map);
++		uint64_t req;
++
+ 		KASSERT(curlwp == l);
+-		KASSERT(ci->ci_pmap_cur == vm_map_pmap(&l->l_proc->p_vmspace->vm_map));
++		KASSERT(curcpu() == ci);
++		KASSERT(ci->ci_pmap_cur == pmap);
++		/*
++		 * Another CPU that changes this pmap marks our TLB stale and,
++		 * seeing ci_user_pmap, kicks us out of kw_run and waits until
++		 * we clear it. Set it before checking the mark (both seq_cst,
++		 * as the other side's PTE store and load, pmap.c), so that one
++		 * of the two sees the other.
++		 */
++		__atomic_store_n(&ci->ci_user_pmap, pmap, __ATOMIC_SEQ_CST);
++		req = __atomic_load_n(&ci->ci_tlb_req, __ATOMIC_SEQ_CST);
++		if (req != ci->ci_tlb_done) {
++			kw_flush_tlb_all(cpu);
++			ci->ci_tlb_done = req;
++		}
+ 		kw_clear_reservation(cpu);	/* as ERET does */
+ 		ev = kw_run(cpu, r);
++		__atomic_store_n(&ci->ci_user_pmap, NULL, __ATOMIC_SEQ_CST);
+ 		switch (ev) {
+ 		case KW_EV_SYSCALL:
+ 			wasm_charge(cpu);
+@@ -154,7 +171,7 @@ wasm_user_loop(lwp_t *l)
+ 			break;
+ 		case KW_EV_BUDGET:
+ 		case KW_EV_INTERRUPT:
+-			wasm_slice_end(cpu);
++			wasm_slice_end(ci, cpu);
+ 			break;
+ 		default:
+ 			panic("kw_run: unknown event %u", ev);
+-- 
+2.53.0
+

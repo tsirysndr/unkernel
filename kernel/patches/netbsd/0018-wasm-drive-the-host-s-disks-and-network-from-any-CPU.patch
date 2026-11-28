@@ -1,0 +1,418 @@
+From 2ca0584c771d6c5187d23719dbeb32c6f5a0a798 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 14:34:00 +0300
+Subject: [PATCH] wasm: drive the host's disks and network from any CPU
+
+The host serves the block and network imports on CPU 0 only. ld_kwblk
+queues requests started on other CPUs for CPU 0 to submit and guards its
+slot lists with a spin mutex; kwnet hands a transmit started elsewhere to
+a softint on CPU 0, which also drains received frames (bpf may not run
+in interrupt context).
+---
+ sys/arch/wasm/dev/if_kwnet.c |  44 ++++++++-
+ sys/arch/wasm/dev/ld_kwblk.c | 172 +++++++++++++++++++++++++----------
+ 2 files changed, 167 insertions(+), 49 deletions(-)
+
+diff --git a/sys/arch/wasm/dev/if_kwnet.c b/sys/arch/wasm/dev/if_kwnet.c
+index 40247c44..1b5c9c82 100644
+--- a/sys/arch/wasm/dev/if_kwnet.c
++++ b/sys/arch/wasm/dev/if_kwnet.c
+@@ -8,7 +8,9 @@
+  * the MAC at init; received frames raise IRQ 2 and are drained by a
+  * softint (rx_len, then recv). The host computes the checksums of the
+  * frames it sends and does not need ours, but NetBSD computes them
+- * anyway: no offload is claimed.
++ * anyway: no offload is claimed. The host serves the network imports on
++ * CPU 0 only: received frames are drained there (the IRQ arrives there),
++ * and a transmit started on another CPU is handed to CPU 0.
+  */
+ 
+ #include <sys/param.h>
+@@ -19,6 +21,7 @@
+ #include <sys/mbuf.h>
+ #include <sys/socket.h>
+ #include <sys/sockio.h>
++#include <sys/cpu.h>
+ 
+ #include <net/if.h>
+ #include <net/if_dl.h>
+@@ -49,6 +52,7 @@ struct kwnet_softc {
+ 	struct ethercom		sc_ec;
+ 	uint8_t			sc_enaddr[ETHER_ADDR_LEN];
+ 	void			*sc_rx_sih;
++	void			*sc_tx_sih;	/* CPU 0: a transmit another CPU asked for */
+ 	uint8_t			*sc_txbuf;	/* a frame, linearised */
+ 	uint8_t			*sc_rxbuf;
+ };
+@@ -61,6 +65,8 @@ static int	kwnet_init(struct ifnet *);
+ static void	kwnet_stop(struct ifnet *, int);
+ static void	kwnet_rx(void *);
+ static void	kwnet_intr(void *);
++static void	kwnet_deferred(void *);
++static void	kwnet_tx(void *);
+ 
+ CFATTACH_DECL_NEW(kwnet, sizeof(struct kwnet_softc),
+     kwnet_match, kwnet_attach, NULL, NULL);
+@@ -108,7 +114,8 @@ kwnet_attach(device_t parent, device_t self, void *aux)
+ 	sc->sc_txbuf = kmem_alloc(KWNET_MAX_FRAME, KM_SLEEP);
+ 	sc->sc_rxbuf = kmem_alloc(KWNET_MAX_FRAME, KM_SLEEP);
+ 	sc->sc_rx_sih = softint_establish(SOFTINT_NET, kwnet_rx, sc);
+-	if (sc->sc_rx_sih == NULL)
++	sc->sc_tx_sih = softint_establish(SOFTINT_NET, kwnet_tx, sc);
++	if (sc->sc_rx_sih == NULL || sc->sc_tx_sih == NULL)
+ 		panic("kwnet: softint_establish");
+ 
+ 	strlcpy(ifp->if_xname, device_xname(self), IFNAMSIZ);
+@@ -127,6 +134,7 @@ kwnet_attach(device_t parent, device_t self, void *aux)
+ 	if_link_state_change(ifp, LINK_STATE_UP);
+ 
+ 	wasm_irq_establish(WASM_IRQ_NET, kwnet_intr, sc);
++	wasm_defer_establish(WASM_DEFER_NET, kwnet_deferred, sc);
+ }
+ 
+ static int
+@@ -135,7 +143,11 @@ kwnet_init(struct ifnet *ifp)
+ 	struct kwnet_softc *sc = ifp->if_softc;
+ 
+ 	ifp->if_flags |= IFF_RUNNING;
+-	softint_schedule(sc->sc_rx_sih);	/* frames that came before */
++	/* Frames that came before; the softint must run on CPU 0, like the IRQ. */
++	if (CPU_IS_PRIMARY(curcpu()))
++		softint_schedule(sc->sc_rx_sih);
++	else
++		wasm_cpu0_request(WASM_DEFER_NET);
+ 	return 0;
+ }
+ 
+@@ -157,6 +169,28 @@ kwnet_ioctl(struct ifnet *ifp, u_long cmd, void *data)
+ 	return error;
+ }
+ 
++/*
++ * CPU 0, from its IRQ poll (interrupt context): send what another CPU
++ * queued and look for frames (kwnet_init), both from softints (bpf taps
++ * may not run in interrupt context).
++ */
++static void
++kwnet_deferred(void *arg)
++{
++	struct kwnet_softc *sc = arg;
++
++	softint_schedule(sc->sc_tx_sih);
++	softint_schedule(sc->sc_rx_sih);
++}
++
++static void
++kwnet_tx(void *arg)
++{
++	struct kwnet_softc *sc = arg;
++
++	kwnet_start(&sc->sc_ec.ec_if);
++}
++
+ static void
+ kwnet_start(struct ifnet *ifp)
+ {
+@@ -165,6 +199,10 @@ kwnet_start(struct ifnet *ifp)
+ 
+ 	if ((ifp->if_flags & IFF_RUNNING) == 0)
+ 		return;
++	if (!CPU_IS_PRIMARY(curcpu())) {
++		wasm_cpu0_request(WASM_DEFER_NET);
++		return;
++	}
+ 	for (;;) {
+ 		IFQ_DEQUEUE(&ifp->if_snd, m);
+ 		if (m == NULL)
+diff --git a/sys/arch/wasm/dev/ld_kwblk.c b/sys/arch/wasm/dev/ld_kwblk.c
+index b0db54d6..e8773aaf 100644
+--- a/sys/arch/wasm/dev/ld_kwblk.c
++++ b/sys/arch/wasm/dev/ld_kwblk.c
+@@ -9,6 +9,10 @@
+  * 1, writes the status into the request and raises IRQ 3, and reap gives
+  * the finished requests back). Completions go through a softint, so
+  * lddone() never runs inside ld's start routine.
++ *
++ * The host serves the block imports on CPU 0 only: a request started on
++ * another CPU waits in sc_pending, and CPU 0 submits it from its next
++ * poll (wasm_cpu0_request). sc_mtx covers the slot lists.
+  */
+ 
+ #include <sys/param.h>
+@@ -22,6 +26,8 @@
+ #include <sys/kmem.h>
+ #include <sys/queue.h>
+ #include <sys/kernel.h>
++#include <sys/mutex.h>
++#include <sys/cpu.h>
+ 
+ #include <uvm/uvm_extern.h>
+ 
+@@ -87,10 +93,14 @@ struct ld_kwblk_softc {
+ 	uint32_t		sc_dev;
+ 	struct kwblk_info	sc_info;
+ 	void			*sc_sih;
++	kmutex_t		sc_mtx;		/* the lists below */
+ 	struct ld_kwblk_slot	*sc_slots;
+-	TAILQ_HEAD(, ld_kwblk_slot) sc_free, sc_done;
++	TAILQ_HEAD(, ld_kwblk_slot) sc_free, sc_done, sc_pending;
++	LIST_ENTRY(ld_kwblk_softc) sc_all;
+ };
+ 
++static LIST_HEAD(, ld_kwblk_softc) ld_kwblk_all = LIST_HEAD_INITIALIZER(ld_kwblk_all);
++
+ static int	ld_kwblk_match(device_t, cfdata_t, void *);
+ static void	ld_kwblk_attach(device_t, device_t, void *);
+ static int	ld_kwblk_start(struct ld_softc *, struct buf *);
+@@ -103,6 +113,73 @@ CFATTACH_DECL_NEW(ld_kwblk, sizeof(struct ld_kwblk_softc),
+ 
+ static struct kwblk_info kwblk_probe_info;
+ 
++/* A request finished (CPU 0): to the done list for the softint, or the flush waiter. */
++static void
++ld_kwblk_complete(struct ld_kwblk_slot *s)
++{
++	struct ld_kwblk_softc *sc = s->s_sc;
++
++	if (s->s_bp != NULL) {
++		mutex_spin_enter(&sc->sc_mtx);
++		TAILQ_INSERT_TAIL(&sc->sc_done, s, s_list);
++		mutex_spin_exit(&sc->sc_mtx);
++		softint_schedule(sc->sc_sih);
++	}
++	__atomic_store_n(&s->s_done, true, __ATOMIC_SEQ_CST);
++}
++
++/* Hand a prepared request to the host (CPU 0 only). */
++static void
++ld_kwblk_submit(struct ld_kwblk_slot *s)
++{
++	int ret;
++
++	KASSERT(CPU_IS_PRIMARY(curcpu()));
++	ret = wasm_driver_block_submit(&s->s_req);
++	if (ret <= 0) {
++		s->s_req.status = ret;
++		ld_kwblk_complete(s);
++	}
++}
++
++/* Submit now on CPU 0, or queue it for CPU 0. */
++static void
++ld_kwblk_issue(struct ld_kwblk_slot *s)
++{
++	struct ld_kwblk_softc *sc = s->s_sc;
++
++	if (CPU_IS_PRIMARY(curcpu())) {
++		ld_kwblk_submit(s);
++		return;
++	}
++	mutex_spin_enter(&sc->sc_mtx);
++	TAILQ_INSERT_TAIL(&sc->sc_pending, s, s_list);
++	mutex_spin_exit(&sc->sc_mtx);
++	wasm_cpu0_request(WASM_DEFER_BLOCK);
++}
++
++/* CPU 0: submit what other CPUs queued. */
++static void
++ld_kwblk_deferred(void *arg)
++{
++	struct ld_kwblk_softc *sc;
++
++	LIST_FOREACH(sc, &ld_kwblk_all, sc_all) {
++		for (;;) {
++			struct ld_kwblk_slot *s;
++
++			mutex_spin_enter(&sc->sc_mtx);
++			s = TAILQ_FIRST(&sc->sc_pending);
++			if (s != NULL)
++				TAILQ_REMOVE(&sc->sc_pending, s, s_list);
++			mutex_spin_exit(&sc->sc_mtx);
++			if (s == NULL)
++				break;
++			ld_kwblk_submit(s);
++		}
++	}
++}
++
+ /* kwbus: does the host have disk dev? */
+ int
+ kwblk_probe(uint32_t dev)
+@@ -124,16 +201,8 @@ ld_kwblk_intr(void *arg)
+ {
+ 	struct kwblk_req *req;
+ 
+-	while ((req = wasm_driver_block_reap()) != NULL) {
+-		struct ld_kwblk_slot *s = (struct ld_kwblk_slot *)req;
+-		struct ld_kwblk_softc *sc = s->s_sc;
+-
+-		s->s_done = true;
+-		if (s->s_bp != NULL) {
+-			TAILQ_INSERT_TAIL(&sc->sc_done, s, s_list);
+-			softint_schedule(sc->sc_sih);
+-		}
+-	}
++	while ((req = wasm_driver_block_reap()) != NULL)
++		ld_kwblk_complete((struct ld_kwblk_slot *)req);
+ }
+ 
+ static void
+@@ -157,8 +226,10 @@ ld_kwblk_attach(device_t parent, device_t self, void *aux)
+ 	    (sc->sc_info.flags & KWBLK_F_RO) ? ", read-only" : "");
+ 
+ 	sc->sc_slots = kmem_zalloc(sizeof(*sc->sc_slots) * KWBLK_QUEUE_DEPTH, KM_SLEEP);
++	mutex_init(&sc->sc_mtx, MUTEX_DEFAULT, IPL_VM);
+ 	TAILQ_INIT(&sc->sc_free);
+ 	TAILQ_INIT(&sc->sc_done);
++	TAILQ_INIT(&sc->sc_pending);
+ 	for (int i = 0; i < KWBLK_QUEUE_DEPTH; i++) {
+ 		sc->sc_slots[i].s_sc = sc;
+ 		TAILQ_INSERT_TAIL(&sc->sc_free, &sc->sc_slots[i], s_list);
+@@ -166,8 +237,10 @@ ld_kwblk_attach(device_t parent, device_t self, void *aux)
+ 	sc->sc_sih = softint_establish(SOFTINT_BIO, ld_kwblk_softintr, sc);
+ 	if (!irq_established) {
+ 		wasm_irq_establish(WASM_IRQ_BLOCK, ld_kwblk_intr, NULL);
++		wasm_defer_establish(WASM_DEFER_BLOCK, ld_kwblk_deferred, NULL);
+ 		irq_established = true;
+ 	}
++	LIST_INSERT_HEAD(&ld_kwblk_all, sc, sc_all);
+ 
+ 	ld->sc_flags = LDF_ENABLED;
+ 	ld->sc_secsize = sc->sc_info.block_size ? sc->sc_info.block_size : DEV_BSIZE;
+@@ -216,11 +289,15 @@ ld_kwblk_start(struct ld_softc *ld, struct buf *bp)
+ 	struct ld_kwblk_slot *s;
+ 	struct kwblk_req *req;
+ 	bool read = (bp->b_flags & B_READ) != 0;
+-	int error, ret;
++	int error;
+ 
+ 	if (!read && (sc->sc_info.flags & KWBLK_F_RO))
+ 		return EROFS;
++	mutex_spin_enter(&sc->sc_mtx);
+ 	s = TAILQ_FIRST(&sc->sc_free);
++	if (s != NULL)
++		TAILQ_REMOVE(&sc->sc_free, s, s_list);
++	mutex_spin_exit(&sc->sc_mtx);
+ 	if (s == NULL)
+ 		return EAGAIN;		/* ld queues it and retries after lddone */
+ 	req = &s->s_req;
+@@ -230,18 +307,15 @@ ld_kwblk_start(struct ld_softc *ld, struct buf *bp)
+ 	req->bytes = bp->b_bcount;
+ 	req->status = 0;
+ 	error = ld_kwblk_segs(req, bp->b_data, bp->b_bcount);
+-	if (error)
++	if (error) {
++		mutex_spin_enter(&sc->sc_mtx);
++		TAILQ_INSERT_HEAD(&sc->sc_free, s, s_list);
++		mutex_spin_exit(&sc->sc_mtx);
+ 		return error;
+-	TAILQ_REMOVE(&sc->sc_free, s, s_list);
++	}
+ 	s->s_bp = bp;
+ 	s->s_done = false;
+-	ret = wasm_driver_block_submit(req);
+-	if (ret <= 0) {			/* done now */
+-		req->status = ret;
+-		s->s_done = true;
+-		TAILQ_INSERT_TAIL(&sc->sc_done, s, s_list);
+-		softint_schedule(sc->sc_sih);
+-	}
++	ld_kwblk_issue(s);
+ 	return 0;
+ }
+ 
+@@ -250,22 +324,29 @@ ld_kwblk_softintr(void *arg)
+ {
+ 	struct ld_kwblk_softc *sc = arg;
+ 	struct ld_kwblk_slot *s;
+-	int x = splbio();
+ 
+-	while ((s = TAILQ_FIRST(&sc->sc_done)) != NULL) {
+-		struct buf *bp = s->s_bp;
+-
+-		TAILQ_REMOVE(&sc->sc_done, s, s_list);
++	for (;;) {
++		struct buf *bp;
++
++		mutex_spin_enter(&sc->sc_mtx);
++		s = TAILQ_FIRST(&sc->sc_done);
++		if (s != NULL)
++			TAILQ_REMOVE(&sc->sc_done, s, s_list);
++		mutex_spin_exit(&sc->sc_mtx);
++		if (s == NULL)
++			break;
++		bp = s->s_bp;
+ 		if (s->s_req.status != 0) {
+ 			bp->b_error = -s->s_req.status;
+ 			bp->b_resid = bp->b_bcount;
+ 		} else
+ 			bp->b_resid = 0;
+ 		s->s_bp = NULL;
++		mutex_spin_enter(&sc->sc_mtx);
+ 		TAILQ_INSERT_TAIL(&sc->sc_free, s, s_list);
++		mutex_spin_exit(&sc->sc_mtx);
+ 		lddone(&sc->sc_ld, bp);
+ 	}
+-	splx(x);
+ }
+ 
+ /* A flush, waited for (DIOCCACHESYNC): the volatile write cache to the medium. */
+@@ -273,37 +354,36 @@ static int
+ ld_kwblk_flush(struct ld_kwblk_softc *sc, bool poll)
+ {
+ 	struct ld_kwblk_slot *s;
+-	int ret, x;
++	int ret;
+ 
+ 	if ((sc->sc_info.flags & KWBLK_F_FLUSH) == 0)
+ 		return 0;
+-	x = splbio();
+-	while ((s = TAILQ_FIRST(&sc->sc_free)) == NULL) {
+-		splx(x);
++	for (;;) {
++		mutex_spin_enter(&sc->sc_mtx);
++		s = TAILQ_FIRST(&sc->sc_free);
++		if (s != NULL)
++			TAILQ_REMOVE(&sc->sc_free, s, s_list);
++		mutex_spin_exit(&sc->sc_mtx);
++		if (s != NULL)
++			break;
+ 		kpause("kwblkfl", false, 1, NULL);
+-		x = splbio();
+ 	}
+-	TAILQ_REMOVE(&sc->sc_free, s, s_list);
+-	splx(x);
+ 	memset(&s->s_req, 0, offsetof(struct kwblk_req, segs));
+ 	s->s_req.dev = sc->sc_dev;
+ 	s->s_req.op = KWBLK_OP_FLUSH;
+ 	s->s_bp = NULL;
+ 	s->s_done = false;
+-	ret = wasm_driver_block_submit(&s->s_req);
+-	if (ret <= 0)
+-		s->s_req.status = ret;
+-	else
+-		while (!s->s_done) {
+-			if (poll || cold)
+-				wasm_poll_irqs();
+-			else
+-				kpause("kwblkfl", false, 1, NULL);
+-		}
++	ld_kwblk_issue(s);
++	while (!__atomic_load_n(&s->s_done, __ATOMIC_SEQ_CST)) {
++		if ((poll || cold) && CPU_IS_PRIMARY(curcpu()))
++			wasm_poll_irqs();
++		else
++			kpause("kwblkfl", false, 1, NULL);
++	}
+ 	ret = s->s_req.status;
+-	x = splbio();
++	mutex_spin_enter(&sc->sc_mtx);
+ 	TAILQ_INSERT_TAIL(&sc->sc_free, s, s_list);
+-	splx(x);
++	mutex_spin_exit(&sc->sc_mtx);
+ 	return -ret;
+ }
+ 
+-- 
+2.53.0
+
