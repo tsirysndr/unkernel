@@ -1,0 +1,309 @@
+From 4b911a9e95d5adf96c830daa3965a4aa373eee4f Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 13:04:00 +0300
+Subject: [PATCH] wasm: kwnet, the host's network
+
+An Ethernet interface whose frames are copied to and from the host
+(unkernel's kwnet protocol): the MAC from init, frames sent linearised,
+received frames announced by IRQ 2 and drained by a softint into the
+interface's queue. No offload is claimed. GENERIC gains bpfilter, which
+dhcpcd needs.
+---
+ sys/arch/wasm/conf/GENERIC    |   2 +
+ sys/arch/wasm/conf/files.wasm |   5 +
+ sys/arch/wasm/dev/if_kwnet.c  | 217 ++++++++++++++++++++++++++++++++++
+ sys/arch/wasm/dev/kwbus.c     |   9 ++
+ 4 files changed, 233 insertions(+)
+ create mode 100644 sys/arch/wasm/dev/if_kwnet.c
+
+diff --git a/sys/arch/wasm/conf/GENERIC b/sys/arch/wasm/conf/GENERIC
+index 0aeb2435..b3a5987e 100644
+--- a/sys/arch/wasm/conf/GENERIC
++++ b/sys/arch/wasm/conf/GENERIC
+@@ -44,6 +44,7 @@ cpu0		at mainbus?
+ clock0		at mainbus?
+ kwcons0		at mainbus?
+ ld*		at mainbus?		# the host's disks (--disk)
++kwnet0		at mainbus?		# the host's network
+ 
+ pseudo-device	md
+ options 	MEMORY_DISK_HOOKS
+@@ -51,6 +52,7 @@ options 	MEMORY_DISK_IS_ROOT
+ options 	MEMORY_DISK_DYNAMIC	# the image is the host's "initrd" (machdep.c)
+ 
+ pseudo-device	loop
++pseudo-device	bpfilter		# dhcpcd
+ pseudo-device	pty
+ pseudo-device	clockctl
+ pseudo-device	ksyms
+diff --git a/sys/arch/wasm/conf/files.wasm b/sys/arch/wasm/conf/files.wasm
+index 7940b7e8..43019b6e 100644
+--- a/sys/arch/wasm/conf/files.wasm
++++ b/sys/arch/wasm/conf/files.wasm
+@@ -27,6 +27,11 @@ device	kwcons { } : tty
+ attach	kwcons at kwbus
+ file	arch/wasm/dev/kwcons.c			kwcons
+ 
++# The host's network (unkernel's kwnet protocol).
++device	kwnet { } : arp, ether, ifnet
++attach	kwnet at kwbus
++file	arch/wasm/dev/if_kwnet.c		kwnet needs-flag
++
+ # The host's disks (unkernel's kwblk protocol).
+ attach	ld at kwbus with ld_kwblk
+ file	arch/wasm/dev/ld_kwblk.c		ld_kwblk
+diff --git a/sys/arch/wasm/dev/if_kwnet.c b/sys/arch/wasm/dev/if_kwnet.c
+new file mode 100644
+index 00000000..40247c44
+--- /dev/null
++++ b/sys/arch/wasm/dev/if_kwnet.c
+@@ -0,0 +1,217 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * kwnet at kwbus: an Ethernet interface whose frames are copied to and
++ * from the host (unkernel's kwnet protocol, .agents/kernel/devices.md;
++ * the host's user-mode stack or a relay, js/core/net.ts). The host gives
++ * the MAC at init; received frames raise IRQ 2 and are drained by a
++ * softint (rx_len, then recv). The host computes the checksums of the
++ * frames it sends and does not need ours, but NetBSD computes them
++ * anyway: no offload is claimed.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/device.h>
++#include <sys/intr.h>
++#include <sys/kmem.h>
++#include <sys/mbuf.h>
++#include <sys/socket.h>
++#include <sys/sockio.h>
++
++#include <net/if.h>
++#include <net/if_dl.h>
++#include <net/if_ether.h>
++#include <net/if_media.h>
++#include <net/bpf.h>
++
++#include <machine/kwbus.h>
++#include <machine/intr.h>
++
++#define	KWNET_MAX_FRAME	(ETHER_HDR_LEN + 65535)
++
++#define	KWNET_IMPORT(name) \
++	__attribute__((import_module("unkernel"), import_name(#name)))
++long	wasm_driver_net_init(uint8_t *mac)
++	KWNET_IMPORT(wasm_driver_net_init);
++long	wasm_driver_net_send(const void *buf, size_t len)
++	KWNET_IMPORT(wasm_driver_net_send);
++long	wasm_driver_net_rx_len(void)
++	KWNET_IMPORT(wasm_driver_net_rx_len);
++long	wasm_driver_net_recv(void *buf, size_t max)
++	KWNET_IMPORT(wasm_driver_net_recv);
++
++int	kwnet_probe(void);
++
++struct kwnet_softc {
++	device_t		sc_dev;
++	struct ethercom		sc_ec;
++	uint8_t			sc_enaddr[ETHER_ADDR_LEN];
++	void			*sc_rx_sih;
++	uint8_t			*sc_txbuf;	/* a frame, linearised */
++	uint8_t			*sc_rxbuf;
++};
++
++static int	kwnet_match(device_t, cfdata_t, void *);
++static void	kwnet_attach(device_t, device_t, void *);
++static void	kwnet_start(struct ifnet *);
++static int	kwnet_ioctl(struct ifnet *, u_long, void *);
++static int	kwnet_init(struct ifnet *);
++static void	kwnet_stop(struct ifnet *, int);
++static void	kwnet_rx(void *);
++static void	kwnet_intr(void *);
++
++CFATTACH_DECL_NEW(kwnet, sizeof(struct kwnet_softc),
++    kwnet_match, kwnet_attach, NULL, NULL);
++
++static uint8_t kwnet_probe_mac[ETHER_ADDR_LEN];
++static bool kwnet_probed, kwnet_present;
++
++/* kwbus: does the host have a network? (init may be called only once) */
++int
++kwnet_probe(void)
++{
++	if (!kwnet_probed) {
++		kwnet_present = wasm_driver_net_init(kwnet_probe_mac) >= 0;
++		kwnet_probed = true;
++	}
++	return kwnet_present;
++}
++
++static int
++kwnet_match(device_t parent, cfdata_t match, void *aux)
++{
++	struct kwbus_attach_args *kaa = aux;
++
++	return kaa->kaa_type == KWBUS_TYPE_NET && kwnet_probe();
++}
++
++static void
++kwnet_attach(device_t parent, device_t self, void *aux)
++{
++	struct kwnet_softc *sc = device_private(self);
++	struct ifnet *ifp = &sc->sc_ec.ec_if;
++	static const uint8_t zero[ETHER_ADDR_LEN];
++
++	sc->sc_dev = self;
++	memcpy(sc->sc_enaddr, kwnet_probe_mac, ETHER_ADDR_LEN);
++	if (memcmp(sc->sc_enaddr, zero, ETHER_ADDR_LEN) == 0) {
++		/* A locally administered address of our own. */
++		sc->sc_enaddr[0] = 0x52;
++		sc->sc_enaddr[1] = 0x54;
++		sc->sc_enaddr[5] = 0x01;
++	}
++	aprint_naive("\n");
++	aprint_normal(": host network, address %s\n", ether_sprintf(sc->sc_enaddr));
++
++	sc->sc_txbuf = kmem_alloc(KWNET_MAX_FRAME, KM_SLEEP);
++	sc->sc_rxbuf = kmem_alloc(KWNET_MAX_FRAME, KM_SLEEP);
++	sc->sc_rx_sih = softint_establish(SOFTINT_NET, kwnet_rx, sc);
++	if (sc->sc_rx_sih == NULL)
++		panic("kwnet: softint_establish");
++
++	strlcpy(ifp->if_xname, device_xname(self), IFNAMSIZ);
++	ifp->if_softc = sc;
++	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
++	ifp->if_start = kwnet_start;
++	ifp->if_ioctl = kwnet_ioctl;
++	ifp->if_init = kwnet_init;
++	ifp->if_stop = kwnet_stop;
++	IFQ_SET_READY(&ifp->if_snd);
++
++	if_initialize(ifp);
++	ifp->if_percpuq = if_percpuq_create(ifp);
++	ether_ifattach(ifp, sc->sc_enaddr);
++	if_register(ifp);
++	if_link_state_change(ifp, LINK_STATE_UP);
++
++	wasm_irq_establish(WASM_IRQ_NET, kwnet_intr, sc);
++}
++
++static int
++kwnet_init(struct ifnet *ifp)
++{
++	struct kwnet_softc *sc = ifp->if_softc;
++
++	ifp->if_flags |= IFF_RUNNING;
++	softint_schedule(sc->sc_rx_sih);	/* frames that came before */
++	return 0;
++}
++
++static void
++kwnet_stop(struct ifnet *ifp, int disable)
++{
++	ifp->if_flags &= ~IFF_RUNNING;
++}
++
++static int
++kwnet_ioctl(struct ifnet *ifp, u_long cmd, void *data)
++{
++	int s = splnet();
++	int error = ether_ioctl(ifp, cmd, data);
++
++	if (error == ENETRESET)
++		error = 0;	/* no multicast filter to update: the host sees everything */
++	splx(s);
++	return error;
++}
++
++static void
++kwnet_start(struct ifnet *ifp)
++{
++	struct kwnet_softc *sc = ifp->if_softc;
++	struct mbuf *m;
++
++	if ((ifp->if_flags & IFF_RUNNING) == 0)
++		return;
++	for (;;) {
++		IFQ_DEQUEUE(&ifp->if_snd, m);
++		if (m == NULL)
++			break;
++		bpf_mtap(ifp, m, BPF_D_OUT);
++		if (m->m_pkthdr.len > KWNET_MAX_FRAME) {
++			if_statinc(ifp, if_oerrors);
++			m_freem(m);
++			continue;
++		}
++		m_copydata(m, 0, m->m_pkthdr.len, sc->sc_txbuf);
++		(void)wasm_driver_net_send(sc->sc_txbuf, m->m_pkthdr.len);
++		if_statadd2(ifp, if_opackets, 1, if_obytes, m->m_pkthdr.len);
++		m_freem(m);
++	}
++}
++
++/* IRQ 2: the host has frames for us. */
++static void
++kwnet_intr(void *arg)
++{
++	struct kwnet_softc *sc = arg;
++
++	softint_schedule(sc->sc_rx_sih);
++}
++
++static void
++kwnet_rx(void *arg)
++{
++	struct kwnet_softc *sc = arg;
++	struct ifnet *ifp = &sc->sc_ec.ec_if;
++	long len;
++
++	while ((len = wasm_driver_net_rx_len()) > 0) {
++		struct mbuf *m;
++
++		if (len > KWNET_MAX_FRAME || (ifp->if_flags & IFF_RUNNING) == 0) {
++			(void)wasm_driver_net_recv(NULL, 0);	/* drop it */
++			if_statinc(ifp, if_ierrors);
++			continue;
++		}
++		(void)wasm_driver_net_recv(sc->sc_rxbuf, len);
++		m = m_devget(sc->sc_rxbuf, len, 0, ifp);
++		if (m == NULL) {
++			if_statinc(ifp, if_ierrors);
++			continue;
++		}
++		if_percpuq_enqueue(ifp->if_percpuq, m);
++	}
++}
+diff --git a/sys/arch/wasm/dev/kwbus.c b/sys/arch/wasm/dev/kwbus.c
+index fd875fdf..18e37b1a 100644
+--- a/sys/arch/wasm/dev/kwbus.c
++++ b/sys/arch/wasm/dev/kwbus.c
+@@ -10,8 +10,10 @@
+ #include <machine/kwbus.h>
+ 
+ #include "ld.h"
++#include "kwnet.h"
+ 
+ int	kwblk_probe(uint32_t);
++int	kwnet_probe(void);
+ 
+ static int	mainbus_match(device_t, cfdata_t, void *);
+ static void	mainbus_attach(device_t, device_t, void *);
+@@ -47,6 +49,13 @@ mainbus_attach(device_t parent, device_t self, void *aux)
+ 	config_found(self, &kaa, mainbus_print, CFARGS_NONE);
+ 	kaa.kaa_type = KWBUS_TYPE_CLOCK;
+ 	config_found(self, &kaa, mainbus_print, CFARGS_NONE);
++#if NKWNET > 0
++	if (kwnet_probe()) {
++		kaa.kaa_type = KWBUS_TYPE_NET;
++		kaa.kaa_unit = 0;
++		config_found(self, &kaa, mainbus_print, CFARGS_NONE);
++	}
++#endif
+ #if NLD > 0
+ 	/* The host's disks, in order: ld0 is the first --disk. */
+ 	for (uint32_t dev = 0; dev < 16 && kwblk_probe(dev); dev++) {
+-- 
+2.53.0
+

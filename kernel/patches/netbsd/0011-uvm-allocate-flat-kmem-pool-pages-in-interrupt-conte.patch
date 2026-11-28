@@ -1,0 +1,71 @@
+From ce8b2d09df15cf541788075dca7190a89c1284d9 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 13:01:00 +0300
+Subject: [PATCH] uvm: allocate flat-kmem pool pages in interrupt context
+
+Pools grow from softints (the network stack's), where uvm_pglistalloc
+may not be called. A single page now comes from uvm_pagealloc, with the
+reserve when the caller cannot wait; a contiguous run fails in interrupt
+context instead of asserting.
+---
+ sys/uvm/uvm_km.c | 35 +++++++++++++++++++++++++++++------
+ 1 file changed, 29 insertions(+), 6 deletions(-)
+
+diff --git a/sys/uvm/uvm_km.c b/sys/uvm/uvm_km.c
+index 03ae2178..1e012a04 100644
+--- a/sys/uvm/uvm_km.c
++++ b/sys/uvm/uvm_km.c
+@@ -179,6 +179,8 @@ __KERNEL_RCSID(0, "$NetBSD: uvm_km.c,v 1.169 2026/08/23 22:08:41 riastradh Exp $
+ #include <sys/systm.h>
+ #include <sys/atomic.h>
+ #include <sys/proc.h>
++#include <sys/intr.h>
++#include <sys/cpu.h>
+ #include <sys/pool.h>
+ #include <sys/vmem.h>
+ #include <sys/vmem_impl.h>
+@@ -273,14 +275,35 @@ uvm_km_flat_alloc(vsize_t size, vsize_t align, uvm_flag_t flags)
+ 	struct pglist pglist;
+ 	struct vm_page *pg;
+ 	vaddr_t va;
+-	bool waitok = (flags & (UVM_KMF_NOWAIT | UVM_KMF_CANFAIL)) == 0;
++	const bool intr = cpu_intr_p() || cpu_softintr_p();
++	bool waitok = (flags & (UVM_KMF_NOWAIT | UVM_KMF_CANFAIL)) == 0 && !intr;
+ 	int error;
+ 
+-	error = uvm_pglistalloc(size, 0, (paddr_t)-1, MAX(align, PAGE_SIZE), 0,
+-	    &pglist, 1, waitok);
+-	if (error != 0)
+-		return 0;
+-	pg = TAILQ_FIRST(&pglist);
++	if (size == PAGE_SIZE) {
++		/* Pool pages: uvm_pagealloc, which interrupt context may call. */
++		for (;;) {
++			uint64_t ticket = uvm_wait_prepare();
++
++			pg = uvm_pagealloc(NULL, 0, NULL,
++			    waitok ? 0 : UVM_PGA_USERESERVE);
++			if (pg != NULL)
++				break;
++			if (!waitok)
++				return 0;
++			uvm_wait("kmflat", ticket);
++		}
++		pg->flags &= ~PG_BUSY;
++		UVM_PAGE_OWN(pg, NULL);
++	} else {
++		/* Contiguous pages: uvm_pglistalloc, not in interrupt context. */
++		if (intr)
++			return 0;
++		error = uvm_pglistalloc(size, 0, (paddr_t)-1, MAX(align, PAGE_SIZE),
++		    0, &pglist, 1, waitok);
++		if (error != 0)
++			return 0;
++		pg = TAILQ_FIRST(&pglist);
++	}
+ 	va = PMAP_DIRECT_MAP(VM_PAGE_TO_PHYS(pg));
+ 	if (flags & UVM_KMF_ZERO)
+ 		memset((void *)va, 0, size);
+-- 
+2.53.0
+
