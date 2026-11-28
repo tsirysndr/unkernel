@@ -3,9 +3,25 @@
 
 /* OpenBSD's config(8) on another host: see openbsd-config-compat.h. */
 
+#include <err.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
+
+#ifndef __APPLE__
+/* errc(3): err(3) with the error code given. */
+void
+errc(int eval, int code, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	errno = code;
+	verr(eval, fmt, ap);
+	va_end(ap);
+}
+#endif
 
 int
 pledge(const char *promises, const char *execpromises)

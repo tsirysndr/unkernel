@@ -10,8 +10,30 @@
 #include <ctype.h>
 #include <err.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
+
+#ifndef __APPLE__
+/* errc(3): err(3) with the error code given. */
+void
+errc(int eval, int code, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	errno = code;
+	verr(eval, fmt, ap);
+	va_end(ap);
+}
+
+/* getdiskbyname(3): no disktab(5) here; only the disklabel= option asks. */
+struct disklabel *
+getdiskbyname(const char *name)
+{
+	return NULL;
+}
+#endif
 
 int
 pledge(const char *promises, const char *execpromises)
