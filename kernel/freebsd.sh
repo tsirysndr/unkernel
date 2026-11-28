@@ -9,13 +9,15 @@
 #
 #   kernel/freebsd.sh src       clone FreeBSD (sparse) into vendor/src/freebsd, apply the patches
 #   kernel/freebsd.sh tools     build config(8) into vendor/build/freebsd-tools
-#   kernel/freebsd.sh kernel    zig build (kwemu), config + build GENERIC (wasm64),
-#                               lowered to vendor/build/freebsd/freebsd32.wasm
+#   kernel/freebsd.sh kernel    zig build (kwemu), config + build GENERIC and GENERIC_MP
+#                               (wasm64), lowered to vendor/build/freebsd/freebsd32.wasm
+#                               and freebsd-mp32.wasm
 #   kernel/freebsd.sh rootfs    vendor/build/freebsd/root.fs: UFS image of the arm64 rescue set
 #   kernel/freebsd.sh image     vendor/build/freebsd/freebsd.img: UFS disk of the base set
 #   kernel/freebsd.sh all       src, tools, kernel, rootfs, image
 #   kernel/freebsd.sh run [ARGS]  boot single-user from root.fs on the SDK host
 #   kernel/freebsd.sh boot [ARGS] boot multi-user from freebsd.img (--disk) to a login prompt
+#   CPUS=N kernel/freebsd.sh boot|run  the same on N CPUs (GENERIC_MP, --cpus N)
 #   kernel/freebsd.sh export    re-export kernel/patches/freebsd from branch kw-wasm
 #
 # Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
@@ -28,6 +30,8 @@ src=$root/vendor/src/freebsd
 tools=$root/vendor/build/freebsd-tools
 out=$root/vendor/build/freebsd
 compile=$src/sys/wasm/compile/GENERIC
+compile_mp=$src/sys/wasm/compile/GENERIC_MP
+CPUS=${CPUS:-1}
 FREEBSD_REPO=${FREEBSD_REPO:-https://github.com/freebsd/freebsd-src}
 FREEBSD_COMMIT=${FREEBSD_COMMIT:-44de1df2a033}	# main, 2026-11-28
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
@@ -97,12 +101,24 @@ build_kernel() {
 }
 
 do_kernel() {
-	# kwemu with its JIT (unkernel.kw_host_jit_*, which the SDK host serves).
+	# kwemu with its JIT (unkernel.kw_host_jit_*, which the SDK host serves),
+	# and with atomics for GENERIC_MP's shared memory.
 	(cd "$root" && zig build -Dkwemu-jit=true)
+	(cd "$root" && zig build -Dkwemu-jit=true -Dkwemu-atomics=true --prefix vendor/build/kwemu-smp)
 	cp "$root/include/kw_emu.h" "$src/sys/wasm/include/kw_emu.h"
 	python3 -I "$root/kernel/tools/freebsd-atomic.py" > "$src/sys/wasm/include/atomic.h"
 	mkdir -p "$out"
 	build_kernel GENERIC "$compile" "$root/zig-out/lib/libkwemu.a" "$out/freebsd32.wasm"
+	build_kernel GENERIC_MP "$compile_mp" "$root/vendor/build/kwemu-smp/lib/libkwemu.a" "$out/freebsd-mp32.wasm"
+}
+
+# The kernel and CLI flags for $CPUS: the MP kernel and --cpus N above one.
+kernel_args() {
+	if [ "$CPUS" -gt 1 ]; then
+		echo "--kernel $out/freebsd-mp32.wasm --cpus $CPUS"
+	else
+		echo "--kernel $out/freebsd32.wasm"
+	fi
 }
 
 # root.fs: /rescue with sbin/init and bin/sh linked to it, /dev (devfs is
@@ -215,7 +231,7 @@ PY
 do_boot() {
 	cd "$root"
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
-		--kernel "$out/freebsd32.wasm" --initrd none --disk "$out/freebsd.img" \
+		$(kernel_args) --initrd none --disk "$out/freebsd.img" \
 		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" \
 		--distro none --mem 256 "$@"
 }
@@ -224,7 +240,7 @@ do_boot() {
 do_run() {
 	cd "$root"
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
-		--kernel "$out/freebsd32.wasm" --initrd "$out/root.fs" \
+		$(kernel_args) --initrd "$out/root.fs" \
 		--append "-s vfs.root.mountfrom=ufs:/dev/md0" \
 		--distro none --no-net --mem 256 "$@"
 }
