@@ -1,0 +1,363 @@
+From bbf7bec210b7a4a69fb0de22463d2597de205e0c Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 23:31:00 +0300
+Subject: [PATCH] makefs: an mtree-style -F, and fix the rdroot label and FFS2
+ superblocks
+
+-F specfile sets owners, modes and types from a spec and adds the device
+nodes and symbolic links it names, for building an image as a user who
+cannot chown or mknod.
+
+The rdroot disklabel left d_nsectors 0, which the kernel's checklabel()
+rejects, and FFS2 superblocks left fs_cpg 0, which fsck_ffs rejects
+("CPG OUT OF RANGE"); newfs sets both to the same values.
+---
+ usr.sbin/makefs/ffs.c      |   1 +
+ usr.sbin/makefs/ffs/mkfs.c |   2 +-
+ usr.sbin/makefs/makefs.8   |  31 +++++++
+ usr.sbin/makefs/makefs.c   |  11 ++-
+ usr.sbin/makefs/makefs.h   |   1 +
+ usr.sbin/makefs/walk.c     | 180 +++++++++++++++++++++++++++++++++++++
+ 6 files changed, 223 insertions(+), 3 deletions(-)
+
+diff --git a/usr.sbin/makefs/ffs.c b/usr.sbin/makefs/ffs.c
+index 2abadf83..bc913b42 100644
+--- a/usr.sbin/makefs/ffs.c
++++ b/usr.sbin/makefs/ffs.c
+@@ -239,6 +239,7 @@ ffs_makerdroot(const fsinfo_t *fsopts)
+ 	lp->d_npartitions = RAW_PART + 1;
+ 	lp->d_secsize = sectorsize;
+ 	lp->d_ntracks = lp->d_ncylinders = 1;
++	lp->d_nsectors = rdsize;		/* checklabel() needs it */
+ 	lp->d_secpercyl = rdsize;
+ 	DL_SETDSIZE(lp, rdsize);
+ 
+diff --git a/usr.sbin/makefs/ffs/mkfs.c b/usr.sbin/makefs/ffs/mkfs.c
+index a4d57c00..750c2243 100644
+--- a/usr.sbin/makefs/ffs/mkfs.c
++++ b/usr.sbin/makefs/ffs/mkfs.c
+@@ -238,6 +238,7 @@ ffs_mkfs(const char *fsys, const fsinfo_t *fsopts, time_t tstamp)
+ 	}
+ 	sblock.fs_fsbtodb = ilog2(sblock.fs_fsize / sectorsize);
+ 	sblock.fs_size = fssize = dbtofsb(&sblock, fssize);
++	sblock.fs_cpg = 1;	/* as newfs(8): fsck_ffs(8) checks it on FFS2 too */
+ 
+ 	if (Oflag <= 1) {
+ 		sblock.fs_magic = FS_UFS1_MAGIC;
+@@ -252,7 +253,6 @@ ffs_mkfs(const char *fsys, const fsinfo_t *fsopts, time_t tstamp)
+ 		sblock.fs_rotdelay = 0;
+ 		sblock.fs_rps = 60;
+ 		sblock.fs_nspf = sblock.fs_fsize / sectorsize;
+-		sblock.fs_cpg = 1;
+ 		sblock.fs_interleave = 1;
+ 		sblock.fs_trackskew = 0;
+ 		sblock.fs_cpc = 0;
+diff --git a/usr.sbin/makefs/makefs.8 b/usr.sbin/makefs/makefs.8
+index 25af4a83..2334e99c 100644
+--- a/usr.sbin/makefs/makefs.8
++++ b/usr.sbin/makefs/makefs.8
+@@ -43,6 +43,7 @@
+ .Sh SYNOPSIS
+ .Nm
+ .Op Fl b Ar free-blocks
++.Op Fl F Ar specfile
+ .Op Fl f Ar free-files
+ .Op Fl M Ar minimum-size
+ .Op Fl m Ar maximum-size
+@@ -74,6 +75,36 @@ An optional
+ suffix may be provided to indicate that
+ .Ar free-blocks
+ indicates a percentage of the calculated image size.
++.It Fl F Ar specfile
++Set owners, modes and file types from
++.Ar specfile ,
++for building an image as a user who cannot change owners or make
++device nodes.
++Each line names an entry relative to
++.Sq \&.
++and is followed by
++.Ar keyword Ns = Ns Ar value
++pairs:
++.Cm type
++.Pq Cm file , dir , link , char No or Cm block ,
++.Cm uid ,
++.Cm gid ,
++.Cm mode
++(octal),
++.Cm link
++(the target of a symbolic link) and
++.Cm device
++(a device number).
++A line starting with
++.Cm /set
++sets defaults for
++.Cm uid ,
++.Cm gid
++and
++.Cm mode .
++Device nodes and symbolic links not in
++.Ar directory
++are added; other entries must be in it.
+ .It Fl f Ar free-files
+ Ensure that a minimum of
+ .Ar free-files
+diff --git a/usr.sbin/makefs/makefs.c b/usr.sbin/makefs/makefs.c
+index af39605d..076c72f3 100644
+--- a/usr.sbin/makefs/makefs.c
++++ b/usr.sbin/makefs/makefs.c
+@@ -85,6 +85,7 @@ main(int argc, char *argv[])
+ 	fstype_t	*fstype;
+ 	fsinfo_t	 fsoptions;
+ 	fsnode		*root;
++	char		*specfile = NULL;
+ 	int		 ch, len;
+ 
+ 	if ((fstype = get_fstype(DEFAULT_FSTYPE)) == NULL)
+@@ -103,7 +104,7 @@ main(int argc, char *argv[])
+ 		err(1, "Unable to get system time");
+ 
+ 
+-	while ((ch = getopt(argc, argv, "b:f:M:m:O:o:s:S:t:T:")) != -1) {
++	while ((ch = getopt(argc, argv, "b:F:f:M:m:O:o:s:S:t:T:")) != -1) {
+ 		switch (ch) {
+ 		case 'b':
+ 			len = strlen(optarg) - 1;
+@@ -119,6 +120,10 @@ main(int argc, char *argv[])
+ 			}
+ 			break;
+ 
++		case 'F':
++			specfile = optarg;
++			break;
++
+ 		case 'f':
+ 			len = strlen(optarg) - 1;
+ 			if (optarg[len] == '%') {
+@@ -206,6 +211,8 @@ main(int argc, char *argv[])
+ 
+ 				/* walk the tree */
+ 	root = walk_dir(argv[1], ".", NULL, NULL);
++	if (specfile != NULL)
++		apply_specfile(specfile, root);
+ 
+ 				/* build the file system */
+ 	fstype->make_fs(argv[0], argv[1], root, &fsoptions);
+@@ -344,7 +351,7 @@ usage(void)
+ 	extern char *__progname;
+ 
+ 	fprintf(stderr,
+-"usage: %s [-b free-blocks] [-f free-files] [-M minimum-size]\n"
++"usage: %s [-b free-blocks] [-F specfile] [-f free-files] [-M minimum-size]\n"
+ "\t[-m maximum-size] [-O offset] [-o fs-options] [-S sector-size]\n"
+ "\t[-s image-size] [-T timestamp] [-t fs-type] image-file directory\n",
+ 	    __progname);
+diff --git a/usr.sbin/makefs/makefs.h b/usr.sbin/makefs/makefs.h
+index 303ec7a2..e13469c6 100644
+--- a/usr.sbin/makefs/makefs.h
++++ b/usr.sbin/makefs/makefs.h
+@@ -162,6 +162,7 @@ int		set_option(const option_t *, const char *, char *, size_t);
+ int		set_option_var(const option_t *, const char *, const char *,
+     char *, size_t);
+ fsnode *	walk_dir(const char *, const char *, fsnode *, fsnode *);
++void		apply_specfile(const char *, fsnode *);
+ void		free_fsnodes(fsnode *);
+ option_t *	copy_opts(const option_t *);
+ 
+diff --git a/usr.sbin/makefs/walk.c b/usr.sbin/makefs/walk.c
+index fa564b00..c26faf6a 100644
+--- a/usr.sbin/makefs/walk.c
++++ b/usr.sbin/makefs/walk.c
+@@ -52,6 +52,7 @@
+ static	fsnode	*create_fsnode(const char *, const char *, const char *,
+ 			       struct stat *);
+ static	fsinode	*link_check(fsinode *);
++static	void	 apply_specentry(fsnode *, char *, int, char **);
+ 
+ 
+ /*
+@@ -365,3 +366,182 @@ link_check(fsinode *entry)
+ 	htused++;
+ 	return NULL;
+ }
++
++/*
++ * apply_specfile:
++ *	Set owners, modes and file flags from specfile (-F), and add the
++ *	device nodes and symbolic links it names that are not in the tree:
++ *	for building an image as a user that cannot chown or mknod. Each
++ *	line is "./path keyword=value ..." with the keywords type (file,
++ *	dir, link, char or block), uid, gid, mode, link and device (a
++ *	dev_t); "/set" lines set defaults for uid, gid and mode. Directories
++ *	must exist in the tree.
++ */
++void
++apply_specfile(const char *specfile, fsnode *root)
++{
++	FILE	*fp;
++	char	*line = NULL, *defs[4] = { NULL }, *words[16], *p;
++	size_t	 linesz = 0;
++	ssize_t	 len;
++	int	 n, lineno = 0;
++
++	if ((fp = fopen(specfile, "r")) == NULL)
++		err(1, "Can't open `%s'", specfile);
++	while ((len = getline(&line, &linesz, fp)) != -1) {
++		lineno++;
++		if (len > 0 && line[len - 1] == '\n')
++			line[len - 1] = '\0';
++		n = 0;
++		for (p = strtok(line, " \t"); p != NULL && n < 16;
++		    p = strtok(NULL, " \t"))
++			words[n++] = p;
++		if (n == 0 || words[0][0] == '#')
++			continue;
++		if (strcmp(words[0], "/set") == 0) {
++			for (int i = 1; i < n; i++) {
++				int k = strncmp(words[i], "uid=", 4) == 0 ? 0 :
++				    strncmp(words[i], "gid=", 4) == 0 ? 1 :
++				    strncmp(words[i], "mode=", 5) == 0 ? 2 : -1;
++
++				if (k < 0)
++					errx(1, "%s:%d: unknown /set keyword "
++					    "`%s'", specfile, lineno, words[i]);
++				free(defs[k]);
++				defs[k] = estrdup(words[i]);
++			}
++			continue;
++		}
++		/* The defaults first; the entry's own keywords override them. */
++		{
++			char	*all[20];
++			int	 m = 0;
++
++			for (int k = 0; k < 3; k++)
++				if (defs[k] != NULL)
++					all[m++] = defs[k];
++			for (int i = 1; i < n; i++)
++				all[m++] = words[i];
++			if (strncmp(words[0], "./", 2) != 0 &&
++			    strcmp(words[0], ".") != 0)
++				errx(1, "%s:%d: `%s' is not relative to `.'",
++				    specfile, lineno, words[0]);
++			apply_specentry(root, words[0], m, all);
++		}
++	}
++	free(line);
++	for (int k = 0; k < 3; k++)
++		free(defs[k]);
++	fclose(fp);
++}
++
++static fsnode *
++spec_lookup(fsnode *first, const char *name)
++{
++	fsnode	*cur;
++
++	for (cur = first; cur != NULL; cur = cur->next)
++		if (strcmp(cur->name, name) == 0)
++			return (cur);
++	return (NULL);
++}
++
++static void
++apply_specentry(fsnode *root, char *path, int n, char **words)
++{
++	fsnode	*dir = root, *cur, *last;
++	char	*comp, *next, *type = NULL, *link = NULL, *name;
++	char	 sub[PATH_MAX + 1];
++	long long uid = -1, gid = -1, mode = -1, dev = -1;
++	struct stat st;
++
++	for (int i = 0; i < n; i++) {
++		char *v = strchr(words[i], '=');
++		const char *e;
++
++		if (v == NULL)
++			errx(1, "%s: bad keyword `%s'", path, words[i]);
++		*v++ = '\0';
++		if (strcmp(words[i], "type") == 0)
++			type = v;
++		else if (strcmp(words[i], "link") == 0)
++			link = v;
++		else if (strcmp(words[i], "uid") == 0)
++			uid = strtonum(v, 0, UINT32_MAX, &e);
++		else if (strcmp(words[i], "gid") == 0)
++			gid = strtonum(v, 0, UINT32_MAX, &e);
++		else if (strcmp(words[i], "mode") == 0)
++			mode = strtol(v, NULL, 8);
++		else if (strcmp(words[i], "device") == 0)
++			dev = strtonum(v, 0, UINT32_MAX, &e);
++		else
++			errx(1, "%s: unknown keyword `%s'", path, words[i]);
++		v[-1] = '=';	/* defaults are reused for every entry */
++	}
++
++	/* Find the parent directory's list, then the entry. */
++	strlcpy(sub, path[1] == '/' ? path + 2 : "", sizeof(sub));
++	cur = root;		/* "." of the root */
++	name = NULL;
++	for (comp = sub; *comp != '\0'; comp = next) {
++		if ((next = strchr(comp, '/')) != NULL)
++			*next++ = '\0';
++		else
++			next = comp + strlen(comp);
++		if (cur != root && cur->child == NULL)
++			errx(1, "%s: `%s' is not a directory in the tree",
++			    path, cur->name);
++		dir = cur == root ? root : cur->child;
++		name = comp;
++		cur = spec_lookup(dir, comp);
++		if (cur == NULL && *next != '\0')
++			errx(1, "%s: directory `%s' is not in the tree",
++			    path, comp);
++	}
++
++	if (cur == NULL) {
++		/* A node the host could not make: a device or a link. */
++		memset(&st, 0, sizeof(st));
++		if (type == NULL)
++			errx(1, "%s: not in the tree and no type", path);
++		if (strcmp(type, "char") == 0)
++			st.st_mode = S_IFCHR;
++		else if (strcmp(type, "block") == 0)
++			st.st_mode = S_IFBLK;
++		else if (strcmp(type, "link") == 0)
++			st.st_mode = S_IFLNK;
++		else
++			errx(1, "%s: a %s must be in the tree", path, type);
++		if (dev == -1 && !S_ISLNK(st.st_mode))
++			errx(1, "%s: a device needs device=", path);
++		if (S_ISLNK(st.st_mode) && link == NULL)
++			errx(1, "%s: a link needs link=", path);
++		st.st_rdev = dev == -1 ? 0 : (dev_t)dev;
++		st.st_nlink = 1;
++		st.st_atim = st.st_mtim = st.st_ctim = start_time;
++		cur = create_fsnode(dir->root, dir->path, name, &st);
++		cur->parent = dir->parent;
++		cur->first = dir;
++		if (S_ISLNK(st.st_mode))
++			cur->symlink = estrdup(link);
++		for (last = dir; last->next != NULL; last = last->next)
++			;
++		last->next = cur;
++	}
++
++	/* A directory's inode is written from its "." (ffs.c). */
++	for (int pass = 0; pass < 2; pass++) {
++		fsinode *ino = cur->inode;
++
++		if (uid != -1)
++			ino->st.st_uid = uid;
++		if (gid != -1)
++			ino->st.st_gid = gid;
++		if (mode != -1)
++			ino->st.st_mode = (ino->st.st_mode & S_IFMT) |
++			    (mode & 07777);
++		if (cur->child == NULL || cur == root)
++			break;
++		cur = cur->child;	/* its "." */
++	}
++}
+-- 
+2.50.1 (Apple Git-155)
+

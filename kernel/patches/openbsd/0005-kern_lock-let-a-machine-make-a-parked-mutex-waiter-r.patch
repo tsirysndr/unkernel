@@ -1,0 +1,43 @@
+From 7d72e165a5ad7846b4538c3255845de08a720720 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 23:28:00 +0300
+Subject: [PATCH] kern_lock: let a machine make a parked mutex waiter recheck
+ the lock
+
+Under MTX_WAIT_RECHECK (machine/mutex.h) a waiter spinning for its
+wakeup in mtx_enter() retries a free lock every 64 k spins. On wasm a
+wakeup is lost now and then (the waiter's entry was not in its parking
+bucket when dumped; the cause is open): this turns the hang into a stall.
+---
+ sys/kern/kern_lock.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/sys/kern/kern_lock.c b/sys/kern/kern_lock.c
+index f43ffe7d..49ea2b46 100644
+--- a/sys/kern/kern_lock.c
++++ b/sys/kern/kern_lock.c
+@@ -451,8 +451,21 @@ mtx_enter(struct mutex *mtx)
+ 		membar_enter(); /* StoreStore | StoreLoad */
+ 		o = mtx_cas(mtx, owner, owner | 1);
+ 		if (o == owner) {
++#ifdef MTX_WAIT_RECHECK
++			unsigned int nspin = 0;
++#endif
++
+ 			while (w.wait) {
+ 				CPU_BUSY_CYCLE();
++#ifdef MTX_WAIT_RECHECK
++				/*
++				 * The machine asks for a free lock to be retried
++				 * even without a wakeup (wasm: a wakeup is lost
++				 * now and then; the cause is open).
++				 */
++				if ((++nspin & 0xffff) == 0 && mtx->mtx_owner == 0)
++					break;
++#endif
+ #ifdef MP_LOCKDEBUG
+ 				if (--nticks <= 0) {
+ 					db_printf("%s: %p lock spun out\n",
+-- 
+2.50.1 (Apple Git-155)
+

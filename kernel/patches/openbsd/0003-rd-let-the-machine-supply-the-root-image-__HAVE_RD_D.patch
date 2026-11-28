@@ -1,0 +1,42 @@
+From f5471d5b07169f3f28d10e490e670cfe015c7af3 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 23:22:00 +0300
+Subject: [PATCH] rd: let the machine supply the root image
+ (__HAVE_RD_DYNAMIC_IMAGE)
+
+A machine that gets its root image from the boot loader at run time
+(wasm: the host's initrd) points rd_root_image and rd_root_size at it
+instead of a patched array.
+---
+ sys/dev/rd.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/sys/dev/rd.c b/sys/dev/rd.c
+index c167f7b6..e460c43e 100644
+--- a/sys/dev/rd.c
++++ b/sys/dev/rd.c
+@@ -39,12 +39,21 @@
+ 
+ #define ROOTBYTES (MINIROOTSIZE << DEV_BSHIFT)
+ 
++#ifdef __HAVE_RD_DYNAMIC_IMAGE
++/*
++ * The machine-dependent code points these at an image the boot loader
++ * passed, before autoconf; without one, rd0 is empty.
++ */
++u_int32_t rd_root_size;
++char *rd_root_image;
++#else
+ /*
+  * This array will be patched to contain a file-system image.
+  * See the program:  src/distrib/common/rdsetroot.c
+  */
+ u_int32_t rd_root_size = ROOTBYTES;
+ char rd_root_image[ROOTBYTES] = "|This is the root ramdisk!\n";
++#endif
+ 
+ void	rdattach(int);
+ int	rd_match(struct device *, void *, void *);
+-- 
+2.50.1 (Apple Git-155)
+

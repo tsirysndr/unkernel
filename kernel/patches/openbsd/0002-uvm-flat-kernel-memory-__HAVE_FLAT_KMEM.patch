@@ -1,0 +1,412 @@
+From cb709df6a6776a0c9b1e18b7bd0b3b2d02300604 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 23:19:00 +0300
+Subject: [PATCH] uvm: flat kernel memory (__HAVE_FLAT_KMEM)
+
+A machine without translation of the kernel's own accesses (wasm) can
+dereference a kernel virtual address only when it is the page's address.
+Under __HAVE_FLAT_KMEM, km_alloc() returns contiguous pages at their
+direct address for every mode and km_free() frees them; the buffer cache
+allocates a buffer's pages contiguously and uses their address as b_data,
+the kva slots staying as a count; exec's sigcode and timekeep pages are
+written at their direct address; malloc(9) accounts every page of memory;
+rnd.c clears its seed in place; uvm_io() copies through the target pages'
+direct addresses, faulting them in through the target's map; kbind(2)
+writes the page itself.
+---
+ sys/dev/rnd.c          |  5 ++++
+ sys/kern/kern_exec.c   | 33 +++++++++++++++++++++++
+ sys/kern/kern_malloc.c | 11 ++++++++
+ sys/kern/vfs_biomem.c  | 31 ++++++++++++++++++++++
+ sys/uvm/uvm_io.c       | 59 ++++++++++++++++++++++++++++++++++++++++++
+ sys/uvm/uvm_km.c       | 32 +++++++++++++++++++++++
+ sys/uvm/uvm_mmap.c     | 21 +++++++++++++++
+ sys/uvm/uvm_page.c     |  6 +++++
+ 8 files changed, 198 insertions(+)
+
+diff --git a/sys/dev/rnd.c b/sys/dev/rnd.c
+index dab96212..908b4de0 100644
+--- a/sys/dev/rnd.c
++++ b/sys/dev/rnd.c
+@@ -432,6 +432,10 @@ _rs_stir_if_needed(size_t len)
+ static void
+ _rs_clearseed(const void *p, size_t s)
+ {
++#ifdef __HAVE_FLAT_KMEM
++	/* No aliases: kernel memory is not translated, and writable. */
++	explicit_bzero((void *)p, s);
++#else
+ 	struct kmem_dyn_mode kd_avoidalias;
+ 	vaddr_t va = trunc_page((vaddr_t)p);
+ 	vsize_t off = (vaddr_t)p - va;
+@@ -463,6 +467,7 @@ _rs_clearseed(const void *p, size_t s)
+ 		s -= len;
+ 		off = 0;
+ 	}
++#endif
+ }
+ 
+ static inline void
+diff --git a/sys/kern/kern_exec.c b/sys/kern/kern_exec.c
+index 29d2cd62..8dfad1b8 100644
+--- a/sys/kern/kern_exec.c
++++ b/sys/kern/kern_exec.c
+@@ -945,6 +945,9 @@ exec_sigcode_map(struct process *pr)
+ 		extern u_char sigfill[];
+ 		size_t off, left;
+ 		vaddr_t va;
++#ifdef __HAVE_FLAT_KMEM
++		paddr_t sigpa;
++#endif
+ 
+ 		sigobject = uao_create(sz, 0);	/* permanent reference */
+ 
+@@ -952,6 +955,19 @@ exec_sigcode_map(struct process *pr)
+ 		    UVM_MAPFLAG(PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE,
+ 		    MAP_INHERIT_SHARE, MADV_RANDOM, 0)))
+ 			panic("can't map sigobject");
++#ifdef __HAVE_FLAT_KMEM
++		/*
++		 * The kernel's accesses are not translated: write the
++		 * object's page at its direct address.
++		 */
++		KASSERT(round_page(sz) == PAGE_SIZE);
++		if (uvm_fault_wire(kernel_map, va, va + PAGE_SIZE,
++		    PROT_READ | PROT_WRITE) ||
++		    !pmap_extract(pmap_kernel(), va, &sigpa))
++			panic("can't wire sigobject");
++		sigcode_va = va;
++		va = (vaddr_t)sigpa;
++#endif
+ 
+ 		for (off = 0, left = round_page(sz); left != 0;
+ 		    off += sigfillsiz) {
+@@ -961,11 +977,17 @@ exec_sigcode_map(struct process *pr)
+ 		}
+ 		memcpy((caddr_t)va, sigcode, sz);
+ 
++#ifdef __HAVE_FLAT_KMEM
++		va = sigcode_va;
++#endif
+ 		if (uvm_map_protect(kernel_map, va, round_page(va + sz),
+ 		    PROT_READ, 0, FALSE, FALSE))
+ 			panic("can't write-protect sigobject");
+ 
+ 		sigcode_va = va;
++#ifdef __HAVE_FLAT_KMEM
++		sigcode_va = (vaddr_t)sigpa;	/* for core dumps (exec_elf.c) */
++#endif
+ 		sigcode_sz = round_page(sz);
+ 	}
+ 
+@@ -1016,6 +1038,17 @@ exec_timekeep_map(struct process *pr)
+ 			return (ENOMEM);
+ 		}
+ 
++#ifdef __HAVE_FLAT_KMEM
++		/* Not translated: the page at its direct address. */
++		{
++			paddr_t pa;
++
++			KASSERT(timekeep_sz == PAGE_SIZE);
++			if (!pmap_extract(pmap_kernel(), va, &pa))
++				panic("can't find the timekeep page");
++			va = (vaddr_t)pa;
++		}
++#endif
+ 		timekeep = (struct timekeep *)va;
+ 		timekeep->tk_version = TK_VERSION;
+ 	}
+diff --git a/sys/kern/kern_malloc.c b/sys/kern/kern_malloc.c
+index 62fef802..ac44fe26 100644
+--- a/sys/kern/kern_malloc.c
++++ b/sys/kern/kern_malloc.c
+@@ -570,10 +570,21 @@ kmeminit(void)
+ 	    VM_MAP_INTRSAFE,
+ #endif
+ 	    FALSE, &kmem_map_store);
++#ifdef __HAVE_FLAT_KMEM
++	/*
++	 * malloc's memory is at its pages' direct addresses (uvm_km.c), not
++	 * in kmem_map: account for every page of physical memory.
++	 */
++	kmembase = (char *)0;
++	kmemlimit = (char *)ptoa((paddr_t)physmem);
++	kmemusage = km_alloc(round_page(physmem * sizeof(struct kmemusage)),
++	    &kv_any, &kp_zero, &kd_waitok);
++#else
+ 	kmembase = (char *)base;
+ 	kmemlimit = (char *)limit;
+ 	kmemusage = km_alloc(round_page(nkmempages * sizeof(struct kmemusage)),
+ 	    &kv_any, &kp_zero, &kd_waitok);
++#endif
+ 	for (indx = 0; indx < MINBUCKET + 16; indx++) {
+ 		XSIMPLEQ_INIT(&bucket[indx].kb_freelist);
+ 	}
+diff --git a/sys/kern/vfs_biomem.c b/sys/kern/vfs_biomem.c
+index 8b94ee37..e4ca4de9 100644
+--- a/sys/kern/vfs_biomem.c
++++ b/sys/kern/vfs_biomem.c
+@@ -35,9 +35,21 @@ extern struct bcachestats bcstats;
+ 
+ vaddr_t buf_unmap(struct buf *);
+ 
++/*
++ * __HAVE_FLAT_KMEM: kernel memory is not translated (machine/vmparam.h),
++ * so a buffer's pages are contiguous (uvm_pagealloc_multi) and its data
++ * is their direct address. The kva slots stay, as a count of mapped
++ * buffers that the buffer cache sizes itself by; a slot holds no address.
++ */
+ void
+ buf_mem_init(vsize_t size)
+ {
++#ifdef __HAVE_FLAT_KMEM
++	buf_kva_start = 0;
++	buf_kva_end = size;
++	bcstats.kvaslots = bcstats.kvaslots_avail = size / MAXPHYS;
++	return;
++#endif
+ 	buf_kva_start = vm_map_min(kernel_map);
+ 	if (uvm_map(kernel_map, &buf_kva_start, size, NULL,
+ 	    UVM_UNKNOWN_OFFSET, PAGE_SIZE, UVM_MAPFLAG(PROT_NONE,
+@@ -115,6 +127,16 @@ buf_map(struct buf *bp)
+ 			va = buf_unmap(vbp);
+ 		}
+ 
++#ifdef __HAVE_FLAT_KMEM
++		{
++			struct vm_page *pg = uvm_pagelookup(bp->b_pobj,
++			    bp->b_poffs);
++
++			KASSERT(pg != NULL);
++			va = pmap_map_direct(pg);
++			(void)i;
++		}
++#else
+ 		for (i = 0; i < atop(bp->b_bufsize); i++) {
+ 			struct vm_page *pg = uvm_pagelookup(bp->b_pobj,
+ 			    bp->b_poffs + ptoa(i));
+@@ -125,6 +147,7 @@ buf_map(struct buf *bp)
+ 			    PROT_READ | PROT_WRITE);
+ 		}
+ 		pmap_update(pmap_kernel());
++#endif
+ 		bp->b_data = (caddr_t)va;
+ 	} else {
+ 		TAILQ_REMOVE(&buf_valist, bp, b_valist);
+@@ -177,8 +200,10 @@ buf_dealloc_mem(struct buf *bp)
+ 	if (data) {
+ 		if (bp->b_flags & B_BUSY)
+ 			bcstats.busymapped--;
++#ifndef __HAVE_FLAT_KMEM
+ 		pmap_kremove((vaddr_t)data, bp->b_bufsize);
+ 		pmap_update(pmap_kernel());
++#endif
+ 	}
+ 
+ 	if (bp->b_pobj)
+@@ -214,8 +239,12 @@ buf_fix_mapping(struct buf *bp, vsize_t newsize)
+ 	vaddr_t va = (vaddr_t)bp->b_data;
+ 
+ 	if (newsize < bp->b_bufsize) {
++#ifndef __HAVE_FLAT_KMEM
+ 		pmap_kremove(va + newsize, bp->b_bufsize - newsize);
+ 		pmap_update(pmap_kernel());
++#else
++		(void)va;
++#endif
+ 		/*
+ 		 * Note: the size we lost is actually with the other
+ 		 * buffers read in by bread_cluster
+@@ -237,8 +266,10 @@ buf_unmap(struct buf *bp)
+ 	bcstats.kvaslots_avail--;
+ 	va = (vaddr_t)bp->b_data;
+ 	bp->b_data = NULL;
++#ifndef __HAVE_FLAT_KMEM
+ 	pmap_kremove(va, bp->b_bufsize);
+ 	pmap_update(pmap_kernel());
++#endif
+ 
+ 	if (bp->b_flags & B_RELEASED)
+ 		pool_put(&bufpool, bp);
+diff --git a/sys/uvm/uvm_io.c b/sys/uvm/uvm_io.c
+index 1f7b55dc..43d2e85e 100644
+--- a/sys/uvm/uvm_io.c
++++ b/sys/uvm/uvm_io.c
+@@ -50,6 +50,64 @@
+  *    while we are working.
+  */
+ 
++#ifdef __HAVE_FLAT_KMEM
++/*
++ * Kernel memory is not translated (machine/vmparam.h): another process's
++ * pages cannot be mapped into kernel_map, so the copy goes through their
++ * direct addresses a page at a time, faulting absent ones in through the
++ * target's map as that process's own access would.
++ */
++int
++uvm_io(vm_map_t map, struct uio *uio, int flags)
++{
++	vaddr_t va, endva;
++	vsize_t togo;
++	vm_prot_t prot = uio->uio_rw == UIO_READ ? PROT_READ : PROT_WRITE;
++	int error = 0;
++
++	if (uio->uio_resid == 0)
++		return (0);
++	togo = uio->uio_resid;
++	va = (vaddr_t)uio->uio_offset;
++	endva = va + (togo - 1);
++	if (endva < va)
++		return (EIO);
++	if (va >= VM_MAXUSER_ADDRESS)
++		return (EIO);
++	if (endva >= VM_MAXUSER_ADDRESS)
++		togo -= endva - VM_MAXUSER_ADDRESS + 1;
++
++	while (togo > 0) {
++		vsize_t sz = ulmin(togo, PAGE_SIZE - (va & PAGE_MASK));
++		paddr_t pa;
++		int tries;
++
++		for (tries = 0; tries < 16; tries++) {
++			if (pmap_extract(map->pmap, va, &pa) &&
++			    (prot == PROT_READ ||
++			    pmap_user_lookup(map->pmap, va, 1, &pa)))
++				break;
++			error = uvm_fault(map, trunc_page(va), 0, prot);
++			if (error) {
++				/*
++				 * UVM_IO_FIXPROT (ptrace writing read-only
++				 * text) would need the mapping made writable
++				 * first: not supported on this machine.
++				 */
++				return (error == EACCES ? EFAULT : error);
++			}
++		}
++		if (tries == 16)
++			return (EFAULT);
++		error = uiomove((caddr_t)pa, sz, uio);
++		if (error)
++			break;
++		va += sz;
++		togo -= sz;
++	}
++	return (error);
++}
++#else
+ int
+ uvm_io(vm_map_t map, struct uio *uio, int flags)
+ {
+@@ -137,3 +195,4 @@ uvm_io(vm_map_t map, struct uio *uio, int flags)
+ 
+ 	return (error);
+ }
++#endif /* __HAVE_FLAT_KMEM */
+diff --git a/sys/uvm/uvm_km.c b/sys/uvm/uvm_km.c
+index d125775b..47d86fdd 100644
+--- a/sys/uvm/uvm_km.c
++++ b/sys/uvm/uvm_km.c
+@@ -542,6 +542,28 @@ km_alloc(size_t sz, const struct kmem_va_mode *kv,
+ 
+ 	TAILQ_INIT(&pgl);
+ 
++#ifdef __HAVE_FLAT_KMEM
++	/*
++	 * Kernel memory is not translated (machine/vmparam.h): every
++	 * allocation is contiguous wired pages at their direct address,
++	 * pageable ones too, and VA-only ones (pmap_kenter_pa() into those
++	 * copies a page in, pmap_kremove() copies it back).
++	 */
++	{
++		const struct uvm_constraint_range *c = kp->kp_constraint ?
++		    kp->kp_constraint : &no_constraint;
++
++		pla_flags = kd->kd_waitok ? UVM_PLA_WAITOK : UVM_PLA_NOWAIT;
++		if (kp->kp_zero || kp->kp_pageable)
++			pla_flags |= UVM_PLA_ZERO;
++		pla_align = MAX(kp->kp_align, kv->kv_align);
++		if (uvm_pglistalloc(sz, c->ucr_low, c->ucr_high, pla_align,
++		    kp->kp_boundary, &pgl, 1, pla_flags))
++			return (NULL);
++		return ((void *)pmap_map_direct(TAILQ_FIRST(&pgl)));
++	}
++#endif
++
+ 	if (kp->kp_nomem || kp->kp_pageable)
+ 		goto alloc_va;
+ 
+@@ -661,6 +683,16 @@ km_free(void *v, size_t sz, const struct kmem_va_mode *kv,
+ 	sva = (vaddr_t)v;
+ 	eva = sva + sz;
+ 
++#ifdef __HAVE_FLAT_KMEM
++	TAILQ_INIT(&pgl);
++	for (va = sva; va < eva; va += PAGE_SIZE) {
++		pg = pmap_unmap_direct(va);
++		TAILQ_INSERT_TAIL(&pgl, pg, pageq);
++	}
++	uvm_pglistfree(&pgl);
++	return;
++#endif
++
+ 	if (kp->kp_nomem)
+ 		goto free_va;
+ 
+diff --git a/sys/uvm/uvm_mmap.c b/sys/uvm/uvm_mmap.c
+index 7c55ec1f..d356d630 100644
+--- a/sys/uvm/uvm_mmap.c
++++ b/sys/uvm/uvm_mmap.c
+@@ -1283,8 +1283,29 @@ redo:
+ 		}
+ 
+ 		/* do the update */
++#ifdef __HAVE_FLAT_KMEM
++		{
++			/*
++			 * Kernel memory is not translated: write the page
++			 * itself, once the kernel mapping has resolved it
++			 * (a copy-on-write page becomes the process's own).
++			 */
++			paddr_t pa;
++
++			if ((error = uvm_fault(kernel_map, kva, 0,
++			    PROT_WRITE)) != 0)
++				break;
++			if (!pmap_extract(pmap_kernel(), kva, &pa)) {
++				error = EFAULT;
++				break;
++			}
++			if ((error = kcopy(data, (char *)pa + pageoffset, s)))
++				break;
++		}
++#else
+ 		if ((error = kcopy(data, (char *)kva + pageoffset, s)))
+ 			break;
++#endif
+ 		data += s;
+ 
+ 		if (extra > 0) {
+diff --git a/sys/uvm/uvm_page.c b/sys/uvm/uvm_page.c
+index e89c58ad..ef4eecaf 100644
+--- a/sys/uvm/uvm_page.c
++++ b/sys/uvm/uvm_page.c
+@@ -811,9 +811,15 @@ uvm_pagealloc_multi(struct uvm_object *obj, voff_t off, vsize_t size,
+ 	KERNEL_ASSERT_LOCKED();
+ 
+ 	TAILQ_INIT(&plist);
++#ifdef __HAVE_FLAT_KMEM
++	/* Contiguous: the buffer's data is their direct address (vfs_biomem.c). */
++	r = uvm_pglistalloc(size, no_constraint.ucr_low,
++	    no_constraint.ucr_high, 0, 0, &plist, 1, flags);
++#else
+ 	r = uvm_pglistalloc(size, no_constraint.ucr_low,
+ 	    no_constraint.ucr_high, 0, 0, &plist, atop(round_page(size)),
+ 	    flags);
++#endif
+ 	if (r == 0) {
+ 		i = 0;
+ 		while ((pg = TAILQ_FIRST(&plist)) != NULL) {
+-- 
+2.50.1 (Apple Git-155)
+

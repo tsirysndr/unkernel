@@ -1,0 +1,804 @@
+From 6352b109206acf3209da41c841fd506e2ce38924 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 23:16:00 +0300
+Subject: [PATCH] sys: call functions through pointers of their own type
+
+Wasm traps on a call through a function pointer whose signature differs
+from the callee's. The device switches filled unused entries with enodev,
+nullop and enxio cast to each entry's type, tty_conf.c's defunct line
+disciplines and tmpfs's unsupported vfsops did the same with enodev and
+eopnotsupp. Give each entry type a default of its own (enodev_read,
+enxio_open, ...), and compare d_mmap against the typed default in
+uvm_device.c.
+---
+ sys/kern/subr_xxx.c      | 132 +++++++++++++++++
+ sys/kern/tty_conf.c      |  35 ++++-
+ sys/sys/conf.h           | 305 +++++++++++++++++++++------------------
+ sys/tmpfs/tmpfs_vfsops.c |  27 +++-
+ sys/uvm/uvm_device.c     |   3 +-
+ 5 files changed, 354 insertions(+), 148 deletions(-)
+
+diff --git a/sys/kern/subr_xxx.c b/sys/kern/subr_xxx.c
+index 1df181a8..634ba76e 100644
+--- a/sys/kern/subr_xxx.c
++++ b/sys/kern/subr_xxx.c
+@@ -83,6 +83,138 @@ nullop(void *v)
+ 	return (0);
+ }
+ 
++/* The typed defaults of the device switches (sys/conf.h). */
++
++int
++enodev_close(dev_t dev, int flag, int mode, struct proc *p)
++{
++	return (ENODEV);
++}
++
++int
++nullop_close(dev_t dev, int flag, int mode, struct proc *p)
++{
++	return (0);
++}
++
++int
++enodev_dump(dev_t dev, daddr_t blkno, caddr_t va, size_t size)
++{
++	return (ENODEV);
++}
++
++int
++enodev_ioctl(dev_t dev, u_long cmd, caddr_t data, int flag, struct proc *p)
++{
++	return (ENODEV);
++}
++
++paddr_t
++enodev_mmap(dev_t dev, off_t off, int prot)
++{
++	return (-1);
++}
++
++int
++enodev_open(dev_t dev, int flag, int mode, struct proc *p)
++{
++	return (ENODEV);
++}
++
++int
++enodev_read(dev_t dev, struct uio *uio, int flag)
++{
++	return (ENODEV);
++}
++
++int
++enodev_stop(struct tty *tp, int flag)
++{
++	return (ENODEV);
++}
++
++int
++nullop_stop(struct tty *tp, int flag)
++{
++	return (0);
++}
++
++void
++enodev_strategy(struct buf *bp)
++{
++}
++
++int
++enodev_write(dev_t dev, struct uio *uio, int flag)
++{
++	return (ENODEV);
++}
++
++int
++enxio_open(dev_t dev, int flag, int mode, struct proc *p)
++{
++	return (ENXIO);
++}
++
++int
++enxio_close(dev_t dev, int flag, int mode, struct proc *p)
++{
++	return (ENXIO);
++}
++
++void
++enxio_strategy(struct buf *bp)
++{
++}
++
++int
++enxio_ioctl(dev_t dev, u_long cmd, caddr_t data, int flag, struct proc *p)
++{
++	return (ENXIO);
++}
++
++int
++enxio_dump(dev_t dev, daddr_t blkno, caddr_t va, size_t size)
++{
++	return (ENXIO);
++}
++
++int
++enxio_read(dev_t dev, struct uio *uio, int flag)
++{
++	return (ENXIO);
++}
++
++int
++enxio_write(dev_t dev, struct uio *uio, int flag)
++{
++	return (ENXIO);
++}
++
++int
++enxio_stop(struct tty *tp, int flag)
++{
++	return (ENXIO);
++}
++
++struct tty *
++enxio_tty(dev_t dev)
++{
++	return (NULL);
++}
++
++paddr_t
++enxio_mmap(dev_t dev, off_t off, int prot)
++{
++	return (-1);
++}
++
++int
++enxio_kqfilter(dev_t dev, struct knote *kn)
++{
++	return (ENXIO);
++}
++
+ struct bdevsw *
+ bdevsw_lookup(dev_t dev)
+ {
+diff --git a/sys/kern/tty_conf.c b/sys/kern/tty_conf.c
+index 3ce32990..c8ba08f4 100644
+--- a/sys/kern/tty_conf.c
++++ b/sys/kern/tty_conf.c
+@@ -47,11 +47,36 @@
+ #include "msts.h"
+ #include "endrun.h"
+ 
+-#define	ttynodisc ((int (*)(dev_t, struct tty *, struct proc *))enodev)
+-#define	ttyerrclose ((int (*)(struct tty *, int flags, struct proc *))enodev)
+-#define	ttyerrio ((int (*)(struct tty *, struct uio *, int))enodev)
+-#define	ttyerrinput ((int (*)(int c, struct tty *))enodev)
+-#define	ttyerrstart ((int (*)(struct tty *))enodev)
++/* The defunct disciplines' entries, typed as the entries are. */
++static int
++ttynodisc(dev_t dev, struct tty *tp, struct proc *p)
++{
++	return (ENODEV);
++}
++
++static int
++ttyerrclose(struct tty *tp, int flags, struct proc *p)
++{
++	return (ENODEV);
++}
++
++static int
++ttyerrio(struct tty *tp, struct uio *uio, int flag)
++{
++	return (ENODEV);
++}
++
++static int
++ttyerrinput(int c, struct tty *tp)
++{
++	return (ENODEV);
++}
++
++static int
++ttyerrstart(struct tty *tp)
++{
++	return (ENODEV);
++}
+ 
+ struct	linesw linesw[] =
+ {
+diff --git a/sys/sys/conf.h b/sys/sys/conf.h
+index 161c144f..16d77063 100644
+--- a/sys/sys/conf.h
++++ b/sys/sys/conf.h
+@@ -72,7 +72,7 @@ struct knote;
+ 
+ #define	dev_decl(n,t)	__CONCAT(dev_type_,t)(__CONCAT(n,t))
+ #define	dev_init(c,n,t) \
+-	((c) > 0 ? __CONCAT(n,t) : (__CONCAT(dev_type_,t)((*))) enxio)
++	((c) > 0 ? __CONCAT(n,t) : __CONCAT(enxio_,t))
+ 
+ #endif /* _KERNEL */
+ 
+@@ -115,14 +115,14 @@ extern struct bdevsw bdevsw[];
+ 	dev_init(c,n,dump), dev_size_init(c,n), D_DISK }
+ 
+ #define	bdev_swap_init(c,n) { \
+-	(dev_type_open((*))) enodev, (dev_type_close((*))) enodev, \
+-	dev_init(c,n,strategy), (dev_type_ioctl((*))) enodev, \
+-	(dev_type_dump((*))) enodev, 0 }
++	enodev_open, enodev_close, \
++	dev_init(c,n,strategy), enodev_ioctl, \
++	enodev_dump, 0 }
+ 
+ #define	bdev_notdef() { \
+-	(dev_type_open((*))) enodev, (dev_type_close((*))) enodev, \
+-	(dev_type_strategy((*))) enodev, (dev_type_ioctl((*))) enodev, \
+-	(dev_type_dump((*))) enodev, 0 }
++	enodev_open, enodev_close, \
++	enodev_strategy, enodev_ioctl, \
++	enodev_dump, 0 }
+ 
+ #endif
+ 
+@@ -159,6 +159,35 @@ extern struct cdevsw cdevsw[];
+ #define	dev_type_mmap(n)	paddr_t n(dev_t, off_t, int)
+ #define dev_type_kqfilter(n)	int n(dev_t, struct knote *)
+ 
++/*
++ * Defaults for the entries a driver lacks, typed as the entries are:
++ * a call through a pointer of another type traps on some machines (wasm).
++ */
++dev_type_close(enodev_close);
++dev_type_close(nullop_close);
++dev_type_dump(enodev_dump);
++dev_type_ioctl(enodev_ioctl);
++dev_type_mmap(enodev_mmap);
++dev_type_open(enodev_open);
++dev_type_read(enodev_read);
++dev_type_stop(enodev_stop);
++dev_type_stop(nullop_stop);
++dev_type_strategy(enodev_strategy);
++dev_type_write(enodev_write);
++
++/* The entries of a driver configured with no units (dev_init). */
++dev_type_open(enxio_open);
++dev_type_close(enxio_close);
++dev_type_strategy(enxio_strategy);
++dev_type_ioctl(enxio_ioctl);
++dev_type_dump(enxio_dump);
++dev_type_read(enxio_read);
++dev_type_write(enxio_write);
++dev_type_stop(enxio_stop);
++dev_type_tty(enxio_tty);
++dev_type_mmap(enxio_mmap);
++dev_type_kqfilter(enxio_kqfilter);
++
+ #define	cdev_decl(n) \
+ 	dev_decl(n,open); dev_decl(n,close); dev_decl(n,read); \
+ 	dev_decl(n,write); dev_decl(n,ioctl); dev_decl(n,stop); \
+@@ -168,155 +197,155 @@ extern struct cdevsw cdevsw[];
+ /* open, close, read, write, ioctl */
+ #define	cdev_disk_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,write), dev_init(c,n,ioctl), enodev_stop, \
++	0, enodev_mmap, \
+ 	D_DISK, 0, seltrue_kqfilter }
+ 
+ /* open, close, read, write, ioctl */
+ #define	cdev_tape_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,write), dev_init(c,n,ioctl), enodev_stop, \
++	0, enodev_mmap, \
+ 	0, 0, seltrue_kqfilter }
+ 
+ /* open, close, read, write, ioctl, stop, tty */
+ #define	cdev_tty_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+ 	dev_init(c,n,write), dev_init(c,n,ioctl), dev_init(c,n,stop), \
+-	dev_init(c,n,tty), (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,tty), enodev_mmap, \
+ 	D_TTY, 0, ttkqfilter }
+ 
+ /* open, close, read, ioctl, kqfilter */
+ #define	cdev_mouse_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev , 0, 0, dev_init(c,n,kqfilter) }
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap , 0, 0, dev_init(c,n,kqfilter) }
+ 
+ #define	cdev_notdef() { \
+-	(dev_type_open((*))) enodev, (dev_type_close((*))) enodev, \
+-	(dev_type_read((*))) enodev, (dev_type_write((*))) enodev, \
+-	(dev_type_ioctl((*))) enodev, (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, 0, 0, seltrue_kqfilter }
++	enodev_open, enodev_close, \
++	enodev_read, enodev_write, \
++	enodev_ioctl, enodev_stop, \
++	0, enodev_mmap, 0, 0, seltrue_kqfilter }
+ 
+ /* open, close, read, write, ioctl, kqfilter -- XXX should be a tty */
+ #define	cdev_cn_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+ 	dev_init(c,n,write), dev_init(c,n,ioctl), dev_init(c,n,stop), \
+-	0, (dev_type_mmap((*))) enodev, \
++	0, enodev_mmap, \
+ 	D_TTY, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, read, write, ioctl, kqfilter -- XXX should be a tty */
+ #define cdev_ctty_init(c,n) { \
+-	dev_init(c,n,open), (dev_type_close((*))) nullop, dev_init(c,n,read), \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) nullop, \
+-	0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,open), nullop_close, dev_init(c,n,read), \
++	dev_init(c,n,write), dev_init(c,n,ioctl), nullop_stop, \
++	0, enodev_mmap, \
+ 	D_TTY, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, read, write, ioctl, mmap */
+ #define cdev_mm_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+ 	dev_init(c,n,write), dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, dev_init(c,n,mmap), \
++	enodev_stop, 0, dev_init(c,n,mmap), \
+ 	0, 0, seltrue_kqfilter }
+ 
+ /* open, close, read, write, ioctl, tty, kqfilter */
+ #define cdev_ptc_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) nullop, \
+-	dev_init(c,n,tty), (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,write), dev_init(c,n,ioctl), nullop_stop, \
++	dev_init(c,n,tty), enodev_mmap, \
+ 	D_TTY, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, read, write, ioctl, mmap */
+ #define cdev_ptm_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, (dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, enodev_mmap }
+ 
+ /* open, close, read, ioctl, kqfilter XXX should be a generic device */
+ #define cdev_log_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, 0, dev_init(c,n,kqfilter) }
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap, 0, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open */
+ #define cdev_fd_init(c,n) { \
+-	dev_init(c,n,open), (dev_type_close((*))) enodev, \
+-	(dev_type_read((*))) enodev, (dev_type_write((*))) enodev, \
+-	(dev_type_ioctl((*))) enodev, (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), enodev_close, \
++	enodev_read, enodev_write, \
++	enodev_ioctl, enodev_stop, \
++	0, enodev_mmap }
+ 
+ /* open, close, read, write, ioctl, kqfilter -- XXX should be generic device */
+ #define cdev_tun_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,write), dev_init(c,n,ioctl), enodev_stop, \
++	0, enodev_mmap, \
+ 	0, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, ioctl, kqfilter -- XXX should be generic device */
+ #define cdev_vscsi_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), \
+-	(dev_type_read((*))) enodev, (dev_type_write((*))) enodev, \
+-	dev_init(c,n,ioctl), (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, \
++	enodev_read, enodev_write, \
++	dev_init(c,n,ioctl), enodev_stop, \
++	0, enodev_mmap, \
+ 	0, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, read, write, ioctl, kqfilter -- XXX should be generic device */
+ #define cdev_pppx_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,write), dev_init(c,n,ioctl), enodev_stop, \
++	0, enodev_mmap, \
+ 	0, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, read, write, ioctl, kqfilter, cloning -- XXX should be generic device */
+ #define cdev_bpf_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,write), dev_init(c,n,ioctl), enodev_stop, \
++	0, enodev_mmap, \
+ 	0, D_CLONE, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, ioctl */
+ #define	cdev_ch_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, ioctl */
+ #define       cdev_uk_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, read, write, ioctl, kqfilter */
+ #define cdev_audio_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+ 	dev_init(c,n,write), dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, 0, dev_init(c,n,kqfilter) }
++	enodev_stop, 0, \
++	enodev_mmap, 0, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, read, write, ioctl, kqfilter */
+ #define cdev_midi_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+ 	dev_init(c,n,write), dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, 0, dev_init(c,n,kqfilter) }
++	enodev_stop, 0, \
++	enodev_mmap, 0, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, read */
+ #define cdev_ksyms_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	(dev_type_write((*))) enodev, (dev_type_ioctl((*))) enodev, \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, 0, seltrue_kqfilter }
++	enodev_write, enodev_ioctl, \
++	enodev_stop, 0, \
++	enodev_mmap, 0, 0, seltrue_kqfilter }
+ 
+ /* open, close, ioctl */
+ #define cdev_kstat_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, read, write, ioctl, stop, tty, mmap, kqfilter */
+ #define	cdev_wsdisplay_init(c,n) { \
+@@ -328,171 +357,171 @@ extern struct cdevsw cdevsw[];
+ /* open, close, read, write, ioctl, kqfilter */
+ #define	cdev_random_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,write), dev_init(c,n,ioctl), enodev_stop, \
++	0, enodev_mmap, \
+ 	0, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, ioctl, nokqfilter */
+ #define	cdev_usb_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, write */
+ #define cdev_ulpt_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	dev_init(c,n,write), (dev_type_ioctl((*))) enodev, \
+-	(dev_type_stop((*))) enodev, 0, (dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	dev_init(c,n,write), enodev_ioctl, \
++	enodev_stop, 0, enodev_mmap }
+ 
+ /* open, close, ioctl */
+ #define cdev_pf_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, D_CLONE }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap, 0, D_CLONE }
+ 
+ /* open, close, read, write, ioctl, kqfilter */
+ #define	cdev_usbdev_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, 0, 0, \
++	dev_init(c,n,write), dev_init(c,n,ioctl), enodev_stop, \
++	0, enodev_mmap, 0, 0, \
+ 	dev_init(c,n,kqfilter) }
+ 
+ /* open, close, read, write, ioctl, kqfilter */
+ #define	cdev_fido_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,uhid,close), dev_init(c,uhid,read), \
+ 	dev_init(c,uhid,write), dev_init(c,fido,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, 0, dev_init(c,uhid,kqfilter) }
++	enodev_stop, 0, \
++	enodev_mmap, 0, 0, dev_init(c,uhid,kqfilter) }
+ 
+ /* open, close, read, write, ioctl, kqfilter */
+ #define	cdev_ujoy_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,uhid,close), dev_init(c,uhid,read), \
+ 	dev_init(c,uhid,write), dev_init(c,ujoy,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, 0, dev_init(c,uhid,kqfilter) }
++	enodev_stop, 0, \
++	enodev_mmap, 0, 0, dev_init(c,uhid,kqfilter) }
+ 
+ /* open, close, init */
+ #define cdev_pci_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, ioctl */
+ #define cdev_radio_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, ioctl, read, mmap, kqfilter */
+ #define cdev_video_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
+ 	dev_init(c,n,mmap), 0, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, write, ioctl */
+ #define cdev_spkr_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	dev_init(c,n,write), dev_init(c,n,ioctl), (dev_type_stop((*))) enodev, \
+-	0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	dev_init(c,n,write), dev_init(c,n,ioctl), enodev_stop, \
++	0, enodev_mmap, \
+ 	0, 0, seltrue_kqfilter }
+ 
+ /* open, close, write */
+ #define cdev_lpt_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	dev_init(c,n,write), (dev_type_ioctl((*))) enodev, \
+-	(dev_type_stop((*))) enodev, 0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	dev_init(c,n,write), enodev_ioctl, \
++	enodev_stop, 0, enodev_mmap, \
+ 	0, 0, seltrue_kqfilter }
+ 
+ /* open, close, read, ioctl, mmap */
+ #define cdev_bktr_init(c, n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, dev_init(c,n,mmap), \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, dev_init(c,n,mmap), \
+ 	0, 0, seltrue_kqfilter }
+ 
+ /* open, close, read, ioctl, kqfilter */
+ #define cdev_hotplug_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, 0, dev_init(c,n,kqfilter) }
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap, 0, 0, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, ioctl */
+ #define cdev_gpio_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, ioctl */
+ #define       cdev_bio_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, read, ioctl, mmap, nokqfilter */
+ #define      cdev_drm_init(c,n)        { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c, n, read), \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
+ 	dev_init(c,n,mmap), 0, D_CLONE, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, ioctl */
+ #define cdev_amdmsr_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, read, write, ioctl */
+ #define cdev_fuse_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	dev_init(c,n,write), (dev_type_ioctl((*))) enodev, \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, D_CLONE, dev_init(c,n,kqfilter) }
++	dev_init(c,n,write), enodev_ioctl, \
++	enodev_stop, 0, \
++	enodev_mmap, 0, D_CLONE, dev_init(c,n,kqfilter) }
+ 
+ /* open, close, ioctl */
+ #define cdev_pvbus_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), \
+-	(dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, \
++	enodev_read, \
++	enodev_write, \
+ 	 dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, ioctl */
+ #define cdev_ipmi_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, (dev_type_mmap((*))) enodev, \
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, enodev_mmap, \
+ 	0, 0, seltrue_kqfilter }
+ 
+ /* open, close, ioctl */
+ #define cdev_efi_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev }
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap }
+ 
+ /* open, close, ioctl, mmap */
+ #define cdev_kcov_init(c,n) { \
+-	dev_init(c,n,open), dev_init(c,n,close), (dev_type_read((*))) enodev, \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
++	dev_init(c,n,open), dev_init(c,n,close), enodev_read, \
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
+ 	(dev_init(c,n,mmap)), 0, D_CLONE }
+ 
+ /* open, close, read, ioctl */
+ #define cdev_dt_init(c,n) { \
+ 	dev_init(c,n,open), dev_init(c,n,close), dev_init(c,n,read), \
+-	(dev_type_write((*))) enodev, dev_init(c,n,ioctl), \
+-	(dev_type_stop((*))) enodev, 0, \
+-	(dev_type_mmap((*))) enodev, 0, D_CLONE }
++	enodev_write, dev_init(c,n,ioctl), \
++	enodev_stop, 0, \
++	enodev_mmap, 0, D_CLONE }
+ 
+ #endif
+ 
+diff --git a/sys/tmpfs/tmpfs_vfsops.c b/sys/tmpfs/tmpfs_vfsops.c
+index 31d77e1f..69b1a0d3 100644
+--- a/sys/tmpfs/tmpfs_vfsops.c
++++ b/sys/tmpfs/tmpfs_vfsops.c
+@@ -362,6 +362,27 @@ tmpfs_sync(struct mount *mp, int waitfor, int stall, struct ucred *cred,
+ 	return 0;
+ }
+ 
++static int
++tmpfs_quotactl(struct mount *mp, int cmds, uid_t uid, caddr_t arg,
++    struct proc *p)
++{
++	return EOPNOTSUPP;
++}
++
++static int
++tmpfs_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp,
++    void *newp, size_t newlen, struct proc *p)
++{
++	return EOPNOTSUPP;
++}
++
++static int
++tmpfs_checkexp(struct mount *mp, struct mbuf *nam, int *extflagsp,
++    struct ucred **credanonp)
++{
++	return EOPNOTSUPP;
++}
++
+ /*
+  * tmpfs vfs operations.
+  */
+@@ -371,13 +392,13 @@ const struct vfsops tmpfs_vfsops = {
+ 	.vfs_start	= tmpfs_start,
+ 	.vfs_unmount	= tmpfs_unmount,
+ 	.vfs_root	= tmpfs_root,
+-	.vfs_quotactl	= (void *)eopnotsupp,
++	.vfs_quotactl	= tmpfs_quotactl,
+ 	.vfs_statfs	= tmpfs_statfs,
+ 	.vfs_sync	= tmpfs_sync,
+ 	.vfs_vget	= tmpfs_vget,
+ 	.vfs_fhtovp	= tmpfs_fhtovp,
+ 	.vfs_vptofh	= tmpfs_vptofh,
+ 	.vfs_init	= tmpfs_init,
+-	.vfs_sysctl	= (void *)eopnotsupp,
+-	.vfs_checkexp	= (void *)eopnotsupp,
++	.vfs_sysctl	= tmpfs_sysctl,
++	.vfs_checkexp	= tmpfs_checkexp,
+ };
+diff --git a/sys/uvm/uvm_device.c b/sys/uvm/uvm_device.c
+index df0a531c..93dd7e55 100644
+--- a/sys/uvm/uvm_device.c
++++ b/sys/uvm/uvm_device.c
+@@ -102,8 +102,7 @@ udv_attach(dev_t device, vm_prot_t accessprot, voff_t off, vsize_t size)
+ 	 */
+ 	mapfn = cdevsw[major(device)].d_mmap;
+ 	if (mapfn == NULL ||
+-	    mapfn == (paddr_t (*)(dev_t, off_t, int)) enodev ||
+-	    mapfn == (paddr_t (*)(dev_t, off_t, int)) nullop)
++	    mapfn == enodev_mmap)
+ 		return(NULL);
+ 
+ 	/*
+-- 
+2.50.1 (Apple Git-155)
+

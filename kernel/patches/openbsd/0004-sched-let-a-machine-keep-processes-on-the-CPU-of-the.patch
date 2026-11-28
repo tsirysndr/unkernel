@@ -1,0 +1,207 @@
+From 4cd995dae9cedcf46ddd6755467d5e91bd0d08f5 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 23:25:00 +0300
+Subject: [PATCH] sched: let a machine keep processes on the CPU of their first
+ run
+
+On wasm a process's kernel context is a stack of the host thread of the
+CPU it first ran on, so it cannot run elsewhere. Under __HAVE_PROC_STUCK
+(machine/proc.h, PROC_STUCK_CPU), setrunqueue(), sched_choosecpu() and
+sched_steal_proc() keep such a process on its CPU, kernel threads start
+on the primary, sched_peg_curproc() to another CPU stays where it is,
+and sched_barrier() and smr_grace_wait(), which run a pegged process on
+each CPU, wait until the CPU switched or idles instead (sched_quiesce(),
+spc_nswitch), kicking it.
+---
+ sys/kern/kern_sched.c | 67 +++++++++++++++++++++++++++++++++++++++++++
+ sys/kern/kern_smr.c   | 12 ++++++++
+ sys/kern/sched_bsd.c  |  1 +
+ sys/sys/sched.h       |  3 ++
+ 4 files changed, 83 insertions(+)
+
+diff --git a/sys/kern/kern_sched.c b/sys/kern/kern_sched.c
+index 7bd30b8f..4b3ecc2d 100644
+--- a/sys/kern/kern_sched.c
++++ b/sys/kern/kern_sched.c
+@@ -276,6 +276,11 @@ setrunqueue(struct cpu_info *ci, struct proc *p, uint8_t prio)
+ 	struct schedstate_percpu *spc;
+ 	int queue = prio >> 2;
+ 
++#ifdef __HAVE_PROC_STUCK
++	/* Its kernel context exists only on that CPU (machine/proc.h). */
++	if (PROC_STUCK_CPU(p) != NULL)
++		ci = PROC_STUCK_CPU(p);
++#endif
+ 	if (ci == NULL)
+ 		ci = sched_choosecpu(p);
+ 
+@@ -387,6 +392,9 @@ sched_choosecpu_fork(struct proc *parent, int flags)
+ 	int run, best_run = INT_MAX;
+ 	struct cpu_info *ci;
+ 	struct cpuset set;
++#ifdef __HAVE_PROC_STUCK
++	CPU_INFO_ITERATOR cii;
++#endif
+ 
+ #if 0
+ 	/*
+@@ -404,6 +412,19 @@ sched_choosecpu_fork(struct proc *parent, int flags)
+ 		return (parent->p_cpu);
+ #endif
+ 
++#ifdef __HAVE_PROC_STUCK
++	/*
++	 * A process stays on the CPU of its first run: start kernel threads
++	 * on the primary, where the ones that peg themselves (softclock)
++	 * want to be and where the machine's devices are.
++	 */
++	if (flags & FORK_SYSTEM) {
++		CPU_INFO_FOREACH(cii, ci)
++			if (CPU_IS_PRIMARY(ci))
++				return (ci);
++	}
++#endif
++
+ 	/*
+ 	 * Look at all cpus that are currently idle and have nothing queued.
+ 	 * If there are none, pick the one with least queued procs first,
+@@ -445,6 +466,10 @@ sched_choosecpu(struct proc *p)
+ 	 */
+ 	if (p->p_flag & P_CPUPEG)
+ 		return (p->p_cpu);
++#ifdef __HAVE_PROC_STUCK
++	if (PROC_STUCK_CPU(p) != NULL)
++		return (PROC_STUCK_CPU(p));
++#endif
+ 
+ #ifdef SCHED_COUNTERS
+ 	sched_choose++;
+@@ -535,6 +560,10 @@ sched_steal_proc(struct cpu_info *self)
+ 		TAILQ_FOREACH(p, &spc->spc_qs[queue], p_runq) {
+ 			if (p->p_flag & P_CPUPEG)
+ 				continue;
++#ifdef __HAVE_PROC_STUCK
++			if (PROC_STUCK_CPU(p) != NULL)
++				continue;
++#endif
+ 
+ 			cost = sched_proc_to_cpu_cost(self, p);
+ 
+@@ -644,6 +673,13 @@ sched_peg_curproc(struct cpu_info *ci)
+ {
+ 	struct proc *p = curproc;
+ 
++#ifdef __HAVE_PROC_STUCK
++	/* It cannot move: stay pegged where it is. */
++	if (PROC_STUCK_CPU(p) != NULL && PROC_STUCK_CPU(p) != ci) {
++		atomic_setbits_int(&p->p_flag, P_CPUPEG);
++		return;
++	}
++#endif
+ 	SCHED_LOCK();
+ 	atomic_setbits_int(&p->p_flag, P_CPUPEG);
+ 	setrunqueue(ci, p, p->p_usrpri);
+@@ -712,6 +748,32 @@ sched_stop_secondary_cpus(void)
+ 	}
+ }
+ 
++#ifdef __HAVE_PROC_STUCK
++/* ci is in its idle loop (a quiescent state). */
++int
++sched_cpu_idle(struct cpu_info *ci)
++{
++	return (cpuset_isset(&sched_idle_cpus, ci));
++}
++
++/*
++ * Wait until ci has passed a context switch or is idle, kicking it: what
++ * running a pegged process there would show, on a machine where no
++ * process can move to another CPU (sched_barrier(), smr_grace_wait()).
++ */
++void
++sched_quiesce(struct cpu_info *ci)
++{
++	u_int gen = ci->ci_schedstate.spc_nswitch;
++
++	while (ci->ci_schedstate.spc_nswitch == gen &&
++	    !cpuset_isset(&sched_idle_cpus, ci)) {
++		need_resched(ci);
++		tsleep_nsec(&gen, PWAIT, "quiesce", MSEC_TO_NSEC(1));
++	}
++}
++#endif
++
+ struct sched_barrier_state {
+ 	struct cpu_info *ci;
+ 	struct cond cond;
+@@ -746,6 +808,11 @@ sched_barrier(struct cpu_info *ci)
+ 	if (ci == curcpu())
+ 		return;
+ 
++#ifdef __HAVE_PROC_STUCK
++	/* No process can move there: wait for ci to pass a switch. */
++	sched_quiesce(ci);
++	return;
++#endif
+ 	sb.ci = ci;
+ 	cond_init(&sb.cond);
+ 	task_set(&task, sched_barrier_task, &sb);
+diff --git a/sys/kern/kern_smr.c b/sys/kern/kern_smr.c
+index 31c06c9a..435f39f7 100644
+--- a/sys/kern/kern_smr.c
++++ b/sys/kern/kern_smr.c
+@@ -160,6 +160,18 @@ smr_grace_wait(void)
+ 			continue;
+ 		if (READ_ONCE(ci->ci_schedstate.spc_smrgp) == smrgp)
+ 			continue;
++#ifdef __HAVE_PROC_STUCK
++		/*
++		 * No process can move there: a switch or idleness on ci is
++		 * its quiescent state (smr_idle()).
++		 */
++		while (READ_ONCE(ci->ci_schedstate.spc_smrgp) != smrgp &&
++		    !sched_cpu_idle(ci)) {
++			need_resched(ci);
++			tsleep_nsec(&smrgp, PWAIT, "smrgp", MSEC_TO_NSEC(1));
++		}
++		continue;
++#endif
+ 		sched_peg_curproc(ci);
+ 		KASSERT(ci->ci_schedstate.spc_smrgp == smrgp);
+ 	}
+diff --git a/sys/kern/sched_bsd.c b/sys/kern/sched_bsd.c
+index ddd1132e..9a118a1d 100644
+--- a/sys/kern/sched_bsd.c
++++ b/sys/kern/sched_bsd.c
+@@ -412,6 +412,7 @@ mi_switch(void)
+ 
+ 	assertwaitok();
+ 	smr_idle();
++	curcpu()->ci_schedstate.spc_nswitch++;
+ 
+ 	/*
+ 	 * We're running again; record our new start time.  We might
+diff --git a/sys/sys/sched.h b/sys/sys/sched.h
+index 6814a6bb..af2f69bb 100644
+--- a/sys/sys/sched.h
++++ b/sys/sys/sched.h
+@@ -133,6 +133,7 @@ struct schedstate_percpu {
+ 	u_char spc_smrexpedite;		/* if set, dispatch smr entries
+ 					 * without delay */
+ 	u_char spc_smrgp;		/* this CPU's view of grace period */
++	volatile u_int spc_nswitch;	/* mi_switch()es, for sched_quiesce() */
+ 	volatile u_char spc_curpriority; /* [o] usrpri of curproc */
+ };
+ 
+@@ -175,6 +176,8 @@ void cpu_idle_leave(void);
+ void sched_peg_curproc(struct cpu_info *ci);
+ void sched_unpeg_curproc(void);
+ void sched_barrier(struct cpu_info *ci);
++void sched_quiesce(struct cpu_info *ci);
++int sched_cpu_idle(struct cpu_info *ci);
+ 
+ int sysctl_hwsetperf(void *, size_t *, void *, size_t);
+ int sysctl_hwperfpolicy(void *, size_t *, void *, size_t);
+-- 
+2.50.1 (Apple Git-155)
+
