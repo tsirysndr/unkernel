@@ -9,6 +9,7 @@
 // chunk lives in dist/_chunks/, which would resolve next to the chunk).
 
 import { readFile } from "node:fs/promises";
+import { setFlagsFromString } from "node:v8";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DiskSpec } from "../core/devices.ts";
@@ -47,6 +48,13 @@ export function nodeDistroSpec(src: string | URL): DiskSpec {
 	if (!/^https?:/i.test(url)) throw new BootError("boot", `distro: ${url}: not a file path or an http(s) URL`);
 	return { kind: "http", url, readOnly: true };
 }
+
+// V8 reads a module's compilationHints section only with this flag; kwemu's
+// JIT host adds one to modules that proved hot (js/core/jit.ts, tierUp), so
+// that they run TurboFan code at once instead of Liftoff until a background
+// tier-up. V8's flags are the process's: the workers (the kernel's, each
+// CPU's) see it too. Other engines ignore the section.
+setFlagsFromString("--experimental-wasm-compilation-hints");
 
 export function nodePlatform(bundledKernel: URL): Platform {
 	return {

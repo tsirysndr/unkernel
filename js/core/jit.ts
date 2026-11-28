@@ -18,7 +18,9 @@
 //                                    env.memory and maybe env.table, exports
 //                                    "f") and install "f"
 //                                    in table slot `slot`; 0 ok, -1 failed;
-//                                    flags bit 0: f(cpu = 0) returns at once
+//                                    flags bit 0: f(cpu = 0) returns at once,
+//                                    bit 1: proven hot (a region grown along
+//                                    a hot exit, or a self-loop)
 //   kw_host_jit_free(slot)           put the slot's original function back
 //
 // kwemu owns the slots: a pool of stub functions that are already in the
@@ -88,6 +90,8 @@ export interface JitStats {
 	gcNudges: number;
 	/** Compiles refused because retained reached RETAINED_LIMIT (kwemu interprets those blocks). */
 	refused: number;
+	/** Modules compiled with a compilationHints section asking for TurboFan (JitHostOptions.tierUp). */
+	hinted: number;
 }
 
 /**
@@ -108,7 +112,7 @@ export interface KwemuStats {
 
 /** JitStats fields in the order of a counter mirror (JitHost.mirror, a secondary CPU's). */
 const MIRROR_KEYS = ["compiled", "live", "maxLive", "freed", "failed", "compileMs", "bytes", "collected", "retained",
-	"maxRetained", "gcNudges", "refused", "maxCompileMs"] as const satisfies readonly (keyof JitStats)[];
+	"maxRetained", "gcNudges", "refused", "maxCompileMs", "hinted"] as const satisfies readonly (keyof JitStats)[];
 /** Float64 slots of one mirror: enabled, requested, the counters, the emit buffer (0: none yet). */
 export const JIT_MIRROR_WORDS = 2 + MIRROR_KEYS.length + 1;
 
@@ -153,6 +157,15 @@ export interface JitHostOptions {
 	 * CPU 0's host reads them (jitStatsFromMirror).
 	 */
 	mirror?: Float64Array;
+	/**
+	 * Which modules get a compilationHints section asking V8 for TurboFan at
+	 * once (V8 with --experimental-wasm-compilation-hints; other engines
+	 * ignore it): "hot" (flags bit 1, the default), "all", or "off".
+	 * Otherwise V8 runs a module in Liftoff until a background tier-up,
+	 * which waits for a free core: on SMP, with every core running a guest
+	 * CPU, for a long time.
+	 */
+	tierUp?: "hot" | "all" | "off";
 }
 
 const CAP_AVAILABLE = 1;
@@ -177,6 +190,68 @@ export function jitSimd(): boolean {
 }
 /** kw_host_jit_compile flags bit 0: f(x, 0, irqp, jl) returns 0 at once. */
 const WARM = 1;
+/** kw_host_jit_compile flags bit 1: the module's code has proven hot. */
+const HOT = 2;
+/** JitHostOptions.tierUp's default. (UNKERNEL_JIT_TIER_UP overrides it in Node, for measuring.) */
+const JIT_TIER_UP: "hot" | "all" | "off" = ((globalThis as { process?: { env?: Record<string, string | undefined> } })
+	.process?.env?.UNKERNEL_JIT_TIER_UP as "hot" | "all" | "off" | undefined) ?? "hot";
+/**
+ * V8's compilation hint for a function (the compilationHints section,
+ * --experimental-wasm-compilation-hints): strategy eager (bits 0-1 = 2),
+ * baseline tier and top tier optimized (bits 2-3 and 4-5 = 2): TurboFan at
+ * the first call, no Liftoff.
+ */
+const HINT_OPTIMIZED = 2 | (2 << 2) | (2 << 4);
+
+/** n as an unsigned LEB128. */
+function leb(n: number): number[] {
+	const out: number[] = [];
+	do {
+		let b = n & 127;
+		n >>>= 7;
+		if (n) b |= 128;
+		out.push(b);
+	} while (n);
+	return out;
+}
+
+/** Read an unsigned LEB128 at p: [value, next offset]. */
+function readLeb(m: Uint8Array, p: number): [number, number] {
+	let v = 0, shift = 0, b: number;
+	do {
+		b = m[p++]!;
+		v += (b & 127) * 2 ** shift;
+		shift += 7;
+	} while (b & 128);
+	return [v, p];
+}
+
+/**
+ * The module with a compilationHints section right after its function
+ * section (where V8 reads it), asking for TurboFan for every function, or
+ * the module unchanged if it has no function section.
+ */
+export function withOptimizedHint(m: Uint8Array): Uint8Array {
+	let p = 8;
+	while (p < m.length) {
+		const id = m[p]!;
+		const [size, body] = readLeb(m, p + 1);
+		const end = body + size;
+		if (id === 3) {
+			const [count] = readLeb(m, body);
+			const name = [..."compilationHints"].map((c) => c.charCodeAt(0));
+			const payload = [...leb(name.length), ...name, ...leb(count), ...new Array<number>(count).fill(HINT_OPTIMIZED)];
+			const section = Uint8Array.from([0, ...leb(payload.length), ...payload]);
+			const out = new Uint8Array(m.length + section.length);
+			out.set(m.subarray(0, end), 0);
+			out.set(section, end);
+			out.set(m.subarray(end), end + section.length);
+			return out;
+		}
+		p = end;
+	}
+	return m;
+}
 /** kwemu's emit buffer is 32 KiB; anything much larger is not from kwemu. */
 const MAX_MODULE = 1 << 20;
 /** Failure messages logged before going quiet. */
@@ -233,7 +308,7 @@ export class JitHost {
 			typeof WebAssembly.Module === "function" && typeof WebAssembly.Instance === "function";
 		const tracked = typeof FinalizationRegistry === "function";
 		this.stats = {
-			enabled, requested: false, compiled: 0, live: 0, maxLive: 0, freed: 0, failed: 0, compileMs: 0, maxCompileMs: 0, bytes: 0,
+			enabled, requested: false, compiled: 0, live: 0, maxLive: 0, freed: 0, failed: 0, compileMs: 0, maxCompileMs: 0, bytes: 0, hinted: 0,
 			collected: tracked ? 0 : -1, retained: tracked ? 0 : -1, maxRetained: tracked ? 0 : -1, gcNudges: 0, refused: 0,
 		};
 		if (tracked) this.#fin = new FinalizationRegistry(() => this.#collected());
@@ -330,7 +405,11 @@ export class JitHost {
 			// kernel's memory is enough, unless the memory is shared (the JS
 			// API takes no shared views; V8 accepts them, others need not).
 			const view = new Uint8Array(mem.buffer, p, n);
-			const module = new WebAssembly.Module(mem.buffer instanceof ArrayBuffer ? view : view.slice());
+			const tier = this.#opts.tierUp ?? JIT_TIER_UP;
+			const hint = tier === "all" || (tier === "hot" && (flags & HOT) !== 0);
+			if (hint) st.hinted++;
+			const bytes = hint ? withOptimizedHint(view) : mem.buffer instanceof ArrayBuffer ? view : view.slice();
+			const module = new WebAssembly.Module(bytes);
 			const f = new WebAssembly.Instance(module, { env: { memory: mem, table: table as unknown as WebAssembly.Table } }).exports.f;
 			if (typeof f !== "function") throw new Error("the module exports no function f");
 			// cpu = 0: f returns at once, after V8 has compiled it (flags bit 0).
