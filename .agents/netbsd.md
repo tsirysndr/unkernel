@@ -22,8 +22,8 @@ default backend. `kernel/netbsd.sh run` boots single-user from the
 rescue set instead. Both work in Node and Bun. Checked by hand:
 `uname`, `df`, `mount`, `ps`, `sysctl`, `awk`, `dmesg`, pipes, tmpfs,
 `sleep`, `date`, signal handlers, job control, a fatal SIGSEGV. With
-`CPUS=N` the MP kernel brings up N CPUs (2, 4 and 8 tried), but user
-processes still all run on CPU 0 (SMP). Not there: a bundle, the page.
+`CPUS=N` the MP kernel runs user processes on N CPUs (2, 4 and 8
+tried; SMP). Not there: a bundle, the page.
 
 ## Goal and non-goals
 
@@ -85,7 +85,8 @@ kernel/netbsd.sh export         # kernel/patches/netbsd/ from the kw-wasm branch
 - `config` copies `conf/Makefile.wasm` into the build directory: after
   editing it, rerun `nbconfig` (`kernel/netbsd.sh kernel` does). Objects
   are not rebuilt when a header changes (no `make depend`), including
-  config's own count headers: after adding a device, delete the `.o`
+  config's own count headers: after adding a device or changing a
+  header, delete the `.o`
   files in `compile/GENERIC` (and `lib/kern`). Adding kwnet left `in.o`
   compiled with `NARP 0` (no ARP table), which traps in `arplookup`.
 - `node test/wasi-node.ts --run` (node:wasi) crashes V8 on this kernel
@@ -374,7 +375,7 @@ memory work with user processes; all under `#ifdef __wasm__` or
    `random_get`, the lowered 32-bit module.
 5. **Network** (done 2026-11-28): `if_kwnet`, dhcpcd, ICMP, DNS and TCP
    through the SDK's stack.
-6. **SMP** (started: the secondaries come up; below), a **bundle** (the
+6. **SMP** (user processes on every CPU, 2026-11-28; below), a **bundle** (the
    kernel and a disk image the page can fetch), the page, **snapshots**
    (parking).
 
@@ -386,12 +387,24 @@ atomics (`-matomics -mbulk-memory`), with kwemu built with
 `-Dkwemu-atomics=true` (`vendor/build/kwemu-smp`); `GENERIC` stays
 uniprocessor and never imports `wasm_cpu_start` (the host's sign of an
 SMP kernel). `CPUS=N kernel/netbsd.sh boot|run` loads the MP kernel with
-`--cpus N`. State (2026-11-28): 2, 4 and 8 CPUs come up, single-user and
-multi-user (rc, login, network, power-off); `hw.ncpu` says N. **The
-secondaries are offline to the scheduler** (`cpuctl list`: `offline`):
-they run only the LWPs bound to them (`idle/N`, `xcall/N`, `softnet/N`,
-`softclk/N`, `softbio/N`, `softser/N`, `icmp_wqinput/N`), and every
-unbound LWP, user processes included, runs on CPU 0.
+`--cpus N`. State (2026-11-28): 2, 4 and 8 CPUs boot multi-user (rc,
+login, network, `shutdown -p` from any CPU), and **user processes run on
+every CPU**.
+
+Measured (2026-11-28, Node 24, an M-series Mac with 4 performance and 6
+efficiency cores; `/usr/bin/time -p` of parallel `awk` loops):
+
+| Jobs | JIT | 1 CPU | 2 CPUs | 4 CPUs | 8 CPUs |
+| --- | --- | --- | --- | --- | --- |
+| 4 x 3M iterations | on | 7.53 s | 4.12 s | 3.56 s | |
+| 8 x 3M iterations | on | | | 7.74 s | 7.56 s |
+| 8 x 1M iterations | off (`--no-jit`) | 18.13 s | | 9.21 s | 4.97 s |
+
+Placement is even (2 jobs per CPU on 4 CPUs, 1 on 8). Without the JIT
+the kernel scales (3.6x on 8 CPUs); with it, past 2 CPUs it does not.
+Not measured yet; suspects: each CPU's kwemu compiles the same hot code
+on its own instance (js/core/jit.ts per CPU thread), and the host's
+efficiency cores.
 
 - **Model** (the Linux port's, kernel/smp.md): every CPU is another
   instance of the module on the shared memory, in a thread of its own
@@ -400,7 +413,9 @@ unbound LWP, user processes included, runs on CPU 0.
   it first thing in `_start`) are per CPU. `cpu_info_store[MAXCPUS]`
   (32) is indexed by `cpu_index`; `CPU_INFO_FOREACH` walks it up to
   `ncpu` (at least 1: `main` asserts the boot CPU is seen before
-  `mi_cpu_attach`).
+  `mi_cpu_attach`). The boot CPU is `ci_hatched` from the start: IPIs and
+  shootdowns skip CPUs that are not (missing it, every cross call from a
+  secondary waited forever for CPU 0: `mount_ffs` asleep on `xchigh`).
 - **Count**: the host's `wasm_cpu_count()` (`--cpus N`), capped by
   `MAXCPUS` and the `ncpu=` boot argument; kwbus attaches that many
   `cpu`s.
@@ -408,45 +423,78 @@ unbound LWP, user processes included, runs on CPU 0.
   data segments while `__wasm_init_memory_flag` reads 0; it is exported,
   the host checks it reads 2 before starting a secondary, and `_start`
   keeps its page out of the allocator (its address from `wasm_init_flag`).
-- **Bring-up**: `cpu_attach` runs `mi_cpu_attach` for each secondary
-  (its idle LWP, softints, xcall thread). After autoconf
-  `cpu_boot_secondary_processors` calls `wasm_cpu_start(cpu, idle)` and
-  waits (`kpause`, up to 30 s) for `ci_hatched`. The new instance enters
-  `kw_secondary_entry(idle)`, which moves to the idle LWP's u-area before
-  any C, then `wasm_secondary_start`: set curcpu, `ci_curlwp`, the clock,
-  `SPCF_OFFLINE`, `kcpuset_running`, then `idle_loop`.
+- **Bring-up**: `cpu_attach` runs `mi_cpu_attach` for each secondary and
+  allocates its kwemu state (`KW_CPU_SIZE`, 9 MiB, contiguous). After
+  autoconf `cpu_boot_secondary_processors` calls `wasm_cpu_start(cpu,
+  idle)` and waits (`kpause`, up to 30 s) for `ci_hatched`. The new
+  instance enters `kw_secondary_entry(idle)`, which moves to the idle
+  LWP's u-area before any C, then `wasm_secondary_start`: set curcpu,
+  `ci_curlwp`, its kwemu (`kw_cpu_init` must run on the CPU: it asks
+  that instance's host about the JIT), the clock, `kcpuset_running`,
+  then `idle_loop`.
+- **LWPs stay on their first CPU.** A JSPI stack belongs to the host
+  thread that made it, so `wasm_lwp_start` sets `LP_BOUND` on every LWP
+  at its first run (the flag is its own and it is off every run queue
+  then, so `spc_mcount` stays right); lwp0 is bound in `_start`, idle and
+  per-CPU kthreads are bound by `kthread_create`. The scheduler never
+  moves a bound LWP, so placement at creation is all the balancing there
+  is: on wasm `sched_takecpu` gives every new LWP, vfork children too,
+  the online CPU with the fewest runnable LWPs (`sched_wasm_place`,
+  kern_runq.c; the stock code keeps a vfork child on its parent's CPU
+  and scatters it after `execve`, too late here). `lwp_migrate` (affinity)
+  leaves a bound LWP where it is. `cpu_switchto` asserts a resumed LWP
+  is on its CPU. Moving LWPs where their stack can be dropped (as
+  Linux's `ARCH_TASKS_STAY_ON_CPU`, with `wasm_stack_drop`) is not done.
 - **Interrupts**: each CPU polls its own word (`ci_irq_word`); CPU 0's
-  is `wasm_host_irqs`, where all device bits arrive (devices run on
-  CPU 0). IPIs are bits 24-28 (`machine/intr.h`): XCALL
-  (`xc_ipi_handler`, for `xc_send_ipi`), GENERIC (`ipi_cpu_handler`, for
-  `cpu_ipi`), RESCHED (the scheduler already set `ci_want_resched`), HALT
-  (`cpu_reboot`), KICK. `wasm_ipi_send` ORs the bit in atomically and
-  `memory.atomic.notify`s the word. A secondary idles in
-  `memory.atomic.wait32` on its word (it blocks its thread; it has no
-  `poll_oneoff`); CPU 0 idles in `poll_oneoff`, and its host also ends
-  that wait when its word changes. Each CPU runs its own `hardclock`
-  (callouts are per CPU) from its own deadline.
-- **What a secondary's host serves**: `clock_time_get`, `random_get`,
-  `fd_write`, `sched_yield`, `proc_exit`, the task switch and the JIT
-  (js/core/cpu.ts). Anything else (`poll_oneoff`, the devices) is fatal
-  there, so device and console input code must stay on CPU 0.
+  is `wasm_host_irqs`, where all device bits arrive. IPIs are bits 24-29
+  (`machine/intr.h`): XCALL (`xc_ipi_handler`, for `xc_send_ipi`),
+  GENERIC (`ipi_cpu_handler`, for `cpu_ipi`), RESCHED (the scheduler
+  already set `ci_want_resched`), HALT (`cpu_reboot`), KICK (only ends a
+  wait or a `kw_run`), DEFER (device work for CPU 0). `wasm_ipi_send` ORs
+  the bit in atomically and `memory.atomic.notify`s the word. A
+  secondary idles in `memory.atomic.wait32` on its word; CPU 0 idles in
+  `poll_oneoff`, and its host also ends that wait when its word changes.
+  Each CPU runs its own `hardclock` (callouts are per CPU) from its own
+  deadline. **Spin loops take IPIs**: `SPINLOCK_SPIN_HOOK` and
+  `SPINLOCK_BACKOFF_HOOK` (`machine/lock.h`) run `wasm_spin_hook`, which
+  takes this CPU's IPIs other than device work (not when already in an
+  interrupt), as a CPU spinning with interrupts open would.
+- **Halt**: a secondary halts in `memory.atomic.wait32` forever; CPU 0
+  halts in `poll_oneoff` (and clears its word first), so its host can
+  take the exit of the CPU that powers off; blocking its thread left
+  `shutdown -p` from a secondary waiting for the host's timeout.
+- **Devices run on CPU 0.** A secondary's host serves only
+  `clock_time_get`, `random_get`, `fd_write`, `sched_yield`,
+  `proc_exit`, the task switch and the JIT (js/core/cpu.ts); anything else
+  is fatal there. `wasm_cpu0_request(what)` sets a bit in
+  `wasm_defer_pending` and IPIs CPU 0, which runs the handler from its
+  poll (interrupt context): `ld_kwblk` queues a request started on
+  another CPU in `sc_pending` for CPU 0 to submit (its slot lists have a
+  spin mutex); `kwnet` hands a transmit started elsewhere to a
+  `SOFTINT_NET` softint on CPU 0 (bpf may not run in interrupt context),
+  as it does for `kwnet_init`'s look for frames.
+- **TLB shootdown** (`pmap_flush_user`): after a change to a pmap, every
+  other hatched CPU whose `ci_pmap_cur` is that pmap gets `ci_tlb_req`
+  incremented; if its `ci_user_pmap` is the pmap (it is inside `kw_run`
+  with it), it gets KICK (kwemu polls its word at block ends) and the
+  changer spins until it has left. A CPU sets `ci_user_pmap` before
+  checking `ci_tlb_req` and flushes everything if it moved (trap.c), so
+  one side always sees the other (seq_cst stores and loads on both).
+  copyin's software walk reads the tables themselves, but a page another
+  CPU unmaps and frees while a copy is in flight is not protected
+  against (open).
+- **pmap locking**: one adaptive mutex (`pmap_mtx`) over user page
+  tables and pv lists; nothing allocated under it sleeps (NOWAIT pool and
+  pages), and `pmap_enter` without `PMAP_CANFAIL` drops it to
+  `uvm_wait` and retries; the window table has a spin mutex and its pages
+  are allocated outside it.
 
-Next, in order:
-1. **User processes on the secondaries.** A JSPI stack belongs to the
-   host thread that made it, so an LWP may only run where it first ran.
-   Plan: each LWP's stack CPU in `l_md`; the scheduler (`sched_takecpu`,
-   `sched_catchlwp`, `sched_steal`, `sched_idle_migrate` in
-   `kern_runq.c`) never moves an LWP off it; new LWPs placed across
-   online CPUs at creation (fork, `lwp_create`). Then clear
-   `SPCF_OFFLINE`, give each CPU its kwemu state (`KW_CPU_SIZE`, from
-   boot memory), and the uniprocessor shortcuts: `ci_pmap_cur` per CPU
-   is done, but a pmap change must flush every CPU that has the pmap
-   loaded (a per-pmap CPU set and an xcall or IPI, as Linux's
-   `mm_cpumask`).
-2. **Moving LWPs** where their stack can be dropped (on the way to user
-   mode, as Linux's `ARCH_TASKS_STAY_ON_CPU`, with `wasm_stack_drop`).
-3. A **stress test** (parallel CPU-bound jobs, `make -j`, network
-   traffic) and the default.
+Next:
+1. Find why the JIT does not scale (above).
+2. Moving LWPs where their stack can be dropped, so long-lived processes
+   are balanced too (today only placement at creation balances).
+3. A stress test (`make -j`, network traffic under load) and the copyin
+   race above.
 
 ## Risks and open questions
 
