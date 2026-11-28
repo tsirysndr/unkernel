@@ -1,0 +1,637 @@
+From 51afb853947c0c040d63ebe7cbf0ec1993d29cd8 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 16:25:00 +0300
+Subject: [PATCH] vm: flat kernel memory (VM_FLAT_KMEM)
+
+On a machine whose kernel accesses are not translated (wasm, where
+kernel and user code share one linear memory and only user addresses
+go through page tables), kernel memory is the direct address of
+physically contiguous pages, never a range of kernel_map:
+
+- kva_alloc, kmem_malloc, kmem_alloc_attr and kmem_alloc_contig
+  allocate contiguous pages and return their direct address;
+  kva_alloc_va keeps an address-only range of kernel_map;
+- kmap_alloc_wait (exec arguments) and pipe buffers are wired instead
+  of pageable;
+- kernel stacks and the shared page are their pages' direct address;
+- the clean map (buffer and transient KVA) is address space only;
+- a one-page buffer's b_data is its page; a larger one has memory of
+  its own (b_flatbuf), copied from its pages when mapped or taken from
+  the cache and back when released, written or read into; cluster I/O,
+  which maps several buffers' pages together, is off.
+---
+ sys/kern/kern_sharedpage.c |   5 ++
+ sys/kern/sys_pipe.c        |  11 ++++
+ sys/kern/vfs_bio.c         | 126 ++++++++++++++++++++++++++++++++++++
+ sys/kern/vfs_cluster.c     |   8 +++
+ sys/sys/buf.h              |   2 +
+ sys/vm/vm_extern.h         |   4 ++
+ sys/vm/vm_glue.c           |  10 +++
+ sys/vm/vm_init.c           |   5 ++
+ sys/vm/vm_kern.c           | 128 +++++++++++++++++++++++++++++++++++++
+ 9 files changed, 299 insertions(+)
+
+diff --git a/sys/kern/kern_sharedpage.c b/sys/kern/kern_sharedpage.c
+index 88a35412..d2cfccd6 100644
+--- a/sys/kern/kern_sharedpage.c
++++ b/sys/kern/kern_sharedpage.c
+@@ -125,8 +125,13 @@ shared_page_init(void *dummy __unused)
+ 	VM_OBJECT_WUNLOCK(shared_page_obj);
+ 	vm_page_valid(m);
+ 	vm_page_xunbusy(m);
++#ifdef VM_FLAT_KMEM
++	/* Kernel writes must reach the page itself (pmap_qenter copies). */
++	addr = PHYS_TO_DMAP(VM_PAGE_TO_PHYS(m));
++#else
+ 	addr = kva_alloc(PAGE_SIZE);
+ 	pmap_qenter(addr, &m, 1);
++#endif
+ 	shared_page_mapping = addr;
+ }
+ 
+diff --git a/sys/kern/sys_pipe.c b/sys/kern/sys_pipe.c
+index d89773cb..7802e437 100644
+--- a/sys/kern/sys_pipe.c
++++ b/sys/kern/sys_pipe.c
+@@ -610,9 +610,16 @@ pipespace_new(struct pipe *cpipe, int size)
+ 		}
+ 		return (ENOMEM);
+ 	}
++#ifdef VM_FLAT_KMEM
++	/* No pageable kernel memory: wired, at its direct address. */
++	vm_map_unlock(pipe_map);
++	buffer = kmem_malloc(size, M_NOWAIT);
++	error = buffer != NULL ? KERN_SUCCESS : KERN_NO_SPACE;
++#else
+ 	error = vm_map_find_locked(pipe_map, NULL, 0, (vm_offset_t *)&buffer,
+ 	    size, 0, VMFS_ANY_SPACE, VM_PROT_RW, VM_PROT_RW, 0);
+ 	vm_map_unlock(pipe_map);
++#endif
+ 	if (error != KERN_SUCCESS) {
+ 		chgpipecnt(cpipe->pipe_pair->pp_owner->cr_ruidinfo, -size, 0);
+ 		if (cpipe->pipe_buffer.buffer == NULL &&
+@@ -1694,9 +1701,13 @@ pipe_free_kmem(struct pipe *cpipe)
+ 		atomic_subtract_long(&amountpipekva, cpipe->pipe_buffer.size);
+ 		chgpipecnt(cpipe->pipe_pair->pp_owner->cr_ruidinfo,
+ 		    -cpipe->pipe_buffer.size, 0);
++#ifdef VM_FLAT_KMEM
++		kmem_free(cpipe->pipe_buffer.buffer, cpipe->pipe_buffer.size);
++#else
+ 		vm_map_remove(pipe_map,
+ 		    (vm_offset_t)cpipe->pipe_buffer.buffer,
+ 		    (vm_offset_t)cpipe->pipe_buffer.buffer + cpipe->pipe_buffer.size);
++#endif
+ 		cpipe->pipe_buffer.buffer = NULL;
+ 	}
+ #ifndef PIPE_NODIRECT
+diff --git a/sys/kern/vfs_bio.c b/sys/kern/vfs_bio.c
+index f0f04214..ac6ceae9 100644
+--- a/sys/kern/vfs_bio.c
++++ b/sys/kern/vfs_bio.c
+@@ -1527,11 +1527,80 @@ bufshutdown(int show_busybufs)
+ 	DELAY(100000);		/* wait for console output to finish */
+ }
+ 
++#ifdef VM_FLAT_KMEM
++/*
++ * Flat kernel memory (machine/vmparam.h): kernel addresses are not
++ * translated, so a buffer cannot map its pages at its KVA (b_kvabase is
++ * an address only). A one-page buffer points at its page (b_data is the
++ * page's direct address, coherent with every other view of the page). A
++ * larger one has memory of its own, b_flatbuf: the pages are copied in
++ * when it is mapped or taken from the cache, and copied out when it is
++ * released, before it is written, and when a read into it completes.
++ * Non-VMIO buffers simply live in b_flatbuf.
++ */
++#define	BUF_FLATBUF_SIZE(bp)	((bp)->b_kvasize + PAGE_SIZE)
++
++static void
++buf_flat_alloc(struct buf *bp)
++{
++
++	if (bp->b_flatbuf == NULL)
++		bp->b_flatbuf = kmem_malloc(BUF_FLATBUF_SIZE(bp), M_WAITOK);
++}
++
++static bool
++buf_flat_bounced(struct buf *bp)
++{
++
++	return ((bp->b_flags & B_VMIO) != 0 && bp->b_flatbuf != NULL &&
++	    buf_mapped(bp) && trunc_page(bp->b_data) == bp->b_flatbuf);
++}
++
++/* Pages to the buffer's memory (all but bogus pages). */
++static void
++buf_flat_in(struct buf *bp)
++{
++
++	if (!buf_flat_bounced(bp))
++		return;
++	for (int i = 0; i < bp->b_npages; i++)
++		if (bp->b_pages[i] != bogus_page)
++			memcpy(bp->b_flatbuf + ptoa(i),
++			    PHYS_TO_DMAP(VM_PAGE_TO_PHYS(bp->b_pages[i])),
++			    PAGE_SIZE);
++}
++
++/* The buffer's memory to its pages (all but bogus pages). */
++static void
++buf_flat_out(struct buf *bp)
++{
++
++	if (!buf_flat_bounced(bp))
++		return;
++	for (int i = 0; i < bp->b_npages; i++)
++		if (bp->b_pages[i] != bogus_page)
++			memcpy(PHYS_TO_DMAP(VM_PAGE_TO_PHYS(bp->b_pages[i])),
++			    bp->b_flatbuf + ptoa(i), PAGE_SIZE);
++}
++#endif
++
+ static void
+ bpmap_qenter(struct buf *bp)
+ {
+ 
+ 	BUF_CHECK_MAPPED(bp);
++#ifdef VM_FLAT_KMEM
++	if (bp->b_npages == 1 && bp->b_pages[0] != bogus_page) {
++		bp->b_data = (caddr_t)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(
++		    bp->b_pages[0])) + (bp->b_offset & PAGE_MASK);
++		return;
++	}
++	buf_flat_alloc(bp);
++	bp->b_data = bp->b_flatbuf;
++	buf_flat_in(bp);
++	bp->b_data += (bp->b_offset & PAGE_MASK);
++	return;
++#endif
+ 
+ 	/*
+ 	 * bp->b_data is relative to bp->b_offset, but
+@@ -2098,6 +2167,12 @@ bufkva_free(struct buf *bp)
+ 	if (bp->b_kvasize == 0)
+ 		return;
+ 
++#ifdef VM_FLAT_KMEM
++	if (bp->b_flatbuf != NULL) {
++		kmem_free(bp->b_flatbuf, BUF_FLATBUF_SIZE(bp));
++		bp->b_flatbuf = NULL;
++	}
++#endif
+ 	vmem_free(buffer_arena, (vm_offset_t)bp->b_kvabase, bp->b_kvasize);
+ 	counter_u64_add(bufkvaspace, -bp->b_kvasize);
+ 	counter_u64_add(buffreekvacnt, 1);
+@@ -2337,6 +2412,9 @@ bufwrite(struct buf *bp)
+ 		brelse(bp);
+ 		return (0);
+ 	}
++#ifdef VM_FLAT_KMEM
++	buf_flat_out(bp);
++#endif
+ 
+ 	if ((bp->b_flags & B_BARRIER) != 0)
+ 		atomic_add_long(&barrierwrites, 1);
+@@ -2470,6 +2548,9 @@ bdwrite(struct buf *bp)
+ 		brelse(bp);
+ 		return;
+ 	}
++#ifdef VM_FLAT_KMEM
++	buf_flat_out(bp);
++#endif
+ 
+ 	/*
+ 	 * If we have too many dirty buffers, don't create any more.
+@@ -2704,6 +2785,10 @@ brelse(struct buf *bp)
+ 	    bp, bp->b_vp, bp->b_flags);
+ 	KASSERT(!(bp->b_flags & (B_CLUSTER|B_PAGING)),
+ 	    ("brelse: inappropriate B_PAGING or B_CLUSTER bp %p", bp));
++#ifdef VM_FLAT_KMEM
++	if ((bp->b_flags & B_INVAL) == 0)
++		buf_flat_out(bp);
++#endif
+ 	KASSERT((bp->b_flags & B_VMIO) != 0 || (bp->b_flags & B_NOREUSE) == 0,
+ 	    ("brelse: non-VMIO buffer marked NOREUSE"));
+ 
+@@ -2905,6 +2990,10 @@ bqrelse(struct buf *bp)
+ 	CTR3(KTR_BUF, "bqrelse(%p) vp %p flags %X", bp, bp->b_vp, bp->b_flags);
+ 	KASSERT(!(bp->b_flags & (B_CLUSTER|B_PAGING)),
+ 	    ("bqrelse: inappropriate B_PAGING or B_CLUSTER bp %p", bp));
++#ifdef VM_FLAT_KMEM
++	if ((bp->b_flags & B_INVAL) == 0)
++		buf_flat_out(bp);
++#endif
+ 
+ 	qindex = QUEUE_NONE;
+ 	if (BUF_LOCKRECURSED(bp)) {
+@@ -2985,6 +3074,10 @@ vfs_vmio_iodone(struct buf *bp)
+ 
+ 	bogus = false;
+ 	iosize = bp->b_bcount - bp->b_resid;
++#ifdef VM_FLAT_KMEM
++	if (bp->b_iocmd == BIO_READ)
++		buf_flat_out(bp);
++#endif
+ 	for (i = 0; i < bp->b_npages; i++) {
+ 		resid = ((foff + PAGE_SIZE) & ~(off_t)PAGE_MASK) - foff;
+ 		if (resid > iosize)
+@@ -3022,7 +3115,11 @@ vfs_vmio_iodone(struct buf *bp)
+ 	vm_object_pip_wakeupn(obj, bp->b_npages);
+ 	if (bogus && buf_mapped(bp)) {
+ 		BUF_CHECK_MAPPED(bp);
++#ifdef VM_FLAT_KMEM
++		buf_flat_in(bp);
++#else
+ 		pmap_qenter(trunc_page(bp->b_data), bp->b_pages, bp->b_npages);
++#endif
+ 	}
+ }
+ 
+@@ -3039,7 +3136,9 @@ vfs_vmio_invalidate(struct buf *bp)
+ 
+ 	if (buf_mapped(bp)) {
+ 		BUF_CHECK_MAPPED(bp);
++#ifndef VM_FLAT_KMEM	/* nothing is mapped (bpmap_qenter) */
+ 		pmap_qremove(trunc_page((char *)bp->b_data), bp->b_npages);
++#endif
+ 	} else
+ 		BUF_CHECK_UNMAPPED(bp);
+ 	/*
+@@ -3095,8 +3194,12 @@ vfs_vmio_truncate(struct buf *bp, int desiredpages)
+ 
+ 	if (buf_mapped(bp)) {
+ 		BUF_CHECK_MAPPED(bp);
++#ifdef VM_FLAT_KMEM
++		buf_flat_out(bp);
++#else
+ 		pmap_qremove(trunc_page(bp->b_data) +
+ 		    (desiredpages << PAGE_SHIFT), bp->b_npages - desiredpages);
++#endif
+ 	} else
+ 		BUF_CHECK_UNMAPPED(bp);
+ 
+@@ -3296,12 +3399,14 @@ vfs_bio_awrite(struct buf *bp)
+ 		/*
+ 		 * this is a possible cluster write
+ 		 */
++#ifndef VM_FLAT_KMEM	/* cluster I/O maps buffers' pages together */
+ 		if (ncl != 1) {
+ 			BUF_UNLOCK(bp);
+ 			nwritten = cluster_wbuild(vp, size, lblkno - j, ncl,
+ 			    gbflags);
+ 			return (nwritten);
+ 		}
++#endif
+ 	}
+ 	bremfree(bp);
+ 	bp->b_flags |= B_ASYNC;
+@@ -4131,6 +4236,9 @@ getblkx(struct vnode *vp, daddr_t blkno, daddr_t dblkno, int size, int slpflag,
+ 		 * reservation is requested.
+ 		 */
+ 		bp_unmapped_get_kva(bp, blkno, size, flags);
++#ifdef VM_FLAT_KMEM
++		buf_flat_in(bp);
++#endif
+ 
+ 		/*
+ 		 * If the size is inconsistent in the VMIO case, we can resize
+@@ -4344,7 +4452,9 @@ vfs_nonvmio_truncate(struct buf *bp, int newbsize)
+ 		}
+ 		return;
+ 	}
++#ifndef VM_FLAT_KMEM	/* b_flatbuf stays until the KVA goes */
+ 	vm_hold_free_pages(bp, newbsize);
++#endif
+ 	bufspace_adjust(bp, newbsize);
+ }
+ 
+@@ -4390,6 +4500,16 @@ vfs_nonvmio_extend(struct buf *bp, int newbsize)
+ 		bp->b_flags &= ~B_MALLOC;
+ 		newbsize = round_page(newbsize);
+ 	}
++#ifdef VM_FLAT_KMEM
++	buf_flat_alloc(bp);
++	bp->b_data = bp->b_flatbuf;
++	if (origbuf != NULL) {
++		bcopy(origbuf, bp->b_data, origbufsize);
++		free(origbuf, M_BIOBUF);
++	}
++	bufspace_adjust(bp, newbsize);
++	return;
++#endif
+ 	vm_hold_load_pages(bp, (vm_offset_t) bp->b_data + bp->b_bufsize,
+ 	    (vm_offset_t) bp->b_data + newbsize);
+ 	if (origbuf != NULL) {
+@@ -4690,8 +4810,12 @@ vfs_unbusy_pages(struct buf *bp)
+ 			bp->b_pages[i] = m;
+ 			if (buf_mapped(bp)) {
+ 				BUF_CHECK_MAPPED(bp);
++#ifdef VM_FLAT_KMEM
++				buf_flat_in(bp);
++#else
+ 				pmap_qenter(trunc_page(bp->b_data),
+ 				    bp->b_pages, bp->b_npages);
++#endif
+ 			} else
+ 				BUF_CHECK_UNMAPPED(bp);
+ 		}
+@@ -4853,7 +4977,9 @@ vfs_busy_pages(struct buf *bp, int clear_modify)
+ 	}
+ 	if (bogus && buf_mapped(bp)) {
+ 		BUF_CHECK_MAPPED(bp);
++#ifndef VM_FLAT_KMEM	/* the bounce already holds these pages' data */
+ 		pmap_qenter(trunc_page(bp->b_data), bp->b_pages, bp->b_npages);
++#endif
+ 	}
+ }
+ 
+diff --git a/sys/kern/vfs_cluster.c b/sys/kern/vfs_cluster.c
+index 108c57ba..03318c2c 100644
+--- a/sys/kern/vfs_cluster.c
++++ b/sys/kern/vfs_cluster.c
+@@ -98,6 +98,10 @@ cluster_read(struct vnode *vp, u_quad_t filesize, daddr_t lblkno, long size,
+ 	int error, ncontig;
+ 	int i;
+ 
++#ifdef VM_FLAT_KMEM
++	/* No cluster I/O: it maps several buffers' pages at one KVA. */
++	return (bread_gb(vp, lblkno, size, cred, gbflags, bpp));
++#endif
+ 	error = 0;
+ 	td = curthread;
+ 	bo = &vp->v_bufobj;
+@@ -646,6 +650,10 @@ cluster_write(struct vnode *vp, struct vn_clusterw *vnc, struct buf *bp,
+ 	int lblocksize;
+ 	int async;
+ 
++#ifdef VM_FLAT_KMEM
++	bdwrite(bp);
++	return;
++#endif
+ 	if (!unmapped_buf_allowed)
+ 		gbflags &= ~GB_UNMAPPED;
+ 
+diff --git a/sys/sys/buf.h b/sys/sys/buf.h
+index 85ff5f3d..6f8f4d2e 100644
+--- a/sys/sys/buf.h
++++ b/sys/sys/buf.h
+@@ -122,6 +122,8 @@ struct buf {
+ 	int	b_dirtyoff;		/* Offset in buffer of dirty region. */
+ 	int	b_dirtyend;		/* Offset of end of dirty region. */
+ 	caddr_t	b_kvabase;		/* base kva for buffer */
++	caddr_t	b_flatbuf;		/* VM_FLAT_KMEM: the buffer's own memory
++					   (bounce of a multi-page buffer) */
+ 	daddr_t b_lblkno;		/* Logical block number. */
+ 	struct	vnode *b_vp;		/* Device vnode. */
+ 	struct	ucred *b_rcred;		/* Read credentials reference. */
+diff --git a/sys/vm/vm_extern.h b/sys/vm/vm_extern.h
+index 6c2c6c48..131f3c2e 100644
+--- a/sys/vm/vm_extern.h
++++ b/sys/vm/vm_extern.h
+@@ -49,6 +49,10 @@ struct domainset;
+ void *kva_alloc(vm_size_t);
+ void *kva_alloc_aligned(vm_size_t, vm_size_t);
+ void kva_free(void *, vm_size_t);
++#ifdef VM_FLAT_KMEM
++void *kva_alloc_va(vm_size_t);
++void kva_free_va(void *, vm_size_t);
++#endif
+ 
+ /* These operate on pageable virtual addresses. */
+ void *kmap_alloc_wait(vm_map_t, vm_size_t, vm_size_t);
+diff --git a/sys/vm/vm_glue.c b/sys/vm/vm_glue.c
+index 4c9b628d..130b3a74 100644
+--- a/sys/vm/vm_glue.c
++++ b/sys/vm/vm_glue.c
+@@ -451,6 +451,11 @@ vm_thread_stack_create(struct domainset *ds, int pages, int flags)
+ 	char *ks;
+ 	int domain, i;
+ 
++#ifdef VM_FLAT_KMEM
++	/* Flat kernel memory: the stack is the pages' direct address. */
++	(void)ma; (void)req; (void)i; (void)domain; (void)di;
++	return (kmem_malloc_domainset(ds, ptoa(pages), flags));
++#endif
+ 	vm_domainset_iter_policy_init(&di, ds, &domain, &flags);
+ 	req = malloc2vm_flags(flags);
+ 	do {
+@@ -492,6 +497,11 @@ vm_thread_stack_dispose(void *ks, int pages)
+ 	int i, domain;
+ 	vm_object_t obj = vm_thread_kstack_size_to_obj(pages);
+ 
++#ifdef VM_FLAT_KMEM
++	(void)m; (void)pindex; (void)i; (void)domain; (void)obj;
++	kmem_free(ks, ptoa(pages));
++	return;
++#endif
+ 	pindex = vm_kstack_pindex(ks, pages);
+ 	domain = vm_phys_domain(vtophys((vm_offset_t)ks));
+ 	pmap_qremove(ks, pages);
+diff --git a/sys/vm/vm_init.c b/sys/vm/vm_init.c
+index 85c42545..cb020983 100644
+--- a/sys/vm/vm_init.c
++++ b/sys/vm/vm_init.c
+@@ -238,7 +238,12 @@ vm_ksubmap_init(struct kva_md_info *kmi)
+ 	 * Allocate the clean map to hold all of I/O virtual memory.
+ 	 */
+ 	size = (long)nbuf * BKVASIZE + (long)bio_transient_maxcnt * maxphys;
++#ifdef VM_FLAT_KMEM
++	/* Addresses only: buffers point at their pages or a bounce (vfs_bio.c). */
++	kmi->clean_sva = (vm_offset_t)kva_alloc_va(size);
++#else
+ 	kmi->clean_sva = (vm_offset_t)kva_alloc(size);
++#endif
+ 	kmi->clean_eva = kmi->clean_sva + size;
+ 
+ 	/*
+diff --git a/sys/vm/vm_kern.c b/sys/vm/vm_kern.c
+index 50d0aa2d..ffc25f43 100644
+--- a/sys/vm/vm_kern.c
++++ b/sys/vm/vm_kern.c
+@@ -151,6 +151,109 @@ extern void     uma_startup2(void);
+  *	its use, typically with pmap_qenter().  Any attempt to create
+  *	a mapping on demand through vm_fault() will result in a panic. 
+  */
++#ifdef VM_FLAT_KMEM
++/*
++ * Flat kernel memory (machine/vmparam.h): the kernel's own accesses are
++ * not translated, so kernel memory is the direct address of physically
++ * contiguous pages, never a range of kernel_map. These replace the arena
++ * plus kmem_back() of the functions below; kernel_map stays as the
++ * bookkeeping of its submaps (kva_alloc_va()).
++ */
++static void *
++kmem_flat_alloc(int domain, vm_size_t size, int flags, vm_paddr_t low,
++    vm_paddr_t high, u_long alignment, vm_paddr_t boundary,
++    vm_memattr_t memattr)
++{
++	u_long npages = atop(round_page(size));
++	int pflags, tries;
++	bool wait;
++	vm_page_t m;
++
++	pflags = malloc2vm_flags(flags) | VM_ALLOC_WIRED;
++	wait = (pflags & VM_ALLOC_WAITOK) != 0;
++	pflags &= ~(VM_ALLOC_NOWAIT | VM_ALLOC_WAITOK | VM_ALLOC_WAITFAIL);
++	pflags |= VM_ALLOC_NOWAIT;
++	for (tries = 0;; tries++) {
++		m = vm_page_alloc_noobj_contig_domain(domain, pflags, npages,
++		    low, high, MAX(alignment, PAGE_SIZE), boundary, memattr);
++		if (m != NULL)
++			break;
++		if (vm_page_reclaim_contig_domain(domain, pflags, npages, low,
++		    high, MAX(alignment, PAGE_SIZE), boundary) == ENOMEM) {
++			if (!wait)
++				return (NULL);
++			vm_wait_domain(domain);
++		} else if (!wait && tries >= 2)
++			return (NULL);
++		if (wait && tries > 0 && tries % 100 == 0)
++			printf("kmem: still waiting for %lu contiguous pages\n",
++			    npages);
++	}
++	if ((flags & M_ZERO) != 0)
++		for (u_long i = 0; i < npages; i++)
++			if ((m[i].flags & PG_ZERO) == 0)
++				pmap_zero_page(&m[i]);
++	return (PHYS_TO_DMAP(VM_PAGE_TO_PHYS(m)));
++}
++
++static void
++kmem_flat_free(void *addr, vm_size_t size)
++{
++	vm_page_t m;
++
++	if (addr == NULL)
++		return;
++	m = PHYS_TO_VM_PAGE(DMAP_TO_PHYS(addr));
++	KASSERT(m != NULL, ("kmem_flat_free: %p is not memory", addr));
++	for (u_long i = 0; i < atop(round_page(size)); i++) {
++		vm_page_unwire_noq(&m[i]);
++		vm_page_free(&m[i]);
++	}
++}
++
++void *
++kva_alloc(vm_size_t size)
++{
++
++	return (kmem_flat_alloc(0, size, M_NOWAIT, 0, ~(vm_paddr_t)0, 0, 0,
++	    VM_MEMATTR_DEFAULT));
++}
++
++void *
++kva_alloc_aligned(vm_size_t size, vm_size_t align)
++{
++
++	return (kmem_flat_alloc(0, size, M_NOWAIT, 0, ~(vm_paddr_t)0, align, 0,
++	    VM_MEMATTR_DEFAULT));
++}
++
++void
++kva_free(void *addr, vm_size_t size)
++{
++
++	kmem_flat_free(addr, size);
++}
++
++/* A range of kernel_map that is only ever an address (never accessed). */
++void *
++kva_alloc_va(vm_size_t size)
++{
++	vmem_addr_t addr;
++
++	size = round_page(size);
++	if (vmem_xalloc(kernel_arena, size, 0, 0, 0, VMEM_ADDR_MIN,
++	    VMEM_ADDR_MAX, M_BESTFIT | M_NOWAIT, &addr))
++		return (0);
++	return ((void *)addr);
++}
++
++void
++kva_free_va(void *addr, vm_size_t size)
++{
++
++	vmem_xfree(kernel_arena, (uintptr_t)addr, round_page(size));
++}
++#else /* !VM_FLAT_KMEM */
+ void *
+ kva_alloc(vm_size_t size)
+ {
+@@ -203,6 +306,7 @@ kva_free(void *addr, vm_size_t size)
+ 	size = round_page(size);
+ 	vmem_xfree(kernel_arena, (uintptr_t)addr, size);
+ }
++#endif /* !VM_FLAT_KMEM */
+ 
+ /*
+  * Update sanitizer shadow state to reflect a new allocation.  Force inlining to
+@@ -272,6 +376,9 @@ kmem_alloc_attr_domain(int domain, vm_size_t size, int flags, vm_paddr_t low,
+ 	vm_prot_t prot;
+ 	u_int pmap_enter_flags;
+ 
++#ifdef VM_FLAT_KMEM
++	return (kmem_flat_alloc(domain, size, flags, low, high, 0, 0, memattr));
++#endif
+ 	object = kernel_object;
+ 	asize = round_page(size);
+ 	vmem = vm_dom[domain].vmd_kernel_arena;
+@@ -371,6 +478,10 @@ kmem_alloc_contig_domain(int domain, vm_size_t size, int flags, vm_paddr_t low,
+ 	int pflags;
+ 	u_int pmap_enter_flags;
+ 
++#ifdef VM_FLAT_KMEM
++	return (kmem_flat_alloc(domain, size, flags, low, high, alignment,
++	    boundary, memattr));
++#endif
+ 	object = kernel_object;
+ 	asize = round_page(size);
+ 	vmem = vm_dom[domain].vmd_kernel_arena;
+@@ -497,6 +608,10 @@ kmem_malloc_domain(int domain, vm_size_t size, int flags)
+ 	vm_size_t asize;
+ 	int rv;
+ 
++#ifdef VM_FLAT_KMEM
++	return (kmem_flat_alloc(domain, size, flags, 0, ~(vm_paddr_t)0, 0, 0,
++	    VM_MEMATTR_DEFAULT));
++#endif
+ 	if (__predict_true((flags & (M_EXEC | M_NEVERFREED)) == 0))
+ 		arena = vm_dom[domain].vmd_kernel_arena;
+ 	else if ((flags & M_EXEC) != 0)
+@@ -717,6 +832,10 @@ kmem_free(void *addr, vm_size_t size)
+ {
+ 	struct vmem *arena;
+ 
++#ifdef VM_FLAT_KMEM
++	kmem_flat_free(addr, size);
++	return;
++#endif
+ 	size = round_page(size);
+ 	kasan_mark(addr, size, size, 0);
+ 	arena = _kmem_unback(kernel_object, (uintptr_t)addr, size);
+@@ -755,6 +874,11 @@ kmap_alloc_wait(vm_map_t map, vm_size_t size, vm_size_t guard_size)
+ 	KASSERT(size % PAGE_SIZE == 0 && guard_size % PAGE_SIZE == 0,
+ 	    ("%s: size %zu guard_size %zu", __func__, size, guard_size));
+ 
++#ifdef VM_FLAT_KMEM
++	/* No pageable kernel memory: wired, no guard pages. */
++	return (kmem_flat_alloc(0, size, M_WAITOK, 0, ~(vm_paddr_t)0, 0, 0,
++	    VM_MEMATTR_DEFAULT));
++#endif
+ 	if (!swap_reserve(size))
+ 		return (NULL);
+ 
+@@ -800,6 +924,10 @@ kmap_free_wakeup(vm_map_t map, void *va, vm_size_t size)
+ {
+ 	vm_offset_t addr;
+ 
++#ifdef VM_FLAT_KMEM
++	kmem_flat_free(va, size);
++	return;
++#endif
+ 	addr = (vm_offset_t)va;
+ 	vm_map_lock(map);
+ 	(void) vm_map_delete(map, trunc_page(addr), round_page(addr + size));
+-- 
+2.53.0
+

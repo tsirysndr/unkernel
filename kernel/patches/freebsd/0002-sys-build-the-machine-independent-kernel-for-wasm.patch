@@ -1,0 +1,65 @@
+From 485497114e33479ba7fbd739285e33e1fc9661bc Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 16:15:00 +0300
+Subject: [PATCH] sys: build the machine-independent kernel for wasm
+
+subr_ticks.S: wasm assembly has no symbol assignment, so ticks, ticksl
+and jiffies are three labels at one place. subr_physmem.c: wasm64 has
+64-bit physical addresses.
+---
+ sys/kern/subr_physmem.c |  3 ++-
+ sys/kern/subr_ticks.S   | 20 ++++++++++++++++++++
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/sys/kern/subr_physmem.c b/sys/kern/subr_physmem.c
+index 7458c814..5da22231 100644
+--- a/sys/kern/subr_physmem.c
++++ b/sys/kern/subr_physmem.c
+@@ -75,7 +75,8 @@
+ 
+ #if defined(__arm__)
+ #define	MAX_PHYS_ADDR	0xFFFFFFFFull
+-#elif defined(__aarch64__) || defined(__amd64__) || defined(__riscv)
++#elif defined(__aarch64__) || defined(__amd64__) || defined(__riscv) || \
++    defined(__wasm64__)
+ #define	MAX_PHYS_ADDR	0xFFFFFFFFFFFFFFFFull
+ #endif
+ 
+diff --git a/sys/kern/subr_ticks.S b/sys/kern/subr_ticks.S
+index 29f44c7b..b2cfa3d6 100644
+--- a/sys/kern/subr_ticks.S
++++ b/sys/kern/subr_ticks.S
+@@ -17,6 +17,25 @@
+ GNU_PROPERTY_AARCH64_FEATURE_1_NOTE(GNU_PROPERTY_AARCH64_FEATURE_1_VAL)
+ #endif
+ 
++#if defined(__wasm__)
++/*
++ * wasm assembly has no symbol assignment: three labels at one place (wasm
++ * is little-endian, so ticks is the low half of ticksl).
++ */
++	.section .bss.ticksl,"",@
++	.globl	ticksl
++	.globl	ticks
++	.globl	jiffies
++	.p2align 3
++ticksl:
++ticks:
++jiffies:
++	.skip	8
++	.size	ticksl, 8
++	.size	ticks, 4
++	.size	jiffies, 8
++#else /* !__wasm__ */
++
+ #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+ #define	TICKS_OFFSET	0
+ #else
+@@ -42,3 +61,4 @@ jiffies	= ticksl
+ 	.size jiffies, __SIZEOF_LONG__
+ 
+ 	.section .note.GNU-stack,"",%progbits
++#endif /* !__wasm__ */
+-- 
+2.53.0
+

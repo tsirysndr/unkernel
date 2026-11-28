@@ -1,0 +1,439 @@
+From e7cd4bdc30bcf47d3e88a313f38b5036a48660bb Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 16:05:00 +0300
+Subject: [PATCH] sys: call functions through pointers of their own type
+
+wasm checks the signature of every indirect call and traps on a
+mismatch, where other machines ignore the extra or missing arguments.
+Give the functions called that way the type of the pointer:
+
+- the scheduler shim's SYSINITs, rtsock's VNET_SYSINITs and the sleep
+  queue profiling SYSINIT take the SYSINIT argument;
+- geom_shutdown and uma_shutdown take a shutdown handler's arguments;
+- kproc_start and kthread_start run the descriptor's void (void)
+  function from a trampoline instead of casting it;
+- makeobjops.awk gives every method without a DEFAULT a typed copy of
+  kobj_error_method;
+- kern_conf.c's default cdevsw methods are typed functions instead of
+  casts of enxio, enodev and nullop.
+
+On wasm, where there are no ifuncs, the scheduler shim calls through
+the active instance (sched.h gains SCHED_ITF_ARGS_CALL for that).
+---
+ sys/geom/geom_kern.c       |   2 +-
+ sys/kern/kern_conf.c       | 138 ++++++++++++++++++++++++++++++++-----
+ sys/kern/kern_kthread.c    |  24 ++++++-
+ sys/kern/sched_shim.c      |  19 ++++-
+ sys/kern/subr_sleepqueue.c |   2 +-
+ sys/net/rtsock.c           |   4 +-
+ sys/sys/sched.h            |  16 +++++
+ sys/tools/makeobjops.awk   |  13 +++-
+ sys/vm/uma_core.c          |   4 +-
+ 9 files changed, 192 insertions(+), 30 deletions(-)
+
+diff --git a/sys/geom/geom_kern.c b/sys/geom/geom_kern.c
+index c6ffd540..3f1fa045 100644
+--- a/sys/geom/geom_kern.c
++++ b/sys/geom/geom_kern.c
+@@ -128,7 +128,7 @@ g_is_geom_thread(struct thread *td)
+ }
+ 
+ static void
+-geom_shutdown(void *foo __unused)
++geom_shutdown(void *foo __unused, int howto __unused)
+ {
+ 
+ 	g_shutdown = 1;
+diff --git a/sys/kern/kern_conf.c b/sys/kern/kern_conf.c
+index 2da51d84..2a66785c 100644
+--- a/sys/kern/kern_conf.c
++++ b/sys/kern/kern_conf.c
+@@ -285,13 +285,50 @@ enodev(void)
+ 
+ /* Define a dead_cdevsw for use when devices leave unexpectedly. */
+ 
+-#define dead_open	(d_open_t *)enxio
+-#define dead_close	(d_close_t *)enxio
+-#define dead_read	(d_read_t *)enxio
+-#define dead_write	(d_write_t *)enxio
+-#define dead_ioctl	(d_ioctl_t *)enxio
+-#define dead_poll	(d_poll_t *)enodev
+-#define dead_mmap	(d_mmap_t *)enodev
++/*
++ * The default methods have the methods' own types: a call through a cast
++ * of enxio() or nullop() is undefined, and traps on wasm.
++ */
++static int
++cdevsw_dead_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
++{
++
++	return (ENXIO);
++}
++
++#define dead_close	cdevsw_dead_open
++
++static int
++cdevsw_dead_read(struct cdev *dev, struct uio *uio, int ioflag)
++{
++
++	return (ENXIO);
++}
++
++#define dead_write	cdevsw_dead_read
++
++static int
++cdevsw_dead_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
++    struct thread *td)
++{
++
++	return (ENXIO);
++}
++
++static int
++cdevsw_dead_poll(struct cdev *dev, int events, struct thread *td)
++{
++
++	return (ENODEV);
++}
++
++static int
++cdevsw_dead_mmap(struct cdev *dev, vm_ooffset_t offset, vm_paddr_t *paddr, int nprot,
++    vm_memattr_t *memattr)
++{
++
++	return (ENODEV);
++}
+ 
+ static void
+ dead_strategy(struct bio *bp)
+@@ -300,8 +337,28 @@ dead_strategy(struct bio *bp)
+ 	biofinish(bp, NULL, ENXIO);
+ }
+ 
+-#define dead_kqfilter	(d_kqfilter_t *)enxio
+-#define dead_mmap_single (d_mmap_single_t *)enodev
++static int
++cdevsw_dead_kqfilter(struct cdev *dev, struct knote *kn)
++{
++
++	return (ENXIO);
++}
++
++static int
++cdevsw_dead_mmap_single(struct cdev *cdev, vm_ooffset_t *offset, vm_size_t size,
++    struct vm_object **object, int nprot)
++{
++
++	return (ENODEV);
++}
++
++#define	dead_open	cdevsw_dead_open
++#define	dead_read	cdevsw_dead_read
++#define	dead_ioctl	cdevsw_dead_ioctl
++#define	dead_poll	cdevsw_dead_poll
++#define	dead_mmap	cdevsw_dead_mmap
++#define	dead_kqfilter	cdevsw_dead_kqfilter
++#define	dead_mmap_single	cdevsw_dead_mmap_single
+ 
+ static struct cdevsw dead_cdevsw = {
+ 	.d_version =	D_VERSION,
+@@ -320,14 +377,61 @@ static struct cdevsw dead_cdevsw = {
+ 
+ /* Default methods if driver does not specify method */
+ 
+-#define null_open	(d_open_t *)nullop
+-#define null_close	(d_close_t *)nullop
+-#define no_read		(d_read_t *)enodev
+-#define no_write	(d_write_t *)enodev
+-#define no_ioctl	(d_ioctl_t *)enodev
+-#define no_mmap		(d_mmap_t *)enodev
+-#define no_kqfilter	(d_kqfilter_t *)enodev
+-#define no_mmap_single	(d_mmap_single_t *)enodev
++static int
++cdevsw_null_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
++{
++
++	return (0);
++}
++
++#define null_close	cdevsw_null_open
++
++static int
++cdevsw_no_read(struct cdev *dev, struct uio *uio, int ioflag)
++{
++
++	return (ENODEV);
++}
++
++#define no_write	cdevsw_no_read
++
++static int
++cdevsw_no_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
++    struct thread *td)
++{
++
++	return (ENODEV);
++}
++
++static int
++cdevsw_no_mmap(struct cdev *dev, vm_ooffset_t offset, vm_paddr_t *paddr, int nprot,
++    vm_memattr_t *memattr)
++{
++
++	return (ENODEV);
++}
++
++static int
++cdevsw_no_kqfilter(struct cdev *dev, struct knote *kn)
++{
++
++	return (ENODEV);
++}
++
++static int
++cdevsw_no_mmap_single(struct cdev *cdev, vm_ooffset_t *offset, vm_size_t size,
++    struct vm_object **object, int nprot)
++{
++
++	return (ENODEV);
++}
++
++#define	null_open	cdevsw_null_open
++#define	no_read		cdevsw_no_read
++#define	no_ioctl	cdevsw_no_ioctl
++#define	no_mmap		cdevsw_no_mmap
++#define	no_kqfilter	cdevsw_no_kqfilter
++#define	no_mmap_single	cdevsw_no_mmap_single
+ 
+ static void
+ no_strategy(struct bio *bp)
+diff --git a/sys/kern/kern_kthread.c b/sys/kern/kern_kthread.c
+index 565631c4..649d4a2a 100644
+--- a/sys/kern/kern_kthread.c
++++ b/sys/kern/kern_kthread.c
+@@ -59,13 +59,25 @@
+  * This function is used to start "internal" daemons and intended
+  * to be called from SYSINIT().
+  */
++/*
++ * A descriptor's function takes no argument: call it as what it is (on
++ * wasm, a call through another function type traps).
++ */
++static void
++kproc_desc_main(void *arg)
++{
++	const struct kproc_desc *kp = arg;
++
++	kp->func();
++}
++
+ void
+ kproc_start(const void *udata)
+ {
+ 	const struct kproc_desc	*kp = udata;
+ 	int error;
+ 
+-	error = kproc_create((void (*)(void *))kp->func, NULL,
++	error = kproc_create(kproc_desc_main, __DECONST(void *, kp),
+ 	    kp->global_procpp, 0, 0, "%s", kp->arg0);
+ 	if (error)
+ 		panic("kproc_start: %s: error %d", kp->arg0, error);
+@@ -243,13 +255,21 @@ kproc_suspend_check(struct proc *p)
+  * to be called from SYSINIT().
+  */
+ 
++static void
++kthread_desc_main(void *arg)
++{
++	const struct kthread_desc *kp = arg;
++
++	kp->func();
++}
++
+ void
+ kthread_start(const void *udata)
+ {
+ 	const struct kthread_desc *kp = udata;
+ 	int error;
+ 
+-	error = kthread_add((void (*)(void *))kp->func, NULL,
++	error = kthread_add(kthread_desc_main, __DECONST(void *, kp),
+ 	    NULL, kp->global_threadpp, 0, 0, "%s", kp->arg0);
+ 	if (error)
+ 		panic("kthread_start: %s: error %d", kp->arg0, error);
+diff --git a/sys/kern/sched_shim.c b/sys/kern/sched_shim.c
+index b59e3b71..1207709e 100644
+--- a/sys/kern/sched_shim.c
++++ b/sys/kern/sched_shim.c
+@@ -20,7 +20,9 @@
+ #include <sys/smp.h>
+ #include <sys/sysctl.h>
+ 
++#ifndef __wasm__
+ #include <machine/ifunc.h>
++#endif
+ 
+ static const struct sched_instance *active_sched;
+ 
+@@ -55,12 +57,23 @@ dtrace_vtime_switch_func_t	dtrace_vtime_switch_func;
+ /*
+  * Define dispatchers for all functions described by SCHED_ITF_DISPATCH().
+  */
++#ifdef __wasm__
++/* No ifuncs: a call through the instance. */
++#define DEFINE_SHIM(args, ret_type, fn, ...)				\
++	ret_type							\
++	SCHED_ITF_FUNCTION_NAME(fn)(SCHED_ITF_ARGS_PROTO_NAME(__VA_ARGS__)) \
++	{								\
++		return (active_sched->SCHED_ITF_FIELD_NAME(fn)(		\
++		    SCHED_ITF_ARGS_CALL(__VA_ARGS__)));			\
++	}
++#else
+ #define DEFINE_SHIM(args, ret_type, fn, ...)				\
+ 	DEFINE_IFUNC(, ret_type, SCHED_ITF_FUNCTION_NAME(fn),		\
+ 	    (SCHED_ITF_ARGS_PROTO_NAME(__VA_ARGS__)))			\
+ 	{								\
+ 		return (active_sched->SCHED_ITF_FIELD_NAME(fn));	\
+ 	}
++#endif
+ SCHED_ITF_DISPATCH(DEFINE_SHIM, );
+ #undef DEFINE_SHIM
+ 
+@@ -112,7 +125,7 @@ sched_init(void)
+ struct cpu_group __read_mostly *cpu_top;		/* CPU topology */
+ 
+ static void
+-sched_setup(void)
++sched_setup(void *dummy __unused)
+ {
+ 	cpu_top = smp_topo();
+ 	active_sched->SCHED_ITF_FIELD_NAME(setup)();
+@@ -120,7 +133,7 @@ sched_setup(void)
+ SYSINIT(sched_setup, SI_SUB_RUN_QUEUE, SI_ORDER_FIRST, sched_setup, NULL);
+ 
+ static void
+-sched_initticks(void)
++sched_initticks(void *dummy __unused)
+ {
+ 	active_sched->SCHED_ITF_FIELD_NAME(initticks)();
+ }
+@@ -128,7 +141,7 @@ SYSINIT(sched_initticks, SI_SUB_CLOCKS, SI_ORDER_THIRD, sched_initticks,
+     NULL);
+ 
+ static void
+-sched_sysinit(void)
++sched_sysinit(void *dummy __unused)
+ {
+ 	active_sched->SCHED_ITF_FIELD_NAME(sysinit)();
+ }
+diff --git a/sys/kern/subr_sleepqueue.c b/sys/kern/subr_sleepqueue.c
+index 19dc88d7..8c43c9d3 100644
+--- a/sys/kern/subr_sleepqueue.c
++++ b/sys/kern/subr_sleepqueue.c
+@@ -185,7 +185,7 @@ SDT_PROBE_DECLARE(sched, , , wakeup);
+  */
+ #ifdef SLEEPQUEUE_PROFILING
+ static void
+-init_sleepqueue_profiling(void)
++init_sleepqueue_profiling(void *arg __unused)
+ {
+ 	char chain_name[10];
+ 	struct sysctl_oid *chain_oid;
+diff --git a/sys/net/rtsock.c b/sys/net/rtsock.c
+index fffe3e8d..d8711da8 100644
+--- a/sys/net/rtsock.c
++++ b/sys/net/rtsock.c
+@@ -245,7 +245,7 @@ SYSCTL_PROC(_net_route, OID_AUTO, netisr_maxqlen,
+     "maximum routing socket dispatch queue length");
+ 
+ static void
+-vnet_rts_init(void)
++vnet_rts_init(void *arg __unused)
+ {
+ 	int tmp;
+ 
+@@ -264,7 +264,7 @@ VNET_SYSINIT(vnet_rtsock, SI_SUB_PROTO_DOMAIN, SI_ORDER_THIRD,
+ 
+ #ifdef VIMAGE
+ static void
+-vnet_rts_uninit(void)
++vnet_rts_uninit(void *arg __unused)
+ {
+ 
+ 	netisr_unregister_vnet(&rtsock_nh);
+diff --git a/sys/sys/sched.h b/sys/sys/sched.h
+index 3a88c03d..e994a7e8 100644
+--- a/sys/sys/sched.h
++++ b/sys/sys/sched.h
+@@ -360,6 +360,22 @@
+ 	_SCHED_ITF_NARGS_DISP(_SCHED_ITF_ARGS_PROTO_NONAME,		\
+ 	    (__VA_ARGS__), (__VA_ARGS__))
+ 
++#define _SCHED_ITF_ARGS_CALL_0()
++#define _SCHED_ITF_ARGS_CALL_1(t1, a1)					\
++	a1
++#define _SCHED_ITF_ARGS_CALL_2(t1, a1, t2, a2)				\
++	a1, a2
++#define _SCHED_ITF_ARGS_CALL_3(t1, a1, t2, a2, t3, a3)			\
++	a1, a2, a3
++#define _SCHED_ITF_ARGS_CALL_4(t1, a1, t2, a2, t3, a3, t4, a4)		\
++	a1, a2, a3, a4
++#define _SCHED_ITF_ARGS_CALL_ERR(...)					\
++	_SCHED_ITF_ARGS_PAIR_ERR
++/* The argument names alone, to forward a call. */
++#define SCHED_ITF_ARGS_CALL(...)					\
++	_SCHED_ITF_NARGS_DISP(_SCHED_ITF_ARGS_CALL,			\
++	    (__VA_ARGS__), (__VA_ARGS__))
++
+ #define SCHED_ITF_FIELD_NAME(fn)					\
+ 	__CONCAT(fn, _impl)
+ #define SCHED_ITF_FUNCTION_NAME(fn)					\
+diff --git a/sys/tools/makeobjops.awk b/sys/tools/makeobjops.awk
+index f36a9166..eef688e5 100644
+--- a/sys/tools/makeobjops.awk
++++ b/sys/tools/makeobjops.awk
+@@ -291,8 +291,17 @@ function handle_method (static, doc)
+ 
+ 	firstvar = varnames[1];
+ 
+-	if (default_function == "")
+-		default_function = "kobj_error_method";
++	if (default_function == "") {
++		#   kobj_error_method with this method's own signature, so
++		#   that a call through it matches (wasm checks the
++		#   signature of every indirect call).
++		default_function = mname "_error_method";
++		printc("static " ret "\n" default_function "(" argument_list ")");
++		printc("{");
++		if (ret != "void")
++			printc("\treturn ((" ret ")(__intptr_t)6);\t/* ENXIO */");
++		printc("}\n");
++	}
+ 
+ 	# the method description 
+ 	printh("/** @brief Unique descriptor for the " umname "() method */");
+diff --git a/sys/vm/uma_core.c b/sys/vm/uma_core.c
+index cfb111d5..7ec1e12a 100644
+--- a/sys/vm/uma_core.c
++++ b/sys/vm/uma_core.c
+@@ -309,7 +309,7 @@ static int hash_alloc(struct uma_hash *, u_int);
+ static int hash_expand(struct uma_hash *, struct uma_hash *);
+ static void hash_free(struct uma_hash *hash);
+ static void uma_timeout(void *, int);
+-static void uma_shutdown(void);
++static void uma_shutdown(void *, int);
+ static void *zone_alloc_item(uma_zone_t, void *, int, int);
+ static void zone_free_item(uma_zone_t, void *, void *, enum zfreeskip);
+ static int zone_alloc_limit(uma_zone_t zone, int count, int flags);
+@@ -3275,7 +3275,7 @@ uma_startup4(void *arg __unused)
+ SYSINIT(uma_startup4, SI_SUB_TASKQ, SI_ORDER_ANY, uma_startup4, NULL);
+ 
+ static void
+-uma_shutdown(void)
++uma_shutdown(void *arg __unused, int howto __unused)
+ {
+ 
+ 	booted = BOOT_SHUTDOWN;
+-- 
+2.53.0
+
