@@ -21,7 +21,8 @@ rescue set on md0 instead. Checked by hand: `uname -a`, `ps`, `top`,
 `awk`, `df`, `mount`, `sysctl`, `date` (the host's time), writes (a 4 MiB
 `dd` with the right MD5), pipes, `sleep`, `kill`, signal handlers.
 `freebsd-version -k` finds no kernel (there is no `/boot/kernel`). Not
-there yet: SMP, a bundle.
+there yet: a bundle. With `CPUS=N` the GENERIC_MP kernel runs user
+processes on N CPUs (2, 4 and 8 tried; SMP).
 
 ## Building and running
 
@@ -30,6 +31,7 @@ kernel/netbsd.sh src tools      # once: NetBSD's makefs, for the root image
 kernel/freebsd.sh all           # src, tools (config), kernel, rootfs, image
 kernel/freebsd.sh boot          # multi-user from freebsd.img; root, no password
 kernel/freebsd.sh run           # single user; RETURN at init's prompt
+CPUS=4 kernel/freebsd.sh boot   # the same on 4 CPUs (GENERIC_MP)
 kernel/freebsd.sh export        # after committing on kw-wasm
 ```
 
@@ -132,7 +134,67 @@ or print the pointer, and look the table index up with
 3. Done: single user from the rescue set on md0.
 4. Done: the host's disks (`kwblk`) and multi-user from the base set.
 5. Done: the network (`kwnet`), DHCP at boot.
-6. Next: SMP, as for NetBSD.
+6. Done: SMP (GENERIC_MP).
+
+## SMP
+
+`GENERIC_MP` (`options SMP`, `makeoptions KW_SMP=1`) links with shared
+memory and wasm atomics and kwemu built with atomics
+(`vendor/build/kwemu-smp`); GENERIC stays uniprocessor (the host knows
+an SMP kernel by its `wasm_cpu_start` import). The model is the Linux and
+NetBSD ports' (netbsd.md, SMP), on FreeBSD's MP interface
+(`mp_machdep.c`):
+
+- **Bring-up**: `cpu_mp_setmaxid` takes the host's `wasm_cpu_count()`
+  (`--cpus N`, at most MAXCPU 32 and `hw.ncpu`). `cpu_mp_start`
+  (SI_SUB_CPU) gives each AP its pcpu, dpcpu, a boot stack and its kwemu
+  state (9 MiB) and calls `wasm_cpu_start(cpu, pcpu)`; the new instance
+  enters `kw_secondary_entry(pcpu)`, sets its pcpu global and kwemu, and
+  waits (`memory.atomic.wait32`) for `release_aps` (SI_SUB_SMP), then
+  runs `sched_init_ap`, `cpu_initclocks_ap` and `sched_ap_entry`, whose
+  `cpu_throw(NULL, ...)` leaves the boot stack (named by the pcpu) for
+  the idle thread's. `_start` keeps the page of
+  `__wasm_init_memory_flag` (the host's `wasm_init_flag()`) out of the
+  allocator.
+- **Threads stay on the CPU of their first run.** `wasm_thread_start`
+  sets `td_md.md_stuck`; `SCHED_MD_STUCK` (machine/proc.h) makes ULE
+  never migrate such a thread, and `sched_bind()` of one to another CPU
+  binds it where it is (the per-CPU work of epoch, quiesce, UMA and VM
+  drains, and the reboot's move to CPU 0, is then done on this CPU).
+  Placement when a thread is added the first time is ULE's own. `td_md`
+  is neither copied nor zeroed at fork: `cpu_fork` resets the flag, or a
+  recycled thread structure kept a dead thread's and every new process
+  stayed on its parent's CPU.
+- **Interrupts and IPIs**: each CPU has a pending word on a cache line of
+  its own (`wasm_cpu_irq_words`; CPU 0's is `wasm_host_irqs`, where the
+  host's device bits arrive). IPIs are bits 24 and up, set atomically and
+  `memory.atomic.notify`d (AST, PREEMPT, RENDEZVOUS, STOP, STOP_HARD,
+  HARDCLOCK); they are taken at idle, slice ends and in `cpu_spinwait()`
+  loops when interrupts are on. Secondaries idle in
+  `memory.atomic.wait32` on their word up to their clock deadline; CPU 0
+  idles in `poll_oneoff`, which its host ends when the word changes.
+- **TLB shootdown** (`pmap_flush`): after a change to a pmap, every other
+  CPU with it loaded gets `pc_tlb_req` incremented, and one inside
+  `kw_run` with it (`pc_user_pmap`) is kicked and waited for; the user
+  loop sets `pc_user_pmap` before it looks at `pc_tlb_req`.
+- **Devices on CPU 0**: a secondary's host serves only the clocks,
+  `random_get`, `fd_write`, `sched_yield`, `proc_exit`, the task switch
+  and the JIT. The drivers' software interrupts are bound to CPU 0
+  before their first run (`wasm_swi_add_cpu0`); a disk request or a
+  transmit started on another CPU is queued for them.
+
+Measured (2026-11-28, Node 24, an M-series Mac with 4 performance and 6
+efficiency cores; `/usr/bin/time -p` of parallel `awk` loops of 3M
+iterations, JIT on, multi-user):
+
+| Jobs | 1 CPU | 2 CPUs | 4 CPUs | 8 CPUs |
+| --- | --- | --- | --- | --- |
+| 4 | 8.77 s | 4.89 s | 2.79 s | |
+| 8 | 17.79 s | | | 6.86 s |
+
+User time spreads evenly (`kern.cp_times`). Past 4 CPUs the JIT's V8
+tier-up and the host limit scaling, as for NetBSD (netbsd.md, Why the
+JIT scales less).
 
 ## Risks and open questions
 
