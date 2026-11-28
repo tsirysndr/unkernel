@@ -1269,7 +1269,8 @@ export class Kernel {
 		if (initrd?.length) {
 			const memSize = this.memory.buffer.byteLength;
 			const start = Math.floor((memSize - initrd.length) / 4096) * 4096;
-			const kernelEnd = addr("_end");
+			// _end (Linux's linker script); a kernel linked without one exports wasm-ld's __heap_base.
+			const kernelEnd = ex._end instanceof WebAssembly.Global ? addr("_end") : addr("__heap_base");
 			if (start < kernelEnd + 32 * 1024 * 1024)
 				throw new Error(`not enough memory for the ${(initrd.length / 1048576).toFixed(1)} MiB initrd ` +
 					`(have ${memSize / 1048576} MiB, need at least ${Math.ceil((kernelEnd + 32 * 1048576 + initrd.length) / 1048576) + 1} MiB)`);
