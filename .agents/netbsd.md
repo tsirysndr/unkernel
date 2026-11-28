@@ -547,10 +547,7 @@ Next:
 
 ## FreeBSD
 
-The same design applies with a `sys/wasm` machine directory, but
-FreeBSD has no hosted-process port to start from and fewer MD layers to
-imitate (`sys/riscv` is the closest for the pmap). Expect the MD layer
-to be written from scratch: `locore`, `machdep.c`, `pmap.c`, `trap.c`,
-`vm_machdep.c`, `swtch` over JSPI, the devices on `nexus`. Syscall
-convention: number in `x8`, arguments `x0..x7`, error in the carry. The
-typed-call, alias and flat-kmem lessons above transfer directly.
+The FreeBSD port (freebsd.md) uses the same mechanisms on a `sys/wasm`
+machine written from scratch. Its flat kernel memory is an option of
+FreeBSD's MI VM (`VM_FLAT_KMEM`), and its typed indirect calls are fixed
+in the MI code.

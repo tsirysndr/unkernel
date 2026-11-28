@@ -1,0 +1,129 @@
+# FreeBSD on unkernel
+
+A FreeBSD kernel compiled to wasm that runs on unkernel's stack: kwemu for
+user space, the `js/` host, the same pipeline as NetBSD (netbsd.md). The
+source is a FreeBSD tree (`vendor/src/freebsd`, sparse, branch `kw-wasm`
+from main 44de1df2a033, 16.0-CURRENT) with `kernel/patches/freebsd/`
+applied: machine-independent patches and the new `sys/wasm` machine.
+`kernel/freebsd.sh` clones, builds config(8), kwemu, the kernel and a root
+file system, and boots it.
+
+State (2026-11-28): `kernel/freebsd.sh run` boots GENERIC (the lowered
+32-bit module) on the SDK host to a single-user shell from a UFS1 image
+of FreeBSD 15.1/arm64's `/rescue` (the host's initrd, md0): init asks for
+the shell, `/rescue/sh` runs, `halt -p` syncs and powers off (exit 0).
+Checked by hand: `ps -ax`, `mount`, `df`, `sysctl`, `date` (the host's
+time), `mount -uw /` and writes (a 4 MiB `dd` with the right MD5), pipes,
+shell loops, `sleep`, `kill` of a sleeping process, signal handlers. Not
+there yet: multi-user, a disk (`--disk`), the network, SMP, a bundle.
+
+## Building and running
+
+```sh
+kernel/netbsd.sh src tools      # once: NetBSD's makefs, for the root image
+kernel/freebsd.sh all           # src, tools (config), kernel, rootfs
+kernel/freebsd.sh run           # single user; RETURN at init's prompt
+kernel/freebsd.sh export        # after committing on kw-wasm
+```
+
+`kernel` runs `zig build -Dkwemu-jit=true`, copies `include/kw_emu.h`,
+generates `sys/wasm/include/atomic.h` (`kernel/tools/freebsd-atomic.py`),
+runs config(8) and FreeBSD's make with `share/mk` through Homebrew's
+`bmake` (MACHINE=wasm MACHINE_ARCH=wasm64 MACHINE_CPUARCH=wasm), and
+lowers `compile/GENERIC/kernel` with wasm-opt like the other kernels.
+`rootfs` takes `/rescue` from base.txz (SHA-256 pinned) and writes UFS1
+with 4 KiB blocks and fragments (Memory) with NetBSD's makefs, whose
+`version=2` writes NetBSD's own UFS2 variant, which FreeBSD rejects.
+
+Two wrappers in `sys/wasm/conf` make FreeBSD's build work for wasm:
+`cc-wasm` (clang for wasm64, minus the `-fcommon` that `kern.post.mk`
+gives genassym.c: wasm has no common symbols, and LLVM's wasm backend
+crashes on them) and `genassym-nm` (`kern/genassym.sh` and `genoffset.sh`
+read the sizes of common symbols; it prints the data symbols that way).
+`Makefile.wasm` defines `__FreeBSD__` (the target is
+wasm64-unknown-unknown) and links with wasm-ld instead of the ELF
+linker script.
+
+## What is reused and what changed
+
+Reused as for NetBSD: kwemu through `kw_emu.h` (ABI 4), the host (WASI
+preview 1, `unkernel.wasm_switch_to`, `ret_from_fork`, `wasm_host_irqs`,
+the JIT imports), the lowering. User space is FreeBSD/arm64's ABI on
+kwemu's register file: the sysentvec, ELF brand and `ld-elf.so.1`,
+`struct reg`/`mcontext`/signal frames, the signal trampoline (its A64
+words in `exec_machdep.c`), syscalls with the number in x8 and the error
+in the carry, `hw.machine`/`machine_arch` `arm64`/`aarch64`. FreeBSD has
+no hosted machine to start from; `sys/wasm` follows riscv's layout and
+the NetBSD port's mechanisms:
+
+| | `sys/wasm` |
+| --- | --- |
+| Thread switch | JSPI: `cpu_switch` hands the old thread's lock over and parks its wasm stack (`swtch.c`, `locore.S`); a new thread starts in `ret_from_fork`, runs `fork_exit()` on its kernel stack, then the user loop |
+| curthread | `pc_curthread` of the pcpu in a wasm global (`wasm_get_pcpu`, per instance) |
+| Traps | the `kw_run()` event (`trap.c`): MI `subr_syscall.c`, `vm_fault_trap`, `trapsignal`, ASTs at every return |
+| User memory | Sv48 page tables kwemu walks, with pv lists and A/D set on fault (`pmap.c`) |
+| Kernel memory | flat: the direct addresses of contiguous pages (`VM_FLAT_KMEM`, below) |
+| Interrupts | bits in the host's word, polled at idle and slice ends (`intr.c`); `intr_disable` defers the poll |
+| Time | an event timer and a timecounter on the host's monotonic clock, the host's realtime clock as RTC (`dev/clock.c`) |
+| Console | `kwcons`: a tty on WASI stdio, input on IRQ 1 through a swi (`dev/kwcons.c`) |
+| Boot | `_start`: pcpu, boot arguments (flags, kenv), made-up loader metadata (the initrd as `md_image`, 4 KiB of host entropy as `boot_entropy_platform`), physmem, proc0, `mi_startup()` |
+
+## Memory (VM_FLAT_KMEM)
+
+Kernel accesses are not translated: physical = linear address, the direct
+map is the identity, and `kernel_map` (8-16 GiB, `vmparam.h`) is
+bookkeeping that must never be dereferenced (in the lowered 32-bit module
+such an address wraps into the kernel's own data). The MI patch
+`vm: flat kernel memory`:
+
+- `kva_alloc`, `kmem_malloc`, `kmem_alloc_attr`/`contig`,
+  `kmap_alloc_wait` (exec arguments), kernel stacks and pipe buffers are
+  the direct addresses of contiguous wired pages (`kmem_flat_alloc`);
+  `kva_alloc_va` keeps an address-only range (the clean map).
+- `pmap_qenter`/`pmap_kenter` of other pages into such memory copy them
+  in and remember them (`md.pv_flat`); `pmap_qremove` copies them back:
+  right for the temporary I/O mappings (pagers, physio, md, UMA's
+  reserved KVA). The shared page uses its direct address (kernel writes
+  must reach the page).
+- Buffer cache: a one-page buffer's `b_data` is its page (coherent with
+  every other view); a larger one bounces through `b_flatbuf`, filled
+  from the pages when mapped or taken from the cache, copied back when
+  released, written, or read into (`vfs_bio.c`). Cluster I/O is off.
+  4 KiB file system blocks keep almost every buffer one page.
+- `MAXPHYS` is 128 KiB: each pager buffer's KVA is real memory.
+
+## Typed calls
+
+wasm traps on an indirect call whose function type differs from the
+pointer's; other machines ignore surplus or missing arguments. The MI
+patch `sys: call functions through pointers of their own type` fixes
+what this kernel calls: SYSINITs taking `(void)`, shutdown handlers,
+`kproc_desc`/`kthread_desc` functions (`void (void)` run through a
+trampoline), kobj methods without a DEFAULT (`makeobjops.awk` emits a
+typed `kobj_error_method` per method), the default cdevsw methods, and,
+without ifuncs, the scheduler shim. `kernel/tools` has no scanner yet;
+the ones used (SYSINIT, EVENTHANDLER, kproc targets against their
+definitions) found the rest. A new trap of this kind: boot with
+`debug.verbose_sysinit=1` on a kernel with `options VERBOSE_SYSINIT=0`,
+or print the pointer, and look the table index up with
+`wasm-objdump -x -j Elem compile/GENERIC/kernel`.
+
+## Milestones
+
+1. Done: config(8) and the kernel build on macOS, the module links.
+2. Done: boot to `mountroot>` (VM, clock, console, kernel threads).
+3. Done: single user from the rescue set on md0.
+4. Next: a disk driver on the host's block protocol (GEOM `disk(9)`)
+   and multi-user from a base image; then the network (kwnet) and SMP,
+   as for NetBSD.
+
+## Risks and open questions
+
+- Multi-page buffers bounce: a write through `mmap` while the buffer is
+  held can be lost when the buffer is copied back. 4 KiB blocks avoid
+  them; larger block sizes need a better scheme.
+- A read into a one-page buffer whose page is already valid (bogus page
+  substitution) lands in the page itself.
+- `hw.machine` is reported unknown by `sysctl`: unexplored.
+- License: kwemu is GPL-2.0-or-later and linked in; the module is
+  GPL-covered as a whole.
