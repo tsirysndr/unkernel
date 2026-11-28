@@ -1,0 +1,337 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 01:00:09 +0300
+Subject: [PATCH] Linux: park points for unkernel's task parking
+
+unkernel (Linux on wasm, arch/wasm) takes a snapshot of the whole machine
+by parking every task: a kernel thread must reach a point in its loop
+where it holds no lock and has nothing on its stack another CPU or a
+timer refers to, and is resumed on a fresh stack by a function that
+re-enters the loop. Give that point to the threads a loaded module runs
+(the taskq workers, with the loop split from the thread's setup; the
+zthrs; the dbuf eviction thread) and to a pool's: the txg sync and
+quiesce threads, which keep their state in tx_state_t and start over from
+it, the mmp thread, which starts over as after an import, and the L2ARC
+feed thread. kw_park_pending() and kw_park_point() come from the Linux
+SPL's sys/thread.h on that kernel and are nothing elsewhere
+(zfs_context.h).
+
+Threads of an operation in progress (spa_async, a scrub, an expansion)
+have no park point: a snapshot while one runs fails naming it.
+---
+ include/os/linux/spl/sys/thread.h | 12 ++++++++
+ include/sys/zfs_context.h         | 10 +++++++
+ module/os/linux/spl/spl-taskq.c   | 47 +++++++++++++++++++++++++++----
+ module/zfs/arc.c                  | 16 +++++++++++
+ module/zfs/dbuf.c                 | 15 ++++++++++
+ module/zfs/mmp.c                  | 18 ++++++++++++
+ module/zfs/txg.c                  | 28 ++++++++++++++++++
+ module/zfs/zthr.c                 | 15 ++++++++++
+ 8 files changed, 155 insertions(+), 6 deletions(-)
+
+diff --git a/include/os/linux/spl/sys/thread.h b/include/os/linux/spl/sys/thread.h
+--- a/include/os/linux/spl/sys/thread.h
++++ b/include/os/linux/spl/sys/thread.h
+@@ -75,6 +75,18 @@ spl_thread_exit(void)
+ 
+ extern proc_t p0;
+ 
++/*
++ * Task parking (unkernel's arch/wasm, CONFIG_KW_PARK): for a snapshot every
++ * kernel thread is brought to a park point, where it holds no lock and has
++ * no wait queue entry or timer on its stack, and is resumed on a fresh stack
++ * by fn(arg), which re-enters its loop. kw_park_pending() says a cycle is on
++ * (it ends interruptible sleeps). Elsewhere both are nothing.
++ */
++#ifdef CONFIG_KW_PARK
++#include <linux/kw_park.h>
++#define	HAVE_KW_PARK	1
++#endif
++
+ #ifdef HAVE_SIGINFO
+ typedef kernel_siginfo_t spl_kernel_siginfo_t;
+ #else
+diff --git a/include/sys/zfs_context.h b/include/sys/zfs_context.h
+--- a/include/sys/zfs_context.h
++++ b/include/sys/zfs_context.h
+@@ -124,6 +124,16 @@ extern "C" {
+ 
+ #endif  /* _KERNEL || _STANDALONE */
+ 
++/*
++ * Task parking (unkernel's Linux on wasm; the Linux SPL's sys/thread.h
++ * defines these when the kernel has it): a kernel thread's park point and
++ * the pending check. Nothing on every other kernel and in user space.
++ */
++#ifndef HAVE_KW_PARK
++#define	kw_park_pending()		(0)
++#define	kw_park_point(fn, arg)		((void) 0)
++#endif
++
+ #ifdef __cplusplus
+ };
+ #endif
+diff --git a/module/os/linux/spl/spl-taskq.c b/module/os/linux/spl/spl-taskq.c
+--- a/module/os/linux/spl/spl-taskq.c
++++ b/module/os/linux/spl/spl-taskq.c
+@@ -998,17 +998,15 @@ taskq_thread_should_stop(taskq_t *tq, taskq_thread_t *tqt)
+ 	return (1);
+ }
+ 
++static int taskq_thread_loop(void *args);
++
+ static int
+ taskq_thread(void *args)
+ {
+-	DECLARE_WAITQUEUE(wait, current);
+ 	sigset_t blocked;
+ 	taskq_thread_t *tqt = args;
+ 	taskq_t *tq;
+-	taskq_ent_t *t;
+-	int seq_tasks = 0;
+ 	unsigned long flags;
+-	taskq_ent_t dup_task = {};
+ 
+ 	ASSERT(tqt);
+ 	ASSERT(tqt->tqt_tq);
+@@ -1039,9 +1037,39 @@ taskq_thread(void *args)
+ 	tq->tq_nthreads++;
+ 	list_add_tail(&tqt->tqt_thread_list, &tq->tq_thread_list);
+ 	wake_up(&tq->tq_wait_waitq);
+-	set_current_state(TASK_INTERRUPTIBLE);
+ 
+ 	TQSTAT_INC(tq, threads_total);
++	spin_unlock_irqrestore(&tq->tq_lock, flags);
++
++	return (taskq_thread_loop(tqt));
++
++error:
++	kmem_free(tqt, sizeof (taskq_thread_t));
++	spin_unlock_irqrestore(&tq->tq_lock, flags);
++
++	tsd_set(taskq_tsd, NULL);
++	thread_exit();
++
++	return (0);
++}
++
++/*
++ * The thread's loop, after taskq_thread() set it up; also what a parked
++ * thread resumes with (sys/thread.h, task parking).
++ */
++static int
++taskq_thread_loop(void *args)
++{
++	DECLARE_WAITQUEUE(wait, current);
++	taskq_thread_t *tqt = args;
++	taskq_t *tq = tqt->tqt_tq;
++	taskq_ent_t *t;
++	int seq_tasks = 0;
++	unsigned long flags;
++	taskq_ent_t dup_task = {};
++
++	spin_lock_irqsave_nested(&tq->tq_lock, flags, tq->tq_lock_class);
++	set_current_state(TASK_INTERRUPTIBLE);
+ 
+ 	while (!kthread_should_stop()) {
+ 
+@@ -1066,6 +1094,14 @@ taskq_thread(void *args)
+ 			spin_lock_irqsave_nested(&tq->tq_lock, flags,
+ 			    tq->tq_lock_class);
+ 			remove_wait_queue(&tq->tq_work_waitq, &wait);
++			if (kw_park_pending()) {
++				/* Park here: no lock, the entry off the queue. */
++				__set_current_state(TASK_RUNNING);
++				spin_unlock_irqrestore(&tq->tq_lock, flags);
++				kw_park_point(taskq_thread_loop, tqt);
++				spin_lock_irqsave_nested(&tq->tq_lock, flags,
++				    tq->tq_lock_class);
++			}
+ 		} else {
+ 			__set_current_state(TASK_RUNNING);
+ 		}
+@@ -1149,7 +1185,6 @@ taskq_thread(void *args)
+ 	TQSTAT_DEC(tq, threads_total);
+ 	TQSTAT_INC(tq, threads_destroyed);
+ 
+-error:
+ 	kmem_free(tqt, sizeof (taskq_thread_t));
+ 	spin_unlock_irqrestore(&tq->tq_lock, flags);
+ 
+diff --git a/module/zfs/arc.c b/module/zfs/arc.c
+--- a/module/zfs/arc.c
++++ b/module/zfs/arc.c
+@@ -10242,6 +10242,15 @@ l2arc_hdr_limit_reached(void)
+  * Per-device L2ARC feed thread.  Each L2ARC device has its own thread
+  * to allow parallel writes to multiple devices.
+  */
++static  __attribute__((noreturn)) void l2arc_feed_thread(void *arg);
++
++/* What a parked feed thread resumes with (sys/thread.h, task parking). */
++static int
++l2arc_feed_thread_resume(void *arg)
++{
++	l2arc_feed_thread(arg);
++}
++
+ static  __attribute__((noreturn)) void
+ l2arc_feed_thread(void *arg)
+ {
+@@ -10272,6 +10281,13 @@ l2arc_feed_thread(void *arg)
+ 		if (dev->l2ad_thread_exit)
+ 			break;
+ 
++		if (kw_park_pending()) {
++			mutex_exit(&dev->l2ad_feed_thr_lock);
++			kw_park_point(l2arc_feed_thread_resume, dev);
++			mutex_enter(&dev->l2ad_feed_thr_lock);
++			continue;
++		}
++
+ 		/*
+ 		 * Check if device is still valid.  If not, thread should exit.
+ 		 */
+diff --git a/module/zfs/dbuf.c b/module/zfs/dbuf.c
+--- a/module/zfs/dbuf.c
++++ b/module/zfs/dbuf.c
+@@ -808,6 +808,16 @@ dbuf_evict_one(void)
+  * of the dbuf cache is at or below the maximum size. Once the dbuf is aged
+  * out of the cache it is destroyed and becomes eligible for arc eviction.
+  */
++static __attribute__((noreturn)) void
++dbuf_evict_thread(void *unused);
++
++/* What a parked eviction thread resumes with (task parking, zfs_context.h). */
++static int
++dbuf_evict_thread_resume(void *arg)
++{
++	dbuf_evict_thread(arg);
++}
++
+ static __attribute__((noreturn)) void
+ dbuf_evict_thread(void *unused)
+ {
+@@ -823,6 +833,11 @@ dbuf_evict_thread(void *unused)
+ 			(void) cv_timedwait_idle_hires(&dbuf_evict_cv,
+ 			    &dbuf_evict_lock, SEC2NSEC(1), MSEC2NSEC(1), 0);
+ 			CALLB_CPR_SAFE_END(&cpr, &dbuf_evict_lock);
++			if (kw_park_pending()) {
++				mutex_exit(&dbuf_evict_lock);
++				kw_park_point(dbuf_evict_thread_resume, NULL);
++				mutex_enter(&dbuf_evict_lock);
++			}
+ 		}
+ 		mutex_exit(&dbuf_evict_lock);
+ 
+diff --git a/module/zfs/mmp.c b/module/zfs/mmp.c
+--- a/module/zfs/mmp.c
++++ b/module/zfs/mmp.c
+@@ -725,6 +725,19 @@ mmp_claim_uberblock(spa_t *spa, vdev_t *vd, uberblock_t *ub)
+ 	return (0);
+ }
+ 
++static __attribute__((noreturn)) void mmp_thread(void *arg);
++
++/*
++ * What a parked mmp thread resumes with (task parking, zfs_context.h): the
++ * thread over from its start, as after an import, with the smoothed
++ * tunables and mmp_last_write starting afresh.
++ */
++static int
++mmp_thread_resume(void *arg)
++{
++	mmp_thread(arg);
++}
++
+ static __attribute__((noreturn)) void
+ mmp_thread(void *arg)
+ {
+@@ -881,6 +894,11 @@ mmp_thread(void *arg)
+ 		    &mmp->mmp_thread_lock, next_time, USEC2NSEC(100),
+ 		    CALLOUT_FLAG_ABSOLUTE);
+ 		CALLB_CPR_SAFE_END(&cpr, &mmp->mmp_thread_lock);
++		if (kw_park_pending()) {
++			mutex_exit(&mmp->mmp_thread_lock);
++			kw_park_point(mmp_thread_resume, spa);
++			mutex_enter(&mmp->mmp_thread_lock);
++		}
+ 	}
+ 
+ 	/* Outstanding writes are allowed to complete. */
+diff --git a/module/zfs/txg.c b/module/zfs/txg.c
+--- a/module/zfs/txg.c
++++ b/module/zfs/txg.c
+@@ -229,6 +229,19 @@ txg_thread_exit(tx_state_t *tx, callb_cpr_t *cpr, kthread_t **tpp)
+ 	thread_exit();
+ }
+ 
++/* What a parked thread resumes with (task parking, zfs_context.h). */
++static int
++txg_sync_thread_resume(void *arg)
++{
++	txg_sync_thread(arg);
++}
++
++static int
++txg_quiesce_thread_resume(void *arg)
++{
++	txg_quiesce_thread(arg);
++}
++
+ static void
+ txg_thread_wait(tx_state_t *tx, callb_cpr_t *cpr, kcondvar_t *cv, clock_t time)
+ {
+@@ -242,6 +255,21 @@ txg_thread_wait(tx_state_t *tx, callb_cpr_t *cpr, kcondvar_t *cv, clock_t time)
+ 	}
+ 
+ 	CALLB_CPR_SAFE_END(cpr, &tx->tx_sync_lock);
++
++	/*
++	 * Task parking: both threads keep their state in tx and start their
++	 * loops over from it, so either parks here, without the lock, and
++	 * resumes at the top of its loop.
++	 */
++	if (kw_park_pending()) {
++		dsl_pool_t *dp = (dsl_pool_t *)((char *)tx -
++		    offsetof(dsl_pool_t, dp_tx));
++
++		mutex_exit(&tx->tx_sync_lock);
++		kw_park_point(tx->tx_sync_thread == curthread ?
++		    txg_sync_thread_resume : txg_quiesce_thread_resume, dp);
++		mutex_enter(&tx->tx_sync_lock);
++	}
+ }
+ 
+ /*
+diff --git a/module/zfs/zthr.c b/module/zfs/zthr.c
+--- a/module/zfs/zthr.c
++++ b/module/zfs/zthr.c
+@@ -228,6 +228,15 @@ struct zthr {
+ 	const char	*zthr_name;
+ };
+ 
++static __attribute__((noreturn)) void zthr_procedure(void *arg);
++
++/* What a parked zthr resumes with (sys/thread.h, task parking). */
++static int
++zthr_procedure_resume(void *arg)
++{
++	zthr_procedure(arg);
++}
++
+ static __attribute__((noreturn)) void
+ zthr_procedure(void *arg)
+ {
+@@ -237,6 +246,12 @@ zthr_procedure(void *arg)
+ 	ASSERT3P(t->zthr_thread, ==, curthread);
+ 
+ 	while (!t->zthr_cancel) {
++		if (kw_park_pending()) {
++			mutex_exit(&t->zthr_state_lock);
++			kw_park_point(zthr_procedure_resume, t);
++			mutex_enter(&t->zthr_state_lock);
++			continue;
++		}
+ 		if (t->zthr_checkfunc(t->zthr_arg, t)) {
+ 			mutex_exit(&t->zthr_state_lock);
+ 			t->zthr_func(t->zthr_arg, t);

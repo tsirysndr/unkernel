@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 22:33:38 +0300
+Subject: [PATCH] isa_defs: add WebAssembly (wasm32 ILP32, wasm64 LP64, little
+ endian)
+
+---
+ include/os/linux/spl/sys/isa_defs.h | 22 +++++++++++++++++++++-
+ 1 file changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/include/os/linux/spl/sys/isa_defs.h b/include/os/linux/spl/sys/isa_defs.h
+--- a/include/os/linux/spl/sys/isa_defs.h
++++ b/include/os/linux/spl/sys/isa_defs.h
+@@ -206,10 +206,30 @@
+ /* not all LoongArch cores support unaligned accesses in hardware */
+ #define	_ALIGNMENT_REQUIRED	1
+ 
++/*
++ * WebAssembly: wasm64 is LP64 (the unkernel Linux kernel), wasm32 ILP32.
++ * Both are little endian and allow unaligned accesses; there is no SIMD
++ * dispatch, so every algorithm runs its generic C implementation.
++ */
++#elif defined(__wasm__)
++
++#if defined(__wasm64__)
++#if !defined(_LP64)
++#define	_LP64
++#endif
++#else
++#if !defined(_ILP32)
++#define	_ILP32
++#endif
++#endif
++
++#define	_ZFS_LITTLE_ENDIAN
++
+ #else
+ /*
+  * Currently supported:
+- * x86_64, x32, i386, arm, powerpc, s390, sparc, mips, RV64G, and LoongArch64
++ * x86_64, x32, i386, arm, powerpc, s390, sparc, mips, RV64G, LoongArch64
++ * and WebAssembly
+  */
+ #error "Unsupported ISA type"
+ #endif

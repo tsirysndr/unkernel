@@ -11,7 +11,7 @@
 # distros.json (guest/build.sh distro).
 # ./setup.sh at the repository root checks the prerequisites and runs `all`.
 #
-#   kernel/build.sh [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]  (default: all)
+#   kernel/build.sh [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|zfs-patches|all]  (default: all)
 #
 # `patches` exports the commits of the kernel tree ($KSRC, what it has
 # checked out) on $LINUX_BASE to kernel/patches/linux
@@ -53,6 +53,8 @@
 #   vendor/build/lld22              wasm-ld with kernel/patches/llvm applied
 #   vendor/src/linux-wasm-kernel    Linux at $LINUX_BASE (kernel.org) + kernel/patches/linux
 #                                   (branch kw-arm64-user)
+#   vendor/src/zfs                  OpenZFS at $ZFS_COMMIT + kernel/patches/zfs (branch kw), with
+#                                   KW_ZFS=1; copied into the kernel tree as fs/zfs and include/zfs
 #   vendor/build/kernel             UP kernel build output (vmlinux = the wasm64 module,
 #                                   vmlinux32.wasm = the same lowered to a 32-bit memory/table,
 #                                   the default for the browser page)
@@ -102,6 +104,11 @@
 #   KOUT=dir       UP kernel build output (default: vendor/build/kernel)
 #   KOUT_SMP=dir   SMP kernel build output (default: vendor/build/kernel-smp)
 #   LINUX_REPO=url where a fresh kernel tree fetches $LINUX_BASE from (default: kernel.org)
+#   KW_ZFS=1       build OpenZFS into the kernels (CONFIG_ZFS=y, the kw_zfs.config fragment):
+#                  the pinned tree in vendor/src/zfs (ZSRC=dir names another), configured
+#                  against the UP kernel's output and copied into the kernel tree as fs/zfs
+#                  and include/zfs, as its copy-builtin does (`kernel` first, then `smp`).
+#                  Default 0; a tree with fs/zfs copied in builds without it then
 #   WASM_OPT=path  wasm-opt for the 32-bit lowering (default: vendor/toolchain/binaryen,
 #                  then PATH); `lower` redoes only that step on existing vmlinux files
 set -euo pipefail
@@ -122,9 +129,14 @@ LLVM_COMMIT=ca7933e47d3a3451d81e72ac174dcb5aa28b59d1
 BINARYEN_VERSION=133
 BINARYEN_SHA256_x86_64=2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
 BINARYEN_SHA256_aarch64=89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8
+# OpenZFS master of 2026-11-27 (2.4.99, META: Linux-Maximum 7.3; the releases stop
+# at 7.2), by exact commit; kernel/patches/zfs on top (.agents/kernel/zfs.md).
+ZFS_REPO="${ZFS_REPO:-https://github.com/openzfs/zfs.git}"
+ZFS_COMMIT=a45cdc032be8e084b31d4a046fa60c179f6870cb
 
 ksrc="${KSRC:-$vendor/src/linux-wasm-kernel}"
 kout="${KOUT:-$build/kernel}"
+zsrc="${ZSRC:-$vendor/src/zfs}"
 # The base initramfs and its bundle (guest/lib/env.sh), the distro images.
 base_out="$(realpath -m "${KW_BASE_OUT:-$build/initramfs}")"
 distro_out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
@@ -217,6 +229,74 @@ prepare_kernel_tree() {
 		echo "  copying it (commit it on kw-arm64-user and run kernel/build.sh patches)" >&2
 		cp "$root/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"
 	fi
+}
+
+# prepare_zfs_tree: OpenZFS at $ZFS_COMMIT (shallow) with kernel/patches/zfs
+# applied, as branch kw, in $zsrc; like prepare_kernel_tree.
+prepare_zfs_tree() {
+	if [ ! -e "$zsrc/.git" ]; then
+		rm -rf "$zsrc.tmp"
+		mkdir -p "$zsrc.tmp"
+		git -C "$zsrc.tmp" init -q
+		git -C "$zsrc.tmp" remote add origin "$ZFS_REPO"
+		git -C "$zsrc.tmp" fetch --depth 1 origin "$ZFS_COMMIT"
+		git -C "$zsrc.tmp" checkout -q --detach FETCH_HEAD
+		mv "$zsrc.tmp" "$zsrc"
+	fi
+	if ! git -C "$zsrc" rev-parse -q --verify kw >/dev/null; then
+		git -C "$zsrc" checkout -q --detach "$ZFS_COMMIT"
+		git_am "$zsrc" $(sed "s|^|$root/kernel/patches/zfs/|" "$root/kernel/patches/zfs/series")
+		git -C "$zsrc" checkout -q -b kw
+	fi
+	local npatch ncommit
+	npatch=$(wc -l <"$root/kernel/patches/zfs/series")
+	ncommit=$(git -C "$zsrc" rev-list --count "$ZFS_COMMIT..HEAD" 2>/dev/null || echo "?")
+	if [ "$npatch" != "$ncommit" ]; then
+		echo "warning: $zsrc has $ncommit commits on $ZFS_COMMIT, kernel/patches/zfs has $npatch patches;" >&2
+		echo "  export your commits (kernel/build.sh zfs-patches), or rename the branch (git -C $zsrc branch -m kw old) to re-apply the series" >&2
+	fi
+}
+
+# build_zfs OUT: configure OpenZFS for a built-in against the kernel output
+# OUT (configured and prepared: .config, the generated headers) and copy it
+# into the kernel tree as fs/zfs and include/zfs, as its copy-builtin does
+# but for the Kconfig and the edits of fs/Kconfig and fs/Makefile, which the
+# kernel series carries (fs/zfs/Kconfig). Its configure compiles some two
+# hundred tests of the kernel's API with the kernel's toolchain (the fake-llvm
+# wrapper, REAL_LLVM from the environment), each as a Kbuild object (no
+# modules: --enable-linux-builtin), in about a minute. Redone when the ZFS
+# tree, the kernel tree or OUT/.config changed since (the stamp in OUT).
+build_zfs() {
+	local out="$1" stamp="$out/.kw-zfs" id
+	prepare_zfs_tree
+	id="$({
+		echo "zfs $(git -C "$zsrc" rev-parse 'HEAD^{tree}')"
+		git -C "$zsrc" --no-optional-locks diff HEAD
+		echo "kernel $(git -C "$ksrc" rev-parse 'HEAD^{tree}')"
+		grep -v '^#' "$out/.config"
+	} | sha256sum | cut -c1-16)"
+	if [ -d "$ksrc/fs/zfs" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$id" ]; then
+		return 0
+	fi
+	echo "zfs: configuring $zsrc against $out"
+	(
+		cd "$zsrc"
+		[ -x configure ] && [ configure -nt configure.ac ] || ./autogen.sh
+		# Kbuild's toolchain wrapper reads REAL_LLVM from the environment.
+		REAL_LLVM="$toolchain/" ./configure --with-config=kernel --enable-linux-builtin \
+			--disable-zcp --with-linux="$ksrc" --with-linux-obj="$out" \
+			KERNEL_ARCH=wasm KERNEL_CROSS_COMPILE=wasm64-unknown-unknown- \
+			KERNEL_LLVM="$root/kernel/tools/fake-llvm/" > "$out/zfs-configure.log" 2>&1 ||
+			{ tail -40 "$out/zfs-configure.log" >&2; echo "zfs: configure failed ($out/zfs-configure.log)" >&2; exit 1; }
+		make -s gitrev
+	) || exit 1
+	rm -rf "$ksrc/include/zfs" "$ksrc/fs/zfs"
+	cp -Rp "$zsrc/include" "$ksrc/include/zfs"   # -p: Kbuild rebuilds only what changed
+	cp -Rp "$zsrc/module" "$ksrc/fs/zfs"
+	cp "$zsrc/zfs_config.h" "$ksrc/include/zfs/"
+	git -C "$ksrc" checkout -q -- fs/zfs/Kconfig   # the series' (the option, when fs/zfs/Makefile exists)
+	echo "$id" > "$stamp"
+	echo "zfs: $ksrc/fs/zfs from $(git -C "$zsrc" log -1 --format=%h)"
 }
 
 # The zig build option for the kwemu JIT tier (src/emu/jitcore.zig, A64:
@@ -332,11 +412,12 @@ check_config() {
 # kernel (kw_defconfig + kw_smp.config, kwemu with atomics) into KOUT_SMP,
 # from the same tree, then lowered (vmlinux32.wasm).
 build_kernel() {
-	local variant="${1:-up}" out="$kout" frags=(kw_defconfig) f stale= kwemu
+	local variant="${1:-up}" out="$kout" frags=(kw_defconfig) f stale= kwemu zfs="${KW_ZFS:-0}"
 	if [ "$variant" = smp ]; then
 		out="$kout_smp"
 		frags+=(kw_smp.config)
 	fi
+	[ "$zfs" != 1 ] || frags+=(kw_zfs.config)
 	[ -x "$toolchain/wasm-ld" ] || build_toolchain
 	prepare_kernel_tree
 	kernel_stamps
@@ -352,6 +433,22 @@ build_kernel() {
 	for f in "${frags[@]}"; do
 		[ "$ksrc/arch/wasm/configs/$f" -nt "$out/.config" ] && stale=1
 	done
+	if [ "$zfs" = 1 ]; then
+		# OpenZFS's configure needs a configured and prepared output tree, and
+		# CONFIG_ZFS needs fs/zfs: configure without it first (Kconfig drops the
+		# option), prepare, bring fs/zfs in, then configure again below. The SMP
+		# kernel takes the fs/zfs configured against the UP kernel.
+		if [ "$variant" = smp ]; then
+			[ -d "$ksrc/fs/zfs" ] || { echo "KW_ZFS=1: no $ksrc/fs/zfs; run '$0 kernel' first" >&2; exit 1; }
+		else
+			if [ -n "$stale" ] || [ ! -f "$out/include/generated/autoconf.h" ]; then
+				"${make_cmd[@]}" "${frags[@]}"
+				"${make_cmd[@]}" -j"$jobs" prepare
+			fi
+			build_zfs "$out"
+		fi
+		grep -q '^CONFIG_ZFS=y' "$out/.config" || stale=1
+	fi
 	if [ -n "$stale" ]; then
 		"${make_cmd[@]}" "${frags[@]}"
 		check_config "$out" "${frags[@]}" || exit 1
@@ -542,6 +639,7 @@ refresh_index() {
 
 case "$what" in
 patches) "$root/kernel/tools/export-patches.sh" "$ksrc" "$LINUX_BASE..HEAD" "$root/kernel/patches/linux" ;;
+zfs-patches) "$root/kernel/tools/export-patches.sh" "$zsrc" "$ZFS_COMMIT..HEAD" "$root/kernel/patches/zfs" ;;
 toolchain) build_toolchain ;;
 binaryen) fetch_binaryen ;;
 kernel) build_kernel up; refresh_bundle ;;
@@ -571,5 +669,5 @@ all)
 	bundle_base
 	"$root/guest/build.sh" distro   # every distro, then distros.json
 	;;
-*) echo "usage: $0 [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]" >&2; exit 2 ;;
+*) echo "usage: $0 [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|zfs-patches|all]" >&2; exit 2 ;;
 esac
