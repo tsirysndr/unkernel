@@ -12,8 +12,10 @@
 #   kernel/freebsd.sh kernel    zig build (kwemu), config + build GENERIC (wasm64),
 #                               lowered to vendor/build/freebsd/freebsd32.wasm
 #   kernel/freebsd.sh rootfs    vendor/build/freebsd/root.fs: UFS image of the arm64 rescue set
-#   kernel/freebsd.sh all       src, tools, kernel, rootfs
+#   kernel/freebsd.sh image     vendor/build/freebsd/freebsd.img: UFS disk of the base set
+#   kernel/freebsd.sh all       src, tools, kernel, rootfs, image
 #   kernel/freebsd.sh run [ARGS]  boot single-user from root.fs on the SDK host
+#   kernel/freebsd.sh boot [ARGS] boot multi-user from freebsd.img (--disk) to a login prompt
 #   kernel/freebsd.sh export    re-export kernel/patches/freebsd from branch kw-wasm
 #
 # Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
@@ -108,7 +110,7 @@ do_kernel() {
 # (NetBSD's makefs writes its own UFS2 variant), and one-page blocks keep
 # the buffer cache's buffers at their pages (flat kmem, vfs_bio.c). The
 # kernel reads it as the host's "initrd" into md0, the root.
-do_rootfs() {
+fetch_base() {
 	mkdir -p "$out"
 	set=$out/base.txz
 	if [ ! -f "$set" ] || [ "$(shasum -a 256 "$set" | cut -d' ' -f1)" != "$BASE_SHA256" ]; then
@@ -117,6 +119,10 @@ do_rootfs() {
 			{ echo "base.txz: checksum mismatch" >&2; exit 1; }
 		mv "$set.tmp" "$set"
 	fi
+}
+
+do_rootfs() {
+	fetch_base
 	stage=$out/root
 	rm -rf "$stage"
 	mkdir -p "$stage"
@@ -147,6 +153,72 @@ PY
 	ls -l "$out/root.fs"
 }
 
+# freebsd.img: the base set on UFS1 (4 KiB blocks, as root.fs), configured
+# for this machine: root on kwblk0, a getty on the console (kwcons), no
+# network services. Owners, modes and flags come from the tarball itself
+# (macOS may not keep them, and its file system folds case: a few man page
+# links whose names differ in case only are lost).
+do_image() {
+	fetch_base
+	stage=$out/image
+	rm -rf "$stage"
+	mkdir -p "$stage"
+	tar xf "$out/base.txz" -C "$stage" 2>/dev/null || true
+	chmod -R u+rwX "$stage"
+	cat >> "$stage/etc/rc.conf" <<'RC'
+# unkernel (kernel/freebsd.sh image)
+hostname="freebsd"
+sendmail_enable="NONE"
+dumpdev="NO"
+cron_enable="NO"
+syslogd_flags="-ss"
+RC
+	cat > "$stage/etc/fstab" <<'FSTAB'
+/dev/kwblk0	/		ufs	rw	1	1
+tmpfs		/tmp		tmpfs	rw,mode=1777	0	0
+FSTAB
+	sed -i '' -e 's#^console	none				unknown	off secure#console	"/usr/libexec/getty 3wire"	vt100	on secure#' "$stage/etc/ttys"
+	python3 -I - "$out/base.txz" "$stage" > "$out/image.spec" <<'PY'
+import os, stat, sys, tarfile
+tar, stage = sys.argv[1], sys.argv[2]
+meta = {}
+with tarfile.open(tar) as t:
+    for m in t:
+        name = m.name[2:] if m.name.startswith("./") else m.name
+        meta[name] = m
+print("/set uid=0 gid=0")
+print(". type=dir mode=0755")
+for dp, dns, fns in os.walk(stage):
+    rel = os.path.relpath(dp, stage)
+    for n in sorted(dns + fns):
+        r = n if rel == "." else os.path.join(rel, n)
+        st = os.lstat(os.path.join(stage, r))
+        m = meta.get(r)
+        mode = stat.S_IMODE(m.mode if m is not None else st.st_mode)
+        own = f"uid={m.uid} gid={m.gid}" if m is not None else "uid=0 gid=0"
+        if stat.S_ISLNK(st.st_mode):
+            print(f"./{r} type=link {own} mode={mode:04o} link={os.readlink(os.path.join(stage, r))}")
+        elif stat.S_ISDIR(st.st_mode):
+            print(f"./{r} type=dir {own} mode={mode:04o}")
+        else:
+            print(f"./{r} type=file {own} mode={mode:04o}")
+PY
+	rm -f "$out/freebsd.img"
+	"$MAKEFS" -t ffs -B le -o version=1,bsize=4096,fsize=4096,density=16384 \
+		-s 1g -F "$out/image.spec" "$out/freebsd.img" "$stage"
+	ls -l "$out/freebsd.img"
+}
+
+# Multi-user from freebsd.img: rc, then getty and login on the console.
+# The SDK writes the image in place; --snapshot keeps the writes in memory.
+do_boot() {
+	cd "$root"
+	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+		--kernel "$out/freebsd32.wasm" --initrd none --disk "$out/freebsd.img" \
+		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" \
+		--distro none --no-net --mem 256 "$@"
+}
+
 # Single user (-s): init asks for a shell; RETURN takes /rescue/sh.
 do_run() {
 	cd "$root"
@@ -166,8 +238,10 @@ src) do_src ;;
 tools) do_tools ;;
 kernel) do_kernel ;;
 rootfs) do_rootfs ;;
-all) do_src; do_tools; do_kernel; do_rootfs ;;
+image) do_image ;;
+all) do_src; do_tools; do_kernel; do_rootfs; do_image ;;
 run) shift; do_run "$@" ;;
+boot) shift; do_boot "$@" ;;
 export) do_export ;;
-*) echo "usage: $0 src|tools|kernel|rootfs|all|run [ARGS]|export" >&2; exit 2 ;;
+*) echo "usage: $0 src|tools|kernel|rootfs|image|all|run [ARGS]|boot [ARGS]|export" >&2; exit 2 ;;
 esac
