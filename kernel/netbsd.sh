@@ -162,8 +162,8 @@ fetch() {
 # netbsd.img: the base and etc sets on FFSv2, configured for this machine
 # (root on ld0a, no swap, no network services), with /dev for this
 # kernel's majors and modes from the sets' mtree lists
-# (kernel/tools/netbsd-image-spec.py). Boots multi-user to a login prompt
-# on the console; root has no password.
+# (kernel/tools/netbsd-image-spec.py), and dhcpcd for the host's network.
+# Boots multi-user to a login prompt on the console; root has no password.
 do_image() {
 	mkdir -p "$out"
 	fetch "$SETS_URL/base.tar.xz" "$out/base.tar.xz" "$BASE_SHA512"
@@ -189,6 +189,7 @@ cron=NO
 makemandb=NO
 update_motd=NO
 virecover=NO
+dhcpcd=YES		# kwnet0 on the host's stack (10.0.2.15, gateway 10.0.2.2)
 RC
 	cat > "$stage/etc/fstab" <<'FSTAB'
 /dev/ld0a	/		ffs	rw,log		0 0
@@ -210,7 +211,7 @@ do_boot() {
 	cd "$root"
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		--kernel "$out/netbsd32.wasm" --initrd none --disk "$out/netbsd.img" \
-		--append "root=ld0a" --distro none --no-net --mem 256 "$@"
+		--append "root=ld0a" --distro none --mem 256 "$@"
 }
 
 # Single user (-s): init asks for a shell; RETURN takes /rescue/sh.
