@@ -13,12 +13,15 @@ State (2026-11-28): `kernel/freebsd.sh boot` boots GENERIC (the lowered
 FreeBSD 15.1/arm64's base set (`kwblk0`): `/etc/rc` runs (fsck, devd,
 syslogd, motd), getty prints `login:` on the console, root logs in
 without a password, and `shutdown -p now` powers off (exit 0); writes
-persist across boots. `kernel/freebsd.sh run` boots single-user from the
+persist across boots. rc configures `kwnet0` by DHCP from the host's
+stack (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3): `ping`, DNS
+(`host`) and HTTP and HTTPS (`fetch`) work through the CLI's default
+backend. `kernel/freebsd.sh run` boots single-user from the
 rescue set on md0 instead. Checked by hand: `uname -a`, `ps`, `top`,
 `awk`, `df`, `mount`, `sysctl`, `date` (the host's time), writes (a 4 MiB
 `dd` with the right MD5), pipes, `sleep`, `kill`, signal handlers.
 `freebsd-version -k` finds no kernel (there is no `/boot/kernel`). Not
-there yet: the network, SMP, a bundle.
+there yet: SMP, a bundle.
 
 ## Building and running
 
@@ -39,7 +42,9 @@ lowers `compile/GENERIC/kernel` with wasm-opt like the other kernels.
 with 4 KiB blocks and fragments (Memory) with NetBSD's makefs, whose
 `version=2` writes NetBSD's own UFS2 variant, which FreeBSD rejects.
 `image` writes the whole base set the same way to `freebsd.img`, with an
-`rc.conf` (hostname, no sendmail, cron or dumps), an `fstab` (root on
+`rc.conf` (hostname, no sendmail, cron or dumps, `SYNCDHCP` on
+`kwnet0`: with plain `DHCP` rc waits for devd's link event, which came
+before devd started), an `fstab` (root on
 `/dev/kwblk0`, tmpfs on `/tmp`) and a getty on `console`. Owners, modes
 and flags come from the tarball (the spec), not the staging directory;
 macOS folds case, so the few man page links whose names differ only in
@@ -77,6 +82,7 @@ the NetBSD port's mechanisms:
 | Time | an event timer and a timecounter on the host's monotonic clock, the host's realtime clock as RTC (`dev/clock.c`) |
 | Console | `kwcons`: a tty on WASI stdio, input on IRQ 1 through a swi (`dev/kwcons.c`) |
 | Disks | `kwblk`: GEOM `disk(9)` on the host's block protocol (as NetBSD's `ld_kwblk`), unmapped bios as page segments, completions on IRQ 3 through a swi (`dev/kwblk.c`) |
+| Network | `kwnet`: an Ethernet interface on the host's frame protocol (as NetBSD's `kwnet`), frames copied out on transmit, received ones on IRQ 2 through a swi into `if_input` (`dev/if_kwnet.c`); GENERIC has INET, INET6, ether and bpf |
 | Boot | `_start`: pcpu, boot arguments (flags, kenv), made-up loader metadata (the initrd as `md_image`, 4 KiB of host entropy as `boot_entropy_platform`), physmem, proc0, `mi_startup()` |
 
 ## Memory (VM_FLAT_KMEM)
@@ -125,7 +131,8 @@ or print the pointer, and look the table index up with
 2. Done: boot to `mountroot>` (VM, clock, console, kernel threads).
 3. Done: single user from the rescue set on md0.
 4. Done: the host's disks (`kwblk`) and multi-user from the base set.
-5. Next: the network (kwnet), then SMP, as for NetBSD.
+5. Done: the network (`kwnet`), DHCP at boot.
+6. Next: SMP, as for NetBSD.
 
 ## Risks and open questions
 
