@@ -400,11 +400,40 @@ efficiency cores; `/usr/bin/time -p` of parallel `awk` loops):
 | 8 x 3M iterations | on | | | 7.74 s | 7.56 s |
 | 8 x 1M iterations | off (`--no-jit`) | 18.13 s | | 9.21 s | 4.97 s |
 
-Placement is even (2 jobs per CPU on 4 CPUs, 1 on 8). Without the JIT
-the kernel scales (3.6x on 8 CPUs); with it, past 2 CPUs it does not.
-Not measured yet; suspects: each CPU's kwemu compiles the same hot code
-on its own instance (js/core/jit.ts per CPU thread), and the host's
-efficiency cores.
+Placement is even (2 jobs per CPU on 4 CPUs, 1 on 8). **Why the JIT
+scales less** (2026-11-28; within one boot, single job and an 8-job
+batch three times each):
+
+| 8 x 3M iterations | 1 CPU | 4 CPUs | 8 CPUs |
+| --- | --- | --- | --- |
+| default (Liftoff, then TurboFan) | 13.7-16.4 s | 7.6-9.7 s | 5.5-6.0 s |
+| `node --no-liftoff` | 14.3-15.2 s | | 3.8-4.2 s |
+
+1. **V8 tier-up starved by busy cores** (the main part). V8 runs a new
+   wasm function in Liftoff (here about 5x slower than TurboFan) and
+   tiers it up on background threads, which have no idle cores when every
+   guest CPU is busy; each CPU's kwemu compiles its own modules, so each
+   waits for its own tier-up. Per-thread profiles (`node --cpu-prof`,
+   one per CPU thread) show the busy time in compiled modules
+   (`wasm-function[0]`), `kw_run` and `jitcore.enter`, nothing in the
+   kernel (no spinning, no shootdown waits). `--no-liftoff` (TurboFan
+   at the first call) takes 8 CPUs from 2.5x to 3.7x and changes 1 CPU
+   not at all; process-wide it costs compile time where little code is
+   hot (a64/performance.md, Rejected designs: Claude Code `--help` 4.7
+   against 3.3 s), so it is a measurement here, not a setting.
+2. **The host**: 8 copies of a TurboFan wasm loop in Node workers run
+   1.36x slower each than one alone (0.53 against 0.39 s; 4
+   performance + 6 efficiency cores), a ceiling of about 5.9x at 8.
+3. **The MP build**: one job alone takes about 2.0 s on `GENERIC_MP`
+   against 1.7 s on `GENERIC`, pinned to one CPU or not (so not cold
+   per-CPU JIT caches); shared memory and atomics (the Linux SMP build
+   measured -7% on a memory loop).
+Each CPU's pending word has a 128-byte line of its own
+(`wasm_cpu_irq_words`, `wasm_host_irqs[32]`): compiled code polls it
+with an atomic load at every block end, and the secondaries' words used
+to share a line with the next CPU's `cpu_data`, which other CPUs write.
+Within the noise above it was not separable; the Linux port's notes ask
+for it (kwemu.md, JIT on several CPUs).
 
 - **Model** (the Linux port's, kernel/smp.md): every CPU is another
   instance of the module on the shared memory, in a thread of its own
@@ -490,7 +519,9 @@ efficiency cores.
   are allocated outside it.
 
 Next:
-1. Find why the JIT does not scale (above).
+1. Tier-up: compile hot modules with TurboFan where it pays (a region
+   that ran long, on SMP when every core is busy), if V8 offers a way
+   per module; otherwise accept 3.7x at 8 CPUs as `--no-liftoff` shows.
 2. Moving LWPs where their stack can be dropped, so long-lived processes
    are balanced too (today only placement at creation balances).
 3. A stress test (`make -j`, network traffic under load) and the copyin
