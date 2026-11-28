@@ -307,6 +307,8 @@ well behind native.
 
 ## 🧩 Use it from JavaScript
 
+Node bindings are also available for [Gleam](gleam/) and [PureScript](purescript/).
+
 ```sh
 npm install unkernel
 ```
