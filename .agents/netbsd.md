@@ -9,14 +9,17 @@ kwemu, the kernel and a root file system, and boots it. The model is
 NetBSD's `sys/arch/usermode` (the kernel as a hosted process) with its
 three host mechanisms replaced.
 
-State (2026-11-28): `kernel/netbsd.sh run` boots the GENERIC kernel on
-the SDK host to NetBSD's single-user shell, from an FFS root made of
-NetBSD 11.1's evbarm64 rescue set: unmodified aarch64 NetBSD binaries
-under kwemu (with its JIT). Checked by hand: `sysctl`, `mount`, `df`,
-`ps`, `dmesg`, pipes, tmpfs, `sleep`, `date`, a signal handler and its
-return, job control (`&`, `kill %1`, `wait`), a fatal SIGSEGV, `halt`
-(syncs and unmounts). Not there: block and network devices, multi-user
-(`/etc/rc`), the lowered 32-bit build, a bundle, the page.
+State (2026-11-28): `kernel/netbsd.sh boot` boots the GENERIC kernel
+(the lowered 32-bit module) on the SDK host multi-user from a 512 MiB
+FFSv2 disk of NetBSD 11.1's evbarm64 base and etc sets: `/etc/rc` runs
+(syslogd, securelevel 1), getty prints `login:` on the console, root
+logs in without a password, and `shutdown -p now` powers off (exit 0);
+writes persist across boots. About 26 s from rc's start to the login
+prompt (Node 24, M-series Mac). `kernel/netbsd.sh run` boots
+single-user from the rescue set instead. Both work in Node and Bun.
+Checked by hand: `uname`, `df`, `mount`, `ps`, `sysctl`, `awk`, `dmesg`,
+pipes, tmpfs, `sleep`, `date`, signal handlers, job control, a fatal
+SIGSEGV. Not there: networking, a bundle, the page.
 
 ## Goal and non-goals
 
@@ -35,23 +38,38 @@ return, job control (`&`, `kill %1`, `wait`), a fatal SIGSEGV, `halt`
 ## Building and running
 
 ```sh
-kernel/netbsd.sh all            # clone (sparse, pinned), patch, host tools, kwemu + kernel, root.fs
-kernel/netbsd.sh kernel         # after a source change: zig build, config, make
+kernel/netbsd.sh all            # clone (sparse, pinned), patch, host tools, kwemu + kernel, root.fs, netbsd.img
+kernel/netbsd.sh kernel         # after a source change: zig build, config, make, lower (netbsd32.wasm)
 kernel/netbsd.sh rootfs         # vendor/build/netbsd/root.fs from the rescue set (SHA512-pinned)
+kernel/netbsd.sh image          # vendor/build/netbsd/netbsd.img from the base and etc sets (SHA512-pinned)
+kernel/netbsd.sh boot           # multi-user from netbsd.img, interactive (Ctrl-] quits); --snapshot keeps it unchanged
+kernel/netbsd.sh boot --snapshot --timeout 200 --input $'root\nuname -a\nshutdown -p now\n' --input-delay 50
 kernel/netbsd.sh run --timeout 60 --input $'\nls /\nhalt\n' --input-delay 8
 kernel/netbsd.sh export         # kernel/patches/netbsd/ from the kw-wasm branch
 ```
 
+- `boot` attaches `netbsd.img` with `--disk` (written in place) and
+  `root=ld0a`. The image (`do_image`, `kernel/tools/netbsd-image-spec.py`)
+  is the sets extracted without root, then `makefs -F spec -N etc`: owner,
+  group and mode come from the sets' own mtree lists (`etc/mtree/set.*`),
+  and `/dev` is generated for this kernel's majors (NetBSD's `MAKEDEV` is
+  evbarm's, whose majors differ; `conf/majors.std`, `majors.storage`).
+  `rc.conf` turns off postfix, inetd, cron, makemandb, swap and savecore;
+  `fstab` has no fsck pass. Note the console line in `/etc/ttys` is
+  `constty` (240,1), not `console`.
 - `run` boots single-user (`--append -s`) with `--initrd root.fs`.
   init has no `/etc/pwd.db` and asks "Enter pathname of shell or RETURN
   for /rescue/sh": answer with an empty line (scripted input starts with
   `\n`). It sleeps 2 s before opening the console (`setctty`).
-- The toolchain is Homebrew's clang 22 and lld 22 (`LLVM_BIN`, `WASM_LD`)
+- The toolchain is Homebrew's clang 22 and lld 22 (`LLVM_BIN`, `WASM_LD`),
+  Binaryen 133 (`WASM_OPT`, the lowering: `-g --memory64-lowering
+  --table64-lowering -O2` with the MVP extensions the kernel uses),
   and Zig 0.16 for kwemu (`zig build -Dkwemu-jit=true`, the library is
   `zig-out/lib/libkwemu.a`; `KWEMU=none` builds the stubs). No patched
   wasm-ld: stock `wasm-ld` resolves `__start_link_set_*`, so NetBSD's link
   sets work without a linker script. Node needs `--experimental-wasm-jspi`
-  (the script passes it). The module is wasm64 (`-mwasm64`).
+  (the script passes it). The build is wasm64 (`-mwasm64`); `run` and
+  `boot` load the lowered `netbsd32.wasm`.
 - NetBSD's host tools come from `build.sh ... -V TOOLS_BUILDRUMP=yes
   tools` (no cross compiler) plus `tools/pax` and `tools/makefs`;
   `nbmake-wasm` is the evbarm wrapper with `MACHINE=wasm` (`MACHINE_ARCH`
@@ -173,8 +191,10 @@ never returns.
   but the CPU must never dereference a window address. Each MI user of
   the window either goes direct or bounces:
   - `uvm_pagermapin` (genfs, swap): one page is direct (`PMAP_DIRECT`);
-    more get a contiguous bounce buffer, filled from the pages for a
-    write and copied back by `uvm_pagermapout` for a read.
+    more get a contiguous bounce buffer, always filled from the pages
+    (genfs maps already-valid pages it does not read into) and copied
+    back by `uvm_pagermapout` for a read; `uvm_pageratop` maps a bounce
+    address to its page (async write completion recovers pages that way).
   - UBC (`ubc_uiomove`, `ubc_zerorange`): always direct.
   - `uvm_io` (ptrace, `ps` reading another process's arguments): fault
     each page of the extracted range in, copy through the direct map.
@@ -261,11 +281,25 @@ clock (`date` shows the host's time).
 type (`machine/kwbus.h`). `kwcons` is a tty on WASI stdio: output through
 `fd_write`, input through IRQ 1 → softint → `fd_read` until empty, and
 `cngetc` (the root-device prompt) through `wasi_idle`. `/dev/console` is
-`cons` (major 240, `conf/majors.std`). The root is `md0`
-(`MEMORY_DISK_DYNAMIC`, `MEMORY_DISK_IS_ROOT`), loaded from the host's
-`initrd` file by `_start`. Not there yet: `ld_kwblk`
-(`wasm_driver_block_*`, IRQ 3), `if_kwnet`, the window size
-(`wasm_driver_console_size`).
+`cons` (major 240, `conf/majors.std`).
+
+`dev/ld_kwblk.c` (`ld at kwbus with ld_kwblk`): one `ld` per host disk,
+probed with `wasm_driver_block_info` until it fails (`ld0` is the first
+`--disk`). The request layout and ops are Linux's kwblk (devices.md): the
+segments are the buffer's pages by linear address (`pmap_extract`,
+coalesced; a `kernel_map` window address would fail here with EFAULT),
+32 slots, `submit` completes at once (<= 0) or later (1, then IRQ 3 and
+`reap`). Completions of both kinds go through a `SOFTINT_BIO` softint, so
+`lddone` never runs inside ld's start routine. `DIOCCACHESYNC` sends a
+flush when the disk has a volatile cache. A read-only disk fails writes
+with EROFS.
+
+The root: `md0` when the host gave an `initrd` image (`MEMORY_DISK_DYNAMIC`;
+`_start` clears `md_is_root` without one), the device named by `root=`
+on the command line (`rootspec`), or else `ld0a` (`cpu_rootconf` sets
+`booted_device`). Entropy: a random source (`wasi`, `RND_TYPE_RNG`) whose
+callback reads the host's `random_get`. Not there yet: `if_kwnet`, the
+window size (`wasm_driver_console_size`).
 
 ## The MI patches and why (kernel/patches/netbsd/)
 
@@ -313,10 +347,12 @@ memory work with user processes; all under `#ifdef __wasm__` or
 3. **User mode** (done 2026-11-28): kwemu linked, the Sv48 user pmap,
    copyin/copyout, the `kw_run` loop, syscalls and signals, the root
    image from the host's initrd; the rescue set's `init -s` and `sh` run.
-4. **Disks and multi-user**: `ld_kwblk`, root on `ld0a` from a NetBSD
-   image (base and etc sets, FFS), `/etc/rc`, the lowered 32-bit module
-   and a bundle; entropy from `random_get`.
-5. **Network**, **snapshots** (parking), **SMP**, the page.
+4. **Disks and multi-user** (done 2026-11-28): `ld_kwblk`, root on `ld0a`
+   from the base and etc sets, `/etc/rc` to `login:`, entropy from
+   `random_get`, the lowered 32-bit module.
+5. **Network** (`if_kwnet`, then dhcpcd and the SDK's stack), a **bundle**
+   (the kernel and a disk image the page can fetch), **snapshots**
+   (parking), **SMP**, the page.
 
 ## Risks and open questions
 
@@ -325,7 +361,7 @@ memory work with user processes; all under `#ifdef __wasm__` or
 - **Window users**: any MI code that maps pages into `kernel_map` and
   dereferences the address breaks the same way `pager_map`, UBC, uvm_io
   and lwpctl did (Memory). Known not yet handled: `vmapbuf` (physio into
-  user buffers) panics; `kmem` above `MAXPHYS`-sized requests is
+  user buffers) panics, and `ld_kwblk` refuses such a buffer (EFAULT); `kmem` above `MAXPHYS`-sized requests is
   physically contiguous and may fail when memory is fragmented.
 - **UBC always direct**: a `read(2)` into a mapping of the same file
   (`UBC_ISMAPPED`) may fault on a page UBC holds busy; untested.
