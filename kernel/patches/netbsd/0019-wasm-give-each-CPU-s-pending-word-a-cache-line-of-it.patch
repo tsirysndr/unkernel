@@ -1,0 +1,90 @@
+From 5516a005dfd343e5611afb6f2fd63bf8100bc527 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 15:10:00 +0300
+Subject: [PATCH] wasm: give each CPU's pending word a cache line of its own
+
+Compiled guest code polls its CPU's word with an atomic load at every
+block end. A secondary's word sat at the end of its cpu_info, in the
+same 128-byte line (M-series) as the next CPU's cpu_data, which other
+CPUs write; CPU 0's shared its line with other kernel data. The words
+are now wasm_host_irqs[32] and wasm_cpu_irq_words[MAXCPUS][32], 128-byte
+aligned.
+---
+ sys/arch/wasm/dev/cpu.c      |  2 +-
+ sys/arch/wasm/include/cpu.h  |  1 -
+ sys/arch/wasm/include/intr.h | 11 ++++++++++-
+ sys/arch/wasm/wasm/machdep.c |  6 ++++--
+ 4 files changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/sys/arch/wasm/dev/cpu.c b/sys/arch/wasm/dev/cpu.c
+index 611fa657..d6981014 100644
+--- a/sys/arch/wasm/dev/cpu.c
++++ b/sys/arch/wasm/dev/cpu.c
+@@ -68,7 +68,7 @@ cpu_attach(device_t parent, device_t self, void *aux)
+ 	ci = &cpu_info_store[kaa->kaa_unit];
+ 	ci->ci_cpuid = kaa->kaa_unit;
+ 	ci->ci_dev = self;
+-	ci->ci_irq_word = &ci->ci_irq_own;
++	ci->ci_irq_word = &wasm_cpu_irq_words[kaa->kaa_unit][0];
+ 	ci->ci_clock_deadline = -1;
+ 	sc->sc_ci = ci;
+ 	/* kwemu's state for it, set up on the CPU itself (wasm_secondary_start). */
+diff --git a/sys/arch/wasm/include/cpu.h b/sys/arch/wasm/include/cpu.h
+index 798ba735..e23a6583 100644
+--- a/sys/arch/wasm/include/cpu.h
++++ b/sys/arch/wasm/include/cpu.h
+@@ -35,7 +35,6 @@ struct cpu_info {
+ 	volatile uint64_t ci_tlb_req;	/* other CPUs changed the loaded pmap ... */
+ 	uint64_t	ci_tlb_done;	/* ... up to here, kwemu's TLB knows */
+ 	int64_t		ci_last_yield_ns; /* trap.c: the host yield every 20 ms */
+-	volatile uint32_t ci_irq_own __aligned(64); /* a secondary's pending word */
+ };
+ 
+ extern struct cpu_info cpu_info_store[MAXCPUS];
+diff --git a/sys/arch/wasm/include/intr.h b/sys/arch/wasm/include/intr.h
+index 9978fece..dc13df87 100644
+--- a/sys/arch/wasm/include/intr.h
++++ b/sys/arch/wasm/include/intr.h
+@@ -70,7 +70,16 @@ void	wasm_cpu0_request(int what);
+ typedef void (*wasm_irq_handler_t)(void *);
+ void	wasm_irq_establish(int irq, wasm_irq_handler_t, void *);
+ void	wasm_poll_irqs(void);
+-extern volatile uint32_t wasm_host_irqs;
++/*
++ * The pending words, each alone in a 128-byte line (M-series cache lines
++ * are 128 bytes): compiled code polls its CPU's word at every block end
++ * (an atomic load on a shared memory), and a word that shares a line
++ * with data other CPUs write makes every poll a miss. CPU 0's word is
++ * wasm_host_irqs[0], the one the host knows (exported).
++ */
++#define	WASM_IRQ_WORD_PAD	(128 / sizeof(uint32_t))
++extern volatile uint32_t wasm_host_irqs[WASM_IRQ_WORD_PAD];
++extern volatile uint32_t wasm_cpu_irq_words[][WASM_IRQ_WORD_PAD];
+ 
+ #endif /* _KERNEL */
+ #endif /* _WASM_INTR_H_ */
+diff --git a/sys/arch/wasm/wasm/machdep.c b/sys/arch/wasm/wasm/machdep.c
+index f7f496b3..3cc472af 100644
+--- a/sys/arch/wasm/wasm/machdep.c
++++ b/sys/arch/wasm/wasm/machdep.c
+@@ -42,13 +42,15 @@
+ void kernmain(void);
+ 
+ /* The host's pending interrupts: CPU 0's word, exported, written by the host. */
+-volatile uint32_t wasm_host_irqs __aligned(128);
++volatile uint32_t wasm_host_irqs[WASM_IRQ_WORD_PAD] __aligned(128);
++/* The secondaries' pending words, a line each (machine/intr.h). */
++volatile uint32_t wasm_cpu_irq_words[MAXCPUS][WASM_IRQ_WORD_PAD] __aligned(128);
+ 
+ struct cpu_info cpu_info_store[MAXCPUS] = {
+ 	[0] = {
+ 		.ci_cpuid = 0,
+ 		.ci_curlwp = &lwp0,
+-		.ci_irq_word = &wasm_host_irqs,
++		.ci_irq_word = &wasm_host_irqs[0],
+ 		.ci_clock_deadline = -1,
+ 		.ci_hatched = 1,	/* the boot CPU: IPIs and shootdowns reach it */
+ 	},
+-- 
+2.53.0
+
