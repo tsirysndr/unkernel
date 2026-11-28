@@ -1,5 +1,5 @@
-From be13250b3344fa0b2ef1e6c3bcb430716a5201c8 Mon Sep 17 00:00:00 2001
-From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+From ab8efccb3e5cf313cd6c70f9f0a4ec8b7b5ec408 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 12:12:00 +0300
 Subject: [PATCH] uvm: make flat-kmem kernels work with file I/O and other
  processes

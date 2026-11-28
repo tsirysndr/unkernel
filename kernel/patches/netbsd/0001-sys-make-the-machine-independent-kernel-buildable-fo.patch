@@ -1,5 +1,5 @@
-From 907ac1328dbf41edcc5b119ca86170e3aaba2406 Mon Sep 17 00:00:00 2001
-From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+From 699842b33cabaea9e06c6bb32e8e1f4356c0000e Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 12:02:55 +0300
 Subject: [PATCH] sys: make the machine-independent kernel buildable for wasm
 

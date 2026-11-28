@@ -1,5 +1,5 @@
-From dc606143830f2ee67b3d66df2d73e2391232b9d5 Mon Sep 17 00:00:00 2001
-From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+From 3e0beb314401428f3f792287396d9d3967de4b0c Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 12:18:00 +0300
 Subject: [PATCH] wasm: user pmaps on Sv48 page tables
 

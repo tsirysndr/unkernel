@@ -1,5 +1,5 @@
-From 58b539ee9ee123eb1f08d79987b5b6eecf20503c Mon Sep 17 00:00:00 2001
-From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+From 3095da385978c564d5d7aa699b6c1bc1fcdcc45a Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 12:15:00 +0300
 Subject: [PATCH] kern: give lwpctl pages a direct kernel address on flat-kmem
  kernels

@@ -1,5 +1,5 @@
-From bedf3215f9b8a7e81e4c06515b34cf47801a37f8 Mon Sep 17 00:00:00 2001
-From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+From f59e8fea1477299e6a96106904938434212152bb Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 12:02:55 +0300
 Subject: [PATCH] Add sys/arch/wasm: NetBSD as a wasm64 module on unkernel's
  host
