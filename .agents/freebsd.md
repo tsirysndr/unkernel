@@ -5,23 +5,27 @@ user space, the `js/` host, the same pipeline as NetBSD (netbsd.md). The
 source is a FreeBSD tree (`vendor/src/freebsd`, sparse, branch `kw-wasm`
 from main 44de1df2a033, 16.0-CURRENT) with `kernel/patches/freebsd/`
 applied: machine-independent patches and the new `sys/wasm` machine.
-`kernel/freebsd.sh` clones, builds config(8), kwemu, the kernel and a root
-file system, and boots it.
+`kernel/freebsd.sh` clones, builds config(8), kwemu, the kernel and the
+root file systems, and boots them.
 
-State (2026-11-28): `kernel/freebsd.sh run` boots GENERIC (the lowered
-32-bit module) on the SDK host to a single-user shell from a UFS1 image
-of FreeBSD 15.1/arm64's `/rescue` (the host's initrd, md0): init asks for
-the shell, `/rescue/sh` runs, `halt -p` syncs and powers off (exit 0).
-Checked by hand: `ps -ax`, `mount`, `df`, `sysctl`, `date` (the host's
-time), `mount -uw /` and writes (a 4 MiB `dd` with the right MD5), pipes,
-shell loops, `sleep`, `kill` of a sleeping process, signal handlers. Not
-there yet: multi-user, a disk (`--disk`), the network, SMP, a bundle.
+State (2026-11-28): `kernel/freebsd.sh boot` boots GENERIC (the lowered
+32-bit module) on the SDK host multi-user from a 1 GiB UFS1 disk of
+FreeBSD 15.1/arm64's base set (`kwblk0`): `/etc/rc` runs (fsck, devd,
+syslogd, motd), getty prints `login:` on the console, root logs in
+without a password, and `shutdown -p now` powers off (exit 0); writes
+persist across boots. `kernel/freebsd.sh run` boots single-user from the
+rescue set on md0 instead. Checked by hand: `uname -a`, `ps`, `top`,
+`awk`, `df`, `mount`, `sysctl`, `date` (the host's time), writes (a 4 MiB
+`dd` with the right MD5), pipes, `sleep`, `kill`, signal handlers.
+`freebsd-version -k` finds no kernel (there is no `/boot/kernel`). Not
+there yet: the network, SMP, a bundle.
 
 ## Building and running
 
 ```sh
 kernel/netbsd.sh src tools      # once: NetBSD's makefs, for the root image
-kernel/freebsd.sh all           # src, tools (config), kernel, rootfs
+kernel/freebsd.sh all           # src, tools (config), kernel, rootfs, image
+kernel/freebsd.sh boot          # multi-user from freebsd.img; root, no password
 kernel/freebsd.sh run           # single user; RETURN at init's prompt
 kernel/freebsd.sh export        # after committing on kw-wasm
 ```
@@ -34,6 +38,12 @@ lowers `compile/GENERIC/kernel` with wasm-opt like the other kernels.
 `rootfs` takes `/rescue` from base.txz (SHA-256 pinned) and writes UFS1
 with 4 KiB blocks and fragments (Memory) with NetBSD's makefs, whose
 `version=2` writes NetBSD's own UFS2 variant, which FreeBSD rejects.
+`image` writes the whole base set the same way to `freebsd.img`, with an
+`rc.conf` (hostname, no sendmail, cron or dumps), an `fstab` (root on
+`/dev/kwblk0`, tmpfs on `/tmp`) and a getty on `console`. Owners, modes
+and flags come from the tarball (the spec), not the staging directory;
+macOS folds case, so the few man page links whose names differ only in
+case are missing.
 
 Two wrappers in `sys/wasm/conf` make FreeBSD's build work for wasm:
 `cc-wasm` (clang for wasm64, minus the `-fcommon` that `kern.post.mk`
@@ -66,6 +76,7 @@ the NetBSD port's mechanisms:
 | Interrupts | bits in the host's word, polled at idle and slice ends (`intr.c`); `intr_disable` defers the poll |
 | Time | an event timer and a timecounter on the host's monotonic clock, the host's realtime clock as RTC (`dev/clock.c`) |
 | Console | `kwcons`: a tty on WASI stdio, input on IRQ 1 through a swi (`dev/kwcons.c`) |
+| Disks | `kwblk`: GEOM `disk(9)` on the host's block protocol (as NetBSD's `ld_kwblk`), unmapped bios as page segments, completions on IRQ 3 through a swi (`dev/kwblk.c`) |
 | Boot | `_start`: pcpu, boot arguments (flags, kenv), made-up loader metadata (the initrd as `md_image`, 4 KiB of host entropy as `boot_entropy_platform`), physmem, proc0, `mi_startup()` |
 
 ## Memory (VM_FLAT_KMEM)
@@ -113,9 +124,8 @@ or print the pointer, and look the table index up with
 1. Done: config(8) and the kernel build on macOS, the module links.
 2. Done: boot to `mountroot>` (VM, clock, console, kernel threads).
 3. Done: single user from the rescue set on md0.
-4. Next: a disk driver on the host's block protocol (GEOM `disk(9)`)
-   and multi-user from a base image; then the network (kwnet) and SMP,
-   as for NetBSD.
+4. Done: the host's disks (`kwblk`) and multi-user from the base set.
+5. Next: the network (kwnet), then SMP, as for NetBSD.
 
 ## Risks and open questions
 
@@ -124,6 +134,5 @@ or print the pointer, and look the table index up with
   them; larger block sizes need a better scheme.
 - A read into a one-page buffer whose page is already valid (bogus page
   substitution) lands in the page itself.
-- `hw.machine` is reported unknown by `sysctl`: unexplored.
 - License: kwemu is GPL-2.0-or-later and linked in; the module is
   GPL-covered as a whole.
