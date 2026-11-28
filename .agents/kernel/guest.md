@@ -424,9 +424,9 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
   (until the next login it runs the CLI through `sudo -n -E -u USER`),
   starts the service when dockerd is not running and waits for its
   socket; sysv-rc starts it at every boot after that. It writes
-  `/etc/docker/daemon.json` (when missing) for what the kernel lacks:
-  iptables, ip6tables and the default bridge off (no netfilter, no
-  bridge), cgroupns host (no CGROUP_NS), and the data root outside the
+  `/etc/docker/daemon.json` when missing. It uses Docker's IPv4 bridge
+  with Debian's `iptables-nft`, turns off ip6tables, sets cgroupns
+  host (no CGROUP_NS), and puts the data root outside the
   root's overlay, on which overlay2 cannot put its upper layers:
   `/data/distros/debian/docker` with a data disk (a `kw-overlay discard`
   keeps it), else a tmpfs on `/var/lib/docker`. The runtime is
@@ -436,14 +436,27 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
   it when no rule denies; runc adds rules of its own and fails) and no
   empty `blockIO` (crun then wants the io controller; cgroup2 has only
   pids). So containers can open any device node they make, and Docker
-  drops `--memory` with a warning. The default network would be an
-  empty namespace, so the shim adds `--network host` to run, create and
-  build unless the arguments name a network; `-p` is ignored, a
-  container's ports are the guest's. `docker build` is the legacy builder
-  (no buildx); no compose. Node CLI, 1 GiB, data disk, 2026-11-19, Docker
-  26.1.5: first `docker run --rm alpine` 58 s (45 MB of packages, the
-  pull), then 1-3 s; debian:trixie-slim pulled and run 21 s; a build with
-  `apk add` 5 s; dockerd and containerd about 130 MB RSS.
+  drops `--memory` with a warning. On the default bridge, `-p` publishes
+  a container port on the Debian guest, where the shell and the page's
+  Preview can reach it on loopback. Explicit `--network host` uses the
+  guest's network directly. The image uses the legacy `docker build`
+  and omits buildx and Compose. In host mode on the Node CLI (1 GiB,
+  data disk, Docker 26.1.5, 2026-11-19), the first
+  `docker run --rm alpine` took 58 s (45 MB of packages and the pull).
+  Later runs took 1–3 s. Pulling and running debian:trixie-slim took
+  21 s, and a build with `apk add` took 5 s. Dockerd and containerd
+  used about 130 MB RSS together.
+- **Migrating an existing Docker setup**: the shim preserves the saved
+  daemon config and uses `--network host` for implicit run, create and
+  build when the daemon's default bridge is disabled. To enable the bridge
+  on an existing guest, back up `/etc/docker/daemon.json`. Remove the
+  old `"bridge": "none"` and `"iptables": false` entries and adjust
+  their commas. Keep `"ip6tables": false`, the data root, the runtime,
+  and any other settings. Run
+  `sudo dockerd --validate --config-file=/etc/docker/daemon.json`, then
+  `sudo service docker restart` after validation passes. To move an existing
+  host-mode container onto the bridge, recreate it with its original
+  volumes and other options and use `-p` to publish its ports.
 
 ## Data disk template (`kernel/build.sh datadisk`)
 

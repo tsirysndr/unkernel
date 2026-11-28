@@ -308,6 +308,9 @@ export function NetworkOptions() {
 					<Radio id="opt-net-off" name="net" value="off" current={o.net} label="Off" />
 				</div>
 			</fieldset>
+			{o.net === "default" && (
+				<small className="text-[11.5px] text-faint">Through {__KW_WISP__.length ? "this page's" : "this project's"} Wisp server, which sees the guest's connections.</small>
+			)}
 			<Field label="Wisp servers (comma-separated)" wide id="opt-wisp-row" hidden={o.net !== "custom"}>
 				<input id="opt-wisp" name="wisp" type="text" inputMode="url" placeholder="wss://wisp.example.com/" autoCapitalize="off" autoComplete="off" spellCheck={false}
 					value={o.wisp} onChange={onField} onKeyDown={enter} className="field h-8 px-2.5 text-[12.5px]" />

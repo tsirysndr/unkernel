@@ -8,6 +8,7 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import type { BlockDevice } from "./core/block.ts";
@@ -140,7 +141,9 @@ everything else is messages either way.
 N CPUs, each another instance of the kernel in its own thread on a shared
 memory, each with its own JIT; it implies --worker, and --stats prints the
 JIT counters per CPU. A UP kernel runs on one CPU (a log line says so). An SMP kernel has every device
-(their host side and their I/O stay with CPU 0) and snapshots.
+(their host side and their I/O stay with CPU 0) and snapshots. More CPUs than
+the host has threads (os.availableParallelism()) boot with a warning: the CPUs
+take turns, and waits for another CPU (IPIs, TLB shootdowns) get slow.
 
 --display gives the guest a display: /dev/fb0 (kwfb, 32 bpp XRGB8888), whose
 memory exists while a program has it open; 640x480, or --display=WxH (the
@@ -297,6 +300,13 @@ const smpCpus = Number(opt("cpus", String(restore?.cpus ?? 1)));
 if (!Number.isInteger(smpCpus) || smpCpus < 1 || smpCpus > 32) {
 	process.stderr.write("[host] --cpus N: 1 to 32 CPUs\n");
 	process.exit(1);
+}
+// More CPUs than host threads (--cpus, or a snapshot's count) still boots, but
+// the CPU threads take turns, and a CPU that waits for another (an IPI, a TLB
+// shootdown) waits until the host runs that one.
+const hostThreads = availableParallelism();
+if (smpCpus > hostThreads) {
+	process.stderr.write(`[host] warning: ${smpCpus} CPUs on ${hostThreads} host CPU thread${hostThreads === 1 ? "" : "s"} (os.availableParallelism()): the CPUs take turns, and waits for another CPU (IPIs, TLB shootdowns) get slow\n`);
 }
 // SMP: every CPU in a worker, CPU 0 in the kernel worker.
 const worker = !!workerArg || smpCpus > 1;

@@ -34,8 +34,8 @@
 #                             etc/profile.d/kw-apt.sh; tools/commands.py)
 #   /usr/local/bin/docker     the docker shim: installs docker.io, docker-cli
 #                             and crun on first use, writes daemon.json for
-#                             this kernel, starts the service, defaults to
-#                             --network host; its runtime is
+#                             this kernel, starts the service, and defaults
+#                             to IPv4 bridge networking; its runtime is
 #                             /usr/local/libexec/kw-docker-runtime (crun
 #                             without a device cgroup)
 #   /usr/local/libexec/kw-binfmt  binfmt_misc's interpreter for x86_64 and

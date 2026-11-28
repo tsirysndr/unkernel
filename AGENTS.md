@@ -67,9 +67,9 @@ These cut across areas; each area file lists its own invariants.
 
 ## Changing things
 
-- **Kernel**: commit on `kw-arm64-user` in `vendor/src/linux-wasm-kernel`,
-  then export so that `kernel/patches/linux/` equals
-  `format-patch -N 7595a62d45e..kw-arm64-user` (kernel.md).
+- **Kernel**: commit on `kw-arm64-user` in `vendor/src/linux-wasm-kernel`
+  (a fixup of the patch it changes), then `kernel/build.sh patches`
+  (kernel.md).
 - **wasm-ld**: commit in `vendor/src/llvm22`, run `kernel/build.sh
   toolchain`, and re-export (toolchain.md).
 - **Guest image**: `kernel/build.sh base` (the base initramfs and the

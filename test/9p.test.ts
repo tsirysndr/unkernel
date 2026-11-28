@@ -13,8 +13,8 @@ import assert from "node:assert/strict";
 import { P9FrameAssembler, serve9p } from "../js/core/9p.ts";
 import { FsError, type Fs, type FsAttr, type FsFile } from "../js/core/fs.ts";
 import { MemoryFs, type MemoryFsChange } from "../js/core/memfs.ts";
-import { nodeFs } from "../js/node/nodefs.ts";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { hostMode, nodeFs } from "../js/node/nodefs.ts";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
@@ -487,6 +487,32 @@ test("nodeFs: a hung rename holds back links in its own host directory only", as
 	await fs.link!("/f", "/f2");
 	await fs.rename!("/f2", "/f3");
 	assert.equal(statSync(joinPath(free, "f3")).ino, statSync(joinPath(free, "f")).ino);
+});
+
+test("nodeFs modes: a Windows host's files and directories get x where they have r; elsewhere the host's bits stand", async (t) => {
+	// Node on Windows reports 0o666, or 0o444 for a read-only file, directories included.
+	assert.equal(hostMode("dir", 0o40666, "win32"), 0o777);
+	assert.equal(hostMode("file", 0o100666, "win32"), 0o777);
+	assert.equal(hostMode("file", 0o100444, "win32"), 0o555);
+	assert.equal(hostMode("symlink", 0o120666, "win32"), 0o666);
+	for (const platform of ["linux", "darwin"] as const) {
+		assert.equal(hostMode("dir", 0o40700, platform), 0o700);
+		assert.equal(hostMode("dir", 0o40600, platform), 0o600);
+		assert.equal(hostMode("file", 0o100644, platform), 0o644);
+		assert.equal(hostMode("file", 0o104755, platform), 0o4755);
+	}
+	if (process.platform === "win32") return;
+	const dir = mkdtempSync(joinPath(tmpdir(), "unkernel-9p-modes-"));
+	t.after(() => {
+		chmodSync(joinPath(dir, "closed"), 0o700);
+		rmSync(dir, { recursive: true, force: true });
+	});
+	mkdirSync(joinPath(dir, "closed"), { mode: 0o700 });
+	chmodSync(joinPath(dir, "closed"), 0o600);
+	writeFileSync(joinPath(dir, "plain"), "", { mode: 0o644 });
+	const fs = nodeFs(dir);
+	assert.equal((await fs.getattr("/closed")).mode, 0o600);
+	assert.equal((await fs.getattr("/plain")).mode, 0o644);
 });
 
 test("a fid kept past its directory's removal answers ESTALE for every path operation (its name could be a symlink out of the tree now)", async (t) => {

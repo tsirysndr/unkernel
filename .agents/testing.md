@@ -167,7 +167,8 @@ the tty, http and 9p tests, `pnpm test:distro`, and kwtest and the api
 tests on the built package (none of these needs a network: the images
 come from the build). The package must hold no image or initramfs and
 stay under 20 MB packed (4.7 MB, 11.4 MB unpacked, 2026-11-19, a dry run
-of the step). A release publishes the tarball to npm and a GitHub release
+of the step). A release publishes the tarball to npm (from
+pithings/unkernel only: a fork's run skips it) and a GitHub release
 (tag `v<version>`, the version stamped into package.json) with the
 tarball, `unkernel.wasm`, `distros.json` and the images it names
 (`alpine.erofs`, `debian.erofs`; not the `.ext4`, `.tar` or `.id` files),

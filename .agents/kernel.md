@@ -15,19 +15,22 @@ break. Longer topics are in `.agents/kernel/`:
 ## Tree and patch workflow
 
 `vendor/src/linux-wasm-kernel` is a git tree on branch `kw-arm64-user`:
-base `7595a62d45e` (Linux v7.3.4 from kernel.org) plus one commit per file
-in `kernel/patches/linux/`. On a fresh clone build.sh
-(`prepare_kernel_tree`) creates the branch with `git am` on a shallow
-fetch (`git fetch --deepen=100` for more history; `LINUX_REPO` names where
-the base comes from); it warns when the checked-out HEAD of `KSRC` has
-another number of commits than the series has patches.
+base `7595a62d45e` (Linux v7.3.4 from kernel.org) plus one commit per
+patch in `kernel/patches/linux/`, applied in the order of its `series`
+file. On a fresh clone build.sh (`prepare_kernel_tree`) creates the
+branch with `git am` on a shallow fetch (`git fetch --deepen=100` for
+more history; `LINUX_REPO` names where the base comes from); it warns
+when the checked-out HEAD of `KSRC` has another number of commits than
+the series has patches.
 
 `arch/wasm` grew from Joel Severin's linux-wasm series (`joelseverin/linux`,
 branch `wasm-7.0`); nothing is fetched from that fork. The first two
 patches (the arch panic hook, modpost on Wasm) are his as they were, and
 the arch patch, which keeps about a quarter of its lines from his port,
 names him in a `Co-developed-by` trailer (keep it when rewording that
-patch).
+patch). The virtio-gpu damage-clip backports keep their upstream author;
+every other patch is Pooya Parsa's (set `user.name` and `user.email` in
+the kernel tree, so new commits are too).
 
 ```sh
 cd vendor/src/linux-wasm-kernel
@@ -35,36 +38,38 @@ git commit -a          # a new patch, or `git commit --fixup X` and then
                        # GIT_SEQUENCE_EDITOR=: git -c rebase.updateRefs=false rebase -i --autosquash 7595a62d45e
 cd ../../..
 kernel/build.sh kernel
-rm kernel/patches/linux/*.patch
-git -C vendor/src/linux-wasm-kernel format-patch -N -o "$PWD/kernel/patches/linux" 7595a62d45e..kw-arm64-user
+kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and series
 ```
 
 - One patch per piece, in this order: generic changes (Joel's two, stock
-  LLVM, `VMALLOC_FLAT`, 9p `metatimeout`, the kthread park points, the
-  random vmfork reseed, the switches for NET_DEVMEM, DRM_PANEL_BRIDGE,
-  DRM_DDC and DRM_HDMI_INFOFRAMES, the virtio-gpu damage-clip backports
-  and capset wait, `drop_caches()` for callers in the kernel); the arch;
-  the ISA; each driver (kwblk, kwnet,
-  kwfb, kwinput, sysrq, kwsnd, kwvsock, kwshm, kwvirtio); parking; kwvsock's reset
-  after a restore; `kw_defconfig`; then the SMP series (the atomics and
-  shared-memory build, the atomic tweaks, the generic mm, sched, kthread,
-  workqueue and csd hooks, the arch and per-driver SMP patches, blocking
-  waits, unfair spinlocks, not waiting for a compiling CPU);
-  `wasm: run arm64 user space`, which rewrites the arch and ISA patches'
-  riscv64 user ABI (registers, syscalls, uapi, ELF, signals, cpuinfo, the
-  feature table and `kw.isa=`, the exclusive monitor, the kernel's copy of
-  `kw_emu.h`); and last the guest pc sampling (prof.c).
+  LLVM, the mm changes (`VMALLOC_FLAT`, percpu-km with it, the
+  `folio_ref_add()` skip, `drop_caches()` for callers in the kernel), 9p
+  `metatimeout`, the kthread park points, the random vmfork reseed, the
+  sched, kthread, workqueue and csd hooks for tasks that stay on their
+  CPU, the `cond_resched()` poll, the switch for NET_DEVMEM, the
+  configurable default conntrack hash size, the switches for
+  DRM_PANEL_BRIDGE, DRM_DDC and DRM_HDMI_INFOFRAMES, the virtio-gpu
+  damage-clip backports and capset wait); the arch (everything in
+  `arch/wasm` but its configs, with hvc_wasm: UP and SMP, the arm64 user
+  ABI, parking and snapshots, pc sampling); each driver, with its SMP
+  part (kwblk, kwnet, kwfb, kwinput, sysrq, kwsnd, kwvsock, kwshm,
+  kwvirtio); and last `kw_defconfig` with `kw_smp.config`.
 - A fix or an extension of a piece is a `git commit --fixup` of its patch,
-  autosquashed; an arm64 fix, or a kwemu ABI change that changes the
-  header or what the kernel advertises, is a fixup of `wasm: run arm64
-  user space`. A
-  new piece (a driver, a generic change) is a new patch placed with its
-  kind, with a kernel-style subject (`wasm: ...`); its config options go in
-  the `kw_defconfig` patch. Each patch need not build on its own; the
-  whole series must.
-- Keep `-N` (no `n/m` counter) on export.
+  autosquashed: an arch, arm64 or kwemu ABI change is a fixup of `wasm:
+  add the Wasm (WebAssembly) architecture`, a config change one of `wasm:
+  add kw_defconfig`. A new piece (a driver, a generic change) is a new
+  patch placed with its kind, with a kernel-style subject (`wasm: ...`);
+  its config options go in the `kw_defconfig` patch. Each patch need not
+  build on its own; the whole series must. Keep the commit messages
+  describing what the patch does now, not how it got there.
+- The export is deterministic so that a change shows only in the patch
+  it changes: file names without numbers (the order is `series`), a zero
+  commit hash, no git version signature and no `index` lines, with the
+  diff options fixed whatever the git config says. Rewording a subject
+  renames its file. `export-patches.sh --check TREE BASE..HEAD DIR` exits
+  1 when DIR is not the export.
 - To check that the series applies to a clean base:
-  `git -C vendor/src/linux-wasm-kernel worktree add /path/x 7595a62d45e && git -C /path/x am "$PWD"/kernel/patches/linux/*.patch`,
+  `git -C vendor/src/linux-wasm-kernel worktree add /path/x 7595a62d45e && git -C /path/x am $(sed "s|^|$PWD/kernel/patches/linux/|" kernel/patches/linux/series)`,
   built with `KSRC=/path/x KOUT=vendor/build/kernel-x kernel/build.sh kernel`.
 - Kbuild runs the toolchain through
   `kernel/tools/fake-llvm/llvm-wrapper.py` (`LLVM=` is the wrapper,
@@ -180,7 +185,11 @@ a patch re-export.
   detected.
 - uaccess (`copy_{to,from}_user`, `clear_user`, futex ops; fault.c) walks
   the user page tables in software and faults pages in;
-  `get_user`/`put_user` and `strn*_user` are the generic ones on top.
+  `get_user`/`put_user` (asm/uaccess.h) do a single load or store through
+  `kw_user_addr()` for aligned 1, 2, 4 and 8 bytes, single-copy atomic on
+  a shared memory as `memcpy`'s `memory.copy` is not, and an unaligned
+  one through `raw_copy_{from,to}_user()`; `strn*_user` are the generic
+  ones on top.
   - As a hardware MMU retries the access, `kw_user_addr()` walks again for
     as long as the fault succeeds (another thread may take the page away in
     between: a zap, a fork's COW write-protect). A real fault error, a

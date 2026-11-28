@@ -431,7 +431,15 @@ deploying the page needs no kernel toolchain.
   script, where it does too; the Ubuntu app's tarball is the page's own
   fetch of /ubuntu, VLC's libraries of /ports; `?routes=0` sends the guest's
   through Wisp too). A page served from an origin outside the
-  Wisp server's allow list needs its own Wisp server (js.md). A `ws://`
+  Wisp server's allow list needs its own Wisp server (js.md): built with
+  `KW_WISP=<url>[,<url>...]` (`vite.config.ts` defines `__KW_WISP__`,
+  which `net.ts` makes `DEFAULT_WISP_SERVERS`; a relative URL such as
+  `/wisp/` is on the page's own origin, `ws:` or `wss:` as the page is
+  `http:` or `https:`), or loaded with `?wisp=`, which overrides it.
+  Without `KW_WISP` the default is the project's server. Debian's route
+  (mirror.unkernel.dev/deb) answered another origin with
+  `Access-Control-Allow-Origin: *` (2026-11-28), so apt needs no build
+  setting of its own. A `ws://`
   server is blocked as mixed content on an `https://` page.
 - The distro (above): `?distro=<name>` (default `debian`, else the first
   image; an unknown name boots the default, with a warning line, a toast,

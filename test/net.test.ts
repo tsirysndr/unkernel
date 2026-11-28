@@ -241,6 +241,25 @@ test("fetchRoutes: UDP to a routed name is refused, other UDP goes to the inner 
 	assert.equal(fetchRoutes(undefined, {}).udp, undefined, "no inner udp(), no udp()");
 });
 
+test("fetchRoutes: TCP to a routed name on another port goes to the inner backend by name", async () => {
+	const asked: string[] = [];
+	const conn = { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 };
+	const backend: Partial<NetBackend> = { connect({ host, port }) { asked.push(`${host}:${port}`); return conn; } };
+	const ev = (onClose: (e: Error | null) => void): NetConnectionEvents => ({ onConnect() {}, onData() {}, onEnd() {}, onDrain() {}, onClose });
+	const open = () => assert.fail("refused");
+	const fr = fetchRoutes(backend as NetBackend, { "mirror.test": "https://example.invalid/" });
+	const [routed] = await fr.lookup("mirror.test");
+	// By its routed address (what the guest connects to) and by name: the real host's https.
+	assert.equal(fr.connect({ host: routed!, port: 443 }, ev(open)), conn);
+	fr.connect({ host: "Mirror.Test", port: 8443 }, ev(open));
+	fr.connect({ host: "1.1.1.1", port: 443 }, ev(open));
+	assert.deepEqual(asked, ["mirror.test:443", "mirror.test:8443", "1.1.1.1:443"]);
+	// Without an inner backend it is refused, as before.
+	const alone = fetchRoutes(undefined, { "mirror.test": "https://example.invalid/" });
+	const err = await new Promise<Error | null>((res) => alone.connect({ host: routed!, port: 443 }, ev(res)));
+	assert.match(err!.message, /serves port 80 only/);
+});
+
 test("UDP flows that fail the same way are logged once", () => {
 	const logs: string[] = [];
 	const backend: Partial<NetBackend> = { udp(_a, ev) { ev.onClose(new Error("down")); return { send() {}, close() {} }; } };

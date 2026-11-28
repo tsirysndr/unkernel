@@ -105,7 +105,7 @@ events and the open mask.
 - **Only user space may open these devices**: the host routes keys to evdev
   instead of the console while the keyboard is open, so an in-kernel
   handler that opens what it matches breaks the console. sysrq's handler is
-  a passive observer (the `wasm: sysrq` patch, `passive_observer`: it sees
+  a passive observer (the `tty: sysrq` patch, `passive_observer`: it sees
   events while evdev has the device open, so Alt-SysRq works then, but
   never calls `open`). A lower `MAGIC_SYSRQ_DEFAULT_ENABLE` would not do:
   writing a non-zero `kernel.sysrq` registers the handler again, and

@@ -5,12 +5,23 @@
 // fetch() (the SDK's fetchRoutes()).
 import { NetStack, fetchRoutes, wispBackend, type NetSpec } from "./sdk.ts";
 
+/** The project's Wisp server. It accepts only the page's origins (unkernel.dev, and localhost for the dev server). */
+const PROJECT_WISP_SERVERS = ["wss://wisp.unkernel.dev:6680/"];
+
+/** A build's Wisp URL: a relative one (`/wisp/`) is on the page's own origin, over ws: or wss: as the page is http: or https:. */
+function wispUrl(u: string): string {
+	if (/^wss?:\/\//i.test(u) || typeof location === "undefined") return u;
+	const url = new URL(u, location.href);
+	if (url.protocol === "https:" || url.protocol === "http:") url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+	return url.href;
+}
+
 /**
- * The page's Wisp server, the project's own. It accepts only the page's
- * origins (unkernel.dev, and localhost for the dev server); a page served
- * elsewhere needs its own (?wisp=).
+ * The page's Wisp servers: the build's (KW_WISP, vite.config.ts), else the
+ * project's. A page served elsewhere needs its own: built with KW_WISP, or
+ * loaded with ?wisp=, which overrides both.
  */
-export const DEFAULT_WISP_SERVERS: readonly string[] = Object.freeze(["wss://wisp.unkernel.dev:6680/"]);
+export const DEFAULT_WISP_SERVERS: readonly string[] = Object.freeze(__KW_WISP__.length ? __KW_WISP__.map(wispUrl) : PROJECT_WISP_SERVERS);
 
 /** Guest-visible host name to base URL; null or empty: none. */
 type Routes = Record<string, string> | null;

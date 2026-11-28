@@ -32,8 +32,24 @@
   to the main table without), VETH and DUMMY (built in, so a `dummy0` link
   exists at boot); together +64 KB raw, +24 KB gzip, 20 KiB RAM, no new
   imports (2026-11-17). tailscaled runs on `/dev/net/tun` with
-  `tailscale up --netfilter-mode=off` (no netfilter) over relayed (DERP)
+  `tailscale up --netfilter-mode=off` over relayed (DERP)
   connections; direct connections over UDP are untested.
+- Docker's IPv4 bridge uses BRIDGE and the IPv4 nf_tables configuration
+  with the xtables compatibility layer for Debian's `iptables-nft`
+  filter, conntrack and NAT rules (kernel/guest.md). Defaults Docker does
+  not use are off: NETFILTER_INGRESS and NETFILTER_EGRESS (hooks for nft's
+  netdev family), NF_CT_PROTO_SCTP and BRIDGE_IGMP_SNOOPING.
+  NETFILTER_ADVANCED stays on: without it the matches and targets that
+  default to m when it is off would be built in.
+  NF_CONNTRACK_HASHSIZE=1024 (a patch of ours; 0 sizes from RAM) fixes
+  the conntrack and NAT hash tables, which built-in conntrack allocates
+  at boot also without rules, at 8 KiB each instead of 1/16384 of RAM
+  (512 KiB each above 1 GiB, as on the page's 2 GiB default);
+  nf_conntrack_max is 8192. Together they add 472,284 bytes to
+  `vmlinux32.wasm` (164,524 bytes with `gzip -n -9`), no imports, one
+  Wasm page to the minimum of `env.memory` (170 to 171), and 120-180 KiB
+  of RAM after boot at 512 MiB to 2 GiB (2026-11-28, LLVM 22.1.8 and
+  Binaryen 133).
 - OVERLAY_FS without optional features (data-disk.md; +116 KiB, 43 KiB
   gzip), the devices (devices.md), 9p (devices.md).
 - kwvirtio with DRM, DRM_VIRTIO_GPU and DRM_VIRTIO_GPU_KMS (devices.md),
@@ -66,7 +82,7 @@
 
 ## What is off
 
-- No netfilter. BPF_SYSCALL, KEYS, IPV6, modules, swap and kallsyms are
+- BPF_SYSCALL, KEYS, IPV6, modules, swap and kallsyms are
   off. SECCOMP and SECCOMP_FILTER are on (filters run on the BPF
   interpreter; syscalls a filter always allows skip it).
 - IKCONFIG/IKCONFIG_PROC: clang crashes on `kernel/configs.o`.
