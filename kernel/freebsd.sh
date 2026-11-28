@@ -1,0 +1,173 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+#
+# Build the FreeBSD kernel for wasm (.agents/freebsd.md): the FreeBSD source
+# tree (sparse) with kernel/patches/freebsd/ applied, FreeBSD's config(8)
+# built for the host, the GENERIC kernel as a wasm64 module with kwemu
+# linked in, and a root file system from FreeBSD/arm64's rescue set.
+#
+#   kernel/freebsd.sh src       clone FreeBSD (sparse) into vendor/src/freebsd, apply the patches
+#   kernel/freebsd.sh tools     build config(8) into vendor/build/freebsd-tools
+#   kernel/freebsd.sh kernel    zig build (kwemu), config + build GENERIC (wasm64),
+#                               lowered to vendor/build/freebsd/freebsd32.wasm
+#   kernel/freebsd.sh rootfs    vendor/build/freebsd/root.fs: UFS image of the arm64 rescue set
+#   kernel/freebsd.sh all       src, tools, kernel, rootfs
+#   kernel/freebsd.sh run [ARGS]  boot single-user from root.fs on the SDK host
+#   kernel/freebsd.sh export    re-export kernel/patches/freebsd from branch kw-wasm
+#
+# Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
+# bmake, yacc and lex, Zig 0.16, Node 24 with JSPI (--experimental-wasm-jspi),
+# and, for rootfs, NetBSD's makefs (kernel/netbsd.sh src tools builds it).
+
+set -e
+root=$(cd "$(dirname "$0")/.." && pwd)
+src=$root/vendor/src/freebsd
+tools=$root/vendor/build/freebsd-tools
+out=$root/vendor/build/freebsd
+compile=$src/sys/wasm/compile/GENERIC
+FREEBSD_REPO=${FREEBSD_REPO:-https://github.com/freebsd/freebsd-src}
+FREEBSD_COMMIT=${FREEBSD_COMMIT:-44de1df2a033}	# main, 2026-11-28
+LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
+WASM_LD=${WASM_LD:-/opt/homebrew/bin/wasm-ld}
+WASM_OPT=${WASM_OPT:-wasm-opt}		# Binaryen >= 133 (--table64-lowering)
+BMAKE=${BMAKE:-bmake}
+MAKEFS=${MAKEFS:-$root/vendor/build/netbsd-tools/bin/nbmakefs}
+# The root file system: FreeBSD 15.1/arm64's base set, of which root.fs
+# takes /rescue (one static binary under 147 names, sh and init among them).
+BASE_URL=${BASE_URL:-https://download.freebsd.org/releases/arm64/aarch64/15.1-RELEASE/base.txz}
+BASE_SHA256=5b7a46a0abfbe23a1d4454b5600e2efcfce16b705bc7e9c851c37470c035ef98
+
+# What the kernel and config(8) need from the tree.
+sparse="sys share/mk usr.sbin/config"
+
+do_src() {
+	if [ ! -d "$src/.git" ]; then
+		mkdir -p "$root/vendor/src"
+		git clone --filter=blob:none --no-checkout "$FREEBSD_REPO" "$src"
+		git -C "$src" sparse-checkout init --cone
+		# shellcheck disable=SC2086
+		git -C "$src" sparse-checkout set $sparse
+		git -C "$src" checkout -q "$FREEBSD_COMMIT"
+	fi
+	if ! git -C "$src" rev-parse -q --verify kw-wasm >/dev/null; then
+		git -C "$src" checkout -q -b kw-wasm "$FREEBSD_COMMIT"
+		git -C "$src" am "$root"/kernel/patches/freebsd/*.patch
+	fi
+	git -C "$src" checkout -q kw-wasm
+}
+
+# config(8) for the host: a yacc grammar, a lex scanner and C++.
+do_tools() {
+	c=$src/usr.sbin/config
+	b=$tools/config
+	rm -rf "$b"
+	mkdir -p "$b" "$tools/bin"
+	(cd "$b" &&
+		yacc -d -o config.c "$c/config.y" && mv config.h y.tab.h &&
+		lex -o lang.c "$c/lang.l" &&
+		python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read(); open("kernconf.c", "w").write("char kernconfstr[] = {" + ",".join(str(b) for b in d) + ",0};\n")' "$c/kernconf.tmpl" &&
+		for f in config.c lang.c kernconf.c "$c/mkheaders.c"; do
+			cc -c -I. -I"$c" -D'__unused=__attribute__((unused))' -Wno-everything "$f"
+		done &&
+		for f in main mkmakefile mkoptions; do
+			c++ -std=c++17 -c -I. -I"$c" -D'__unused=__attribute__((unused))' -Wno-everything "$c/$f.cc"
+		done &&
+		c++ -o "$tools/bin/config" ./*.o)
+	ls -l "$tools/bin/config"
+}
+
+# build_kernel CONF DIR KWEMU OUT: config, make, lower to OUT.
+build_kernel() {
+	mkdir -p "$2"
+	(cd "$src/sys/wasm/conf" && "$tools/bin/config" -d "$2" "$1")
+	(cd "$2" && unset CPPFLAGS CFLAGS LDFLAGS &&
+		KW_CLANG="$LLVM_BIN/clang" "$BMAKE" -m "$src/share/mk" -j8 \
+		MACHINE=wasm MACHINE_ARCH=wasm64 MACHINE_CPUARCH=wasm SRCTOP="$src" \
+		CC="$src/sys/wasm/conf/cc-wasm" CPP="$src/sys/wasm/conf/cc-wasm -E" \
+		LD="$WASM_LD" LLVM_NM="$LLVM_BIN/llvm-nm" OBJCOPY="$LLVM_BIN/llvm-objcopy" \
+		SIZE="$LLVM_BIN/llvm-size" AWK=awk KWEMU="$3")
+	# The 32-bit-memory build, as for Linux and NetBSD: no memory64 needed.
+	"$WASM_OPT" -g --memory64-lowering --table64-lowering -O2 --enable-bulk-memory \
+		--enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals \
+		--enable-threads "$2/kernel" -o "$4"
+	ls -l "$2/kernel" "$4"
+}
+
+do_kernel() {
+	# kwemu with its JIT (unkernel.kw_host_jit_*, which the SDK host serves).
+	(cd "$root" && zig build -Dkwemu-jit=true)
+	cp "$root/include/kw_emu.h" "$src/sys/wasm/include/kw_emu.h"
+	python3 -I "$root/kernel/tools/freebsd-atomic.py" > "$src/sys/wasm/include/atomic.h"
+	mkdir -p "$out"
+	build_kernel GENERIC "$compile" "$root/zig-out/lib/libkwemu.a" "$out/freebsd32.wasm"
+}
+
+# root.fs: /rescue with sbin/init and bin/sh linked to it, /dev (devfs is
+# mounted there), /tmp, /etc. UFS1 with 4 KiB blocks: FreeBSD reads UFS1
+# (NetBSD's makefs writes its own UFS2 variant), and one-page blocks keep
+# the buffer cache's buffers at their pages (flat kmem, vfs_bio.c). The
+# kernel reads it as the host's "initrd" into md0, the root.
+do_rootfs() {
+	mkdir -p "$out"
+	set=$out/base.txz
+	if [ ! -f "$set" ] || [ "$(shasum -a 256 "$set" | cut -d' ' -f1)" != "$BASE_SHA256" ]; then
+		curl -fL -o "$set.tmp" "$BASE_URL"
+		[ "$(shasum -a 256 "$set.tmp" | cut -d' ' -f1)" = "$BASE_SHA256" ] ||
+			{ echo "base.txz: checksum mismatch" >&2; exit 1; }
+		mv "$set.tmp" "$set"
+	fi
+	stage=$out/root
+	rm -rf "$stage"
+	mkdir -p "$stage"
+	tar xf "$set" -C "$stage" ./rescue ./etc/master.passwd ./etc/group \
+		./etc/pwd.db ./etc/spwd.db ./etc/login.conf
+	mkdir -p "$stage/dev" "$stage/tmp" "$stage/sbin" "$stage/bin" "$stage/root"
+	ln "$stage/rescue/init" "$stage/sbin/init"
+	ln "$stage/rescue/sh" "$stage/bin/sh"
+	python3 -I - "$stage" > "$out/root.spec" <<'PY'
+import os, stat, sys
+root = sys.argv[1]
+print("/set uid=0 gid=0")
+print(". type=dir mode=0755")
+for dp, dns, fns in os.walk(root):
+    rel = os.path.relpath(dp, root)
+    for n in sorted(dns + fns):
+        p = os.path.join(dp, n)
+        r = "./" + (n if rel == "." else os.path.join(rel, n))
+        st = os.lstat(p)
+        if stat.S_ISDIR(st.st_mode):
+            print(f"{r} type=dir mode={'1777' if r == './tmp' else '0755'}")
+        else:
+            print(f"{r} type=file mode={stat.S_IMODE(st.st_mode):04o}")
+PY
+	rm -f "$out/root.fs"
+	"$MAKEFS" -t ffs -B le -o version=1,bsize=4096,fsize=4096,density=8192 \
+		-s 40m -F "$out/root.spec" "$out/root.fs" "$stage"
+	ls -l "$out/root.fs"
+}
+
+# Single user (-s): init asks for a shell; RETURN takes /rescue/sh.
+do_run() {
+	cd "$root"
+	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+		--kernel "$out/freebsd32.wasm" --initrd "$out/root.fs" \
+		--append "-s vfs.root.mountfrom=ufs:/dev/md0" \
+		--distro none --no-net --mem 256 "$@"
+}
+
+do_export() {
+	rm -f "$root"/kernel/patches/freebsd/*.patch
+	git -C "$src" format-patch -N -o "$root/kernel/patches/freebsd" "$FREEBSD_COMMIT..kw-wasm"
+}
+
+case "${1:-all}" in
+src) do_src ;;
+tools) do_tools ;;
+kernel) do_kernel ;;
+rootfs) do_rootfs ;;
+all) do_src; do_tools; do_kernel; do_rootfs ;;
+run) shift; do_run "$@" ;;
+export) do_export ;;
+*) echo "usage: $0 src|tools|kernel|rootfs|all|run [ARGS]|export" >&2; exit 2 ;;
+esac
