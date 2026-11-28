@@ -154,8 +154,8 @@ PY
 }
 
 # freebsd.img: the base set on UFS1 (4 KiB blocks, as root.fs), configured
-# for this machine: root on kwblk0, a getty on the console (kwcons), no
-# network services. Owners, modes and flags come from the tarball itself
+# for this machine: root on kwblk0, a getty on the console (kwcons), DHCP
+# on kwnet0 from the host's stack, no network services. Owners, modes and flags come from the tarball itself
 # (macOS may not keep them, and its file system folds case: a few man page
 # links whose names differ in case only are lost).
 do_image() {
@@ -172,6 +172,7 @@ sendmail_enable="NONE"
 dumpdev="NO"
 cron_enable="NO"
 syslogd_flags="-ss"
+ifconfig_kwnet0="SYNCDHCP"	# the host's stack: 10.0.2.15, gateway 10.0.2.2
 RC
 	cat > "$stage/etc/fstab" <<'FSTAB'
 /dev/kwblk0	/		ufs	rw	1	1
@@ -216,7 +217,7 @@ do_boot() {
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		--kernel "$out/freebsd32.wasm" --initrd none --disk "$out/freebsd.img" \
 		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" \
-		--distro none --no-net --mem 256 "$@"
+		--distro none --mem 256 "$@"
 }
 
 # Single user (-s): init asks for a shell; RETURN takes /rescue/sh.
