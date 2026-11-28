@@ -1,0 +1,4986 @@
+From bedf3215f9b8a7e81e4c06515b34cf47801a37f8 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+Date: Sat, 28 Nov 2026 12:02:55 +0300
+Subject: [PATCH] Add sys/arch/wasm: NetBSD as a wasm64 module on unkernel's
+ host
+
+The kernel is compiled with clang for wasm64 and linked with wasm-ld; it
+imports WASI preview 1 and unkernel's task-switch import, and runs on the
+unkernel SDK (Node, Bun, browsers) like the Linux kernel there. Modelled
+on sys/arch/usermode: LWPs switch over JSPI (locore.S), interrupts are a
+polled word the host writes, the clock is a one-shot deadline on the
+host's monotonic clock, the console is WASI stdio. The kernel is
+direct-mapped (__HAVE_FLAT_KMEM); user space (aarch64 under kwemu) is
+not implemented yet: pmap.c has the kernel side, trap.c and copy.c are
+stubs. Boots to the root device prompt with the console working.
+---
+ common/lib/libc/arch/wasm/README              |   1 +
+ common/lib/libc/arch/wasm/atomic/Makefile.inc |   3 +
+ .../lib/libc/arch/wasm/atomic/atomic_wasm.c   | 139 +++++++
+ common/lib/libc/arch/wasm/string/Makefile.inc |  10 +
+ common/lib/libc/arch/wasm/string/index_decl.h |   4 +
+ sys/arch/wasm/compile/.gitignore              |   1 +
+ sys/arch/wasm/compile/Makefile                |   3 +
+ sys/arch/wasm/conf/GENERIC                    |  57 +++
+ sys/arch/wasm/conf/Makefile.wasm              | 109 +++++
+ sys/arch/wasm/conf/files.wasm                 |  48 +++
+ sys/arch/wasm/conf/majors.wasm                |  11 +
+ sys/arch/wasm/conf/std.wasm                   |  12 +
+ sys/arch/wasm/dev/clock.c                     | 131 ++++++
+ sys/arch/wasm/dev/cpu.c                       |  60 +++
+ sys/arch/wasm/dev/kwbus.c                     |  54 +++
+ sys/arch/wasm/dev/kwcons.c                    | 308 ++++++++++++++
+ sys/arch/wasm/include/Makefile.headers        |   4 +
+ sys/arch/wasm/include/ansi.h                  |   3 +
+ sys/arch/wasm/include/aout_machdep.h          |  35 ++
+ sys/arch/wasm/include/asm.h                   |  11 +
+ sys/arch/wasm/include/bswap.h                 |   8 +
+ sys/arch/wasm/include/bus.h                   |  47 +++
+ sys/arch/wasm/include/byte_swap.h             |  31 ++
+ sys/arch/wasm/include/cdefs.h                 |   8 +
+ sys/arch/wasm/include/cpu.h                   |  57 +++
+ sys/arch/wasm/include/cpufunc.h               |   6 +
+ sys/arch/wasm/include/db_machdep.h            |  26 ++
+ sys/arch/wasm/include/disklabel.h             |  19 +
+ sys/arch/wasm/include/elf_machdep.h           |   8 +
+ sys/arch/wasm/include/endian.h                |   3 +
+ sys/arch/wasm/include/endian_machdep.h        |   3 +
+ sys/arch/wasm/include/frame.h                 |   6 +
+ sys/arch/wasm/include/genheaders.sh           |  89 ++++
+ sys/arch/wasm/include/int_const.h             |  33 ++
+ sys/arch/wasm/include/int_fmtio.h             | 381 ++++++++++++++++++
+ sys/arch/wasm/include/int_limits.h            |   3 +
+ sys/arch/wasm/include/int_mwgwtypes.h         |   3 +
+ sys/arch/wasm/include/int_types.h             |   3 +
+ sys/arch/wasm/include/intr.h                  |  51 +++
+ sys/arch/wasm/include/intrdefs.h              |  42 ++
+ sys/arch/wasm/include/kcore.h                 |   9 +
+ sys/arch/wasm/include/kw_emu.h                | 246 +++++++++++
+ sys/arch/wasm/include/kwbus.h                 |  15 +
+ sys/arch/wasm/include/limits.h                |   3 +
+ sys/arch/wasm/include/lock.h                  |   3 +
+ sys/arch/wasm/include/lwp_private.h           |   3 +
+ sys/arch/wasm/include/machdep.h               |  32 ++
+ sys/arch/wasm/include/mcontext.h              |   8 +
+ sys/arch/wasm/include/mutex.h                 |  71 ++++
+ sys/arch/wasm/include/param.h                 |  57 +++
+ sys/arch/wasm/include/pcb.h                   |  19 +
+ sys/arch/wasm/include/pmap.h                  |  59 +++
+ sys/arch/wasm/include/proc.h                  |  19 +
+ sys/arch/wasm/include/profile.h               |   8 +
+ sys/arch/wasm/include/psl.h                   |  10 +
+ sys/arch/wasm/include/ptrace.h                |  20 +
+ sys/arch/wasm/include/reg.h                   |   9 +
+ sys/arch/wasm/include/rwlock.h                |   3 +
+ sys/arch/wasm/include/setjmp.h                |   7 +
+ sys/arch/wasm/include/signal.h                |   9 +
+ sys/arch/wasm/include/std/float.h             |  27 ++
+ sys/arch/wasm/include/std/limits.h            |   3 +
+ sys/arch/wasm/include/std/stdbool.h           |   9 +
+ sys/arch/wasm/include/std/stdint.h            |   4 +
+ sys/arch/wasm/include/trap.h                  |   6 +
+ sys/arch/wasm/include/types.h                 |  57 +++
+ sys/arch/wasm/include/ucontext.h              |   6 +
+ sys/arch/wasm/include/vmparam.h               |  43 ++
+ sys/arch/wasm/include/wchar_limits.h          |  14 +
+ sys/arch/wasm/wasm/copy.c                     |  61 +++
+ sys/arch/wasm/wasm/genassym.cf                |   7 +
+ sys/arch/wasm/wasm/intr.c                     |  88 ++++
+ sys/arch/wasm/wasm/kwemu.c                    |  55 +++
+ sys/arch/wasm/wasm/locore.S                   |  62 +++
+ sys/arch/wasm/wasm/machdep.c                  | 241 +++++++++++
+ sys/arch/wasm/wasm/pmap.c                     | 317 +++++++++++++++
+ sys/arch/wasm/wasm/process.c                  | 249 ++++++++++++
+ sys/arch/wasm/wasm/process_machdep.c          |  73 ++++
+ sys/arch/wasm/wasm/stubs.c                    | 130 ++++++
+ sys/arch/wasm/wasm/sys_machdep.c              |  15 +
+ sys/arch/wasm/wasm/syscall.c                  |  16 +
+ sys/arch/wasm/wasm/trap.c                     |  34 ++
+ sys/arch/wasm/wasm/vm_machdep.c               |  39 ++
+ sys/arch/wasm/wasm/wasi.c                     | 285 +++++++++++++
+ sys/lib/libkern/arch/wasm/Makefile.inc        |   3 +
+ 85 files changed, 4285 insertions(+)
+ create mode 100644 common/lib/libc/arch/wasm/README
+ create mode 100644 common/lib/libc/arch/wasm/atomic/Makefile.inc
+ create mode 100644 common/lib/libc/arch/wasm/atomic/atomic_wasm.c
+ create mode 100644 common/lib/libc/arch/wasm/string/Makefile.inc
+ create mode 100644 common/lib/libc/arch/wasm/string/index_decl.h
+ create mode 100644 sys/arch/wasm/compile/.gitignore
+ create mode 100644 sys/arch/wasm/compile/Makefile
+ create mode 100644 sys/arch/wasm/conf/GENERIC
+ create mode 100644 sys/arch/wasm/conf/Makefile.wasm
+ create mode 100644 sys/arch/wasm/conf/files.wasm
+ create mode 100644 sys/arch/wasm/conf/majors.wasm
+ create mode 100644 sys/arch/wasm/conf/std.wasm
+ create mode 100644 sys/arch/wasm/dev/clock.c
+ create mode 100644 sys/arch/wasm/dev/cpu.c
+ create mode 100644 sys/arch/wasm/dev/kwbus.c
+ create mode 100644 sys/arch/wasm/dev/kwcons.c
+ create mode 100644 sys/arch/wasm/include/Makefile.headers
+ create mode 100644 sys/arch/wasm/include/ansi.h
+ create mode 100644 sys/arch/wasm/include/aout_machdep.h
+ create mode 100644 sys/arch/wasm/include/asm.h
+ create mode 100644 sys/arch/wasm/include/bswap.h
+ create mode 100644 sys/arch/wasm/include/bus.h
+ create mode 100644 sys/arch/wasm/include/byte_swap.h
+ create mode 100644 sys/arch/wasm/include/cdefs.h
+ create mode 100644 sys/arch/wasm/include/cpu.h
+ create mode 100644 sys/arch/wasm/include/cpufunc.h
+ create mode 100644 sys/arch/wasm/include/db_machdep.h
+ create mode 100644 sys/arch/wasm/include/disklabel.h
+ create mode 100644 sys/arch/wasm/include/elf_machdep.h
+ create mode 100644 sys/arch/wasm/include/endian.h
+ create mode 100644 sys/arch/wasm/include/endian_machdep.h
+ create mode 100644 sys/arch/wasm/include/frame.h
+ create mode 100755 sys/arch/wasm/include/genheaders.sh
+ create mode 100644 sys/arch/wasm/include/int_const.h
+ create mode 100644 sys/arch/wasm/include/int_fmtio.h
+ create mode 100644 sys/arch/wasm/include/int_limits.h
+ create mode 100644 sys/arch/wasm/include/int_mwgwtypes.h
+ create mode 100644 sys/arch/wasm/include/int_types.h
+ create mode 100644 sys/arch/wasm/include/intr.h
+ create mode 100644 sys/arch/wasm/include/intrdefs.h
+ create mode 100644 sys/arch/wasm/include/kcore.h
+ create mode 100644 sys/arch/wasm/include/kw_emu.h
+ create mode 100644 sys/arch/wasm/include/kwbus.h
+ create mode 100644 sys/arch/wasm/include/limits.h
+ create mode 100644 sys/arch/wasm/include/lock.h
+ create mode 100644 sys/arch/wasm/include/lwp_private.h
+ create mode 100644 sys/arch/wasm/include/machdep.h
+ create mode 100644 sys/arch/wasm/include/mcontext.h
+ create mode 100644 sys/arch/wasm/include/mutex.h
+ create mode 100644 sys/arch/wasm/include/param.h
+ create mode 100644 sys/arch/wasm/include/pcb.h
+ create mode 100644 sys/arch/wasm/include/pmap.h
+ create mode 100644 sys/arch/wasm/include/proc.h
+ create mode 100644 sys/arch/wasm/include/profile.h
+ create mode 100644 sys/arch/wasm/include/psl.h
+ create mode 100644 sys/arch/wasm/include/ptrace.h
+ create mode 100644 sys/arch/wasm/include/reg.h
+ create mode 100644 sys/arch/wasm/include/rwlock.h
+ create mode 100644 sys/arch/wasm/include/setjmp.h
+ create mode 100644 sys/arch/wasm/include/signal.h
+ create mode 100644 sys/arch/wasm/include/std/float.h
+ create mode 100644 sys/arch/wasm/include/std/limits.h
+ create mode 100644 sys/arch/wasm/include/std/stdbool.h
+ create mode 100644 sys/arch/wasm/include/std/stdint.h
+ create mode 100644 sys/arch/wasm/include/trap.h
+ create mode 100644 sys/arch/wasm/include/types.h
+ create mode 100644 sys/arch/wasm/include/ucontext.h
+ create mode 100644 sys/arch/wasm/include/vmparam.h
+ create mode 100644 sys/arch/wasm/include/wchar_limits.h
+ create mode 100644 sys/arch/wasm/wasm/copy.c
+ create mode 100644 sys/arch/wasm/wasm/genassym.cf
+ create mode 100644 sys/arch/wasm/wasm/intr.c
+ create mode 100644 sys/arch/wasm/wasm/kwemu.c
+ create mode 100644 sys/arch/wasm/wasm/locore.S
+ create mode 100644 sys/arch/wasm/wasm/machdep.c
+ create mode 100644 sys/arch/wasm/wasm/pmap.c
+ create mode 100644 sys/arch/wasm/wasm/process.c
+ create mode 100644 sys/arch/wasm/wasm/process_machdep.c
+ create mode 100644 sys/arch/wasm/wasm/stubs.c
+ create mode 100644 sys/arch/wasm/wasm/sys_machdep.c
+ create mode 100644 sys/arch/wasm/wasm/syscall.c
+ create mode 100644 sys/arch/wasm/wasm/trap.c
+ create mode 100644 sys/arch/wasm/wasm/vm_machdep.c
+ create mode 100644 sys/arch/wasm/wasm/wasi.c
+ create mode 100644 sys/lib/libkern/arch/wasm/Makefile.inc
+
+diff --git a/common/lib/libc/arch/wasm/README b/common/lib/libc/arch/wasm/README
+new file mode 100644
+index 00000000..45d075b3
+--- /dev/null
++++ b/common/lib/libc/arch/wasm/README
+@@ -0,0 +1 @@
++wasm: no assembly versions; common/lib/libc builds its generic C sources.
+diff --git a/common/lib/libc/arch/wasm/atomic/Makefile.inc b/common/lib/libc/arch/wasm/atomic/Makefile.inc
+new file mode 100644
+index 00000000..c3a31e0e
+--- /dev/null
++++ b/common/lib/libc/arch/wasm/atomic/Makefile.inc
+@@ -0,0 +1,3 @@
++#	$NetBSD$
++# wasm: the atomic(3) operations and memory barriers in C.
++SRCS+=	atomic_wasm.c
+diff --git a/common/lib/libc/arch/wasm/atomic/atomic_wasm.c b/common/lib/libc/arch/wasm/atomic/atomic_wasm.c
+new file mode 100644
+index 00000000..4f842350
+--- /dev/null
++++ b/common/lib/libc/arch/wasm/atomic/atomic_wasm.c
+@@ -0,0 +1,139 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * atomic(3) for wasm, on the compiler's __atomic builtins. A kernel built
++ * without the wasm atomics feature (the UP kernel) gets plain accesses,
++ * which is right: nothing interrupts it. With -matomics (shared memory)
++ * they become atomic instructions.
++ */
++
++#include <sys/types.h>
++#include <sys/atomic.h>
++
++#define	SEQ	__ATOMIC_SEQ_CST
++
++#define	ATOMIC_ADD(name, type, dtype)					\
++void atomic_add_##name(volatile type *p, dtype v)			\
++{ (void)__atomic_fetch_add(p, (type)v, SEQ); }				\
++type atomic_add_##name##_nv(volatile type *p, dtype v)			\
++{ return __atomic_add_fetch(p, (type)v, SEQ); }
++
++#define	ATOMIC_BITOP(name, type)					\
++void atomic_and_##name(volatile type *p, type v)			\
++{ (void)__atomic_fetch_and(p, v, SEQ); }				\
++type atomic_and_##name##_nv(volatile type *p, type v)			\
++{ return __atomic_and_fetch(p, v, SEQ); }				\
++void atomic_or_##name(volatile type *p, type v)				\
++{ (void)__atomic_fetch_or(p, v, SEQ); }					\
++type atomic_or_##name##_nv(volatile type *p, type v)			\
++{ return __atomic_or_fetch(p, v, SEQ); }
++
++#define	ATOMIC_INCDEC(name, type)					\
++void atomic_inc_##name(volatile type *p)				\
++{ (void)__atomic_fetch_add(p, 1, SEQ); }				\
++type atomic_inc_##name##_nv(volatile type *p)				\
++{ return __atomic_add_fetch(p, 1, SEQ); }				\
++void atomic_dec_##name(volatile type *p)				\
++{ (void)__atomic_fetch_sub(p, 1, SEQ); }				\
++type atomic_dec_##name##_nv(volatile type *p)				\
++{ return __atomic_sub_fetch(p, 1, SEQ); }
++
++#define	ATOMIC_CAS(name, type)						\
++type atomic_cas_##name(volatile type *p, type old, type new)		\
++{ __atomic_compare_exchange_n(p, &old, new, 0, SEQ, SEQ); return old; }	\
++type atomic_cas_##name##_ni(volatile type *p, type old, type new)	\
++{ __atomic_compare_exchange_n(p, &old, new, 0, SEQ, SEQ); return old; }
++
++#define	ATOMIC_SWAP(name, type)						\
++type atomic_swap_##name(volatile type *p, type v)			\
++{ return __atomic_exchange_n(p, v, SEQ); }
++
++ATOMIC_ADD(32, uint32_t, int32_t)
++ATOMIC_ADD(64, uint64_t, int64_t)
++ATOMIC_ADD(int, unsigned int, int)
++ATOMIC_ADD(long, unsigned long, long)
++ATOMIC_BITOP(32, uint32_t)
++ATOMIC_BITOP(64, uint64_t)
++ATOMIC_BITOP(uint, unsigned int)
++ATOMIC_BITOP(ulong, unsigned long)
++ATOMIC_INCDEC(32, uint32_t)
++ATOMIC_INCDEC(64, uint64_t)
++ATOMIC_INCDEC(uint, unsigned int)
++ATOMIC_INCDEC(ulong, unsigned long)
++ATOMIC_CAS(8, uint8_t)
++ATOMIC_CAS(16, uint16_t)
++ATOMIC_CAS(32, uint32_t)
++ATOMIC_CAS(64, uint64_t)
++ATOMIC_CAS(uint, unsigned int)
++ATOMIC_CAS(ulong, unsigned long)
++ATOMIC_SWAP(32, uint32_t)
++ATOMIC_SWAP(64, uint64_t)
++ATOMIC_SWAP(uint, unsigned int)
++ATOMIC_SWAP(ulong, unsigned long)
++
++/* Pointers: wasm64, so a pointer is a uint64_t. */
++void
++atomic_add_ptr(volatile void *p, ssize_t v)
++{
++	(void)__atomic_fetch_add((volatile uintptr_t *)p, (uintptr_t)v, SEQ);
++}
++
++void *
++atomic_add_ptr_nv(volatile void *p, ssize_t v)
++{
++	return (void *)__atomic_add_fetch((volatile uintptr_t *)p, (uintptr_t)v, SEQ);
++}
++
++void
++atomic_inc_ptr(volatile void *p)
++{
++	(void)__atomic_fetch_add((volatile uintptr_t *)p, 1, SEQ);
++}
++
++void *
++atomic_inc_ptr_nv(volatile void *p)
++{
++	return (void *)__atomic_add_fetch((volatile uintptr_t *)p, 1, SEQ);
++}
++
++void
++atomic_dec_ptr(volatile void *p)
++{
++	(void)__atomic_fetch_sub((volatile uintptr_t *)p, 1, SEQ);
++}
++
++void *
++atomic_dec_ptr_nv(volatile void *p)
++{
++	return (void *)__atomic_sub_fetch((volatile uintptr_t *)p, 1, SEQ);
++}
++
++void *
++atomic_cas_ptr(volatile void *p, void *old, void *new)
++{
++	uintptr_t o = (uintptr_t)old;
++
++	__atomic_compare_exchange_n((volatile uintptr_t *)p, &o, (uintptr_t)new, 0, SEQ, SEQ);
++	return (void *)o;
++}
++
++void *
++atomic_cas_ptr_ni(volatile void *p, void *old, void *new)
++{
++	return atomic_cas_ptr(p, old, new);
++}
++
++void *
++atomic_swap_ptr(volatile void *p, void *v)
++{
++	return (void *)__atomic_exchange_n((volatile uintptr_t *)p, (uintptr_t)v, SEQ);
++}
++
++void membar_acquire(void) { __atomic_thread_fence(__ATOMIC_ACQUIRE); }
++void membar_release(void) { __atomic_thread_fence(__ATOMIC_RELEASE); }
++void membar_producer(void) { __atomic_thread_fence(__ATOMIC_RELEASE); }
++void membar_consumer(void) { __atomic_thread_fence(__ATOMIC_ACQUIRE); }
++void membar_sync(void) { __atomic_thread_fence(SEQ); }
++void membar_enter(void) { __atomic_thread_fence(SEQ); }
++void membar_exit(void) { __atomic_thread_fence(__ATOMIC_RELEASE); }
+diff --git a/common/lib/libc/arch/wasm/string/Makefile.inc b/common/lib/libc/arch/wasm/string/Makefile.inc
+new file mode 100644
+index 00000000..dae5beab
+--- /dev/null
++++ b/common/lib/libc/arch/wasm/string/Makefile.inc
+@@ -0,0 +1,10 @@
++#	$NetBSD$
++# wasm: generic C string functions. The ones libkern.h maps to compiler
++# builtins must not see those macros in their own definitions, and the
++# index/rindex aliases need their declarations (sys/cdefs_elf.h on wasm).
++.for f in memcpy.c memcmp.c memset.c strcpy.c strcmp.c strlen.c
++CPPFLAGS.${f}+=	-D__LIBKERN_STRING_IMPL
++.endfor
++WASM_STRING_DIR:=	${.PARSEDIR}
++CPPFLAGS.strchr.c+=	-include ${WASM_STRING_DIR}/index_decl.h
++CPPFLAGS.strrchr.c+=	-include ${WASM_STRING_DIR}/index_decl.h
+diff --git a/common/lib/libc/arch/wasm/string/index_decl.h b/common/lib/libc/arch/wasm/string/index_decl.h
+new file mode 100644
+index 00000000..23440475
+--- /dev/null
++++ b/common/lib/libc/arch/wasm/string/index_decl.h
+@@ -0,0 +1,4 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* strchr.c and strrchr.c alias index/rindex to themselves; the wasm alias needs them declared. */
++char	*index(const char *, int);
++char	*rindex(const char *, int);
+diff --git a/sys/arch/wasm/compile/.gitignore b/sys/arch/wasm/compile/.gitignore
+new file mode 100644
+index 00000000..b8d97ecb
+--- /dev/null
++++ b/sys/arch/wasm/compile/.gitignore
+@@ -0,0 +1 @@
++GENERIC/
+diff --git a/sys/arch/wasm/compile/Makefile b/sys/arch/wasm/compile/Makefile
+new file mode 100644
+index 00000000..3fcd426e
+--- /dev/null
++++ b/sys/arch/wasm/compile/Makefile
+@@ -0,0 +1,3 @@
++# $NetBSD: Makefile,v 1.1 2007/12/29 14:38:30 jmcneill Exp $
++
++.include <bsd.prog.mk>
+diff --git a/sys/arch/wasm/conf/GENERIC b/sys/arch/wasm/conf/GENERIC
+new file mode 100644
+index 00000000..e53c35ee
+--- /dev/null
++++ b/sys/arch/wasm/conf/GENERIC
+@@ -0,0 +1,57 @@
++#	$NetBSD$
++#
++# GENERIC machine description file for NetBSD/wasm.
++
++include 	"arch/wasm/conf/std.wasm"
++
++options 	INCLUDE_CONFIG_FILE	# embed config file in kernel binary
++
++maxusers	32
++
++makeoptions	DEBUG="-g"
++
++options 	RTC_OFFSET=0
++options 	NTP
++options 	KTRACE
++options 	SYSVMSG
++options 	SYSVSEM
++options 	SYSVSHM
++options 	DIAGNOSTIC
++options 	DEBUG
++
++options 	USERCONF	# userconf(4) support
++options 	PIPE_SOCKETPAIR	# smaller, but slower pipe(2)
++options 	SOSEND_NO_LOAN	# no page loaning: the kernel cannot map user pages
++
++file-system	FFS
++file-system	MFS
++file-system	FDESC
++file-system	KERNFS
++file-system	NULLFS
++file-system	PROCFS
++file-system	UNION
++file-system	PTYFS
++file-system	TMPFS
++options 	WAPBL
++options 	FFS_NO_SNAPSHOT
++
++options 	INET
++
++config		netbsd	root on ? type ?
++
++mainbus0	at root
++cpu0		at mainbus?
++clock0		at mainbus?
++kwcons0		at mainbus?
++
++pseudo-device	md
++options 	MEMORY_DISK_HOOKS
++options 	MEMORY_DISK_IS_ROOT
++options 	MEMORY_DISK_ROOT_SIZE=16384	# 8 MiB; mdsetimage fills it
++
++pseudo-device	loop
++pseudo-device	pty
++pseudo-device	clockctl
++pseudo-device	ksyms
++
++cinclude	"arch/wasm/conf/GENERIC.local"
+diff --git a/sys/arch/wasm/conf/Makefile.wasm b/sys/arch/wasm/conf/Makefile.wasm
+new file mode 100644
+index 00000000..241ffad2
+--- /dev/null
++++ b/sys/arch/wasm/conf/Makefile.wasm
+@@ -0,0 +1,109 @@
++#	$NetBSD$
++#
++# NetBSD/wasm kernel Makefile: a wasm64 module built with clang and
++# wasm-ld, then lowered to a 32-bit memory by unkernel's kernel/build.sh.
++
++USETOOLS?=	no
++NEED_OWN_INSTALL_TARGET?=no
++.include <bsd.own.mk>
++
++.ifndef S
++S=		../../../..
++.endif
++WASM=		$S/arch/wasm
++
++# The toolchain: unkernel's (kernel/tools/env.sh), or Homebrew's.
++LLVM_BIN?=	/opt/homebrew/opt/llvm/bin
++WASM_LD?=	/opt/homebrew/bin/wasm-ld
++CC=		${LLVM_BIN}/clang --target=wasm64-unknown-unknown
++CPP=		${LLVM_BIN}/clang --target=wasm64-unknown-unknown -E
++LD=		${WASM_LD}
++AR=		${LLVM_BIN}/llvm-ar
++NM=		${LLVM_BIN}/llvm-nm
++RANLIB=		${LLVM_BIN}/llvm-ranlib
++OBJCOPY=	${LLVM_BIN}/llvm-objcopy
++OBJDUMP=	${LLVM_BIN}/llvm-objdump
++SIZE=		${LLVM_BIN}/llvm-size
++STRIP=		${LLVM_BIN}/llvm-strip
++HAVE_LLVM=	yes
++ACTIVE_CC=	clang
++MKCTF=		no
++MKDTRACE=	no
++MKSANITIZER=	no
++LIBKERN_ARCH=	wasm
++COMMON_MACHINE_ARCH=	wasm	# common/lib/libc: generic C, no aarch64 assembly
++
++.-include "${WASM}/conf/Makefile.wasm.inc"
++
++# The user ABI headers are aarch64's (machine/reg.h and friends include
++# <aarch64/...>, which includes <arm/...>): link both into the build dir,
++# as config does for a machine's sub-architectures.
++.BEGIN:
++	@[ -h aarch64 ] || ln -s $S/arch/aarch64/include aarch64
++	@[ -h arm ] || ln -s $S/arch/arm/include arm
++	@# config's check for unused options is an absolute symbol (.equiv),
++	@# which the wasm assembler has no way to express: drop it.
++	@for f in *.h; do \
++		if grep -q '_KERNEL_OPT_' $$f; then \
++			${TOOL_SED} -e '/_KERNEL_OPT_/d' -e '/^#ifdef _LOCORE$$/,/^#endif$$/d' $$f > $$f.tmp && mv $$f.tmp $$f; \
++		fi; \
++	done
++
++# The target triple is wasm64-unknown-unknown: say we are NetBSD, and use
++# the ELF flavour of <sys/cdefs.h> (sections, link sets, weak aliases).
++CPPFLAGS+=	-D${MACHINE} -D__wasm_kernel__ -D__NetBSD__ -D__ELF__
++CPPFLAGS+=	-I${WASM}/include/std
++# init_main.c's main() is called from machdep.c's _start.
++CPPFLAGS.init_main.c+=	-Dmain=kernmain
++CFLAGS+=	-fno-builtin -fno-omit-frame-pointer
++CFLAGS+=	-Wno-unknown-warning-option -Wno-unused-command-line-argument
++CWARNFLAGS+=	-Wno-error
++AFLAGS+=	-x assembler-with-cpp ${AOPTS}
++DEFCOPTS=	-O2
++
++OPT_MODULAR=	%MODULAR%
++
++GENASSYM_CONF=	${WASM}/wasm/genassym.cf
++NVFLAGS=	-n		# no ELF note in vers.c
++
++MD_OBJS=	locore.o
++MD_CFILES=
++MD_SFILES=	${WASM}/wasm/locore.S
++
++locore.o: ${WASM}/wasm/locore.S
++	${NORMAL_S}
++
++# The link: no entry (the host calls _start), the memory imported from the
++# host, the exports the host reads (js/core/kernel.ts), and a function
++# table for kwemu's JIT.
++LINKFLAGS=	-mwasm64 --no-entry --import-memory --export-table \
++		--growable-table --stack-first -z stack-size=65536 \
++		--export=_start --export=ret_from_fork --export=wasm_host_irqs \
++		--export=__heap_base \
++		${EXTRA_LINKFLAGS}
++EXTRA_LINKFLAGS?=	--error-limit=0
++LINKFLAGS_DEBUG=
++LINKFLAGS_NORMAL=
++KERNLDSCRIPT=
++SYSTEM_LD=	${_MKSHMSG} "   link  ${.CURDIR:T}/${.TARGET}"; \
++		${_MKSHECHO}\
++		${LD} ${LINKFLAGS} -o ${.TARGET} '$${SYSTEM_OBJ}' '$${EXTRA_OBJ}' vers.o; \
++		${LD} ${LINKFLAGS} -o ${.TARGET} ${SYSTEM_OBJ} ${EXTRA_OBJ} vers.o
++SYSTEM_LD_TAIL=	@ls -l $@
++SYSTEM_LD_TAIL_DEBUG=	# no objcopy split: the debug info stays in the module
++
++%INCLUDES
++
++%OBJS
++
++%CFILES
++
++%SFILES
++
++%LOAD
++
++%RULES
++
++.include "$S/conf/Makefile.kern.inc"
++
++%MAKEOPTIONSAPPEND
+diff --git a/sys/arch/wasm/conf/files.wasm b/sys/arch/wasm/conf/files.wasm
+new file mode 100644
+index 00000000..4e5a949c
+--- /dev/null
++++ b/sys/arch/wasm/conf/files.wasm
+@@ -0,0 +1,48 @@
++#	$NetBSD$
++#
++# NetBSD/wasm: the kernel as a wasm64 module on unkernel's host, user
++# space aarch64 under kwemu.
++
++maxpartitions 16
++maxusers 8 16 64
++
++defparam opt_memsize.h		MEMSIZE
++defflag  opt_wasm.h		WASM_DEBUG
++
++# The host's devices hang off kwbus.
++define	kwbus { }
++device	mainbus: kwbus
++attach	mainbus at root
++file	arch/wasm/dev/kwbus.c			mainbus
++
++device	cpu { }
++attach	cpu at kwbus
++file	arch/wasm/dev/cpu.c			cpu
++
++device	clock { }
++attach	clock at kwbus
++file	arch/wasm/dev/clock.c			clock
++
++device	kwcons { } : tty
++attach	kwcons at kwbus
++file	arch/wasm/dev/kwcons.c			kwcons
++
++file	arch/wasm/wasm/copy.c
++file	arch/wasm/wasm/intr.c
++file	arch/wasm/wasm/machdep.c
++file	arch/wasm/wasm/wasi.c
++file	arch/wasm/wasm/pmap.c
++file	arch/wasm/wasm/process.c
++file	arch/wasm/wasm/process_machdep.c
++file	arch/wasm/wasm/sys_machdep.c
++file	arch/wasm/wasm/syscall.c
++file	arch/wasm/wasm/trap.c
++file	arch/wasm/wasm/vm_machdep.c
++file	arch/wasm/wasm/kwemu.c
++file	arch/wasm/wasm/stubs.c
++
++file	dev/cons.c
++file	dev/md_root.c				memory_disk_hooks
++file	kern/subr_disk_mbr.c			disk
++
++include "arch/wasm/conf/majors.wasm"
+diff --git a/sys/arch/wasm/conf/majors.wasm b/sys/arch/wasm/conf/majors.wasm
+new file mode 100644
+index 00000000..6d7849af
+--- /dev/null
++++ b/sys/arch/wasm/conf/majors.wasm
+@@ -0,0 +1,11 @@
++#	$NetBSD$
++#
++# Device majors for wasm
++
++device-major	tun		char 7			tun
++device-major	bpf		char 11			bpfilter
++device-major	kwcons		char 26			kwcons
++device-major	kttcp		char 71			kttcp
++
++include "conf/majors.std"
++include "conf/majors.storage"
+diff --git a/sys/arch/wasm/conf/std.wasm b/sys/arch/wasm/conf/std.wasm
+new file mode 100644
+index 00000000..f704f914
+--- /dev/null
++++ b/sys/arch/wasm/conf/std.wasm
+@@ -0,0 +1,12 @@
++#	$NetBSD$
++#
++# standard, required NetBSD/wasm 'options'
++
++machine		wasm
++include		"conf/std"
++
++options 	HZ=100
++options 	EXEC_ELF64
++options 	EXEC_SCRIPT
++
++makeoptions	LP64="yes"
+diff --git a/sys/arch/wasm/dev/clock.c b/sys/arch/wasm/dev/clock.c
+new file mode 100644
+index 00000000..4264967a
+--- /dev/null
++++ b/sys/arch/wasm/dev/clock.c
+@@ -0,0 +1,131 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * clock: the timer is a one-shot deadline against the host's monotonic
++ * clock, checked wherever the kernel polls (intr.c); the timecounter is
++ * that clock in nanoseconds; the TODR is the host's realtime clock.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/device.h>
++#include <sys/kernel.h>
++#include <sys/timetc.h>
++#include <sys/cpu.h>
++
++#include <dev/clock_subr.h>
++
++#include <machine/kwbus.h>
++#include <machine/machdep.h>
++#include <machine/intr.h>
++
++static int	clock_match(device_t, cfdata_t, void *);
++static void	clock_attach(device_t, device_t, void *);
++static u_int	clock_getcounter(struct timecounter *);
++static int	clock_todr_gettime(struct todr_chip_handle *, struct timeval *);
++
++struct clock_softc {
++	device_t	sc_dev;
++	struct todr_chip_handle sc_todr;
++};
++
++CFATTACH_DECL_NEW(clock, sizeof(struct clock_softc), clock_match, clock_attach, NULL, NULL);
++
++static struct timecounter clock_timecounter = {
++	.tc_get_timecount = clock_getcounter,
++	.tc_counter_mask = ~0u,
++	.tc_frequency = 1000000000,
++	.tc_name = "wasi-monotonic",
++	.tc_quality = 1000,
++};
++
++static int64_t clock_deadline_ns = -1;	/* next hardclock, or -1 */
++static int64_t clock_period_ns;
++static bool clock_running;
++
++static int
++clock_match(device_t parent, cfdata_t match, void *aux)
++{
++	struct kwbus_attach_args *kaa = aux;
++
++	return kaa->kaa_type == KWBUS_TYPE_CLOCK;
++}
++
++static void
++clock_attach(device_t parent, device_t self, void *aux)
++{
++	struct clock_softc *sc = device_private(self);
++
++	aprint_naive("\n");
++	aprint_normal(": host monotonic clock, %d Hz tick\n", hz);
++	sc->sc_dev = self;
++	sc->sc_todr.todr_devaux = sc;
++	sc->sc_todr.todr_gettime = clock_todr_gettime;
++	todr_attach(&sc->sc_todr);
++	tc_init(&clock_timecounter);
++}
++
++void
++cpu_initclocks(void)
++{
++	clock_period_ns = 1000000000 / hz;
++	clock_deadline_ns = wasi_clock_monotonic_ns() + clock_period_ns;
++	clock_running = true;
++}
++
++void
++setstatclockrate(int newhz)
++{
++}
++
++/* The next time the idle loop must wake, or -1 (machdep.c). */
++int64_t
++wasm_clock_next_deadline_ns(void)
++{
++	return clock_running ? clock_deadline_ns : -1;
++}
++
++/* Run hardclock() for every tick that has passed (intr.c). */
++void
++wasm_clock_poll(void)
++{
++	struct clockframe cf = { .cf_user = 0 };
++	int64_t now;
++	int n = 0;
++
++	if (!clock_running)
++		return;
++	now = wasi_clock_monotonic_ns();
++	while (now >= clock_deadline_ns && n < 1000) {
++		clock_deadline_ns += clock_period_ns;
++		n++;
++	}
++	if (n >= 1000)	/* the host was away a long time: do not replay a second */
++		clock_deadline_ns = now + clock_period_ns;
++	if (n > 0) {
++		int s = splsched();
++
++		curcpu()->ci_idepth++;
++		while (n-- > 0)
++			hardclock(&cf);
++		curcpu()->ci_idepth--;
++		splx(s);
++	}
++}
++
++static u_int
++clock_getcounter(struct timecounter *tc)
++{
++	return (u_int)wasi_clock_monotonic_ns();
++}
++
++static int
++clock_todr_gettime(struct todr_chip_handle *tch, struct timeval *tv)
++{
++	int64_t ns = wasi_clock_realtime_ns();
++
++	tv->tv_sec = ns / 1000000000;
++	tv->tv_usec = (ns % 1000000000) / 1000;
++	return 0;
++}
+diff --git a/sys/arch/wasm/dev/cpu.c b/sys/arch/wasm/dev/cpu.c
+new file mode 100644
+index 00000000..9756b6bd
+--- /dev/null
++++ b/sys/arch/wasm/dev/cpu.c
+@@ -0,0 +1,60 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/* cpu: the one CPU; kwemu's state is attached here (milestone 3). */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/device.h>
++#include <sys/cpu.h>
++#include <sys/conf.h>
++
++#include <machine/kwbus.h>
++#include <machine/machdep.h>
++
++static int	cpu_match(device_t, cfdata_t, void *);
++static void	cpu_attach(device_t, device_t, void *);
++
++struct cpu_softc {
++	device_t	sc_dev;
++	struct cpu_info	*sc_ci;
++};
++
++CFATTACH_DECL_NEW(cpu, sizeof(struct cpu_softc), cpu_match, cpu_attach, NULL, NULL);
++
++static int
++cpu_match(device_t parent, cfdata_t match, void *aux)
++{
++	struct kwbus_attach_args *kaa = aux;
++
++	return kaa->kaa_type == KWBUS_TYPE_CPU;
++}
++
++static void
++cpu_attach(device_t parent, device_t self, void *aux)
++{
++	struct cpu_softc *sc = device_private(self);
++	struct cpu_info *ci = curcpu();
++	extern void wasm_kwemu_init(void);
++
++	aprint_naive("\n");
++	aprint_normal(": %s\n", cpu_model);
++	sc->sc_dev = self;
++	sc->sc_ci = ci;
++	ci->ci_dev = self;
++	wasm_kwemu_init();
++}
++
++void
++cpu_configure(void)
++{
++	spl0();
++	if (config_rootfound("mainbus", NULL) == NULL)
++		panic("configure: mainbus not configured");
++}
++
++void
++cpu_rootconf(void)
++{
++	rootconf();
++}
+diff --git a/sys/arch/wasm/dev/kwbus.c b/sys/arch/wasm/dev/kwbus.c
+new file mode 100644
+index 00000000..554a5513
+--- /dev/null
++++ b/sys/arch/wasm/dev/kwbus.c
+@@ -0,0 +1,54 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/* kwbus: the bus the host's devices hang off; attaches each by type. */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/device.h>
++
++#include <machine/kwbus.h>
++
++static int	mainbus_match(device_t, cfdata_t, void *);
++static void	mainbus_attach(device_t, device_t, void *);
++static int	mainbus_print(void *, const char *);
++
++struct mainbus_softc {
++	device_t	sc_dev;
++};
++
++CFATTACH_DECL_NEW(mainbus, sizeof(struct mainbus_softc),
++    mainbus_match, mainbus_attach, NULL, NULL);
++
++static int
++mainbus_match(device_t parent, cfdata_t match, void *aux)
++{
++	return 1;
++}
++
++static void
++mainbus_attach(device_t parent, device_t self, void *aux)
++{
++	struct mainbus_softc *sc = device_private(self);
++	struct kwbus_attach_args kaa;
++
++	aprint_naive("\n");
++	aprint_normal("\n");
++	sc->sc_dev = self;
++
++	kaa.kaa_unit = 0;
++	kaa.kaa_type = KWBUS_TYPE_CPU;
++	config_found(self, &kaa, mainbus_print, CFARGS_NONE);
++	kaa.kaa_type = KWBUS_TYPE_CONS;
++	config_found(self, &kaa, mainbus_print, CFARGS_NONE);
++	kaa.kaa_type = KWBUS_TYPE_CLOCK;
++	config_found(self, &kaa, mainbus_print, CFARGS_NONE);
++}
++
++static int
++mainbus_print(void *aux, const char *pnp)
++{
++	if (pnp)
++		aprint_normal("%s", pnp);
++	return UNCONF;
++}
+diff --git a/sys/arch/wasm/dev/kwcons.c b/sys/arch/wasm/dev/kwcons.c
+new file mode 100644
+index 00000000..bf06edfb
+--- /dev/null
++++ b/sys/arch/wasm/dev/kwcons.c
+@@ -0,0 +1,308 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * kwcons: the console, on the host's stdin/stdout through WASI. Output is
++ * fd_write; input arrives with IRQ bit 1 (or a poll after idle) and is
++ * read with fd_read.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/device.h>
++#include <sys/conf.h>
++#include <sys/proc.h>
++#include <sys/tty.h>
++#include <sys/kauth.h>
++#include <sys/intr.h>
++#include <sys/kernel.h>
++
++#include <dev/cons.h>
++
++#include <machine/kwbus.h>
++#include <machine/machdep.h>
++#include <machine/intr.h>
++
++static int	kwcons_match(device_t, cfdata_t, void *);
++static void	kwcons_attach(device_t, device_t, void *);
++void		kwcons_consinit(void);
++
++struct kwcons_softc {
++	device_t	sc_dev;
++	struct tty	*sc_tty;
++	void		*sc_rd_sih;
++	u_char		sc_buf[1024];
++};
++
++dev_type_cngetc(kwcons_cngetc);
++dev_type_cnputc(kwcons_cnputc);
++dev_type_cnpollc(kwcons_cnpollc);
++
++static struct cnm_state kwcons_cnm_state;
++struct consdev kwcons_consdev = {
++	.cn_getc = kwcons_cngetc,
++	.cn_putc = kwcons_cnputc,
++	.cn_pollc = kwcons_cnpollc,
++	.cn_dev = NODEV,
++	.cn_pri = CN_NORMAL,
++};
++
++CFATTACH_DECL_NEW(kwcons, sizeof(struct kwcons_softc),
++    kwcons_match, kwcons_attach, NULL, NULL);
++
++extern struct cfdriver kwcons_cd;
++
++dev_type_open(kwcons_open);
++dev_type_close(kwcons_close);
++dev_type_read(kwcons_read);
++dev_type_write(kwcons_write);
++dev_type_ioctl(kwcons_ioctl);
++dev_type_stop(kwcons_stop);
++dev_type_tty(kwcons_tty);
++dev_type_poll(kwcons_poll);
++
++const struct cdevsw kwcons_cdevsw = {
++	.d_open = kwcons_open,
++	.d_close = kwcons_close,
++	.d_read = kwcons_read,
++	.d_write = kwcons_write,
++	.d_ioctl = kwcons_ioctl,
++	.d_stop = kwcons_stop,
++	.d_tty = kwcons_tty,
++	.d_poll = kwcons_poll,
++	.d_kqfilter = ttykqfilter,
++	.d_flag = D_TTY,
++	.d_discard = nodiscard,
++};
++
++static void	kwcons_start(struct tty *);
++static int	kwcons_param(struct tty *, struct termios *);
++static void	kwcons_intr(void *);
++static void	kwcons_softintr(void *);
++
++static int
++kwcons_match(device_t parent, cfdata_t match, void *aux)
++{
++	struct kwbus_attach_args *kaa = aux;
++
++	return kaa->kaa_type == KWBUS_TYPE_CONS;
++}
++
++static void
++kwcons_attach(device_t parent, device_t self, void *aux)
++{
++	struct kwcons_softc *sc = device_private(self);
++	int maj;
++
++	aprint_naive("\n");
++	aprint_normal(": console\n");
++	sc->sc_dev = self;
++	sc->sc_tty = tty_alloc();
++	tty_attach(sc->sc_tty);
++	sc->sc_tty->t_oproc = kwcons_start;
++	sc->sc_tty->t_param = kwcons_param;
++	sc->sc_tty->t_sc = sc;
++
++	maj = cdevsw_lookup_major(&kwcons_cdevsw);
++	cn_tab->cn_dev = makedev(maj, device_unit(self));
++	sc->sc_tty->t_dev = cn_tab->cn_dev;
++
++	sc->sc_rd_sih = softint_establish(SOFTINT_SERIAL, kwcons_softintr, sc);
++	if (sc->sc_rd_sih == NULL)
++		panic("kwcons: softint_establish");
++	wasm_irq_establish(WASM_IRQ_CONSOLE, kwcons_intr, sc);
++}
++
++void
++kwcons_consinit(void)
++{
++	cn_tab = &kwcons_consdev;
++	cn_init_magic(&kwcons_cnm_state);
++	cn_set_magic("\047\001");
++}
++
++int
++kwcons_cngetc(dev_t dev)
++{
++	char c;
++
++	while (wasi_console_read(&c, 1) <= 0)
++		wasi_idle(-1);
++	return (unsigned char)c;
++}
++
++void
++kwcons_cnputc(dev_t dev, int c)
++{
++	char ch = c;
++
++	wasi_console_write(&ch, 1);
++}
++
++void
++kwcons_cnpollc(dev_t dev, int on)
++{
++}
++
++int
++kwcons_open(dev_t dev, int flag, int mode, lwp_t *l)
++{
++	struct kwcons_softc *sc;
++	struct tty *t;
++
++	sc = device_lookup_private(&kwcons_cd, minor(dev));
++	if (sc == NULL)
++		return ENXIO;
++	t = sc->sc_tty;
++	if (kauth_authorize_device_tty(l->l_cred, KAUTH_DEVICE_TTY_OPEN, t))
++		return EBUSY;
++	if ((t->t_state & TS_ISOPEN) == 0 && t->t_wopen == 0) {
++		t->t_dev = dev;
++		ttychars(t);
++		t->t_iflag = TTYDEF_IFLAG;
++		t->t_oflag = TTYDEF_OFLAG;
++		t->t_cflag = TTYDEF_CFLAG;
++		t->t_lflag = TTYDEF_LFLAG;
++		t->t_ispeed = t->t_ospeed = TTYDEF_SPEED;
++		kwcons_param(t, &t->t_termios);
++		ttsetwater(t);
++	}
++	t->t_state |= TS_CARR_ON;
++	return t->t_linesw->l_open(dev, t);
++}
++
++int
++kwcons_close(dev_t dev, int flag, int mode, lwp_t *l)
++{
++	struct kwcons_softc *sc = device_lookup_private(&kwcons_cd, minor(dev));
++	struct tty *t = sc->sc_tty;
++
++	if (t == NULL)
++		return 0;
++	t->t_linesw->l_close(t, flag);
++	ttyclose(t);
++	return 0;
++}
++
++int
++kwcons_read(dev_t dev, struct uio *uio, int flag)
++{
++	struct kwcons_softc *sc = device_lookup_private(&kwcons_cd, minor(dev));
++	struct tty *t = sc->sc_tty;
++
++	return t->t_linesw->l_read(t, uio, flag);
++}
++
++int
++kwcons_write(dev_t dev, struct uio *uio, int flag)
++{
++	struct kwcons_softc *sc = device_lookup_private(&kwcons_cd, minor(dev));
++	struct tty *t = sc->sc_tty;
++
++	return t->t_linesw->l_write(t, uio, flag);
++}
++
++int
++kwcons_poll(dev_t dev, int events, lwp_t *l)
++{
++	struct kwcons_softc *sc = device_lookup_private(&kwcons_cd, minor(dev));
++	struct tty *t = sc->sc_tty;
++
++	return t->t_linesw->l_poll(t, events, l);
++}
++
++struct tty *
++kwcons_tty(dev_t dev)
++{
++	struct kwcons_softc *sc = device_lookup_private(&kwcons_cd, minor(dev));
++
++	return sc->sc_tty;
++}
++
++int
++kwcons_ioctl(dev_t dev, u_long cmd, void *data, int flag, lwp_t *l)
++{
++	struct kwcons_softc *sc = device_lookup_private(&kwcons_cd, minor(dev));
++	struct tty *t = sc->sc_tty;
++	int error;
++
++	error = t->t_linesw->l_ioctl(t, cmd, data, flag, l);
++	if (error != EPASSTHROUGH)
++		return error;
++	return ttioctl(t, cmd, data, flag, l);
++}
++
++static void
++kwcons_start(struct tty *t)
++{
++	struct kwcons_softc *sc = t->t_sc;
++	u_char *p = sc->sc_buf;
++	int s, brem;
++	ssize_t len;
++
++	s = spltty();
++	if (t->t_state & (TS_TIMEOUT | TS_BUSY | TS_TTSTOP)) {
++		splx(s);
++		return;
++	}
++	t->t_state |= TS_BUSY;
++	splx(s);
++
++	brem = q_to_b(&t->t_outq, sc->sc_buf, sizeof(sc->sc_buf));
++	while (brem > 0) {
++		len = wasi_console_write((const char *)p, brem);
++		if (len <= 0)
++			break;
++		p += len;
++		brem -= len;
++	}
++
++	s = spltty();
++	t->t_state &= ~TS_BUSY;
++	if (ttypull(t)) {
++		t->t_state |= TS_TIMEOUT;
++		callout_schedule(&t->t_rstrt_ch, 1);
++	}
++	splx(s);
++}
++
++void
++kwcons_stop(struct tty *t, int flag)
++{
++}
++
++static int
++kwcons_param(struct tty *t, struct termios *c)
++{
++	t->t_ispeed = c->c_ispeed;
++	t->t_ospeed = c->c_ospeed;
++	t->t_cflag = c->c_cflag;
++	return 0;
++}
++
++/* IRQ 1: input is readable (or the window was resized). */
++static void
++kwcons_intr(void *priv)
++{
++	struct kwcons_softc *sc = priv;
++
++	softint_schedule(sc->sc_rd_sih);
++}
++
++static void
++kwcons_softintr(void *priv)
++{
++	struct kwcons_softc *sc = priv;
++	struct tty *t = sc->sc_tty;
++	char buf[128];
++	ssize_t n;
++
++	while ((n = wasi_console_read(buf, sizeof(buf))) > 0) {
++		for (ssize_t i = 0; i < n; i++) {
++			unsigned char ch = buf[i];
++
++			cn_check_magic(t->t_dev, ch, &kwcons_cnm_state);
++			t->t_linesw->l_rint(ch, t);
++		}
++	}
++}
+diff --git a/sys/arch/wasm/include/Makefile.headers b/sys/arch/wasm/include/Makefile.headers
+new file mode 100644
+index 00000000..3a7c5b50
+--- /dev/null
++++ b/sys/arch/wasm/include/Makefile.headers
+@@ -0,0 +1,4 @@
++# $NetBSD: Makefile.headers,v 1.1 2011/09/03 14:23:49 jmcneill Exp $
++
++headers:
++	sh genheaders.sh
+diff --git a/sys/arch/wasm/include/ansi.h b/sys/arch/wasm/include/ansi.h
+new file mode 100644
+index 00000000..c626c899
+--- /dev/null
++++ b/sys/arch/wasm/include/ansi.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#include <sys/common_ansi.h>
+diff --git a/sys/arch/wasm/include/aout_machdep.h b/sys/arch/wasm/include/aout_machdep.h
+new file mode 100644
+index 00000000..a435827d
+--- /dev/null
++++ b/sys/arch/wasm/include/aout_machdep.h
+@@ -0,0 +1,35 @@
++/* $NetBSD: aout_machdep.h,v 1.2 2009/10/21 16:06:59 snj Exp $ */
++
++/*-
++ * Copyright (c) 2007 Jared D. McNeill <jmcneill@invisible.ca>
++ * All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
++ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
++ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++ * POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#ifndef _ARCH_USERMODE_INCLUDE_AOUT_MACHDEP_H
++#define _ARCH_USERMODE_INCLUDE_AOUT_MACHDEP_H
++
++/* Ugh, why is this needed? */
++#define AOUT_LDPGSZ	4096
++
++#endif /* !_ARCH_USERMODE_INCLUDE_AOUT_MACHDEP_H */
+diff --git a/sys/arch/wasm/include/asm.h b/sys/arch/wasm/include/asm.h
+new file mode 100644
+index 00000000..c1581675
+--- /dev/null
++++ b/sys/arch/wasm/include/asm.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_ASM_H_
++#define _WASM_ASM_H_
++/* No assembler sources; the kernel is C. The JSPI entry points are in locore.S. */
++#ifdef _LP64
++#define iLONG	i64
++#else
++#define iLONG	i32
++#endif
++#endif
+diff --git a/sys/arch/wasm/include/bswap.h b/sys/arch/wasm/include/bswap.h
+new file mode 100644
+index 00000000..d9ef1632
+--- /dev/null
++++ b/sys/arch/wasm/include/bswap.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_BSWAP_H_
++#define _WASM_BSWAP_H_
++#include <machine/byte_swap.h>
++#define __BSWAP_RENAME
++#include <sys/bswap.h>
++#endif
+diff --git a/sys/arch/wasm/include/bus.h b/sys/arch/wasm/include/bus.h
+new file mode 100644
+index 00000000..43f0538b
+--- /dev/null
++++ b/sys/arch/wasm/include/bus.h
+@@ -0,0 +1,47 @@
++/* $NetBSD: bus.h,v 1.5 2019/09/23 16:17:58 skrll Exp $ */
++
++/*-
++ * Copyright (c) 2011 Jared D. McNeill <jmcneill@invisible.ca>
++ * All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
++ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
++ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++ * POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#ifndef _ARCH_USERMODE_INCLUDE_BUS_H
++#define _ARCH_USERMODE_INCLUDE_BUS_H
++
++struct bus_space_tag;
++typedef struct bus_space_tag *bus_space_tag_t;
++
++typedef vaddr_t bus_space_handle_t;
++
++#define PRIxBSH		PRIxVADDR
++
++typedef paddr_t bus_addr_t;
++
++#define PRIxBUSADDR	PRIxPADDR
++
++bool bus_space_is_equal(bus_space_tag_t, bus_space_tag_t);
++bool bus_space_handle_is_equal(bus_space_tag_t, bus_space_handle_t,
++    bus_space_handle_t);
++
++#endif /* !_ARCH_USERMODE_INCLUDE_BUS_H */
+diff --git a/sys/arch/wasm/include/byte_swap.h b/sys/arch/wasm/include/byte_swap.h
+new file mode 100644
+index 00000000..480597af
+--- /dev/null
++++ b/sys/arch/wasm/include/byte_swap.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_BYTE_SWAP_H_
++#define _WASM_BYTE_SWAP_H_
++
++#ifndef _LOCORE
++#include <sys/stdint.h>
++__BEGIN_DECLS
++#define	__BYTE_SWAP_U64_VARIABLE __byte_swap_u64_variable
++static __inline uint64_t
++__byte_swap_u64_variable(uint64_t v)
++{
++	return __builtin_bswap64(v);
++}
++
++#define	__BYTE_SWAP_U32_VARIABLE __byte_swap_u32_variable
++static __inline uint32_t
++__byte_swap_u32_variable(uint32_t v)
++{
++	return __builtin_bswap32(v);
++}
++
++#define	__BYTE_SWAP_U16_VARIABLE __byte_swap_u16_variable
++static __inline uint16_t
++__byte_swap_u16_variable(uint16_t v)
++{
++	return __builtin_bswap16(v);
++}
++__END_DECLS
++#endif /* !_LOCORE */
++#endif /* _WASM_BYTE_SWAP_H_ */
+diff --git a/sys/arch/wasm/include/cdefs.h b/sys/arch/wasm/include/cdefs.h
+new file mode 100644
+index 00000000..e8c9b638
+--- /dev/null
++++ b/sys/arch/wasm/include/cdefs.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_CDEFS_H_
++#define _WASM_CDEFS_H_
++#define	__ALIGNBYTES	((size_t)(__BIGGEST_ALIGNMENT__ - 1U))
++/* wasm has no return addresses; LOCKDEBUG's caller records are 0. */
++#define	__builtin_return_address(l)	((void *)0)
++#endif
+diff --git a/sys/arch/wasm/include/cpu.h b/sys/arch/wasm/include/cpu.h
+new file mode 100644
+index 00000000..4c030b13
+--- /dev/null
++++ b/sys/arch/wasm/include/cpu.h
+@@ -0,0 +1,57 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_CPU_H_
++#define _WASM_CPU_H_
++
++#if defined(_KERNEL) || defined(_KMEMUSER)
++#include <sys/cpu_data.h>
++#include <sys/device_if.h>
++
++struct cpu_info {
++	struct cpu_data	ci_data;	/* MI per-cpu data */
++	device_t	ci_dev;
++	cpuid_t		ci_cpuid;
++	struct lwp	*ci_curlwp;
++	struct lwp	*ci_onproc;
++	int		ci_want_resched;
++	int		ci_idepth;
++	int		ci_mtx_count;
++	int		ci_mtx_oldspl;
++	volatile int	ci_astpending;
++	struct kw_cpu	*ci_kw;		/* kwemu state (kw_cpu_storage) */
++};
++
++extern struct cpu_info cpu_info_store;
++#define	curcpu()	(&cpu_info_store)
++#define	cpu_number()	0
++#define	CPU_IS_PRIMARY(ci)	1
++#define	CPU_INFO_ITERATOR	int
++#define	CPU_INFO_FOREACH(cii, ci)	\
++	(void)cii, ci = &cpu_info_store; ci != NULL; ci = NULL
++
++#define	curlwp		(cpu_info_store.ci_curlwp)
++#define	__HAVE_CPU_CURLWP
++
++#define	cpu_proc_fork(p1, p2)
++#define	cpu_idle()	wasm_cpu_idle()
++void	wasm_cpu_idle(void);
++
++#define	aston(ci)	((ci)->ci_astpending = 1)
++void	cpu_need_resched(struct cpu_info *, struct lwp *, int);
++void	cpu_signotify(struct lwp *);
++void	cpu_need_proftick(struct lwp *);
++void	userret(struct lwp *);
++
++struct clockframe {
++	int	cf_user;
++};
++#define	CLKF_USERMODE(cf)	((cf)->cf_user)
++#define	CLKF_PC(cf)		0
++#define	CLKF_INTR(cf)		0
++
++#define	DELAY(us)	wasm_delay(us)
++#define	delay(us)	wasm_delay(us)
++void	wasm_delay(unsigned int);
++
++#endif /* _KERNEL || _KMEMUSER */
++#endif /* _WASM_CPU_H_ */
+diff --git a/sys/arch/wasm/include/cpufunc.h b/sys/arch/wasm/include/cpufunc.h
+new file mode 100644
+index 00000000..c166771a
+--- /dev/null
++++ b/sys/arch/wasm/include/cpufunc.h
+@@ -0,0 +1,6 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_CPUFUNC_H_
++#define _WASM_CPUFUNC_H_
++/* Nothing: the kernel has no privileged instructions on wasm. */
++#endif
+diff --git a/sys/arch/wasm/include/db_machdep.h b/sys/arch/wasm/include/db_machdep.h
+new file mode 100644
+index 00000000..8c27cf5f
+--- /dev/null
++++ b/sys/arch/wasm/include/db_machdep.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_DB_MACHDEP_H_
++#define _WASM_DB_MACHDEP_H_
++/* No DDB: there is no way to stop the kernel from outside a wasm module. */
++#include <sys/types.h>
++typedef vaddr_t		db_addr_t;
++typedef long		db_expr_t;
++typedef struct {
++	register_t regs[2];
++} db_regs_t;
++extern db_regs_t	ddb_regs;
++#define	DDB_REGS	(&ddb_regs)
++#define	PC_REGS(regs)	((regs)->regs[0])
++#define	BKPT_INST	0
++#define	BKPT_SIZE	4
++#define	BKPT_SET(inst, addr)	(inst)
++#define	IS_BREAKPOINT_TRAP(type, code)	0
++#define	IS_WATCHPOINT_TRAP(type, code)	0
++#define	inst_trap_return(ins)	0
++#define	inst_return(ins)	0
++#define	inst_call(ins)		0
++#define	inst_branch(ins)	0
++#define	inst_load(ins)		0
++#define	inst_store(ins)		0
++#endif
+diff --git a/sys/arch/wasm/include/disklabel.h b/sys/arch/wasm/include/disklabel.h
+new file mode 100644
+index 00000000..e55ab12b
+--- /dev/null
++++ b/sys/arch/wasm/include/disklabel.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_DISKLABEL_H_
++#define _WASM_DISKLABEL_H_
++#define	LABELUSESMBR	1
++#define	LABELSECTOR	1
++#define	LABELOFFSET	0
++#define	MAXPARTITIONS	16
++#define	OLDMAXPARTITIONS 8
++#define	RAW_PART	3
++#if HAVE_NBTOOL_CONFIG_H
++#include <nbinclude/sys/dkbad.h>
++#else
++#include <sys/dkbad.h>
++#endif
++struct cpu_disklabel {
++	struct dkbad bad;
++};
++#endif
+diff --git a/sys/arch/wasm/include/elf_machdep.h b/sys/arch/wasm/include/elf_machdep.h
+new file mode 100644
+index 00000000..a07d71a1
+--- /dev/null
++++ b/sys/arch/wasm/include/elf_machdep.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_ELF_MACHDEP_H_
++#define _WASM_ELF_MACHDEP_H_
++#define __aarch64__ 1
++#include <aarch64/elf_machdep.h>
++#undef __aarch64__
++#endif
+diff --git a/sys/arch/wasm/include/endian.h b/sys/arch/wasm/include/endian.h
+new file mode 100644
+index 00000000..89a2c43a
+--- /dev/null
++++ b/sys/arch/wasm/include/endian.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#include <sys/endian.h>
+diff --git a/sys/arch/wasm/include/endian_machdep.h b/sys/arch/wasm/include/endian_machdep.h
+new file mode 100644
+index 00000000..b3d5e0b5
+--- /dev/null
++++ b/sys/arch/wasm/include/endian_machdep.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#define _BYTE_ORDER _LITTLE_ENDIAN
+diff --git a/sys/arch/wasm/include/frame.h b/sys/arch/wasm/include/frame.h
+new file mode 100644
+index 00000000..6d12dde1
+--- /dev/null
++++ b/sys/arch/wasm/include/frame.h
+@@ -0,0 +1,6 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_FRAME_H_
++#define _WASM_FRAME_H_
++/* The guest's register state is struct kw_regs (machine/proc.h), not a trapframe. */
++#endif
+diff --git a/sys/arch/wasm/include/genheaders.sh b/sys/arch/wasm/include/genheaders.sh
+new file mode 100755
+index 00000000..7dcee3e9
+--- /dev/null
++++ b/sys/arch/wasm/include/genheaders.sh
+@@ -0,0 +1,89 @@
++#!/bin/sh
++#
++# Public domain
++#
++
++HDRS="asm.h"
++HDRS="$HDRS bswap.h"
++HDRS="$HDRS byte_swap.h"
++HDRS="$HDRS disklabel.h"
++HDRS="$HDRS elf_machdep.h"
++HDRS="$HDRS endian.h"
++HDRS="$HDRS endian_machdep.h"
++HDRS="$HDRS int_const.h"
++HDRS="$HDRS int_fmtio.h"
++HDRS="$HDRS int_limits.h"
++HDRS="$HDRS int_mwgwtypes.h"
++HDRS="$HDRS int_types.h"
++HDRS="$HDRS limits.h"
++HDRS="$HDRS netbsd32_machdep.h"
++HDRS="$HDRS param.h"
++HDRS="$HDRS ptrace.h"
++HDRS="$HDRS wchar_limits.h"
++HDRS="$HDRS cdefs.h"
++HDRS="$HDRS mcontext.h"
++HDRS="$HDRS frame_regs.h"
++HDRS="$HDRS cpufunc.h"
++
++for hdr in ${HDRS}; do
++	G="_USERMODE_$(echo ${hdr} | sed 's/\./_/g' | tr [a-z] [A-Z])"
++
++	cat > ${hdr} << EOF
++/* \$NetBSD\$ */
++
++/*
++ * Automatically generated by $0 on $(date)
++ * Do not modify directly!
++ */
++#ifndef $G
++#define $G
++
++#if defined(__i386__)
++#include "../../i386/include/${hdr}"
++#elif defined(__x86_64__)
++#include "../../amd64/include/${hdr}"
++#elif defined(__arm__)
++#include "../../arm/include/${hdr}"
++#else
++#error port me
++#endif
++EOF
++
++	# header specific quirks
++	if [ "$hdr" = "disklabel.h" ]; then
++		echo "#include <machine/types.h>" >> ${hdr}
++		echo "#ifndef __HAVE_OLD_DISKLABEL" >> ${hdr}
++		echo "#undef DISKUNIT" >> ${hdr}
++		echo "#undef DISKPART" >> ${hdr}
++		echo "#undef DISKMINOR" >> ${hdr}
++		echo "#endif" >> ${hdr}
++	elif [ "$hdr" = "ptrace.h" ]; then
++		echo "#undef __HAVE_PTRACE_MACHDEP" >> ${hdr}
++		echo "#undef __HAVE_PROCFS_MACHDEP" >> ${hdr}
++	elif [ "$hdr" = "param.h" ]; then
++		cat >> ${hdr} << EOF
++#ifdef __arm__
++#define MACHINE "evbarm"
++#define PGSHIFT 12
++#define NBPG (1 << PGSHIFT)
++#define PGOFSET (NBPG - 1)
++#define NKMEMPAGES_MIN_DEFAULT  ((8 * 1024 * 1024) >> PAGE_SHIFT)
++#endif
++EOF
++		echo "#undef UPAGES" >> ${hdr}
++		echo "#define UPAGES 12" >> ${hdr}
++		echo "#undef USPACE" >> ${hdr}
++		echo "#define USPACE (PAGE_SIZE*UPAGES)" >> ${hdr}
++		echo "" >> ${hdr}
++		echo "#undef NKMEMPAGES_MAX_UNLIMITED" >> ${hdr}
++		echo "#include \"opt_kmempages.h\"" >> ${hdr}
++		echo "" >> ${hdr}
++	elif [ "$hdr" = "elf_machdep.h" ]; then
++		echo "#ifdef ELF_MD_PROBE_FUNC" >> ${hdr}
++		echo "#undef ELF_MD_PROBE_FUNC" >> ${hdr}
++		echo "#endif" >> ${hdr}
++	fi
++
++	echo >>${hdr}
++	echo "#endif" >> ${hdr}
++done
+diff --git a/sys/arch/wasm/include/int_const.h b/sys/arch/wasm/include/int_const.h
+new file mode 100644
+index 00000000..6e66cdc7
+--- /dev/null
++++ b/sys/arch/wasm/include/int_const.h
+@@ -0,0 +1,33 @@
++/* $NetBSD: int_const.h,v 1.3 2025/01/12 09:05:28 skrll Exp $ */
++
++#ifndef __INTMAX_C_SUFFIX__
++
++#define __INT8_C_SUFFIX__
++#define __INT16_C_SUFFIX__
++#define __INT32_C_SUFFIX__
++#ifdef _LP64
++#define __INT64_C_SUFFIX__	L
++#else
++#define __INT64_C_SUFFIX__	LL
++#endif
++
++#define __UINT8_C_SUFFIX__
++#define __UINT16_C_SUFFIX__
++#define __UINT32_C_SUFFIX__	U
++#ifdef _LP64
++#define __UINT64_C_SUFFIX__	UL
++#else
++#define __UINT64_C_SUFFIX__	ULL
++#endif
++
++#ifdef _LP64
++#define __INTMAX_C_SUFFIX__	L
++#define __UINTMAX_C_SUFFIX__	UL
++#else
++#define __INTMAX_C_SUFFIX__	LL
++#define __UINTMAX_C_SUFFIX__	ULL
++#endif
++
++#endif
++
++#include <sys/common_int_const.h>
+diff --git a/sys/arch/wasm/include/int_fmtio.h b/sys/arch/wasm/include/int_fmtio.h
+new file mode 100644
+index 00000000..75853f86
+--- /dev/null
++++ b/sys/arch/wasm/include/int_fmtio.h
+@@ -0,0 +1,381 @@
++/*	$NetBSD: int_fmtio.h,v 1.4 2019/04/17 11:01:19 mrg Exp $	*/
++
++/*-
++ * Copyright (c) 2001 The NetBSD Foundation, Inc.
++ * All rights reserved.
++ *
++ * This code is derived from software contributed to The NetBSD Foundation
++ * by Klaus Klein.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
++ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
++ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++ * POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#ifndef _WASM_INT_FMTIO_H_
++#define _WASM_INT_FMTIO_H_
++
++#ifdef __INTPTR_FMTd__
++#include <sys/common_int_fmtio.h>
++#else
++/*
++ * 7.8.1 Macros for format specifiers
++ */
++
++/* fprintf macros for signed integers */
++#define	PRId8		"hhd"	/* int8_t		*/
++#define	PRId16		"hd"	/* int16_t		*/
++#define	PRId32		"d"	/* int32_t		*/
++#ifdef _LP64
++#define	PRId64		"ld"	/* int64_t		*/
++#else
++#define	PRId64		"lld"	/* int64_t		*/
++#endif
++#define	PRIdLEAST8	"hhd"	/* int_least8_t		*/
++#define	PRIdLEAST16	"hd"	/* int_least16_t	*/
++#define	PRIdLEAST32	"d"	/* int_least32_t	*/
++#ifdef _LP64
++#define	PRIdLEAST64	"ld"	/* int_least64_t	*/
++#define	PRIdFAST8	"d"	/* int_fast8_t		*/
++#define	PRIdFAST16	"d"	/* int_fast16_t		*/
++#else
++#define	PRIdLEAST64	"lld"	/* int_least64_t	*/
++#define	PRIdFAST8	"hhd"	/* int_fast8_t		*/
++#define	PRIdFAST16	"hd"	/* int_fast16_t		*/
++#endif
++#define	PRIdFAST32	"d"	/* int_fast32_t		*/
++#ifdef _LP64
++#define	PRIdFAST64	"ld"	/* int_fast64_t		*/
++#define	PRIdMAX		"ld"	/* intmax_t		*/
++#else
++#define	PRIdFAST64	"lld"	/* int_fast64_t		*/
++#define	PRIdMAX		"lld"	/* intmax_t		*/
++#endif
++#define	PRIdPTR		"ld"	/* intptr_t		*/
++
++#define	PRIi8		"hhi"	/* int8_t		*/
++#define	PRIi16		"hi"	/* int16_t		*/
++#define	PRIi32		"i"	/* int32_t		*/
++#ifdef _LP64
++#define	PRIi64		"li"	/* int64_t		*/
++#else
++#define	PRIi64		"lli"	/* int64_t		*/
++#endif
++#define	PRIiLEAST8	"hhi"	/* int_least8_t		*/
++#define	PRIiLEAST16	"hi"	/* int_least16_t	*/
++#define	PRIiLEAST32	"i"	/* int_least32_t	*/
++#ifdef _LP64
++#define	PRIiLEAST64	"li"	/* int_least64_t	*/
++#define	PRIiFAST8	"i"	/* int_fast8_t		*/
++#define	PRIiFAST16	"i"	/* int_fast16_t		*/
++#else
++#define	PRIiLEAST64	"lli"	/* int_least64_t	*/
++#define	PRIiFAST8	"hhi"	/* int_fast8_t		*/
++#define	PRIiFAST16	"hi"	/* int_fast16_t		*/
++#endif
++#define	PRIiFAST32	"i"	/* int_fast32_t		*/
++#ifdef _LP64
++#define	PRIiFAST64	"li"	/* int_fast64_t		*/
++#define	PRIiMAX		"li"	/* intmax_t		*/
++#else
++#define	PRIiFAST64	"lli"	/* int_fast64_t		*/
++#define	PRIiMAX		"lli"	/* intmax_t		*/
++#endif
++#define	PRIiPTR		"li"	/* intptr_t		*/
++
++/* fprintf macros for unsigned integers */
++
++#define	PRIo8		"hho"	/* uint8_t		*/
++#define	PRIo16		"ho"	/* uint16_t		*/
++#define	PRIo32		"o"	/* uint32_t		*/
++#ifdef _LP64
++#define	PRIo64		"lo"	/* uint64_t		*/
++#else
++#define	PRIo64		"llo"	/* uint64_t		*/
++#endif
++#define	PRIoLEAST8	"o"	/* uint_least8_t	*/
++#define	PRIoLEAST16	"hho"	/* uint_least16_t	*/
++#define	PRIoLEAST32	"ho"	/* uint_least32_t	*/
++#ifdef _LP64
++#define	PRIoLEAST64	"lo"	/* uint_least64_t	*/
++#define	PRIoFAST8	"o"	/* uint_fast8_t		*/
++#define	PRIoFAST16	"o"	/* uint_fast16_t	*/
++#else
++#define	PRIoLEAST64	"llo"	/* uint_least64_t	*/
++#define	PRIoFAST8	"hho"	/* uint_fast8_t		*/
++#define	PRIoFAST16	"ho"	/* uint_fast16_t	*/
++#endif
++#define	PRIoFAST32	"o"	/* uint_fast32_t	*/
++#ifdef _LP64
++#define	PRIoFAST64	"lo"	/* uint_fast64_t	*/
++#define	PRIoMAX		"lo"	/* uintmax_t		*/
++#else
++#define	PRIoFAST64	"llo"	/* uint_fast64_t	*/
++#define	PRIoMAX		"llo"	/* uintmax_t		*/
++#endif
++#define	PRIoPTR		"lo"	/* uintptr_t		*/
++
++#define	PRIu8		"hhu"	/* uint8_t		*/
++#define	PRIu16		"hu"	/* uint16_t		*/
++#define	PRIu32		"u"	/* uint32_t		*/
++#ifdef _LP64
++#define	PRIu64		"lu"	/* uint64_t		*/
++#else
++#define	PRIu64		"llu"	/* uint64_t		*/
++#endif
++#define	PRIuLEAST8	"hhu"	/* uint_least8_t	*/
++#define	PRIuLEAST16	"hu"	/* uint_least16_t	*/
++#define	PRIuLEAST32	"u"	/* uint_least32_t	*/
++#ifdef _LP64
++#define	PRIuLEAST64	"lu"	/* uint_least64_t	*/
++#define	PRIuFAST8	"u"	/* uint_fast8_t		*/
++#define	PRIuFAST16	"u"	/* uint_fast16_t	*/
++#else
++#define	PRIuLEAST64	"llu"	/* uint_least64_t	*/
++#define	PRIuFAST8	"hhu"	/* uint_fast8_t		*/
++#define	PRIuFAST16	"hu"	/* uint_fast16_t	*/
++#endif
++#define	PRIuFAST32	"u"	/* uint_fast32_t	*/
++#ifdef _LP64
++#define	PRIuFAST64	"lu"	/* uint_fast64_t	*/
++#define	PRIuMAX		"lu"	/* uintmax_t		*/
++#else
++#define	PRIuFAST64	"llu"	/* uint_fast64_t	*/
++#define	PRIuMAX		"llu"	/* uintmax_t		*/
++#endif
++#define	PRIuPTR		"lu"	/* uintptr_t		*/
++
++#define	PRIx8		"hhx"	/* uint8_t		*/
++#define	PRIx16		"hx"	/* uint16_t		*/
++#define	PRIx32		"x"	/* uint32_t		*/
++#ifdef _LP64
++#define	PRIx64		"lx"	/* uint64_t		*/
++#else
++#define	PRIx64		"llx"	/* uint64_t		*/
++#endif
++#define	PRIxLEAST8	"x"	/* uint_least8_t	*/
++#define	PRIxLEAST16	"x"	/* uint_least16_t	*/
++#define	PRIxLEAST32	"x"	/* uint_least32_t	*/
++#ifdef _LP64
++#define	PRIxLEAST64	"lx"	/* uint_least64_t	*/
++#define	PRIxFAST8	"x"	/* uint_fast8_t		*/
++#define	PRIxFAST16	"x"	/* uint_fast16_t	*/
++#else
++#define	PRIxLEAST64	"llx"	/* uint_least64_t	*/
++#define	PRIxFAST8	"hhx"	/* uint_fast8_t		*/
++#define	PRIxFAST16	"hx"	/* uint_fast16_t	*/
++#endif
++#define	PRIxFAST32	"x"	/* uint_fast32_t	*/
++#ifdef _LP64
++#define	PRIxFAST64	"lx"	/* uint_fast64_t	*/
++#define	PRIxMAX		"lx"	/* uintmax_t		*/
++#else
++#define	PRIxFAST64	"llx"	/* uint_fast64_t	*/
++#define	PRIxMAX		"llx"	/* uintmax_t		*/
++#endif
++#define	PRIxPTR		"lx"	/* uintptr_t		*/
++
++#define	PRIX8		"hhX"	/* uint8_t		*/
++#define	PRIX16		"hX"	/* uint16_t		*/
++#define	PRIX32		"X"	/* uint32_t		*/
++#ifdef _LP64
++#define	PRIX64		"lX"	/* uint64_t		*/
++#else
++#define	PRIX64		"llX"	/* uint64_t		*/
++#endif
++#define	PRIXLEAST8	"X"	/* uint_least8_t	*/
++#define	PRIXLEAST16	"X"	/* uint_least16_t	*/
++#define	PRIXLEAST32	"X"	/* uint_least32_t	*/
++#ifdef _LP64
++#define	PRIXLEAST64	"lX"	/* uint_least64_t	*/
++#define	PRIXFAST8	"X"	/* uint_fast8_t		*/
++#define	PRIXFAST16	"X"	/* uint_fast16_t	*/
++#else
++#define	PRIXLEAST64	"llX"	/* uint_least64_t	*/
++#define	PRIXFAST8	"hhX"	/* uint_fast8_t		*/
++#define	PRIXFAST16	"hX"	/* uint_fast16_t	*/
++#endif
++#define	PRIXFAST32	"X"	/* uint_fast32_t	*/
++#ifdef _LP64
++#define	PRIXFAST64	"lX"	/* uint_fast64_t	*/
++#define	PRIXMAX		"lX"	/* uintmax_t		*/
++#else
++#define	PRIXFAST64	"llX"	/* uint_fast64_t	*/
++#define	PRIXMAX		"llX"	/* uintmax_t		*/
++#endif
++#define	PRIXPTR		"lX"	/* uintptr_t		*/
++
++/* fscanf macros for signed integers */
++
++#define	SCNd8		"hhd"	/* int8_t		*/
++#define	SCNd16		"hd"	/* int16_t		*/
++#define	SCNd32		"d"	/* int32_t		*/
++#ifdef _LP64
++#define	SCNd64		"ld"	/* int64_t		*/
++#else
++#define	SCNd64		"lld"	/* int64_t		*/
++#endif
++#define	SCNdLEAST8	"hhd"	/* int_least8_t		*/
++#define	SCNdLEAST16	"hd"	/* int_least16_t	*/
++#define	SCNdLEAST32	"d"	/* int_least32_t	*/
++#ifdef _LP64
++#define	SCNdLEAST64	"ld"	/* int_least64_t	*/
++#define	SCNdFAST8	"d"	/* int_fast8_t		*/
++#define	SCNdFAST16	"d"	/* int_fast16_t		*/
++#else
++#define	SCNdLEAST64	"lld"	/* int_least64_t	*/
++#define	SCNdFAST8	"hhd"	/* int_fast8_t		*/
++#define	SCNdFAST16	"hd"	/* int_fast16_t		*/
++#endif
++#define	SCNdFAST32	"d"	/* int_fast32_t		*/
++#ifdef _LP64
++#define	SCNdFAST64	"ld"	/* int_fast64_t		*/
++#define	SCNdMAX		"ld"	/* intmax_t		*/
++#else
++#define	SCNdFAST64	"lld"	/* int_fast64_t		*/
++#define	SCNdMAX		"lld"	/* intmax_t		*/
++#endif
++#define	SCNdPTR		"ld"	/* intptr_t		*/
++
++#define	SCNi8		"hhi"	/* int8_t		*/
++#define	SCNi16		"hi"	/* int16_t		*/
++#define	SCNi32		"i"	/* int32_t		*/
++#ifdef _LP64
++#define	SCNi64		"li"	/* int64_t		*/
++#else
++#define	SCNi64		"lli"	/* int64_t		*/
++#endif
++#define	SCNiLEAST8	"hhi"	/* int_least8_t		*/
++#define	SCNiLEAST16	"hi"	/* int_least16_t	*/
++#define	SCNiLEAST32	"i"	/* int_least32_t	*/
++#ifdef _LP64
++#define	SCNiLEAST64	"li"	/* int_least64_t	*/
++#define	SCNiFAST8	"i"	/* int_fast8_t		*/
++#define	SCNiFAST16	"i"	/* int_fast16_t		*/
++#else
++#define	SCNiLEAST64	"lli"	/* int_least64_t	*/
++#define	SCNiFAST8	"hhi"	/* int_fast8_t		*/
++#define	SCNiFAST16	"hi"	/* int_fast16_t		*/
++#endif
++#define	SCNiFAST32	"i"	/* int_fast32_t		*/
++#ifdef _LP64
++#define	SCNiFAST64	"li"	/* int_fast64_t		*/
++#define	SCNiMAX		"li"	/* intmax_t		*/
++#else
++#define	SCNiFAST64	"lli"	/* int_fast64_t		*/
++#define	SCNiMAX		"lli"	/* intmax_t		*/
++#endif
++#define	SCNiPTR		"li"	/* intptr_t		*/
++
++/* fscanf macros for unsigned integers */
++
++#define	SCNo8		"hho"	/* uint8_t		*/
++#define	SCNo16		"ho"	/* uint16_t		*/
++#define	SCNo32		"o"	/* uint32_t		*/
++#ifdef _LP64
++#define	SCNo64		"lo"	/* uint64_t		*/
++#else
++#define	SCNo64		"llo"	/* uint64_t		*/
++#endif
++#define	SCNoLEAST8	"hho"	/* uint_least8_t	*/
++#define	SCNoLEAST16	"ho"	/* uint_least16_t	*/
++#define	SCNoLEAST32	"o"	/* uint_least32_t	*/
++#ifdef _LP64
++#define	SCNoLEAST64	"lo"	/* uint_least64_t	*/
++#define	SCNoFAST8	"o"	/* uint_fast8_t		*/
++#define	SCNoFAST16	"o"	/* uint_fast16_t	*/
++#else
++#define	SCNoLEAST64	"llo"	/* uint_least64_t	*/
++#define	SCNoFAST8	"hho"	/* uint_fast8_t		*/
++#define	SCNoFAST16	"ho"	/* uint_fast16_t	*/
++#endif
++#define	SCNoFAST32	"o"	/* uint_fast32_t	*/
++#ifdef _LP64
++#define	SCNoFAST64	"lo"	/* uint_fast64_t	*/
++#define	SCNoMAX		"lo"	/* uintmax_t		*/
++#else
++#define	SCNoFAST64	"llo"	/* uint_fast64_t	*/
++#define	SCNoMAX		"llo"	/* uintmax_t		*/
++#endif
++#define	SCNoPTR		"lo"	/* uintptr_t		*/
++
++#define	SCNu8		"hhu"	/* uint8_t		*/
++#define	SCNu16		"hu"	/* uint16_t		*/
++#define	SCNu32		"u"	/* uint32_t		*/
++#ifdef _LP64
++#define	SCNu64		"lu"	/* uint64_t		*/
++#else
++#define	SCNu64		"llu"	/* uint64_t		*/
++#endif
++#define	SCNuLEAST8	"hhu"	/* uint_least8_t	*/
++#define	SCNuLEAST16	"hu"	/* uint_least16_t	*/
++#define	SCNuLEAST32	"u"	/* uint_least32_t	*/
++#ifdef _LP64
++#define	SCNuLEAST64	"lu"	/* uint_least64_t	*/
++#define	SCNuFAST8	"u"	/* uint_fast8_t		*/
++#define	SCNuFAST16	"u"	/* uint_fast16_t	*/
++#else
++#define	SCNuLEAST64	"llu"	/* uint_least64_t	*/
++#define	SCNuFAST8	"hhu"	/* uint_fast8_t		*/
++#define	SCNuFAST16	"hu"	/* uint_fast16_t	*/
++#endif
++#define	SCNuFAST32	"u"	/* uint_fast32_t	*/
++#ifdef _LP64
++#define	SCNuFAST64	"lu"	/* uint_fast64_t	*/
++#define	SCNuMAX		"lu"	/* uintmax_t		*/
++#else
++#define	SCNuFAST64	"llu"	/* uint_fast64_t	*/
++#define	SCNuMAX		"llu"	/* uintmax_t		*/
++#endif
++#define	SCNuPTR		"lu"	/* uintptr_t		*/
++
++#define	SCNx8		"hhx"	/* uint8_t		*/
++#define	SCNx16		"hx"	/* uint16_t		*/
++#define	SCNx32		"x"	/* uint32_t		*/
++#ifdef _LP64
++#define	SCNx64		"lx"	/* uint64_t		*/
++#else
++#define	SCNx64		"llx"	/* uint64_t		*/
++#endif
++#define	SCNxLEAST8	"hhx"	/* uint_least8_t	*/
++#define	SCNxLEAST16	"hx"	/* uint_least16_t	*/
++#define	SCNxLEAST32	"x"	/* uint_least32_t	*/
++#ifdef _LP64
++#define	SCNxLEAST64	"lx"	/* uint_least64_t	*/
++#define	SCNxFAST8	"x"	/* uint_fast8_t		*/
++#define	SCNxFAST16	"x"	/* uint_fast16_t	*/
++#else
++#define	SCNxLEAST64	"llx"	/* uint_least64_t	*/
++#define	SCNxFAST8	"hhx"	/* uint_fast8_t		*/
++#define	SCNxFAST16	"hx"	/* uint_fast16_t	*/
++#endif
++#define	SCNxFAST32	"x"	/* uint_fast32_t	*/
++#ifdef _LP64
++#define	SCNxFAST64	"lx"	/* uint_fast64_t	*/
++#define	SCNxMAX		"lx"	/* uintmax_t		*/
++#else
++#define	SCNxFAST64	"llx"	/* uint_fast64_t	*/
++#define	SCNxMAX		"llx"	/* uintmax_t		*/
++#endif
++#define	SCNxPTR		"lx"	/* uintptr_t		*/
++
++#endif /* !__INTPTR_FMTd__ */
++
++#endif /* !_WASM_INT_FMTIO_H_ */
+diff --git a/sys/arch/wasm/include/int_limits.h b/sys/arch/wasm/include/int_limits.h
+new file mode 100644
+index 00000000..cc827862
+--- /dev/null
++++ b/sys/arch/wasm/include/int_limits.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#include <sys/common_int_limits.h>
+diff --git a/sys/arch/wasm/include/int_mwgwtypes.h b/sys/arch/wasm/include/int_mwgwtypes.h
+new file mode 100644
+index 00000000..1556ad01
+--- /dev/null
++++ b/sys/arch/wasm/include/int_mwgwtypes.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#include <sys/common_int_mwgwtypes.h>
+diff --git a/sys/arch/wasm/include/int_types.h b/sys/arch/wasm/include/int_types.h
+new file mode 100644
+index 00000000..328fe358
+--- /dev/null
++++ b/sys/arch/wasm/include/int_types.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#include <sys/common_int_types.h>
+diff --git a/sys/arch/wasm/include/intr.h b/sys/arch/wasm/include/intr.h
+new file mode 100644
+index 00000000..1ed6eb8b
+--- /dev/null
++++ b/sys/arch/wasm/include/intr.h
+@@ -0,0 +1,51 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_INTR_H_
++#define _WASM_INTR_H_
++
++#include <machine/intrdefs.h>
++
++#ifdef _KERNEL
++/*
++ * Nothing interrupts kernel code on wasm: "interrupts" are bits in
++ * wasm_host_irqs the host writes, polled at defined points (intr.c). The
++ * spl level is a variable; raising it only defers softints.
++ */
++void	splinit(void);
++int	splraise(int);
++void	spllower(int);
++#define	spl0()		spllower(IPL_NONE)
++#define	splx(x)		spllower(x)
++
++typedef uint8_t ipl_t;
++typedef struct {
++	ipl_t _ipl;
++} ipl_cookie_t;
++
++static inline ipl_cookie_t
++makeiplcookie(ipl_t ipl)
++{
++	return (ipl_cookie_t){._ipl = ipl};
++}
++
++static inline int
++splraiseipl(ipl_cookie_t icookie)
++{
++	return splraise(icookie._ipl);
++}
++
++#include <sys/spl.h>
++
++/* Host IRQ bits (wasm_host_irqs), fixed by the host (js/core). */
++#define	WASM_IRQ_CONSOLE	1
++#define	WASM_IRQ_NET		2
++#define	WASM_IRQ_BLOCK		3
++#define	WASM_IRQ_SYNC		4
++
++typedef void (*wasm_irq_handler_t)(void *);
++void	wasm_irq_establish(int irq, wasm_irq_handler_t, void *);
++void	wasm_poll_irqs(void);
++extern volatile uint32_t wasm_host_irqs;
++
++#endif /* _KERNEL */
++#endif /* _WASM_INTR_H_ */
+diff --git a/sys/arch/wasm/include/intrdefs.h b/sys/arch/wasm/include/intrdefs.h
+new file mode 100644
+index 00000000..82e9327d
+--- /dev/null
++++ b/sys/arch/wasm/include/intrdefs.h
+@@ -0,0 +1,42 @@
++/* $NetBSD: intrdefs.h,v 1.2 2009/10/21 16:06:59 snj Exp $ */
++
++/*-
++ * Copyright (c) 2007 Jared D. McNeill <jmcneill@invisible.ca>
++ * All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
++ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
++ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++ * POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#ifndef _ARCH_USERMODE_INCLUDE_INTRDEFS_H
++#define _ARCH_USERMODE_INCLUDE_INTRDEFS_H
++
++#define IPL_NONE	0
++#define IPL_SOFTCLOCK	1
++#define IPL_SOFTBIO	2
++#define IPL_SOFTNET	3
++#define IPL_SOFTSERIAL	4
++#define IPL_VM		5
++#define IPL_SCHED	6
++#define IPL_HIGH	7
++#define NIPL		8
++
++#endif /* !_ARCH_USERMODE_INCLUDE_INTRDEFS_H */
+diff --git a/sys/arch/wasm/include/kcore.h b/sys/arch/wasm/include/kcore.h
+new file mode 100644
+index 00000000..8f2bef7c
+--- /dev/null
++++ b/sys/arch/wasm/include/kcore.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_KCORE_H_
++#define _WASM_KCORE_H_
++typedef struct cpu_kcore_hdr {
++	uint64_t kh_misc[8];
++	phys_ram_seg_t kh_ramsegs[0];
++} cpu_kcore_hdr_t;
++#endif
+diff --git a/sys/arch/wasm/include/kw_emu.h b/sys/arch/wasm/include/kw_emu.h
+new file mode 100644
+index 00000000..7db67911
+--- /dev/null
++++ b/sys/arch/wasm/include/kw_emu.h
+@@ -0,0 +1,246 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Contract between the wasm Linux kernel (arch side) and the guest CPU
++ * emulator ("kwemu", Zig, src/a64 on top of the MMU in src/emu). The
++ * emulator is a freestanding library with no allocator and no global
++ * mutable state: everything lives in the kernel-owned struct kw_cpu, and
++ * guest registers in a kernel-owned struct kw_regs (normally inside the
++ * task's pt_regs).
++ *
++ * Guest ISA: AArch64, A64 instruction set, ARMv8.0-A user mode (EL0),
++ * little-endian, with FP and AdvSIMD. No SVE, pointer authentication or
++ * MTE; the PAC and BTI encodings in the hint space run as NOPs. The crypto
++ * extensions, LSE atomics, SHA-512 and SHA-3 are optional features
++ * (KW_ISA_*, below), enabled only when this build implements them.
++ * .agents/a64.md lists which instructions are implemented; every other
++ * encoding raises KW_EV_ILLEGAL.
++ *
++ * Memory model: kernel and emulator share one wasm64 linear memory. A
++ * "physical address" is a linear-memory address minus cpu->phys_base.
++ * The emulator walks the kernel's user page tables itself, like hardware:
++ * the kernel writes PTEs and calls the flush hooks below.
++ *
++ * Page-table format (the RISC-V Sv48 layout, independent of the guest ISA:
++ * 4 KiB pages, 4 levels, 512 entries per level, 8-byte little-endian PTEs;
++ * user virtual addresses below 2^48, all four levels' index bits, with no
++ * sign-extended upper half):
++ *   bit 0 V, 1 R, 2 W, 3 X, 4 U, 5 G, 6 A, 7 D, bits 8-9 software,
++ *   bits 10..53 PPN (physical address >> 12).
++ * A valid PTE with R=W=X=0 points to the next level. Leaves are only
++ * honoured at the last level (no huge pages). User access needs U=1.
++ * The emulator never writes PTEs: an access with A=0, or a store with
++ * D=0, raises KW_EV_FAULT so the kernel can set the bits.
++ *
++ * Decoded-code cache: kw_run decodes guest code into blocks of up
++ * to 64 instructions inside one page (src/a64/tier.zig) and keeps them in
++ * struct kw_cpu, keyed by virtual pc and trusted only under the exec-TLB
++ * fill they were checked against. Every flush below (kw_flush_tlb_range()
++ * of a page that maps the code, kw_flush_tlb_all(), kw_set_pgd()) makes
++ * each block be checked again (same physical page, same instruction
++ * words) before it runs; kw_set_isa() and kw_host_reset() drop them all.
++ * So:
++ *  - Stores by this CPU's guest code into decoded code are tracked exactly
++ *    and take effect at the next instruction (self-modifying code needs no
++ *    flush), including stores through another virtual alias of the page.
++ *  - Code the kernel writes (or another CPU's guest writes) is seen after
++ *    a flush of a page that maps it on this CPU, or after IC IVAU of the
++ *    line by any guest on any CPU (+ ISB), as on hardware with
++ *    CTR_EL0.DIC = IDC = 0. A kernel that rewrites code in place must
++ *    therefore flush the page (it already must when it changes a mapping).
++ *  - Several CPUs: IC IVAU on one CPU is seen by every other CPU at its
++ *    next decoded-block boundary (at most 64 instructions later) or kw_run
++ *    entry, through a code epoch in kwemu's static data; no kernel action
++ *    is needed.
++ * Decoded blocks hold no state the kernel must save: a task's registers
++ * are in struct kw_regs whenever kw_run returns.
++ *
++ * Several CPUs: an SMP kernel gives each CPU its own struct
++ * kw_cpu, used only by that CPU's thread, on one shared memory. kwemu
++ * built with wasm atomics (zig build -Dkwemu-atomics) makes barriers (DMB,
++ * DSB) full barriers, exclusives and LSE atomics atomic, and IC IVAU
++ * visible to every CPU (above); without atomics everything assumes one CPU.
++ *
++ * jit_busy / flush_all: the window in which a CPU compiles JIT code and
++ * another CPU may skip waiting for its TLB flush. kwemu sets jit_busy while
++ * it compiles (with the JIT built in), a window in which it reads no guest
++ * memory or page table; a CPU that finds it set may set flush_all instead
++ * of waiting for this CPU's TLB flush, and kwemu then flushes its whole TLB
++ * when the compile ends, before it runs guest code again.
++ */
++#ifndef KW_EMU_H
++#define KW_EMU_H
++
++#ifdef __KERNEL__
++#include <linux/types.h>
++#else
++#include <stdint.h>
++#endif
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define KW_ABI_VERSION 4
++
++/*
++ * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
++ * at 0, sp 248, pc 256, nzcv 264, fpcr 268, fpsr 272, tpidr_el0 280, and
++ * the 32 128-bit V registers at 288 (16-byte aligned; each is two
++ * little-endian 64-bit halves, low half first, i.e. the memory image of a
++ * little-endian __uint128_t). Register number 31 is SP or XZR depending on
++ * the instruction, as in the architecture; there is no x[31].
++ */
++struct kw_regs {
++	uint64_t x[31];
++	uint64_t sp;       /* SP_EL0 */
++	uint64_t pc;
++	uint32_t nzcv;     /* PSTATE.{N,Z,C,V} in bits 31..28 (as MRS NZCV
++			      reads them); the other bits are zero */
++	uint32_t fpcr;     /* FPCR as MSR/MRS see it */
++	uint32_t fpsr;     /* FPSR (cumulative exception flags, QC) */
++	uint32_t _pad;
++	uint64_t tpidr_el0;
++	uint64_t v[32][2] __attribute__((aligned(16)));
++} __attribute__((aligned(16)));
++
++enum kw_event_kind {
++	KW_EV_BUDGET = 0,      /* instruction budget used up (timer tick point) */
++	KW_EV_SYSCALL = 1,     /* SVC #imm (any imm); pc already past it; the
++				  number is in x8, the arguments in x0..x5 */
++	KW_EV_FAULT = 2,       /* page fault; pc at the faulting instruction */
++	KW_EV_ILLEGAL = 3,     /* unallocated or unimplemented encoding, UDF,
++				  HLT, HVC, SMC, a system register EL0 may not
++				  access; pc at it, ev.insn = the raw word */
++	KW_EV_BREAKPOINT = 4,  /* BRK #imm; pc at it, ev.insn = the raw word */
++	KW_EV_MISALIGNED = 5,  /* pc not 4-byte aligned (ev.addr = pc), or an
++				  exclusive or acquire/release access that is
++				  not naturally aligned (ev.addr = the
++				  address); pc at the instruction */
++	KW_EV_INTERRUPT = 6,   /* *cpu->irq_pending became non-zero */
++};
++
++enum kw_access {
++	KW_ACCESS_READ = 0,
++	KW_ACCESS_WRITE = 1,
++	KW_ACCESS_EXEC = 2,
++};
++
++struct kw_event {
++	uint32_t kind;    /* enum kw_event_kind */
++	uint32_t access;  /* enum kw_access, for KW_EV_FAULT */
++	uint64_t addr;    /* faulting guest virtual address (FAULT: any byte of
++			     the faulting page; MISALIGNED: the address;
++			     ILLEGAL/BREAKPOINT: the pc) */
++	uint64_t insn;    /* raw instruction, for KW_EV_ILLEGAL and
++			     KW_EV_BREAKPOINT */
++};
++
++/*
++ * Bytes the kernel must reserve for a struct kw_cpu (8-byte aligned): TLBs,
++ * the decoded-block cache and its op arena, JIT bookkeeping.
++ */
++#define KW_CPU_SIZE (9 * 1024 * 1024)
++
++/*
++ * Only the leading fields are public. The rest of the KW_CPU_SIZE bytes
++ * (TLBs, exclusive monitor, caches) belong to the emulator.
++ */
++struct kw_cpu {
++	uint64_t phys_base;            /* linear address of physical address 0 */
++	uint64_t pgd;                  /* physical address of the root table */
++	const volatile uint32_t *irq_pending; /* polled at least every 64
++						 instructions; may be NULL */
++	uint64_t budget;               /* instructions kw_run may execute */
++	uint64_t icount;               /* total instructions executed (stats) */
++	struct kw_event ev;            /* details of the last event */
++	/* see "jit_busy / flush_all" above */
++	uint32_t jit_busy;             /* written by kwemu only */
++	uint32_t flush_all;            /* set by other CPUs, cleared by kwemu */
++};
++
++/* Zero and initialise the whole KW_CPU_SIZE block. */
++void kw_cpu_init(struct kw_cpu *cpu);
++
++/*
++ * Run guest code from regs until an event. Returns enum kw_event_kind and
++ * fills cpu->ev. Never blocks, never re-enters the kernel.
++ * cpu->budget is decremented per retired instruction (SVC retires;
++ * faulting/illegal instructions do not) and cpu->icount advanced by the
++ * same amount; KW_EV_BUDGET when it reaches exactly 0 (returns at once if
++ * 0 on entry). *irq_pending is checked on entry and at the end of every
++ * decoded block, which is at least every 64 instructions and at every
++ * taken branch out of a block (a branch the decoder followed
++ * inside a page is not a check point). Every event leaves regs (incl. pc)
++ * exactly at an instruction boundary. Data accesses may be unaligned
++ * (SCTLR_EL1.A = 0); SP alignment is not checked.
++ */
++uint32_t kw_run(struct kw_cpu *cpu, struct kw_regs *regs);
++
++/* Switch address space: sets cpu->pgd, drops the TLB and the exclusive monitor. */
++void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
++
++void kw_flush_tlb_all(struct kw_cpu *cpu);
++void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);
++
++/*
++ * Clear the exclusive monitor (LDXR/STXR; call on every context switch /
++ * trap return, as exception entry and return clear it on hardware).
++ */
++void kw_clear_reservation(struct kw_cpu *cpu);
++
++uint32_t kw_abi_version(void);
++
++/*
++ * Optional ISA features beyond ARMv8.0-A with FP and AdvSIMD, one bit each
++ * (they map to the AT_HWCAP bits the kernel reports). Bits 8..63 are
++ * reserved. An instruction of a feature that is not implemented, or not
++ * enabled, raises KW_EV_ILLEGAL like any other unknown encoding.
++ * kw_isa_supported() says which ones this build implements.
++ */
++#define KW_ISA_AES	(1ULL << 0)	/* AESE, AESD, AESMC, AESIMC (HWCAP_AES) */
++#define KW_ISA_PMULL	(1ULL << 1)	/* PMULL/PMULL2 with 64-bit elements (HWCAP_PMULL) */
++#define KW_ISA_SHA1	(1ULL << 2)	/* SHA1C, SHA1P, SHA1M, SHA1H, SHA1SU0/1 (HWCAP_SHA1) */
++#define KW_ISA_SHA2	(1ULL << 3)	/* SHA256H, SHA256H2, SHA256SU0/1 (HWCAP_SHA2) */
++#define KW_ISA_CRC32	(1ULL << 4)	/* CRC32B/H/W/X, CRC32CB/H/W/X (HWCAP_CRC32) */
++#define KW_ISA_LSE	(1ULL << 5)	/* LSE atomics: CAS, CASP, SWP, LDADD, LDCLR,
++					   LDEOR, LDSET, LD{S,U}{MAX,MIN} (HWCAP_ATOMICS) */
++#define KW_ISA_SHA512	(1ULL << 6)	/* SHA512H, SHA512H2, SHA512SU0/1 (HWCAP_SHA512);
++					   needs KW_ISA_SHA2: kw_set_isa drops it without */
++#define KW_ISA_SHA3	(1ULL << 7)	/* EOR3, BCAX, RAX1, XAR (HWCAP_SHA3) */
++
++/* The KW_ISA_* features this kwemu build implements. */
++uint64_t kw_isa_supported(void);
++
++/*
++ * Enable the features in `isa` that are implemented (isa &
++ * kw_isa_supported()) and disable all others; returns the enabled set.
++ * kw_cpu_init enables every implemented feature. Call it once at boot,
++ * after kw_cpu_init and before the first kw_run. The kernel advertises
++ * exactly the returned set to user space (AT_HWCAP).
++ */
++uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
++
++/*
++ * The host changed under a live struct kw_cpu: the kernel's memory was
++ * restored into a new module instance (a snapshot). Drop everything that
++ * belongs to the old instance (compiled code, if a JIT is built in) and
++ * all decoded code. Call it before the first kw_run on the new instance.
++ */
++void kw_host_reset(struct kw_cpu *cpu);
++
++/*
++ * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
++ * blocks are compiled to wasm (src/a64/jit on the ISA-neutral core in
++ * src/emu/jitcore.zig). A library built with it imports these from wasm
++ * module "unkernel" (see src/emu/jitcore.zig for their contract):
++ *   uint32_t kw_host_jit_caps(void);
++ *   int32_t kw_host_jit_compile(const uint8_t *module, size_t len, uint32_t slot,
++ *                               uint32_t flags);
++ *   void kw_host_jit_free(uint32_t slot);
++ */
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* KW_EMU_H */
+diff --git a/sys/arch/wasm/include/kwbus.h b/sys/arch/wasm/include/kwbus.h
+new file mode 100644
+index 00000000..15bf95c0
+--- /dev/null
++++ b/sys/arch/wasm/include/kwbus.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_KWBUS_H_
++#define _WASM_KWBUS_H_
++/* The host's devices attach to kwbus, by type; no probing beyond the host saying so. */
++struct kwbus_attach_args {
++	int	kaa_type;
++#define	KWBUS_TYPE_CPU		0
++#define	KWBUS_TYPE_CLOCK	1
++#define	KWBUS_TYPE_CONS		2
++#define	KWBUS_TYPE_BLOCK	3
++#define	KWBUS_TYPE_NET		4
++	int	kaa_unit;
++};
++#endif
+diff --git a/sys/arch/wasm/include/limits.h b/sys/arch/wasm/include/limits.h
+new file mode 100644
+index 00000000..54ff9aac
+--- /dev/null
++++ b/sys/arch/wasm/include/limits.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#include <sys/common_limits.h>
+diff --git a/sys/arch/wasm/include/lock.h b/sys/arch/wasm/include/lock.h
+new file mode 100644
+index 00000000..f2eb6fb0
+--- /dev/null
++++ b/sys/arch/wasm/include/lock.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#include <sys/common_lock.h>
+diff --git a/sys/arch/wasm/include/lwp_private.h b/sys/arch/wasm/include/lwp_private.h
+new file mode 100644
+index 00000000..e8ab19e6
+--- /dev/null
++++ b/sys/arch/wasm/include/lwp_private.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++/* Nothing machine-dependent: the kernel does not run as a thread library host. */
+diff --git a/sys/arch/wasm/include/machdep.h b/sys/arch/wasm/include/machdep.h
+new file mode 100644
+index 00000000..4cc7bcab
+--- /dev/null
++++ b/sys/arch/wasm/include/machdep.h
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_MACHDEP_H_
++#define _WASM_MACHDEP_H_
++
++/* machdep.c */
++extern char	wasm_bootargs[];
++extern char	cpu_model[];
++extern vaddr_t	wasm_kernel_end, wasm_memory_end, wasm_kva_start, wasm_kva_end;
++extern paddr_t	wasm_avail_start, wasm_avail_end;
++void	wasm_reboot(int howto);
++void	consinit(void);
++void	kwcons_consinit(void);
++
++/* wasi.c: the host's WASI preview 1 imports */
++int64_t	wasi_clock_monotonic_ns(void);
++int64_t	wasi_clock_realtime_ns(void);
++ssize_t	wasi_console_write(const char *, size_t);
++ssize_t	wasi_console_read(char *, size_t);
++int	wasi_console_readable(void);
++void	wasi_idle(int64_t timeout_ns);
++void	wasi_yield(void);
++void	wasi_exit(int code) __dead;
++void	wasi_panic_write(const char *, size_t);
++size_t	wasi_args(char *buf, size_t len);
++int	wasi_random(void *, size_t);
++
++/* trap.c, syscall.c */
++void	wasm_user_loop(struct lwp *) __dead;
++void	syscall(struct lwp *);
++
++#endif /* _WASM_MACHDEP_H_ */
+diff --git a/sys/arch/wasm/include/mcontext.h b/sys/arch/wasm/include/mcontext.h
+new file mode 100644
+index 00000000..a502bf62
+--- /dev/null
++++ b/sys/arch/wasm/include/mcontext.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_MCONTEXT_H_
++#define _WASM_MCONTEXT_H_
++#define __aarch64__ 1
++#include <aarch64/mcontext.h>
++#undef __aarch64__
++#endif
+diff --git a/sys/arch/wasm/include/mutex.h b/sys/arch/wasm/include/mutex.h
+new file mode 100644
+index 00000000..6d810f94
+--- /dev/null
++++ b/sys/arch/wasm/include/mutex.h
+@@ -0,0 +1,71 @@
++/*	$NetBSD: mutex.h,v 1.6 2023/07/12 12:50:13 riastradh Exp $	*/
++
++/*-
++ * Copyright (c) 2002, 2006 The NetBSD Foundation, Inc.
++ * All rights reserved.
++ *
++ * This code is derived from software contributed to The NetBSD Foundation
++ * by Jason R. Thorpe and Andrew Doran.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
++ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
++ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++ * POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#ifndef _ARCH_USERMODE_INCLUDE_MUTEX_H_
++#define	_ARCH_USERMODE_INCLUDE_MUTEX_H_
++
++#include <sys/types.h>
++
++#ifdef __MUTEX_PRIVATE
++#include <machine/intr.h>
++#endif
++
++struct kmutex {
++	union {
++		volatile uintptr_t	mtxa_owner;
++#ifdef __MUTEX_PRIVATE
++		struct {
++			volatile uint8_t	mtxs_dummy;
++			ipl_cookie_t		mtxs_ipl;
++                        __cpu_simple_lock_t	mtxs_lock;
++			volatile uint8_t	mtxs_unused;
++		} s;
++#endif
++	} u;
++};
++
++#ifdef __MUTEX_PRIVATE
++
++#define	mtx_owner 			u.mtxa_owner
++#define	mtx_ipl 			u.s.mtxs_ipl
++#define	mtx_lock			u.s.mtxs_lock
++
++#define	__HAVE_SIMPLE_MUTEXES		1
++
++#define	MUTEX_CAS(p, o, n)		\
++    (atomic_cas_ulong((volatile unsigned long *)(p), (o), (n)) == (o))
++
++unsigned long	atomic_cas_ulong(volatile unsigned long *,
++    unsigned long, unsigned long);
++
++#endif	/* __MUTEX_PRIVATE */
++
++#endif /* _ARCH_USERMODE_INCLUDE_MUTEX_H_ */
+diff --git a/sys/arch/wasm/include/param.h b/sys/arch/wasm/include/param.h
+new file mode 100644
+index 00000000..8c6c52ba
+--- /dev/null
++++ b/sys/arch/wasm/include/param.h
+@@ -0,0 +1,57 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_PARAM_H_
++#define _WASM_PARAM_H_
++
++/*
++ * The kernel runs as a wasm64 module; user space is aarch64 (ARMv8.0-A
++ * EL0) under kwemu. MACHINE is what uname -m reports; pkgsrc keys on
++ * MACHINE_ARCH, so a NetBSD/evbarm64 user space and its packages fit.
++ */
++#define	_MACHINE	wasm
++#define	MACHINE		"wasm"
++#define	_MACHINE_ARCH	aarch64
++#define	MACHINE_ARCH	"aarch64"
++#define	MID_MACHINE	MID_AARCH64
++
++#define	ALIGNBYTES32	3
++#define	ALIGN32(p)	(((uintptr_t)(p) + ALIGNBYTES32) & ~ALIGNBYTES32)
++
++#define	PGSHIFT		12		/* LOG2(NBPG) */
++#define	NBPG		(1 << PGSHIFT)	/* bytes/page */
++#define	PGOFSET		(NBPG - 1)	/* byte offset into page */
++#define	NPTEPG		(NBPG / sizeof(pt_entry_t))
++
++#define	SSIZE		1		/* initial stack size/NBPG */
++#define	SINCR		1		/* increment of stack/NBPG */
++#define	UPAGES		4		/* pages of u-area: the LWP's C stack */
++#define	USPACE		(UPAGES * NBPG)
++#define	USPACE_ALIGN	0
++
++#define	MAXCPUS		1
++#define	COHERENCY_UNIT	64
++#define	CACHE_LINE_SIZE	64
++#define	MAXINTERP	MAXPATHLEN
++
++#ifndef MSGBUFSIZE
++#define	MSGBUFSIZE	(16 * NBPG)
++#endif
++
++#ifndef	NKMEMPAGES_MIN_DEFAULT
++#define	NKMEMPAGES_MIN_DEFAULT	((16 * 1024 * 1024) >> PAGE_SHIFT)
++#endif
++#ifndef	NKMEMPAGES_MAX_UNLIMITED
++#define	NKMEMPAGES_MAX_UNLIMITED	1
++#endif
++
++#define	MCLSHIFT	11
++#define	MCLBYTES	(1 << MCLSHIFT)
++#define	MSIZE		512
++
++#ifdef _KERNEL
++#include <sys/cdefs.h>
++#define	wasm_round_page(x)	(((vaddr_t)(x) + PGOFSET) & ~PGOFSET)
++#define	wasm_trunc_page(x)	((vaddr_t)(x) & ~PGOFSET)
++#endif
++
++#endif /* _WASM_PARAM_H_ */
+diff --git a/sys/arch/wasm/include/pcb.h b/sys/arch/wasm/include/pcb.h
+new file mode 100644
+index 00000000..481e19bd
+--- /dev/null
++++ b/sys/arch/wasm/include/pcb.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_PCB_H_
++#define _WASM_PCB_H_
++
++/*
++ * An LWP has two stacks: its C stack in linear memory (the u-area;
++ * __stack_pointer points into it) and its wasm call stack, which JSPI
++ * suspends and resumes keyed by the lwp pointer (locore.S, process.c).
++ */
++struct pcb {
++	vaddr_t		pcb_sp;		/* saved __stack_pointer */
++	void		*pcb_onfault;	/* copyin/copyout fault handler */
++	void		(*pcb_func)(void *);	/* a new LWP's first function (cpu_lwp_fork) */
++	void		*pcb_arg;
++	int		pcb_new;	/* the wasm stack has not run yet */
++};
++
++#endif /* _WASM_PCB_H_ */
+diff --git a/sys/arch/wasm/include/pmap.h b/sys/arch/wasm/include/pmap.h
+new file mode 100644
+index 00000000..cf49ac49
+--- /dev/null
++++ b/sys/arch/wasm/include/pmap.h
+@@ -0,0 +1,59 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_PMAP_H_
++#define _WASM_PMAP_H_
++
++/*
++ * User page tables use the RISC-V Sv48 layout (machine/kw_emu.h), walked
++ * by kwemu. The kernel itself is direct-mapped: virtual = physical =
++ * linear address. The pmap is NetBSD's machine-independent one with
++ * PMAP_HWPAGEWALKER (uvm/pmap), as on riscv; this is the MD part.
++ */
++#define	PMAP_GROWKERNEL		1
++#define	PMAP_STEAL_MEMORY	1
++#define	PMAP_MAP_POOLPAGE(pa)	((vaddr_t)(pa))
++#define	PMAP_UNMAP_POOLPAGE(va)	((paddr_t)(va))
++#define	PMAP_DIRECT
++#define	PMAP_DIRECT_MAP(pa)	((vaddr_t)(pa))
++#define	PMAP_DIRECT_UNMAP(va)	((paddr_t)(va))
++
++#define	VTOPHYS_FAILED	((paddr_t)-1L)
++paddr_t vtophys(vaddr_t);
++
++#ifdef _KERNEL
++#include <sys/types.h>
++#include <sys/queue.h>
++
++struct pmap {
++	struct pmap_statistics	pm_stats;
++	pd_entry_t		*pm_pdetab;	/* root table (Sv48 level 0), direct-mapped */
++	int			pm_refcnt;
++	int			pm_flags;
++};
++typedef struct pmap *pmap_t;
++
++extern struct pmap kernel_pmap_store;
++#define	pmap_wired_count(pmap)	((pmap)->pm_stats.wired_count)
++#define	pmap_resident_count(pmap) ((pmap)->pm_stats.resident_count)
++#define	pmap_update(pmap)	/* nothing: every PTE change flushes kwemu */
++#define	pmap_phys_address(ppn)	ptoa(ppn)
++#define	pmap_mmap_flags(ppn)	0
++
++static inline bool
++pmap_remove_all(struct pmap *pmap)
++{
++	return false;
++}
++
++void	pmap_procwr(struct proc *, vaddr_t, size_t);
++#define	PMAP_NEED_PROCWR
++void	pmap_bootstrap(vaddr_t kstart, vaddr_t kend, paddr_t memend);
++bool	pmap_fault(pmap_t, vaddr_t, vm_prot_t);
++
++#define	__HAVE_VM_PAGE_MD
++struct vm_page_md {
++	int	mdpg_flags;
++};
++#define	VM_MDPAGE_INIT(pg)	((pg)->mdpage.mdpg_flags = 0)
++#endif /* _KERNEL */
++#endif /* _WASM_PMAP_H_ */
+diff --git a/sys/arch/wasm/include/proc.h b/sys/arch/wasm/include/proc.h
+new file mode 100644
+index 00000000..037421c6
+--- /dev/null
++++ b/sys/arch/wasm/include/proc.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_PROC_H_
++#define _WASM_PROC_H_
++
++#include <machine/kw_emu.h>
++
++/* The guest CPU state of an LWP: what kw_run() runs and every trap leaves. */
++struct mdlwp {
++	struct kw_regs	md_regs;
++	int		md_flags;
++};
++#define	MDL_FPUSED	0x01
++
++struct mdproc {
++	int	mdp_unused;
++};
++
++#endif /* _WASM_PROC_H_ */
+diff --git a/sys/arch/wasm/include/profile.h b/sys/arch/wasm/include/profile.h
+new file mode 100644
+index 00000000..4ead2227
+--- /dev/null
++++ b/sys/arch/wasm/include/profile.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_PROFILE_H_
++#define _WASM_PROFILE_H_
++/* No GPROF support: the host's sampler profiles the module. */
++#define	_MCOUNT_DECL	void __dead mcount
++#define	MCOUNT
++#endif
+diff --git a/sys/arch/wasm/include/psl.h b/sys/arch/wasm/include/psl.h
+new file mode 100644
+index 00000000..b68a4313
+--- /dev/null
++++ b/sys/arch/wasm/include/psl.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_PSL_H_
++#define _WASM_PSL_H_
++/* PSTATE bits of the guest, as kw_regs.nzcv holds them (bits 31..28). */
++#define	PSL_N	0x80000000u
++#define	PSL_Z	0x40000000u
++#define	PSL_C	0x20000000u
++#define	PSL_V	0x10000000u
++#endif
+diff --git a/sys/arch/wasm/include/ptrace.h b/sys/arch/wasm/include/ptrace.h
+new file mode 100644
+index 00000000..7c9ab7f1
+--- /dev/null
++++ b/sys/arch/wasm/include/ptrace.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_PTRACE_H_
++#define _WASM_PTRACE_H_
++#include <machine/reg.h>
++#define	PT_GETREGS	(PT_FIRSTMACH + 1)
++#define	PT_SETREGS	(PT_FIRSTMACH + 2)
++#define	PT_GETFPREGS	(PT_FIRSTMACH + 3)
++#define	PT_SETFPREGS	(PT_FIRSTMACH + 4)
++#define	PT_MACHDEP_STRINGS	"PT_STEP", "PT_GETREGS", "PT_SETREGS", "PT_GETFPREGS", "PT_SETFPREGS"
++#include <machine/reg.h>
++#define	PTRACE_REG_PC(r)	(r)->r_pc
++#define	PTRACE_REG_FP(r)	(r)->r_reg[29]
++#define	PTRACE_REG_SET_PC(r, v)	(r)->r_pc = (v)
++#define	PTRACE_REG_SP(r)	(r)->r_sp
++#define	PTRACE_REG_INTRV(r)	(r)->r_reg[0]
++#define	PTRACE_BREAKPOINT	((const uint8_t[]) { 0x00, 0x00, 0x20, 0xd4 })	/* BRK #0 */
++#define	PTRACE_BREAKPOINT_ASM	__asm __volatile("brk #0")
++#define	PTRACE_BREAKPOINT_SIZE	4
++#endif
+diff --git a/sys/arch/wasm/include/reg.h b/sys/arch/wasm/include/reg.h
+new file mode 100644
+index 00000000..dc712fd5
+--- /dev/null
++++ b/sys/arch/wasm/include/reg.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_REG_H_
++#define _WASM_REG_H_
++/* The user ABI is aarch64's; its headers key on __aarch64__. */
++#define __aarch64__ 1
++#include <aarch64/reg.h>
++#undef __aarch64__
++#endif
+diff --git a/sys/arch/wasm/include/rwlock.h b/sys/arch/wasm/include/rwlock.h
+new file mode 100644
+index 00000000..2c4e4182
+--- /dev/null
++++ b/sys/arch/wasm/include/rwlock.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++/* Nothing machine-dependent. */
+diff --git a/sys/arch/wasm/include/setjmp.h b/sys/arch/wasm/include/setjmp.h
+new file mode 100644
+index 00000000..dad797f1
+--- /dev/null
++++ b/sys/arch/wasm/include/setjmp.h
+@@ -0,0 +1,7 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_SETJMP_H_
++#define _WASM_SETJMP_H_
++/* The kernel has no setjmp/longjmp on wasm (no DDB, no KGDB). */
++#define	_JBLEN	16
++#endif
+diff --git a/sys/arch/wasm/include/signal.h b/sys/arch/wasm/include/signal.h
+new file mode 100644
+index 00000000..71d8ab1a
+--- /dev/null
++++ b/sys/arch/wasm/include/signal.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_SIGNAL_H_
++#define _WASM_SIGNAL_H_
++#include <sys/featuretest.h>
++#include <sys/sigtypes.h>
++typedef int sig_atomic_t;
++/* No struct sigcontext: aarch64 has only siginfo signal frames. */
++#endif
+diff --git a/sys/arch/wasm/include/std/float.h b/sys/arch/wasm/include/std/float.h
+new file mode 100644
+index 00000000..aad3aa66
+--- /dev/null
++++ b/sys/arch/wasm/include/std/float.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* compiler_rt includes <float.h>; these are the compiler's values. */
++#ifndef _WASM_STD_FLOAT_H_
++#define _WASM_STD_FLOAT_H_
++#define FLT_RADIX	__FLT_RADIX__
++#define FLT_MANT_DIG	__FLT_MANT_DIG__
++#define DBL_MANT_DIG	__DBL_MANT_DIG__
++#define LDBL_MANT_DIG	__LDBL_MANT_DIG__
++#define FLT_DIG		__FLT_DIG__
++#define DBL_DIG		__DBL_DIG__
++#define LDBL_DIG	__LDBL_DIG__
++#define FLT_MIN_EXP	__FLT_MIN_EXP__
++#define DBL_MIN_EXP	__DBL_MIN_EXP__
++#define LDBL_MIN_EXP	__LDBL_MIN_EXP__
++#define FLT_MAX_EXP	__FLT_MAX_EXP__
++#define DBL_MAX_EXP	__DBL_MAX_EXP__
++#define LDBL_MAX_EXP	__LDBL_MAX_EXP__
++#define FLT_MAX		__FLT_MAX__
++#define DBL_MAX		__DBL_MAX__
++#define LDBL_MAX	__LDBL_MAX__
++#define FLT_EPSILON	__FLT_EPSILON__
++#define DBL_EPSILON	__DBL_EPSILON__
++#define LDBL_EPSILON	__LDBL_EPSILON__
++#define FLT_MIN		__FLT_MIN__
++#define DBL_MIN		__DBL_MIN__
++#define LDBL_MIN	__LDBL_MIN__
++#endif
+diff --git a/sys/arch/wasm/include/std/limits.h b/sys/arch/wasm/include/std/limits.h
+new file mode 100644
+index 00000000..93c7155a
+--- /dev/null
++++ b/sys/arch/wasm/include/std/limits.h
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* compiler_rt includes <limits.h>; the kernel has it as <machine/limits.h>. */
++#include <machine/limits.h>
+diff --git a/sys/arch/wasm/include/std/stdbool.h b/sys/arch/wasm/include/std/stdbool.h
+new file mode 100644
+index 00000000..b745cf8e
+--- /dev/null
++++ b/sys/arch/wasm/include/std/stdbool.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++#ifndef _WASM_STD_STDBOOL_H_
++#define _WASM_STD_STDBOOL_H_
++#ifndef __cplusplus
++#define bool _Bool
++#define true 1
++#define false 0
++#endif
++#endif
+diff --git a/sys/arch/wasm/include/std/stdint.h b/sys/arch/wasm/include/std/stdint.h
+new file mode 100644
+index 00000000..ef1d4b36
+--- /dev/null
++++ b/sys/arch/wasm/include/std/stdint.h
+@@ -0,0 +1,4 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++/* kw_emu.h includes <stdint.h> outside Linux; the kernel has it as <sys/stdint.h>. */
++#include <sys/stdint.h>
+diff --git a/sys/arch/wasm/include/trap.h b/sys/arch/wasm/include/trap.h
+new file mode 100644
+index 00000000..c1df8764
+--- /dev/null
++++ b/sys/arch/wasm/include/trap.h
+@@ -0,0 +1,6 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_TRAP_H_
++#define _WASM_TRAP_H_
++/* Trap kinds are kwemu's enum kw_event_kind (machine/kw_emu.h). */
++#endif
+diff --git a/sys/arch/wasm/include/types.h b/sys/arch/wasm/include/types.h
+new file mode 100644
+index 00000000..dbf05b1f
+--- /dev/null
++++ b/sys/arch/wasm/include/types.h
+@@ -0,0 +1,57 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_TYPES_H_
++#define _WASM_TYPES_H_
++
++#include <sys/cdefs.h>
++#include <sys/featuretest.h>
++#include <machine/int_types.h>
++
++#if defined(_KERNEL) || defined(_KMEMUSER) || defined(_KERNTYPES) || defined(_STANDALONE)
++/* Physical addresses are linear-memory addresses (direct map); RAM is below 4 GiB. */
++typedef __uint64_t	paddr_t;
++typedef __uint64_t	psize_t;
++#define	PRIxPADDR	PRIx64
++#define	PRIxPSIZE	PRIx64
++#define	PRIuPSIZE	PRIu64
++
++typedef __UINTPTR_TYPE__	vaddr_t;
++typedef __UINTPTR_TYPE__	vsize_t;
++#define	PRIxVADDR	PRIxPTR
++#define	PRIxVSIZE	PRIxPTR
++#define	PRIuVSIZE	PRIuPTR
++
++/* register_t is the guest's: an aarch64 X register. */
++typedef __int64_t	register_t;
++typedef __uint64_t	uregister_t;
++#define	PRIxREGISTER	PRIx64
++
++typedef __uint64_t	pt_entry_t;	/* Sv48 page-table entry, as kwemu walks it */
++typedef __uint64_t	pd_entry_t;
++typedef unsigned int	tlb_asid_t;
++#endif
++
++#if defined(_KERNEL)
++typedef struct label_t {		/* unused: no setjmp in this kernel */
++	register_t lb_reg[2];
++} label_t;
++#endif
++
++typedef	unsigned char	__cpu_simple_lock_nv_t;
++typedef __int64_t	__register_t;
++
++#define	__SIMPLELOCK_LOCKED	1
++#define	__SIMPLELOCK_UNLOCKED	0
++
++#define	__HAVE_CPU_DATA_FIRST
++#define	__HAVE_CPU_LWP_SETPRIVATE
++#define	__HAVE_MM_MD_KERNACC
++#define	__HAVE_MM_MD_DIRECT_MAPPED_PHYS
++#define	__HAVE_TLS_VARIANT_I
++#define	__HAVE_ATOMIC64_OPS
++#define	__HAVE_FLAT_KMEM		/* uvm_km.c: direct-mapped kernel allocations */
++
++/* No PCU: the guest's FP/SIMD state is in kw_regs and switches with it. */
++#define	PCU_UNIT_COUNT	0
++
++#endif /* _WASM_TYPES_H_ */
+diff --git a/sys/arch/wasm/include/ucontext.h b/sys/arch/wasm/include/ucontext.h
+new file mode 100644
+index 00000000..13101d27
+--- /dev/null
++++ b/sys/arch/wasm/include/ucontext.h
+@@ -0,0 +1,6 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_UCONTEXT_H_
++#define _WASM_UCONTEXT_H_
++#include <sys/ucontext.h>
++#endif
+diff --git a/sys/arch/wasm/include/vmparam.h b/sys/arch/wasm/include/vmparam.h
+new file mode 100644
+index 00000000..0f4c9ce8
+--- /dev/null
++++ b/sys/arch/wasm/include/vmparam.h
+@@ -0,0 +1,43 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++#ifndef _WASM_VMPARAM_H_
++#define _WASM_VMPARAM_H_
++
++#define	PAGE_SHIFT	12
++#define	PAGE_SIZE	(1 << PAGE_SHIFT)
++#define	PAGE_MASK	(PAGE_SIZE - 1)
++
++#define	USRSTACK	VM_MAXUSER_ADDRESS
++#define	MAXTSIZ		(1L << 30)			/* 1 GiB text */
++#define	MAXDSIZ		(1L << 36)			/* 64 GiB data */
++#define	MAXSSIZ		(1L << 27)			/* 128 MiB stack */
++#define	DFLDSIZ		(1L << 28)
++#define	DFLSSIZ		(1L << 23)
++
++/*
++ * User addresses are the Sv48 range kwemu walks: 4 KiB pages, four levels,
++ * 47 usable bits. The kernel lives in the same numbers (direct map) and
++ * never dereferences a user address without the page tables, so the two
++ * ranges may overlap.
++ */
++#define	VM_MIN_ADDRESS		((vaddr_t)PAGE_SIZE)
++#define	VM_MAXUSER_ADDRESS	((vaddr_t)1 << 47)
++#define	VM_MAX_ADDRESS		VM_MAXUSER_ADDRESS
++
++/*
++ * The kernel map (__HAVE_FLAT_KMEM, uvm_km.c) is a bookkeeping window
++ * above RAM; wired allocations are direct-mapped pages below it. Only
++ * VA-only users (pager_map, UBC) take addresses from the window, and
++ * their pmap_kenter_pa() mappings are recorded for device I/O (pmap.c).
++ */
++extern vaddr_t wasm_kernel_end, wasm_memory_end, wasm_kva_start, wasm_kva_end;
++#define	WASM_KVA_SIZE		(8UL << 30)
++#define	VM_MIN_KERNEL_ADDRESS	wasm_kva_start
++#define	VM_MAX_KERNEL_ADDRESS	wasm_kva_end
++
++#define	VM_PHYSSEG_MAX		1
++#define	VM_PHYSSEG_STRAT	VM_PSTRAT_BIGFIRST
++#define	VM_NFREELIST		1
++#define	VM_FREELIST_DEFAULT	0
++
++#endif /* _WASM_VMPARAM_H_ */
+diff --git a/sys/arch/wasm/include/wchar_limits.h b/sys/arch/wasm/include/wchar_limits.h
+new file mode 100644
+index 00000000..023d790e
+--- /dev/null
++++ b/sys/arch/wasm/include/wchar_limits.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++/* clang defines the maxima only; GCC defines both. */
++#if defined(__WCHAR_MAX__) && !defined(__WCHAR_MIN__)
++#define __WCHAR_MIN__	(-__WCHAR_MAX__ - 1)
++#endif
++#if defined(__WINT_MAX__) && !defined(__WINT_MIN__)
++#if defined(__WINT_UNSIGNED__)
++#define __WINT_MIN__	0U
++#else
++#define __WINT_MIN__	(-__WINT_MAX__ - 1)
++#endif
++#endif
++#include <sys/common_wchar_limits.h>
+diff --git a/sys/arch/wasm/wasm/copy.c b/sys/arch/wasm/wasm/copy.c
+new file mode 100644
+index 00000000..0d440cd9
+--- /dev/null
++++ b/sys/arch/wasm/wasm/copy.c
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * copyin/copyout: a user address is only meaningful through the LWP's page
++ * tables (the kernel is direct-mapped, user space is not), so these walk
++ * the pmap in software and fault pages in. Milestone 3; kernel-to-kernel
++ * copies work now.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++
++#include <uvm/uvm_extern.h>
++
++int
++copyin(const void *uaddr, void *kaddr, size_t len)
++{
++	panic("copyin: not implemented yet");
++}
++
++int
++copyout(const void *kaddr, void *uaddr, size_t len)
++{
++	panic("copyout: not implemented yet");
++}
++
++int
++copyinstr(const void *uaddr, void *kaddr, size_t len, size_t *done)
++{
++	panic("copyinstr: not implemented yet");
++}
++
++int
++copyoutstr(const void *kaddr, void *uaddr, size_t len, size_t *done)
++{
++	panic("copyoutstr: not implemented yet");
++}
++
++int
++kcopy(const void *src, void *dst, size_t len)
++{
++	memcpy(dst, src, len);
++	return 0;
++}
++
++#define	UFETCH(n, t)							\
++int _ufetch_##n(const t *uaddr, t *valp)				\
++{ panic("_ufetch_" #n ": not implemented yet"); }
++#define	USTORE(n, t)							\
++int _ustore_##n(t *uaddr, t val)					\
++{ panic("_ustore_" #n ": not implemented yet"); }
++UFETCH(8, uint8_t)
++UFETCH(16, uint16_t)
++UFETCH(32, uint32_t)
++UFETCH(64, uint64_t)
++USTORE(8, uint8_t)
++USTORE(16, uint16_t)
++USTORE(32, uint32_t)
++USTORE(64, uint64_t)
+diff --git a/sys/arch/wasm/wasm/genassym.cf b/sys/arch/wasm/wasm/genassym.cf
+new file mode 100644
+index 00000000..39ea19ab
+--- /dev/null
++++ b/sys/arch/wasm/wasm/genassym.cf
+@@ -0,0 +1,7 @@
++#	$NetBSD$
++# No assembly needs offsets (locore.S takes them from C); this only keeps
++# the MI genassym rules happy.
++quote #define __MUTEX_PRIVATE
++quote #define __RWLOCK_PRIVATE
++include <sys/param.h>
++include <sys/rwlock.h>
+diff --git a/sys/arch/wasm/wasm/intr.c b/sys/arch/wasm/wasm/intr.c
+new file mode 100644
+index 00000000..088dece2
+--- /dev/null
++++ b/sys/arch/wasm/wasm/intr.c
+@@ -0,0 +1,88 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * "Interrupts": nothing interrupts kernel code on wasm. The host sets bits
++ * in wasm_host_irqs; the kernel polls them at defined points (idle, the
++ * end of a user slice, long kernel loops) and runs the handlers. The spl
++ * level is a variable that only defers softints.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/cpu.h>
++#include <sys/intr.h>
++
++#include <machine/intr.h>
++#include <machine/machdep.h>
++
++int wasm_ipl = IPL_NONE;
++
++static struct {
++	wasm_irq_handler_t	fn;
++	void			*arg;
++} wasm_irqs[32];
++
++void
++splinit(void)
++{
++}
++
++int
++splraise(int x)
++{
++	int old = wasm_ipl;
++
++	if (x > wasm_ipl)
++		wasm_ipl = x;
++	return old;
++}
++
++void
++spllower(int x)
++{
++	if (wasm_ipl > x)
++		wasm_ipl = x;
++}
++
++void
++wasm_irq_establish(int irq, wasm_irq_handler_t fn, void *arg)
++{
++	KASSERT(irq > 0 && irq < 32);
++	wasm_irqs[irq].fn = fn;
++	wasm_irqs[irq].arg = arg;
++}
++
++/* Take every pending bit; bits without a handler are cleared and ignored. */
++void
++wasm_poll_irqs(void)
++{
++	extern void wasm_clock_poll(void);
++	uint32_t bits;
++	int s;
++
++	wasm_clock_poll();
++	bits = wasm_host_irqs;
++	if (bits == 0)
++		return;
++	wasm_host_irqs = 0;
++	s = splhigh();
++	curcpu()->ci_idepth++;
++	for (int i = 1; i < 32 && bits != 0; i++) {
++		if ((bits & (1u << i)) == 0)
++			continue;
++		bits &= ~(1u << i);
++		if (wasm_irqs[i].fn != NULL)
++			wasm_irqs[i].fn(wasm_irqs[i].arg);
++	}
++	curcpu()->ci_idepth--;
++	splx(s);
++}
++
++bool
++cpu_intr_p(void)
++{
++	return curcpu()->ci_idepth > 0;
++}
++
++/* cpu_kpreempt_*: kern_stub.c (no __HAVE_PREEMPTION). */
+diff --git a/sys/arch/wasm/wasm/kwemu.c b/sys/arch/wasm/wasm/kwemu.c
+new file mode 100644
+index 00000000..be5147e2
+--- /dev/null
++++ b/sys/arch/wasm/wasm/kwemu.c
+@@ -0,0 +1,55 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * kwemu glue: the ABI check, the per-CPU state, and stubs for a kernel
++ * built without kwemu (as the Linux port's kwemu_stub.c): then there is no
++ * user mode, and the first attempt to run one panics.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/cpu.h>
++
++#include <machine/kw_emu.h>
++#include <machine/machdep.h>
++
++#ifndef KWEMU
++uint32_t
++kw_abi_version(void)
++{
++	return 0;
++}
++
++void
++kw_cpu_init(struct kw_cpu *cpu)
++{
++}
++
++uint32_t
++kw_run(struct kw_cpu *cpu, struct kw_regs *regs)
++{
++	panic("kw_run: this kernel has no kwemu");
++}
++
++void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd) {}
++void kw_flush_tlb_all(struct kw_cpu *cpu) {}
++void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t s, uint64_t e) {}
++void kw_clear_reservation(struct kw_cpu *cpu) {}
++uint64_t kw_isa_supported(void) { return 0; }
++uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa) { return 0; }
++void kw_host_reset(struct kw_cpu *cpu) {}
++#endif
++
++void
++wasm_kwemu_init(void)
++{
++	uint32_t v = kw_abi_version();
++
++	if (v == 0) {
++		aprint_normal("kwemu: not linked; no user mode\n");
++		return;
++	}
++	if (v != KW_ABI_VERSION)
++		panic("kwemu ABI %u, kernel expects %u", v, KW_ABI_VERSION);
++}
+diff --git a/sys/arch/wasm/wasm/locore.S b/sys/arch/wasm/wasm/locore.S
+new file mode 100644
+index 00000000..7a017108
+--- /dev/null
++++ b/sys/arch/wasm/wasm/locore.S
+@@ -0,0 +1,62 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * The two places the kernel touches the wasm stack pointer global
++ * directly: the JSPI task switch and a new LWP's first entry. Everything
++ * else is C (machdep.c, process.c).
++ */
++
++	.globaltype	__stack_pointer, i64
++
++	.functype	wasm_switch_to(i64, i64, i32, i32) -> (i64)
++	.import_module	wasm_switch_to, unkernel
++	.import_name	wasm_switch_to, wasm_switch_to
++
++	.functype	wasm_lwp_sp(i64) -> (i64)
++	.functype	wasm_lwp_start(i64, i64) -> ()
++
++	.section	.text,"",@
++
++/*
++ * lwp_t *wasm_arch_switch(lwp_t *prev, lwp_t *next, int next_is_new, int prev_dead)
++ *
++ * Parks prev's wasm stack (unless prev_dead) and resumes next's, or starts
++ * a fresh one through ret_from_fork when next_is_new. Returns, when prev is
++ * resumed later, the LWP that switched back to it. The C stack pointer is
++ * a wasm global shared by every stack, so it is saved in a local across
++ * the switch and restored before returning into prev's C frames.
++ */
++	.globl	wasm_arch_switch
++wasm_arch_switch:
++	.functype	wasm_arch_switch(i64, i64, i32, i32) -> (i64)
++	.local		i64, i64	/* 4: saved __stack_pointer, 5: result */
++	global.get	__stack_pointer
++	local.set	4
++	local.get	0
++	local.get	1
++	local.get	2
++	local.get	3
++	call		wasm_switch_to
++	local.set	5
++	local.get	4
++	global.set	__stack_pointer
++	local.get	5
++	end_function
++
++/*
++ * void ret_from_fork(lwp_t *prev, lwp_t *next): the host's entry for a new
++ * LWP's wasm stack (a "promising" export). Point the C stack at next's
++ * u-area and run it; it never returns.
++ */
++	.globl	ret_from_fork
++ret_from_fork:
++	.functype	ret_from_fork(i64, i64) -> ()
++	local.get	1
++	call		wasm_lwp_sp
++	global.set	__stack_pointer
++	local.get	0
++	local.get	1
++	call		wasm_lwp_start
++	unreachable
++	end_function
+diff --git a/sys/arch/wasm/wasm/machdep.c b/sys/arch/wasm/wasm/machdep.c
+new file mode 100644
+index 00000000..aff7a022
+--- /dev/null
++++ b/sys/arch/wasm/wasm/machdep.c
+@@ -0,0 +1,241 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * Boot and the machine-dependent odds and ends: _start, memory layout,
++ * console, reboot, the bits of cpu.h that are functions.
++ */
++
++#include "opt_memsize.h"
++#include "opt_wasm.h"
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/reboot.h>
++#include <sys/boot_flag.h>
++#include <sys/kernel.h>
++#include <sys/cpu.h>
++#include <sys/device.h>
++#include <sys/msgbuf.h>
++#include <sys/exec.h>
++#include <sys/ucontext.h>
++#include <sys/kmem.h>
++#include <sys/module.h>
++#include <sys/core.h>
++#include <sys/kcore.h>
++#include <sys/ksyms.h>
++#include <sys/mount.h>
++
++#include <uvm/uvm_extern.h>
++#include <uvm/uvm_page.h>
++
++#include <dev/cons.h>
++
++#include <machine/machdep.h>
++#include <machine/intr.h>
++#include <machine/pcb.h>
++#include <machine/kw_emu.h>
++
++void kernmain(void);
++
++struct cpu_info cpu_info_store = {
++	.ci_cpuid = 0,
++	.ci_curlwp = &lwp0,
++};
++
++char wasm_bootargs[256];
++char machine[] = MACHINE;
++char machine_arch[] = MACHINE_ARCH;
++char cpu_model[64] = "wasm64 kernel, aarch64 user mode (kwemu)";
++
++vaddr_t wasm_kernel_end;	/* first byte after the image's bss */
++vaddr_t wasm_memory_end;	/* size of linear memory */
++vaddr_t wasm_kva_start, wasm_kva_end;	/* the kernel map window (vmparam.h) */
++paddr_t wasm_avail_start, wasm_avail_end;
++static void *wasm_msgbuf;
++
++/* wasm-ld: the first byte after .bss. The stack lies below the data (--stack-first). */
++extern char __heap_base[];
++
++/* The host's pending interrupts; exported, written by the host, polled. */
++volatile uint32_t wasm_host_irqs __aligned(128);
++
++/* The host writes the JS/wasm stack trace of the caller into buf (debugging). */
++void wasm_dump_stacktrace(char *buf, unsigned long max)
++	__attribute__((import_module("unkernel"), import_name("wasm_dump_stacktrace")));
++static char wasm_trace_buf[4096];
++
++static void
++wasm_parse_bootargs(void)
++{
++	char *p = wasm_bootargs;
++	int howto = 0;
++
++	/* "-s -d ..." flags as boot(8) passes them; words are kept for root= etc. */
++	while (*p != '\0') {
++		while (*p == ' ')
++			p++;
++		if (p[0] == '-' && p[1] != '\0' && (p[2] == ' ' || p[2] == '\0')) {
++			BOOT_FLAG(p[1], howto);
++			p += 2;
++			continue;
++		}
++		while (*p != '\0' && *p != ' ')
++			p++;
++	}
++	boothowto = howto;
++}
++
++/*
++ * The module's entry, called once by the host (a JSPI "promising" export).
++ * The C stack is the linker's, below the image; lwp0 adopts it.
++ */
++__attribute__((export_name("_start")))
++void
++_start(void)
++{
++	wasm_kernel_end = round_page((vaddr_t)__heap_base);
++	wasm_memory_end = (vaddr_t)__builtin_wasm_memory_size(0) * 65536;	/* wasm pages */
++	wasm_avail_start = wasm_kernel_end;
++	wasm_avail_end = wasm_memory_end;
++	wasm_kva_start = round_page(wasm_memory_end);
++	wasm_kva_end = wasm_kva_start + WASM_KVA_SIZE;
++
++	(void)wasi_args(wasm_bootargs, sizeof(wasm_bootargs));
++	wasm_parse_bootargs();
++
++	consinit();
++
++	uvm_md_init();
++	pmap_bootstrap(wasm_kernel_end, wasm_kernel_end, wasm_memory_end);
++
++	/* lwp0's u-area: the pcb lives there; its C stack is the linker's. */
++	uvm_lwp_setuarea(&lwp0, uvm_pageboot_alloc(USPACE));
++	/* The message buffer: boot memory can only be taken before uvm_init(). */
++	wasm_msgbuf = (void *)uvm_pageboot_alloc(MSGBUFSIZE);
++
++	kernmain();
++	panic("main() returned");
++}
++
++void
++consinit(void)
++{
++	static bool done;
++
++	if (done)
++		return;
++	done = true;
++	kwcons_consinit();
++}
++
++void
++cpu_startup(void)
++{
++	char pbuf[9];
++
++	initmsgbuf(wasm_msgbuf, MSGBUFSIZE);
++
++	printf("%s%s", copyright, version);
++	format_bytes(pbuf, sizeof(pbuf), ptoa(physmem));
++	printf("total memory = %s\n", pbuf);
++
++	format_bytes(pbuf, sizeof(pbuf), ptoa(uvm_availmem(false)));
++	printf("avail memory = %s\n", pbuf);
++}
++
++void
++cpu_reboot(int howto, char *bootstr)
++{
++	if (panicstr != NULL) {
++		/* A wasm trap: the host prints the stack with function names. */
++		__builtin_trap();
++	}
++	if ((howto & RB_NOSYNC) == 0 && !cold) {
++		vfs_shutdown();
++	}
++	if ((howto & RB_DUMP) != 0)
++		printf("(no crash dumps on wasm)\n");
++	pmf_system_shutdown(boothowto);
++	splhigh();
++	if ((howto & RB_HALT) != 0) {
++		printf("\nThe operating system has halted.\n");
++		wasi_exit(1);
++	}
++	if ((howto & RB_POWERDOWN) == RB_POWERDOWN) {
++		printf("\nPowering down.\n");
++		wasi_exit(0);
++	}
++	printf("rebooting...\n");
++	wasi_exit(2);
++}
++
++void
++cpu_dumpconf(void)
++{
++	/* No crash dumps: the host can snapshot the module instead. */
++}
++
++void
++wasm_delay(unsigned int us)
++{
++	int64_t end = wasi_clock_monotonic_ns() + (int64_t)us * 1000;
++
++	while (wasi_clock_monotonic_ns() < end)
++		;
++}
++
++/* mm(4): kernel memory is the direct map; /dev/mem beyond it is refused. */
++int
++mm_md_kernacc(void *ptr, vm_prot_t prot, bool *handled)
++{
++	vaddr_t v = (vaddr_t)ptr;
++
++	*handled = true;
++	return v < wasm_memory_end ? 0 : EFAULT;
++}
++
++bool
++mm_md_direct_mapped_phys(paddr_t paddr, vaddr_t *vaddr)
++{
++	*vaddr = (vaddr_t)paddr;
++	return true;
++}
++
++int
++mm_md_physacc(paddr_t pa, vm_prot_t prot)
++{
++	return pa < wasm_memory_end ? 0 : EFAULT;
++}
++
++/* procfs /proc/cpuinfo */
++int
++procfs_getcpuinfstr(char *buf, size_t *len)
++{
++	int n = snprintf(buf, *len,
++	    "processor\t: 0\nmodel name\t: %s\n\n", cpu_model);
++
++	if (n < 0 || (size_t)n >= *len)
++		return ENOSPC;
++	*len = n;
++	return 0;
++}
++
++/*
++ * The host's events (wasm_host_irqs) are polled; this is how the kernel
++ * learns about them while it is idle: a suspending poll on stdin and the
++ * next timer deadline.
++ */
++void
++wasm_cpu_idle(void)
++{
++	extern int64_t wasm_clock_next_deadline_ns(void);
++	int64_t now, dl;
++
++	if (wasm_host_irqs != 0)
++		return;
++	now = wasi_clock_monotonic_ns();
++	dl = wasm_clock_next_deadline_ns();
++	wasi_idle(dl > now ? dl - now : 0);
++}
+diff --git a/sys/arch/wasm/wasm/pmap.c b/sys/arch/wasm/wasm/pmap.c
+new file mode 100644
+index 00000000..28082253
+--- /dev/null
++++ b/sys/arch/wasm/wasm/pmap.c
+@@ -0,0 +1,317 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * The pmap. Kernel: a direct map, virtual = physical = linear address.
++ * User: Sv48 page tables walked by kwemu (milestone 3; the MI pmap with
++ * PMAP_HWPAGEWALKER is the plan). This version carries the kernel side
++ * only.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/pool.h>
++#include <sys/kmem.h>
++
++#include <uvm/uvm.h>
++#include <uvm/uvm_extern.h>
++#include <uvm/uvm_page.h>
++
++#include <machine/machdep.h>
++#include <machine/pmap.h>
++
++struct pmap kernel_pmap_store;
++struct pmap *const kernel_pmap_ptr = &kernel_pmap_store;
++
++/*
++ * Kernel mappings in the window above RAM (vmparam.h): recorded in a
++ * two-level table, 2 MiB per second-level page, so that pmap_extract()
++ * gives drivers the pages behind a pager_map address. The CPU never
++ * dereferences a window address.
++ */
++#define	KVA_L2_SHIFT	21
++#define	KVA_L2_ENTRIES	(1 << (KVA_L2_SHIFT - PAGE_SHIFT))
++static paddr_t *pmap_kva_l1[WASM_KVA_SIZE >> KVA_L2_SHIFT];
++
++static paddr_t *
++pmap_kva_slot(vaddr_t va, bool create)
++{
++	size_t i = (va - wasm_kva_start) >> KVA_L2_SHIFT;
++	paddr_t *l2;
++
++	KASSERT(va >= wasm_kva_start && va < wasm_kva_end);
++	l2 = pmap_kva_l1[i];
++	if (l2 == NULL) {
++		struct vm_page *pg;
++
++		if (!create)
++			return NULL;
++		pg = uvm_pagealloc(NULL, 0, NULL, UVM_PGA_ZERO);
++		if (pg == NULL)
++			panic("pmap_kva_slot: out of memory");
++		l2 = pmap_kva_l1[i] = (paddr_t *)(vaddr_t)VM_PAGE_TO_PHYS(pg);
++	}
++	return &l2[(va >> PAGE_SHIFT) & (KVA_L2_ENTRIES - 1)];
++}
++
++void
++pmap_bootstrap(vaddr_t kstart, vaddr_t kend, paddr_t memend)
++{
++	physmem = atop(memend);
++
++	kernel_pmap_store.pm_refcnt = 1;
++	uvm_page_physload(atop(kend), atop(memend), atop(kend), atop(memend),
++	    VM_FREELIST_DEFAULT);
++}
++
++/* Memory stolen before the page allocator runs (PMAP_STEAL_MEMORY). */
++vaddr_t
++pmap_steal_memory(vsize_t size, vaddr_t *vstartp, vaddr_t *vendp)
++{
++	vaddr_t va;
++	uvm_physseg_t bank;
++
++	if (uvm.page_init_done)
++		panic("pmap_steal_memory: called after uvm_page_init");
++	size = round_page(size);
++	for (bank = uvm_physseg_get_first(); uvm_physseg_valid_p(bank);
++	    bank = uvm_physseg_get_next(bank)) {
++		if (uvm_physseg_get_avail_end(bank) - uvm_physseg_get_avail_start(bank)
++		    < atop(size))
++			continue;
++		va = ptoa(uvm_physseg_get_avail_start(bank));
++		uvm_physseg_unplug(atop(va), atop(size));
++		memset((void *)va, 0, size);
++		return va;
++	}
++	panic("pmap_steal_memory: no memory for %#" PRIxVSIZE, size);
++}
++
++void
++pmap_virtual_space(vaddr_t *vstartp, vaddr_t *vendp)
++{
++	*vstartp = wasm_kva_start;
++	*vendp = wasm_kva_end;
++}
++
++void
++pmap_init(void)
++{
++}
++
++vaddr_t
++pmap_growkernel(vaddr_t maxkvaddr)
++{
++	return maxkvaddr;
++}
++
++/*
++ * A user pmap: a zeroed Sv48 root table (level 0, 512 entries), direct-
++ * mapped, which kwemu walks from (kw_set_pgd). Mappings: milestone 3.
++ */
++pmap_t
++pmap_create(void)
++{
++	pmap_t pmap = kmem_zalloc(sizeof(*pmap), KM_SLEEP);
++	struct vm_page *pg;
++
++	for (;;) {
++		uint64_t ticket = uvm_wait_prepare();
++
++		pg = uvm_pagealloc(NULL, 0, NULL, UVM_PGA_ZERO);
++		if (pg != NULL)
++			break;
++		uvm_wait("pmap_create", ticket);
++	}
++	pmap->pm_pdetab = (pd_entry_t *)(vaddr_t)VM_PAGE_TO_PHYS(pg);
++	pmap->pm_refcnt = 1;
++	return pmap;
++}
++
++void
++pmap_destroy(pmap_t pmap)
++{
++	KASSERT(pmap != pmap_kernel());
++	if (--pmap->pm_refcnt > 0)
++		return;
++	KASSERT(pmap->pm_stats.resident_count == 0);
++	uvm_pagefree(PHYS_TO_VM_PAGE((paddr_t)(vaddr_t)pmap->pm_pdetab));
++	kmem_free(pmap, sizeof(*pmap));
++}
++
++void
++pmap_reference(pmap_t pmap)
++{
++	pmap->pm_refcnt++;
++}
++
++/* Kernel mappings: identity below RAM's end, recorded in the window above. */
++void
++pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
++{
++	if (va < wasm_memory_end) {
++		if (va != (vaddr_t)pa)
++			panic("pmap_kenter_pa: va %#" PRIxVADDR " != pa %#" PRIxPADDR
++			    " (the kernel is direct-mapped)", va, pa);
++		return;
++	}
++	*pmap_kva_slot(va, true) = pa | 1;
++}
++
++void
++pmap_kremove(vaddr_t va, vsize_t size)
++{
++	if (va < wasm_memory_end)
++		return;
++	for (; size > 0; va += PAGE_SIZE, size -= PAGE_SIZE) {
++		paddr_t *slot = pmap_kva_slot(va, false);
++
++		if (slot != NULL)
++			*slot = 0;
++	}
++}
++
++int
++pmap_enter(pmap_t pmap, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
++{
++	if (pmap == pmap_kernel()) {
++		pmap_kenter_pa(va, pa, prot, flags);
++		return 0;
++	}
++	panic("pmap_enter: user pmaps not implemented yet");
++}
++
++void
++pmap_remove(pmap_t pmap, vaddr_t sva, vaddr_t eva)
++{
++	if (pmap != pmap_kernel() && pmap->pm_stats.resident_count != 0)
++		panic("pmap_remove: user pmaps not implemented yet");
++}
++
++void
++pmap_protect(pmap_t pmap, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
++{
++	if (pmap != pmap_kernel() && pmap->pm_stats.resident_count != 0)
++		panic("pmap_protect: user pmaps not implemented yet");
++}
++
++void
++pmap_unwire(pmap_t pmap, vaddr_t va)
++{
++}
++
++bool
++pmap_extract(pmap_t pmap, vaddr_t va, paddr_t *pap)
++{
++	if (pmap == pmap_kernel()) {
++		if (va < wasm_memory_end) {
++			if (pap != NULL)
++				*pap = (paddr_t)va;
++			return true;
++		}
++		if (va >= wasm_kva_start && va < wasm_kva_end) {
++			paddr_t *slot = pmap_kva_slot(va, false);
++
++			if (slot == NULL || (*slot & 1) == 0)
++				return false;
++			if (pap != NULL)
++				*pap = (*slot & ~(paddr_t)PAGE_MASK) | (va & PAGE_MASK);
++			return true;
++		}
++		return false;
++	}
++	return false;	/* no user mappings yet (milestone 3) */
++}
++
++paddr_t
++vtophys(vaddr_t va)
++{
++	paddr_t pa;
++
++	if (!pmap_extract(pmap_kernel(), va, &pa))
++		return VTOPHYS_FAILED;
++	return pa;
++}
++
++void
++pmap_copy(pmap_t dst, pmap_t src, vaddr_t dva, vsize_t len, vaddr_t sva)
++{
++}
++
++void
++pmap_activate(lwp_t *l)
++{
++}
++
++void
++pmap_deactivate(lwp_t *l)
++{
++}
++
++void
++pmap_zero_page(paddr_t pa)
++{
++	memset((void *)(vaddr_t)pa, 0, PAGE_SIZE);
++}
++
++void
++pmap_copy_page(paddr_t src, paddr_t dst)
++{
++	memcpy((void *)(vaddr_t)dst, (const void *)(vaddr_t)src, PAGE_SIZE);
++}
++
++void
++pmap_page_protect(struct vm_page *pg, vm_prot_t prot)
++{
++}
++
++bool
++pmap_clear_modify(struct vm_page *pg)
++{
++	bool rv = (pg->mdpage.mdpg_flags & 2) != 0;
++
++	pg->mdpage.mdpg_flags &= ~2;
++	return rv;
++}
++
++bool
++pmap_clear_reference(struct vm_page *pg)
++{
++	bool rv = (pg->mdpage.mdpg_flags & 1) != 0;
++
++	pg->mdpage.mdpg_flags &= ~1;
++	return rv;
++}
++
++bool
++pmap_is_modified(struct vm_page *pg)
++{
++	return (pg->mdpage.mdpg_flags & 2) != 0;
++}
++
++bool
++pmap_is_referenced(struct vm_page *pg)
++{
++	return (pg->mdpage.mdpg_flags & 1) != 0;
++}
++
++void
++pmap_procwr(struct proc *p, vaddr_t va, size_t len)
++{
++	/* Code the kernel wrote: kwemu sees it after the next flush (milestone 3). */
++}
++
++bool
++pmap_fault(pmap_t pmap, vaddr_t va, vm_prot_t atype)
++{
++	return false;
++}
++
++/* PMAP_DIRECT: UBC and friends work on pages through the direct map. */
++int
++pmap_direct_process(paddr_t pa, voff_t pgoff, size_t len,
++    int (*process)(void *, size_t, void *), void *arg)
++{
++	return process((void *)((vaddr_t)pa + pgoff), len, arg);
++}
+diff --git a/sys/arch/wasm/wasm/process.c b/sys/arch/wasm/wasm/process.c
+new file mode 100644
+index 00000000..8db1ae0f
+--- /dev/null
++++ b/sys/arch/wasm/wasm/process.c
+@@ -0,0 +1,249 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * LWPs: context switch over JSPI (locore.S), creation, the register
++ * contexts user space sees.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/cpu.h>
++#include <sys/exec.h>
++#include <sys/ucontext.h>
++#include <sys/ras.h>
++#include <sys/kmem.h>
++
++#include <uvm/uvm_extern.h>
++
++#include <machine/pcb.h>
++#include <machine/machdep.h>
++#include <machine/psl.h>
++
++lwp_t *wasm_arch_switch(lwp_t *, lwp_t *, int, int);
++uint64_t wasm_lwp_sp(uint64_t);
++void wasm_lwp_start(uint64_t, uint64_t) __dead;
++
++/*
++ * Switch to newlwp. oldlwp == NULL means the current LWP is exiting and
++ * must never be resumed. Returns the LWP that later switches back here.
++ */
++lwp_t *
++cpu_switchto(lwp_t *oldlwp, lwp_t *newlwp, bool returning)
++{
++	struct cpu_info *ci = curcpu();
++	lwp_t *prev = oldlwp != NULL ? oldlwp : ci->ci_curlwp;
++	struct pcb *npcb = lwp_getpcb(newlwp);
++	int isnew = npcb->pcb_new;
++	lwp_t *from;
++
++	npcb->pcb_new = 0;
++	ci->ci_curlwp = newlwp;
++	from = wasm_arch_switch(prev, newlwp, isnew, oldlwp == NULL);
++	/* prev runs again; whoever resumed it set ci_curlwp = prev. */
++	KASSERT(curcpu()->ci_curlwp == prev);
++	return from;
++}
++
++/* ret_from_fork (locore.S): where a new LWP's C stack starts. */
++uint64_t
++wasm_lwp_sp(uint64_t l)
++{
++	lwp_t *lwp = (lwp_t *)(uintptr_t)l;
++	struct pcb *pcb = lwp_getpcb(lwp);
++
++	return (uint64_t)pcb->pcb_sp;
++}
++
++/* ret_from_fork (locore.S): a new LWP's first C code, on its own stacks. */
++void
++wasm_lwp_start(uint64_t prevp, uint64_t lp)
++{
++	lwp_t *prev = (lwp_t *)(uintptr_t)prevp;
++	lwp_t *l = (lwp_t *)(uintptr_t)lp;
++	struct pcb *pcb = lwp_getpcb(l);
++
++	KASSERT(curcpu()->ci_curlwp == l);
++	lwp_startup(prev, l);
++	pcb->pcb_func(pcb->pcb_arg);
++	panic("LWP %p's function returned", l);
++}
++
++/*
++ * A new LWP: its pcb and the first function it runs. The MI code allocated
++ * the u-area (its C stack). The wasm stack is created by the host on the
++ * first switch (pcb_new).
++ */
++void
++cpu_lwp_fork(lwp_t *l1, lwp_t *l2, void *stack, size_t stacksize,
++    void (*func)(void *), void *arg)
++{
++	struct pcb *pcb2 = lwp_getpcb(l2);
++	vaddr_t uarea = uvm_lwp_getuarea(l2);
++
++	/* The guest registers start as the parent's. */
++	l2->l_md.md_regs = l1->l_md.md_regs;
++	l2->l_md.md_flags = 0;
++	if (stack != NULL)
++		l2->l_md.md_regs.sp = (uint64_t)(uintptr_t)stack + stacksize;
++
++	pcb2->pcb_onfault = NULL;
++	pcb2->pcb_func = func;
++	pcb2->pcb_arg = arg;
++	pcb2->pcb_new = 1;
++	/* The C stack grows down from the top of the u-area, 16-byte aligned. */
++	pcb2->pcb_sp = (uarea + USPACE) & ~(vaddr_t)15;
++}
++
++void
++cpu_lwp_free(lwp_t *l, int proc)
++{
++	/* The wasm stack of an LWP that exits is never resumed; nothing to drop. */
++}
++
++void
++cpu_lwp_free2(lwp_t *l)
++{
++}
++
++void
++cpu_need_resched(struct cpu_info *ci, lwp_t *l, int flags)
++{
++	ci->ci_want_resched = 1;
++	aston(ci);
++}
++
++void
++cpu_signotify(lwp_t *l)
++{
++	aston(l->l_cpu);
++}
++
++void
++cpu_need_proftick(lwp_t *l)
++{
++	l->l_pflag |= LP_OWEUPC;
++	aston(l->l_cpu);
++}
++
++/* A new LWP that will run user code (lwp_create, fork): enter user mode. */
++void
++startlwp(void *arg)
++{
++	ucontext_t *uc = arg;
++	lwp_t *l = curlwp;
++	int error __diagused;
++
++	error = cpu_setmcontext(l, &uc->uc_mcontext, uc->uc_flags);
++	KASSERT(error == 0);
++	kmem_free(uc, sizeof(ucontext_t));
++	userret(l);
++	wasm_user_loop(l);
++}
++
++void
++md_child_return(lwp_t *l)
++{
++	/* The child returns 0 from fork(): x0 = 0, x1 = 1, carry clear. */
++	l->l_md.md_regs.x[0] = 0;
++	l->l_md.md_regs.x[1] = 1;
++	l->l_md.md_regs.nzcv &= ~PSL_C;
++	userret(l);
++	wasm_user_loop(l);
++}
++
++void
++cpu_spawn_return(lwp_t *l)
++{
++	userret(l);
++	wasm_user_loop(l);
++}
++
++/* exec: the initial user registers. */
++void
++setregs(lwp_t *l, struct exec_package *pack, vaddr_t stack)
++{
++	struct kw_regs *r = &l->l_md.md_regs;
++
++	memset(r, 0, sizeof(*r));
++	r->pc = pack->ep_entry;
++	r->sp = stack;
++	r->x[0] = (uint64_t)l->l_proc->p_psstrp;	/* ps_strings for crt0 */
++	l->l_md.md_flags = 0;
++}
++
++/* The aarch64 ucontext: _REG_X0..X30, _REG_SP, _REG_PC(ELR), _REG_SPSR, _REG_TPIDR. */
++void
++cpu_getmcontext(lwp_t *l, mcontext_t *mcp, unsigned int *flags)
++{
++	const struct kw_regs *r = &l->l_md.md_regs;
++	__greg_t *gr = mcp->__gregs;
++
++	memcpy(gr, r->x, sizeof(uint64_t) * 31);
++	gr[_REG_SP] = r->sp;
++	gr[_REG_PC] = r->pc;
++	gr[_REG_SPSR] = r->nzcv;
++	gr[_REG_TPIDR] = r->tpidr_el0;
++	*flags |= _UC_CPU | _UC_TLSBASE;
++
++	memcpy(mcp->__fregs.__qregs, r->v, sizeof(mcp->__fregs.__qregs));
++	mcp->__fregs.__fpcr = r->fpcr;
++	mcp->__fregs.__fpsr = r->fpsr;
++	*flags |= _UC_FPU;
++}
++
++int
++cpu_mcontext_validate(lwp_t *l, const mcontext_t *mcp)
++{
++	if ((mcp->__gregs[_REG_PC] & 3) != 0)
++		return EINVAL;
++	return 0;
++}
++
++int
++cpu_setmcontext(lwp_t *l, const mcontext_t *mcp, unsigned int flags)
++{
++	struct kw_regs *r = &l->l_md.md_regs;
++	const __greg_t *gr = mcp->__gregs;
++	int error;
++
++	if ((flags & _UC_CPU) != 0) {
++		error = cpu_mcontext_validate(l, mcp);
++		if (error)
++			return error;
++		memcpy(r->x, gr, sizeof(uint64_t) * 31);
++		r->sp = gr[_REG_SP];
++		r->pc = gr[_REG_PC];
++		r->nzcv = (uint32_t)gr[_REG_SPSR] & 0xf0000000u;
++	}
++	if ((flags & _UC_TLSBASE) != 0)
++		r->tpidr_el0 = gr[_REG_TPIDR];
++	if ((flags & _UC_FPU) != 0) {
++		memcpy(r->v, mcp->__fregs.__qregs, sizeof(r->v));
++		r->fpcr = mcp->__fregs.__fpcr;
++		r->fpsr = mcp->__fregs.__fpsr;
++	}
++	mutex_enter(l->l_proc->p_lock);
++	if ((flags & _UC_SETSTACK) != 0)
++		l->l_sigstk.ss_flags |= SS_ONSTACK;
++	if ((flags & _UC_CLRSTACK) != 0)
++		l->l_sigstk.ss_flags &= ~SS_ONSTACK;
++	mutex_exit(l->l_proc->p_lock);
++	return 0;
++}
++
++/* exec: an aarch64 ELF64 image (ELF_MD_PROBE_FUNC in aarch64/elf_machdep.h). */
++int
++aarch64_netbsd_elf64_probe(struct lwp *l, struct exec_package *epp, void *eh0,
++    char *itp, vaddr_t *start_p)
++{
++	return 0;
++}
++
++int
++cpu_lwp_setprivate(lwp_t *l, void *addr)
++{
++	l->l_md.md_regs.tpidr_el0 = (uint64_t)(uintptr_t)addr;
++	return 0;
++}
+diff --git a/sys/arch/wasm/wasm/process_machdep.c b/sys/arch/wasm/wasm/process_machdep.c
+new file mode 100644
+index 00000000..2ff17175
+--- /dev/null
++++ b/sys/arch/wasm/wasm/process_machdep.c
+@@ -0,0 +1,73 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/* ptrace(2): the guest registers as struct reg / struct fpreg (aarch64). */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/ptrace.h>
++
++#include <machine/reg.h>
++#include <machine/psl.h>
++
++int
++process_read_regs(struct lwp *l, struct reg *regs)
++{
++	const struct kw_regs *r = &l->l_md.md_regs;
++
++	memcpy(regs->r_reg, r->x, sizeof(regs->r_reg));
++	regs->r_sp = r->sp;
++	regs->r_pc = r->pc;
++	regs->r_spsr = r->nzcv;
++	regs->r_tpidr = r->tpidr_el0;
++	return 0;
++}
++
++int
++process_write_regs(struct lwp *l, const struct reg *regs)
++{
++	struct kw_regs *r = &l->l_md.md_regs;
++
++	memcpy(r->x, regs->r_reg, sizeof(regs->r_reg));
++	r->sp = regs->r_sp;
++	r->pc = regs->r_pc;
++	r->nzcv = (uint32_t)regs->r_spsr & 0xf0000000u;
++	r->tpidr_el0 = regs->r_tpidr;
++	return 0;
++}
++
++int
++process_read_fpregs(struct lwp *l, struct fpreg *regs, size_t *sz)
++{
++	const struct kw_regs *r = &l->l_md.md_regs;
++
++	memcpy(regs->fp_reg, r->v, sizeof(regs->fp_reg));
++	regs->fpcr = r->fpcr;
++	regs->fpsr = r->fpsr;
++	return 0;
++}
++
++int
++process_write_fpregs(struct lwp *l, const struct fpreg *regs, size_t sz)
++{
++	struct kw_regs *r = &l->l_md.md_regs;
++
++	memcpy(r->v, regs->fp_reg, sizeof(r->v));
++	r->fpcr = regs->fpcr;
++	r->fpsr = regs->fpsr;
++	return 0;
++}
++
++int
++process_set_pc(struct lwp *l, void *addr)
++{
++	l->l_md.md_regs.pc = (uint64_t)(uintptr_t)addr;
++	return 0;
++}
++
++int
++process_sstep(struct lwp *l, int sstep)
++{
++	return EINVAL;	/* kwemu has no single step yet */
++}
+diff --git a/sys/arch/wasm/wasm/stubs.c b/sys/arch/wasm/wasm/stubs.c
+new file mode 100644
+index 00000000..da8a7d55
+--- /dev/null
++++ b/sys/arch/wasm/wasm/stubs.c
+@@ -0,0 +1,130 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * What the MI kernel provides through weak aliases elsewhere (kern_stub.c
++ * and friends): a weak alias cannot join two prototypes on wasm (sys/
++ * cdefs_elf.h), so each stub this configuration needs is a real function.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/device.h>
++#include <sys/spldebug.h>
++#include <sys/interrupt.h>
++#include <sys/kobj.h>
++#include <sys/kthread.h>
++#include <sys/kcpuset.h>
++#include <sys/conf.h>
++#include <sys/buf.h>
++#include <sys/tty.h>
++#include <sys/poll.h>
++
++/* sys/conf.h's typed device stubs (nothing / ENODEV). */
++int noopen(dev_t d, int f, int m, struct lwp *l) { return ENODEV; }
++int noclose(dev_t d, int f, int m, struct lwp *l) { return ENODEV; }
++int noread(dev_t d, struct uio *u, int f) { return ENODEV; }
++int nowrite(dev_t d, struct uio *u, int f) { return ENODEV; }
++int noioctl(dev_t d, u_long c, void *a, int f, struct lwp *l) { return ENODEV; }
++void nostop(struct tty *t, int f) { }
++int nodump(dev_t d, daddr_t b, void *a, size_t n) { return ENODEV; }
++int nodiscard(dev_t d, off_t p, off_t n) { return ENODEV; }
++int nullopen(dev_t d, int f, int m, struct lwp *l) { return 0; }
++int nullclose(dev_t d, int f, int m, struct lwp *l) { return 0; }
++int nullread(dev_t d, struct uio *u, int f) { return 0; }
++int nullwrite(dev_t d, struct uio *u, int f) { return 0; }
++int nullioctl(dev_t d, u_long c, void *a, int f, struct lwp *l) { return 0; }
++void nullstop(struct tty *t, int f) { }
++int nullpoll(dev_t d, int e, struct lwp *l) { return 0; }
++int nulldump(dev_t d, daddr_t b, void *a, size_t n) { return 0; }
++int nullkqfilter(dev_t d, struct knote *k) { return EOPNOTSUPP; }
++int nulldiscard(dev_t d, off_t p, off_t n) { return 0; }
++
++void
++device_register(device_t dev, void *aux)
++{
++}
++
++void
++device_register_post_config(device_t dev, void *aux)
++{
++}
++
++void
++spldebug_start(void)
++{
++}
++
++void
++spldebug_stop(void)
++{
++}
++
++int
++kobj_renamespace(Elf_Sym *symtab, size_t symcount, char **strtab, size_t *strtabsz)
++{
++	return 0;
++}
++
++uint64_t
++interrupt_get_count(const char *intrid, u_int cpu_idx)
++{
++	return 0;
++}
++
++void
++interrupt_get_assigned(const char *intrid, kcpuset_t *cpuset)
++{
++}
++
++void
++interrupt_get_available(kcpuset_t *cpuset)
++{
++}
++
++void
++interrupt_get_devname(const char *intrid, char *buf, size_t len)
++{
++}
++
++struct intrids_handler *
++interrupt_construct_intrids(const kcpuset_t *cpuset)
++{
++	return NULL;
++}
++
++void
++interrupt_destruct_intrids(struct intrids_handler *ii_handler)
++{
++}
++
++int
++interrupt_distribute(void *ich, const kcpuset_t *newset, kcpuset_t *oldset)
++{
++	return EOPNOTSUPP;
++}
++
++void
++kthread_fpu_enter_md(void)
++{
++}
++
++void
++kthread_fpu_exit_md(void)
++{
++}
++
++/* kern_stub.c weak aliases, as functions. */
++void
++machdep_init(void)
++{
++}
++
++/* userconf(4): nothing to print about the boot. */
++void
++userconf_bootinfo(void)
++{
++}
++
++/* dev/cons.c: no split upper/lower console. */
++struct consdev * const cn_hw = NULL;
+diff --git a/sys/arch/wasm/wasm/sys_machdep.c b/sys/arch/wasm/wasm/sys_machdep.c
+new file mode 100644
+index 00000000..f64c5bff
+--- /dev/null
++++ b/sys/arch/wasm/wasm/sys_machdep.c
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/* sysarch(2): nothing machine-specific yet. */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/syscallargs.h>
++
++int
++sys_sysarch(struct lwp *l, const struct sys_sysarch_args *uap, register_t *retval)
++{
++	return EINVAL;
++}
+diff --git a/sys/arch/wasm/wasm/syscall.c b/sys/arch/wasm/wasm/syscall.c
+new file mode 100644
+index 00000000..1b6ac731
+--- /dev/null
++++ b/sys/arch/wasm/wasm/syscall.c
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/* System calls from the guest (milestone 3). */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++
++#include <machine/machdep.h>
++
++void
++syscall(lwp_t *l)
++{
++	panic("syscall: not implemented yet");
++}
+diff --git a/sys/arch/wasm/wasm/trap.c b/sys/arch/wasm/wasm/trap.c
+new file mode 100644
+index 00000000..d45a7703
+--- /dev/null
++++ b/sys/arch/wasm/wasm/trap.c
+@@ -0,0 +1,34 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * User mode: the loop that runs an LWP's guest code with kwemu and handles
++ * what it returns (syscall, fault, illegal instruction, slice end). Mile-
++ * stone 3; until then every entry is a panic.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/cpu.h>
++#include <sys/userret.h>
++
++#include <machine/machdep.h>
++
++void
++userret(lwp_t *l)
++{
++	mi_userret(l);
++}
++
++void
++wasm_user_loop(lwp_t *l)
++{
++	panic("user mode not implemented yet (lwp %p)", l);
++}
++
++void
++sendsig_siginfo(const ksiginfo_t *ksi, const sigset_t *mask)
++{
++	panic("sendsig_siginfo: not implemented yet");
++}
+diff --git a/sys/arch/wasm/wasm/vm_machdep.c b/sys/arch/wasm/wasm/vm_machdep.c
+new file mode 100644
+index 00000000..f5bd8dc0
+--- /dev/null
++++ b/sys/arch/wasm/wasm/vm_machdep.c
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/* VM glue: u-areas and the MI hooks around them. */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/buf.h>
++#include <sys/exec.h>
++#include <sys/core.h>
++
++#include <uvm/uvm_extern.h>
++
++/* Default u-area allocation (uvm_uarea_alloc) is fine: kernel memory is direct-mapped. */
++
++void
++cpu_proc_fork_md(struct proc *p1, struct proc *p2)
++{
++}
++
++int
++cpu_coredump(struct lwp *l, struct coredump_iostate *iocookie,
++    struct core *chdr)
++{
++	return ENOSYS;
++}
++
++/* Physical I/O: kernel buffers are direct-mapped; nothing to map. */
++int
++vmapbuf(struct buf *bp, vsize_t len)
++{
++	panic("vmapbuf: user I/O not implemented yet");
++}
++
++void
++vunmapbuf(struct buf *bp, vsize_t len)
++{
++}
+diff --git a/sys/arch/wasm/wasm/wasi.c b/sys/arch/wasm/wasm/wasi.c
+new file mode 100644
+index 00000000..c3f8d0f5
+--- /dev/null
++++ b/sys/arch/wasm/wasm/wasi.c
+@@ -0,0 +1,285 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
++
++/*
++ * The host's WASI preview 1 imports (js/core/wasi.ts, or any preview 1
++ * runtime): console, clocks, idle, exit, the boot arguments. Preview 1 is
++ * a 32-bit ABI: pointers are u32, so everything passed lives below 4 GiB
++ * (the kernel's static data does; buffers elsewhere are bounced).
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <machine/machdep.h>
++
++#define	WASI_IMPORT(name) \
++	__attribute__((import_module("wasi_snapshot_preview1"), import_name(#name)))
++
++#define	WASI_CLOCK_REALTIME	0
++#define	WASI_CLOCK_MONOTONIC	1
++#define	WASI_EVENTTYPE_CLOCK	0
++#define	WASI_EVENTTYPE_FD_READ	1
++#define	WASI_EAGAIN		6
++
++struct wasi_iovec {
++	uint32_t buf;
++	uint32_t buf_len;
++};
++
++struct wasi_subscription {
++	uint64_t userdata;
++	uint8_t tag;
++	union {
++		struct {
++			uint32_t id;
++			uint64_t timeout;
++			uint64_t precision;
++			uint16_t flags;
++		} clock;
++		struct {
++			uint32_t fd;
++		} fd_readwrite;
++	} u;
++};
++
++struct wasi_event {
++	uint64_t userdata;
++	uint16_t error;
++	uint8_t type;
++	struct {
++		uint64_t nbytes;
++		uint16_t flags;
++	} fd_readwrite;
++};
++
++__CTASSERT(sizeof(struct wasi_subscription) == 48);
++__CTASSERT(sizeof(struct wasi_event) == 32);
++
++uint32_t wasi_clock_time_get(uint32_t id, uint64_t precision, uint32_t time)
++	WASI_IMPORT(clock_time_get);
++uint32_t wasi_fd_write(uint32_t fd, uint32_t iovs, uint32_t iovs_len, uint32_t nwritten)
++	WASI_IMPORT(fd_write);
++uint32_t wasi_fd_read(uint32_t fd, uint32_t iovs, uint32_t iovs_len, uint32_t nread)
++	WASI_IMPORT(fd_read);
++uint32_t wasi_poll_oneoff(uint32_t in, uint32_t out, uint32_t nsubscriptions, uint32_t nevents)
++	WASI_IMPORT(poll_oneoff);
++uint32_t wasi_sched_yield(void)
++	WASI_IMPORT(sched_yield);
++void wasi_proc_exit(uint32_t code) __dead
++	WASI_IMPORT(proc_exit);
++uint32_t wasi_args_sizes_get(uint32_t argc, uint32_t argv_buf_size)
++	WASI_IMPORT(args_sizes_get);
++uint32_t wasi_args_get(uint32_t argv, uint32_t argv_buf)
++	WASI_IMPORT(args_get);
++uint32_t wasi_random_get(uint32_t buf, uint32_t len)
++	WASI_IMPORT(random_get);
++
++/* Static scratch: below 4 GiB, as all of the kernel image is. */
++static struct wasi_iovec wasi_iov;
++static uint32_t wasi_n32;
++static uint64_t wasi_time;
++static struct wasi_subscription wasi_subs[2];
++static struct wasi_event wasi_events[2];
++static char wasi_bounce[1024];
++static bool wasi_stdin_readable;	/* an earlier poll said so; read once */
++
++static inline uint32_t
++wasi_ptr(const void *p)
++{
++	uintptr_t a = (uintptr_t)p;
++
++	if (__predict_false(a > 0xffffffffUL))
++		panic("wasi: argument %p is above 4 GiB", p);
++	return (uint32_t)a;
++}
++
++static int64_t
++wasi_clock(uint32_t id)
++{
++	if (wasi_clock_time_get(id, 1, wasi_ptr(&wasi_time)))
++		return 0;
++	return (int64_t)wasi_time;
++}
++
++int64_t
++wasi_clock_monotonic_ns(void)
++{
++	return wasi_clock(WASI_CLOCK_MONOTONIC);
++}
++
++int64_t
++wasi_clock_realtime_ns(void)
++{
++	return wasi_clock(WASI_CLOCK_REALTIME);
++}
++
++static ssize_t
++wasi_write(uint32_t fd, const char *buf, size_t count)
++{
++	size_t done = 0;
++
++	while (done < count) {
++		const char *p = buf + done;
++		size_t n = count - done;
++
++		if ((uintptr_t)p + n > 0xffffffffUL) {
++			n = MIN(n, sizeof(wasi_bounce));
++			memcpy(wasi_bounce, p, n);
++			p = wasi_bounce;
++		}
++		wasi_iov.buf = wasi_ptr(p);
++		wasi_iov.buf_len = (uint32_t)n;
++		if (wasi_fd_write(fd, wasi_ptr(&wasi_iov), 1, wasi_ptr(&wasi_n32)))
++			return done ? (ssize_t)done : -1;
++		if (wasi_n32 == 0)
++			break;
++		done += wasi_n32;
++	}
++	return (ssize_t)done;
++}
++
++ssize_t
++wasi_console_write(const char *buf, size_t count)
++{
++	return wasi_write(1, buf, count);
++}
++
++void
++wasi_panic_write(const char *buf, size_t count)
++{
++	(void)wasi_write(2, buf, count);
++}
++
++/* Read what is there, without blocking; 0 when nothing is. */
++ssize_t
++wasi_console_read(char *buf, size_t count)
++{
++	size_t n = MIN(count, sizeof(wasi_bounce));
++	uint32_t err;
++
++	if (!wasi_stdin_readable && !wasi_console_readable())
++		return 0;
++	wasi_stdin_readable = false;
++	wasi_iov.buf = wasi_ptr(wasi_bounce);
++	wasi_iov.buf_len = (uint32_t)n;
++	err = wasi_fd_read(0, wasi_ptr(&wasi_iov), 1, wasi_ptr(&wasi_n32));
++	if (err == WASI_EAGAIN)
++		return 0;
++	if (err)
++		return -1;
++	memcpy(buf, wasi_bounce, wasi_n32);
++	return wasi_n32;
++}
++
++/*
++ * poll_oneoff on stdin, and the clock when timeout_ns >= 0. Returns true
++ * when stdin is readable (or hung up). Some hosts (uvwasi) answer a
++ * zero-timeout poll with the clock event alone even when stdin is
++ * readable; a later read after a positive poll copes (wasi_stdin_readable).
++ */
++static bool
++wasi_poll(int64_t timeout_ns)
++{
++	uint32_t n = 0;
++	bool readable = false;
++
++	wasi_subs[0].userdata = 1;
++	wasi_subs[0].tag = WASI_EVENTTYPE_FD_READ;
++	wasi_subs[0].u.fd_readwrite.fd = 0;
++	if (timeout_ns >= 0) {
++		wasi_subs[1].userdata = 2;
++		wasi_subs[1].tag = WASI_EVENTTYPE_CLOCK;
++		wasi_subs[1].u.clock.id = WASI_CLOCK_MONOTONIC;
++		wasi_subs[1].u.clock.timeout = (uint64_t)timeout_ns;
++		wasi_subs[1].u.clock.precision = 0;
++		wasi_subs[1].u.clock.flags = 0;
++		n = 2;
++	} else
++		n = 1;
++	if (wasi_poll_oneoff(wasi_ptr(wasi_subs), wasi_ptr(wasi_events), n,
++	    wasi_ptr(&wasi_n32)))
++		return false;
++	for (uint32_t i = 0; i < wasi_n32 && i < 2; i++)
++		if (wasi_events[i].userdata == 1)
++			readable = true;
++	if (readable)
++		wasi_stdin_readable = true;
++	return readable;
++}
++
++int
++wasi_console_readable(void)
++{
++	return wasi_poll(0);
++}
++
++/*
++ * Sleep until stdin is readable or timeout_ns elapsed. The host suspends
++ * the kernel (JSPI) only for a positive timeout: a zero timeout never
++ * yields, so "no deadline" (-1) polls a second at a time, which lets the
++ * host's event loop run (input, timers) and the kernel re-check its IRQs.
++ */
++void
++wasi_idle(int64_t timeout_ns)
++{
++	if (timeout_ns < 0 || timeout_ns > 1000000000)
++		timeout_ns = 1000000000;
++	if (timeout_ns == 0)
++		timeout_ns = 1;
++	(void)wasi_poll(timeout_ns);
++}
++
++void
++wasi_yield(void)
++{
++	(void)wasi_sched_yield();
++}
++
++void
++wasi_exit(int code)
++{
++	wasi_proc_exit((uint32_t)code);
++}
++
++int
++wasi_random(void *buf, size_t len)
++{
++	size_t n = MIN(len, sizeof(wasi_bounce));
++
++	if (wasi_random_get(wasi_ptr(wasi_bounce), (uint32_t)n))
++		return -1;
++	memcpy(buf, wasi_bounce, n);
++	return (int)n;
++}
++
++/* The boot arguments: argv[1..] joined by spaces (argv[0] is the kernel). */
++size_t
++wasi_args(char *buf, size_t len)
++{
++	static uint32_t argv32[16];
++	static char argbuf[1024];
++	uint32_t argc = 0, size = 0;
++	size_t out = 0;
++
++	buf[0] = '\0';
++	if (wasi_args_sizes_get(wasi_ptr(&argc), wasi_ptr(&size)))
++		return 0;
++	wasi_n32 = argc;
++	if (argc > 16 || size > sizeof(argbuf))
++		return 0;
++	if (wasi_args_get(wasi_ptr(argv32), wasi_ptr(argbuf)))
++		return 0;
++	for (uint32_t i = 1; i < argc; i++) {
++		const char *a = (const char *)(uintptr_t)argv32[i];
++		size_t l = strlen(a);
++
++		if (out + l + 2 > len)
++			break;
++		if (out)
++			buf[out++] = ' ';
++		memcpy(buf + out, a, l);
++		out += l;
++		buf[out] = '\0';
++	}
++	return out;
++}
+diff --git a/sys/lib/libkern/arch/wasm/Makefile.inc b/sys/lib/libkern/arch/wasm/Makefile.inc
+new file mode 100644
+index 00000000..e4450db3
+--- /dev/null
++++ b/sys/lib/libkern/arch/wasm/Makefile.inc
+@@ -0,0 +1,3 @@
++#	$NetBSD$
++
++# wasm: no machine-dependent libkern sources; the generic C versions are used.
+-- 
+2.53.0
+

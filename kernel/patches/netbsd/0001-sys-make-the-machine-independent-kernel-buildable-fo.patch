@@ -1,0 +1,422 @@
+From 907ac1328dbf41edcc5b119ca86170e3aaba2406 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@gmail.com>
+Date: Sat, 28 Nov 2026 12:02:55 +0300
+Subject: [PATCH] sys: make the machine-independent kernel buildable for wasm
+
+wasm's assembler has no symbol aliases, .pushsection or .weak of an
+undefined symbol, and its calls are typed, so a stub cast to another
+prototype traps. On __wasm__:
+- cdefs_elf.h: strong aliases through the alias attribute (the alias
+  must be declared), weak aliases define nothing (arch/wasm/wasm/stubs.c
+  has each needed stub as a real function), no ident strings, no
+  .hidden in __link_set_decl.
+- conf.h: the null/no device stubs are typed functions, not casts.
+- subr_pool.c, subr_ipi.c: typed no-op constructors and IPI functions.
+- kern_stub.c: the SA compat aliases are skipped (nothing declares them).
+- kern_lock.c: kernel_lock is a complete-typed alias.
+- libkern.h: the C string sources opt out of the builtin macros.
+- uvm_km.c: __HAVE_FLAT_KMEM, for a kernel that reaches memory only
+  through a direct map: wired and pageable kernel allocations are
+  physically contiguous pages at their own address; the kernel map is a
+  bookkeeping window for VA-only users. uvm_bio.c: UBC uses the direct
+  map there.
+---
+ sys/kern/kern_lock.c      |  5 +++
+ sys/kern/kern_stub.c      |  3 ++
+ sys/kern/subr_ipi.c       |  8 +++++
+ sys/kern/subr_pool.c      | 15 +++++++++
+ sys/lib/libkern/libkern.h |  4 +--
+ sys/sys/cdefs_elf.h       | 34 +++++++++++++++++++-
+ sys/sys/conf.h            | 36 ++++++++++++++++++---
+ sys/uvm/uvm_bio.c         |  4 +++
+ sys/uvm/uvm_km.c          | 68 +++++++++++++++++++++++++++++++++++++++
+ 9 files changed, 169 insertions(+), 8 deletions(-)
+
+diff --git a/sys/kern/kern_lock.c b/sys/kern/kern_lock.c
+index 56157e29..07c3eb3c 100644
+--- a/sys/kern/kern_lock.c
++++ b/sys/kern/kern_lock.c
+@@ -76,7 +76,12 @@ struct kernel_lock {
+ 	struct cpu_info		*volatile holder;
+ } kernel_lock_cacheline[CACHE_LINE_SIZE / sizeof(struct kernel_lock)]
+     __cacheline_aligned;
++#ifdef __wasm__
++/* An alias needs a complete type on wasm (sys/cdefs_elf.h). */
++extern __cpu_simple_lock_t kernel_lock[1] __attribute__((__alias__("kernel_lock_cacheline")));
++#else
+ __strong_alias(kernel_lock, kernel_lock_cacheline)
++#endif
+ #define	kernel_lock_holder	(kernel_lock_cacheline[0].holder)
+ 
+ void
+diff --git a/sys/kern/kern_stub.c b/sys/kern/kern_stub.c
+index c32213e6..748ec3e7 100644
+--- a/sys/kern/kern_stub.c
++++ b/sys/kern/kern_stub.c
+@@ -74,6 +74,7 @@ __KERNEL_RCSID(0, "$NetBSD: kern_stub.c,v 1.58 2026/11/10 03:43:27 thorpej Exp $
+ #include <sys/param.h>
+ 
+ #include <sys/bus.h>
++#include <sys/conf.h>
+ #include <sys/cpu.h>
+ #include <sys/fstypes.h>
+ #include <sys/intr.h>
+@@ -194,6 +195,7 @@ __weak_alias(ipi_wait, voidop);
+  * Scheduler activations system calls.  These need to remain until libc's
+  * major version is bumped.
+  */
++#ifndef __wasm__	/* no compat on wasm; the aliases need declarations there */
+ __strong_alias(sys_sa_register,sys_nosys);
+ __strong_alias(sys_sa_stacks,sys_nosys);
+ __strong_alias(sys_sa_enable,sys_nosys);
+@@ -207,6 +209,7 @@ __strong_alias(sys_sa_unblockyield,sys_nosys);
+  */
+ __strong_alias(dosa_register,sys_nosys);
+ __strong_alias(sa_stacks1,sys_nosys);
++#endif /* !__wasm__ */
+ 
+ /*
+  * Stubs for drivers.  See sys/conf.h.
+diff --git a/sys/kern/subr_ipi.c b/sys/kern/subr_ipi.c
+index 9dab53af..abf51b70 100644
+--- a/sys/kern/subr_ipi.c
++++ b/sys/kern/subr_ipi.c
+@@ -90,6 +90,10 @@ static void		ipi_msg_cpu_handler(void *);
+ #define	cpu_ipi(ci)	KASSERT(ci == NULL)
+ #endif
+ 
++#ifdef __wasm__
++static void ipi_nullop(void *arg) { }
++#endif
++
+ void
+ ipi_sysinit(void)
+ {
+@@ -156,7 +160,11 @@ ipi_register(ipi_func_t func, void *arg)
+ void
+ ipi_unregister(u_int ipi_id)
+ {
++#ifdef __wasm__
++	ipi_msg_t ipimsg = { .func = ipi_nullop };	/* typed: wasm calls are */
++#else
+ 	ipi_msg_t ipimsg = { .func = __FPTRCAST(ipi_func_t, nullop) };
++#endif
+ 
+ 	KASSERT(ipi_id != IPI_SYNCH_ID);
+ 	KASSERT(ipi_id < IPI_MAXREG);
+diff --git a/sys/kern/subr_pool.c b/sys/kern/subr_pool.c
+index 3febcf86..576e8928 100644
+--- a/sys/kern/subr_pool.c
++++ b/sys/kern/subr_pool.c
+@@ -143,8 +143,16 @@ static bool pool_cache_put_nocache(pool_cache_t, void *);
+ #define pool_cache_put_nocache(a, b)		false
+ #endif
+ 
++#ifdef __wasm__
++/* wasm calls are typed: a stub cast to another prototype traps. */
++static int pool_nullctor(void *a, void *o, int f) { return 0; }
++static void pool_nulldtor(void *a, void *o) { }
++#define NO_CTOR	pool_nullctor
++#define NO_DTOR	pool_nulldtor
++#else
+ #define NO_CTOR	__FPTRCAST(int (*)(void *, void *, int), nullop)
+ #define NO_DTOR	__FPTRCAST(void (*)(void *, void *), nullop)
++#endif
+ 
+ #define pc_has_pser(pc) (((pc)->pc_roflags & PR_PSERIALIZE) != 0)
+ #define pc_has_ctor(pc) ((pc)->pc_ctor != NO_CTOR)
+@@ -385,6 +393,9 @@ static void	pool_cache_cpu_init1(struct cpu_info *, pool_cache_t);
+ static int	pool_cache_invalidate_groups(pool_cache_t, pcg_t *);
+ static void	pool_cache_invalidate_cpu(pool_cache_t, u_int);
+ static void	pool_cache_transfer(pool_cache_t);
++#ifdef __wasm__
++static void pool_cache_transfer_xc(void *a, void *b) { pool_cache_transfer(a); }
++#endif
+ static int	pool_pcg_get(pcg_t *volatile *, pcg_t **);
+ static int	pool_pcg_put(pcg_t *volatile *, pcg_t *);
+ static pcg_t *	pool_pcg_trunc(pcg_t *volatile *);
+@@ -2424,7 +2435,11 @@ pool_cache_invalidate(pool_cache_t pc)
+ 		 * complete.
+ 		 */
+ 		where = xc_broadcast(0,
++#ifdef __wasm__
++		    pool_cache_transfer_xc, pc, NULL);
++#else
+ 		    __FPTRCAST(xcfunc_t, pool_cache_transfer), pc, NULL);
++#endif
+ 		xc_wait(where);
+ 	}
+ 
+diff --git a/sys/lib/libkern/libkern.h b/sys/lib/libkern/libkern.h
+index 0f1cf9a4..3941ce6d 100644
+--- a/sys/lib/libkern/libkern.h
++++ b/sys/lib/libkern/libkern.h
+@@ -320,7 +320,7 @@ tolower(int ch)
+ void	*memcpy(void *, const void *, size_t);
+ int	 memcmp(const void *, const void *, size_t);
+ void	*memset(void *, int, size_t);
+-#if __GNUC_PREREQ__(2, 95) && !defined(_STANDALONE)
++#if __GNUC_PREREQ__(2, 95) && !defined(_STANDALONE) && !defined(__LIBKERN_STRING_IMPL)
+ #if defined(_KERNEL) && defined(KASAN)
+ void	*kasan_memcpy(void *, const void *, size_t);
+ int	 kasan_memcmp(const void *, const void *, size_t);
+@@ -353,7 +353,7 @@ void	*memmem(const void *, size_t, const void *, size_t);
+ char	*strcpy(char *, const char *);
+ int	 strcmp(const char *, const char *);
+ size_t	 strlen(const char *);
+-#if __GNUC_PREREQ__(2, 95) && !defined(_STANDALONE)
++#if __GNUC_PREREQ__(2, 95) && !defined(_STANDALONE) && !defined(__LIBKERN_STRING_IMPL)
+ #if defined(_KERNEL) && defined(KASAN)
+ char	*kasan_strcpy(char *, const char *);
+ int	 kasan_strcmp(const char *, const char *);
+diff --git a/sys/sys/cdefs_elf.h b/sys/sys/cdefs_elf.h
+index bea672a3..b904eabd 100644
+--- a/sys/sys/cdefs_elf.h
++++ b/sys/sys/cdefs_elf.h
+@@ -112,6 +112,29 @@
+ 
+ #endif /* !__STDC__ */
+ 
++#ifdef __wasm__
++/*
++ * The wasm assembler has no symbol aliases (alias = sym), .weak of an
++ * undefined symbol, or .pushsection. Aliases use the attribute, which
++ * needs the alias declared (with its own prototype) before the macro.
++ */
++#undef	__strong_alias
++#undef	__weak_alias
++#undef	__weak_extern
++#undef	__warn_references
++#define	__strong_alias(alias,sym)					\
++    extern __typeof__(alias) alias __attribute__((__alias__(#sym)));
++/*
++ * A weak alias usually joins a stub (nullop, voidop, enosys) to a name
++ * with another prototype, which wasm's typed functions cannot express:
++ * such a call would trap. So weak aliases define nothing on wasm, and
++ * arch/wasm/wasm/stubs.c defines each needed stub with its real type.
++ */
++#define	__weak_alias(alias,sym)
++#define	__weak_extern(sym)
++#define	__warn_references(sym,msg)
++#endif /* __wasm__ */
++
+ #if __arm__
+ #define __ifunc(name, resolver) \
+ 	__asm(".globl	" _C_LABEL_STRING(#name) "\n" \
+@@ -134,7 +157,10 @@
+ 	      _C_LABEL_STRING(#name) " = " _C_LABEL_STRING(#resolver))
+ #endif
+ 
+-#ifdef __arm__
++#if defined(__wasm__)
++/* No .pushsection on wasm: ident strings are dropped. */
++#  define	__SECTIONSTRING(_sec, _str)
++#elif defined(__arm__)
+ #if __STDC__
+ #  define	__SECTIONSTRING(_sec, _str)				\
+ 	__asm(".pushsection " #_sec ",\"MS\",%progbits,1\n"		\
+@@ -204,10 +230,16 @@
+ #define	__link_set_start(set)	(__start_link_set_##set)
+ #define	__link_set_end(set)	(__stop_link_set_##set)
+ 
++#ifdef __wasm__
++#define	__link_set_decl(set, ptype)					\
++	extern ptype * const __link_set_start(set)[] __dso_hidden;	\
++	extern ptype * const __link_set_end(set)[] __weak __dso_hidden
++#else
+ #define	__link_set_decl(set, ptype)					\
+ 	extern ptype * const __link_set_start(set)[] __dso_hidden;	\
+ 	__asm__(".hidden " __STRING(__stop_link_set_##set)); \
+ 	extern ptype * const __link_set_end(set)[] __weak __dso_hidden
++#endif
+ 
+ #define	__link_set_count(set)						\
+ 	(__link_set_end(set) - __link_set_start(set))
+diff --git a/sys/sys/conf.h b/sys/sys/conf.h
+index 5c0c5a18..1d62cbfb 100644
+--- a/sys/sys/conf.h
++++ b/sys/sys/conf.h
+@@ -156,18 +156,43 @@ int ttyenodev(struct tty *, ...);
+ void ttyvenodev(struct tty *, ...);
+ void ttyvnullop(struct tty *, ...);
+ 
++#define	notty		NULL
++#define	nopoll		seltrue
++paddr_t	nommap(dev_t, off_t, int);
++#define	nosize		NULL
++#define	nokqfilter	seltrue_kqfilter
++
++#ifdef __wasm__
++/*
++ * wasm calls are typed: a stub called through another prototype traps,
++ * so each of these is a function of its own (arch/wasm/wasm/stubs.c).
++ */
++dev_type_open(noopen);
++dev_type_close(noclose);
++dev_type_read(noread);
++dev_type_write(nowrite);
++dev_type_ioctl(noioctl);
++dev_type_stop(nostop);
++dev_type_dump(nodump);
++dev_type_discard(nodiscard);
++dev_type_open(nullopen);
++dev_type_close(nullclose);
++dev_type_read(nullread);
++dev_type_write(nullwrite);
++dev_type_ioctl(nullioctl);
++dev_type_stop(nullstop);
++dev_type_poll(nullpoll);
++dev_type_dump(nulldump);
++dev_type_kqfilter(nullkqfilter);
++dev_type_discard(nulldiscard);
++#else
+ #define	noopen		((dev_open_t *)devenodev)
+ #define	noclose		((dev_close_t *)devenodev)
+ #define	noread		((dev_read_t *)devenodev)
+ #define	nowrite		((dev_write_t *)devenodev)
+ #define	noioctl		((dev_ioctl_t *)devenodev)
+ #define	nostop		((dev_stop_t *)ttyvenodev)
+-#define	notty		NULL
+-#define	nopoll		seltrue
+-paddr_t	nommap(dev_t, off_t, int);
+ #define	nodump		((dev_dump_t *)devenodev)
+-#define	nosize		NULL
+-#define	nokqfilter	seltrue_kqfilter
+ #define	nodiscard	((dev_discard_t *)devenodev)
+ 
+ #define	nullopen	((dev_open_t *)devnullop)
+@@ -180,6 +205,7 @@ paddr_t	nommap(dev_t, off_t, int);
+ #define	nulldump	((dev_dump_t *)devnullop)
+ #define	nullkqfilter	((dev_kqfilter_t *)deveopnotsupp)
+ #define	nulldiscard	((dev_discard_t *)devnullop)
++#endif
+ 
+ /* device access wrappers. */
+ 
+diff --git a/sys/uvm/uvm_bio.c b/sys/uvm/uvm_bio.c
+index 131fb053..9eb063d1 100644
+--- a/sys/uvm/uvm_bio.c
++++ b/sys/uvm/uvm_bio.c
+@@ -69,8 +69,12 @@ static int __noinline ubc_uiomove_direct(struct uvm_object *, struct uio *, vsiz
+ static void __noinline ubc_zerorange_direct(struct uvm_object *, off_t, size_t, int);
+ 
+ /* XXX disabled by default until the kinks are worked out. */
++#ifdef __HAVE_FLAT_KMEM
++bool ubc_direct = true;		/* the kernel cannot map pages anywhere else */
++#else
+ bool ubc_direct = false;
+ #endif
++#endif
+ 
+ /*
+  * local data structures
+diff --git a/sys/uvm/uvm_km.c b/sys/uvm/uvm_km.c
+index 779222ab..03ae2178 100644
+--- a/sys/uvm/uvm_km.c
++++ b/sys/uvm/uvm_km.c
+@@ -258,6 +258,52 @@ kmeminit_nkmempages(void)
+ 	nkmempages = npages;
+ }
+ 
++#ifdef __HAVE_FLAT_KMEM
++/*
++ * Flat kernel memory (wasm): the kernel reaches memory only through the
++ * direct map, so wired and pageable kernel allocations are physically
++ * contiguous pages at their own address. The kernel map's range is a
++ * bookkeeping window above RAM for the VA-only users (pager_map, UBC),
++ * whose pmap_kenter_pa() mappings the pmap records for device I/O; the
++ * CPU never dereferences such an address.
++ */
++static vaddr_t
++uvm_km_flat_alloc(vsize_t size, vsize_t align, uvm_flag_t flags)
++{
++	struct pglist pglist;
++	struct vm_page *pg;
++	vaddr_t va;
++	bool waitok = (flags & (UVM_KMF_NOWAIT | UVM_KMF_CANFAIL)) == 0;
++	int error;
++
++	error = uvm_pglistalloc(size, 0, (paddr_t)-1, MAX(align, PAGE_SIZE), 0,
++	    &pglist, 1, waitok);
++	if (error != 0)
++		return 0;
++	pg = TAILQ_FIRST(&pglist);
++	va = PMAP_DIRECT_MAP(VM_PAGE_TO_PHYS(pg));
++	if (flags & UVM_KMF_ZERO)
++		memset((void *)va, 0, size);
++	return va;
++}
++
++static void
++uvm_km_flat_free(vaddr_t va, vsize_t size)
++{
++	paddr_t pa = PMAP_DIRECT_UNMAP(va);
++	vsize_t off;
++
++	for (off = 0; off < size; off += PAGE_SIZE) {
++		struct vm_page *pg = PHYS_TO_VM_PAGE(pa + off);
++
++		KASSERT(pg != NULL);
++		uvm_pagefree(pg);
++	}
++}
++
++#define	UVM_KM_FLAT_P(va)	((va) < VM_MIN_KERNEL_ADDRESS)
++#endif /* __HAVE_FLAT_KMEM */
++
+ /*
+  * uvm_km_bootstrap: init kernel maps and objects to reflect reality (i.e.
+  * KVM already allocated for text, data, bss, and static data structures).
+@@ -634,6 +680,10 @@ uvm_km_alloc(struct vm_map *map, vsize_t size, vsize_t align, uvm_flag_t flags)
+ 
+ 	kva = vm_map_min(map);	/* hint */
+ 	size = round_page(size);
++#ifdef __HAVE_FLAT_KMEM
++	if ((flags & UVM_KMF_VAONLY) == 0)
++		return uvm_km_flat_alloc(size, align, flags);
++#endif
+ 	obj = (flags & UVM_KMF_PAGEABLE) ? uvm_kernel_object : NULL;
+ 	UVMHIST_LOG(maphist,"  (map=%#jx, obj=%#jx, size=%#jx, flags=%#jx)",
+ 	    (uintptr_t)map, (uintptr_t)obj, size, flags);
+@@ -767,6 +817,12 @@ uvm_km_free(struct vm_map *map, vaddr_t addr, vsize_t size, uvm_flag_t flags)
+ 
+ 	size = round_page(size);
+ 
++#ifdef __HAVE_FLAT_KMEM
++	if (UVM_KM_FLAT_P(addr)) {
++		uvm_km_flat_free(addr, size);
++		return;
++	}
++#endif
+ 	if (flags & UVM_KMF_PAGEABLE) {
+ 		uvm_km_pgremove(addr, addr + size);
+ 	} else if (flags & UVM_KMF_WIRED) {
+@@ -810,6 +866,13 @@ uvm_km_kmem_alloc(vmem_t *vm, vmem_size_t size, vm_flag_t flags,
+ 
+ 	size = round_page(size);
+ 
++#ifdef __HAVE_FLAT_KMEM
++	va = uvm_km_flat_alloc(size, 0, (flags & VM_SLEEP) ? 0 : UVM_KMF_NOWAIT);
++	if (va == 0)
++		return ENOMEM;
++	*addr = va;
++	return 0;
++#endif
+ #if defined(PMAP_MAP_POOLPAGE)
+ 	if (size == PAGE_SIZE) {
+ again:
+@@ -895,6 +958,11 @@ uvm_km_kmem_free(vmem_t *vm, vmem_addr_t addr, size_t size)
+ {
+ 
+ 	size = round_page(size);
++
++#ifdef __HAVE_FLAT_KMEM
++	uvm_km_flat_free(addr, size);
++	return;
++#endif
+ #if defined(PMAP_UNMAP_POOLPAGE)
+ 	if (size == PAGE_SIZE) {
+ 		paddr_t pa;
+-- 
+2.53.0
+
