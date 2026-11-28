@@ -74,3 +74,39 @@ scan_scaled(char *s, long long *result)
 
 NOT_BUILT(cd9660)
 NOT_BUILT(msdos)
+
+#if !defined(__OpenBSD__) && !defined(__APPLE__)
+/* strtonum(3), which glibc lacks. */
+#include <limits.h>
+long long
+strtonum(const char *s, long long minval, long long maxval, const char **errstr)
+{
+	long long v;
+	char *end;
+
+	if (minval > maxval) {
+		if (errstr) *errstr = "invalid";
+		errno = EINVAL;
+		return 0;
+	}
+	errno = 0;
+	v = strtoll(s, &end, 10);
+	if (end == s || *end != '\0') {
+		if (errstr) *errstr = "invalid";
+		errno = EINVAL;
+		return 0;
+	}
+	if ((v == LLONG_MIN && errno == ERANGE) || v < minval) {
+		if (errstr) *errstr = "too small";
+		errno = ERANGE;
+		return 0;
+	}
+	if ((v == LLONG_MAX && errno == ERANGE) || v > maxval) {
+		if (errstr) *errstr = "too large";
+		errno = ERANGE;
+		return 0;
+	}
+	if (errstr) *errstr = NULL;
+	return v;
+}
+#endif

@@ -9,3 +9,4 @@
 
 void	*reallocarray(void *, size_t, size_t);
 int	pledge(const char *, const char *);
+long long strtonum(const char *, long long, long long, const char **);
