@@ -4,33 +4,41 @@
 #
 # Build the NetBSD kernel for wasm (.agents/netbsd.md): the NetBSD source
 # tree (sparse) with kernel/patches/netbsd/ applied, NetBSD's host tools
-# (nbmake, nbconfig), then the GENERIC kernel as a wasm64 module.
+# (nbmake, nbconfig, nbmakefs), the GENERIC kernel as a wasm64 module with
+# kwemu linked in, and a root file system from NetBSD's rescue set.
 #
 #   kernel/netbsd.sh src       clone NetBSD (sparse) into vendor/src/netbsd, apply the patches
-#   kernel/netbsd.sh tools     build nbmake, nbconfig, nbgenassym, ... into vendor/build/netbsd-tools
-#   kernel/netbsd.sh kernel    config + build sys/arch/wasm/compile/GENERIC/netbsd
-#   kernel/netbsd.sh all       src, tools, kernel
-#   kernel/netbsd.sh run [ARGS]  boot it on the SDK host (node js/cli.ts --kernel ...)
+#   kernel/netbsd.sh tools     build nbmake, nbconfig, nbmakefs, ... into vendor/build/netbsd-tools
+#   kernel/netbsd.sh kernel    zig build (kwemu), config + build sys/arch/wasm/compile/GENERIC/netbsd
+#   kernel/netbsd.sh rootfs    vendor/build/netbsd/root.fs: FFS image of the evbarm64 rescue set
+#   kernel/netbsd.sh all       src, tools, kernel, rootfs
+#   kernel/netbsd.sh run [ARGS]  boot single-user on the SDK host (node js/cli.ts --kernel ...)
 #   kernel/netbsd.sh export    re-export kernel/patches/netbsd from branch kw-wasm
 #
-# Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them) and
-# Node 24 with JSPI (--experimental-wasm-jspi).
+# Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
+# Zig 0.16 and Node 24 with JSPI (--experimental-wasm-jspi).
 
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 src=$root/vendor/src/netbsd
 tools=$root/vendor/build/netbsd-tools
 obj=$root/vendor/build/netbsd-obj
+out=$root/vendor/build/netbsd
 compile=$src/sys/arch/wasm/compile/GENERIC
 NETBSD_REPO=${NETBSD_REPO:-https://github.com/NetBSD/src}
 NETBSD_COMMIT=${NETBSD_COMMIT:-02172b2d}	# trunk, 2026-11-28
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
 WASM_LD=${WASM_LD:-/opt/homebrew/bin/wasm-ld}
+# The root file system: NetBSD 11.1's rescue set (one static aarch64 binary
+# under 154 names, sh and init among them).
+RESCUE_URL=${RESCUE_URL:-https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/evbarm-aarch64/binary/sets/rescue.tar.xz}
+RESCUE_SHA512=6480a08c405c69db275e52f8f3a49362c05e7b4dafaede34b3d0350d86b0b9205c31a7702b274f915f710cb6ef62c3ddc3fc70b03e79c3681d4629bdf2eed6c0
 
-# What the kernel and the host tools need from the tree.
+# What the kernel and the host tools (makefs among them) need from the tree.
 sparse="sys tools usr.bin usr.sbin share/mk include common etc bin lib/libc lib/libutil
 	external/bsd/byacc external/bsd/flex external/bsd/zstd external/public-domain/xz
-	external/historical/nawk"
+	external/historical/nawk sbin/mknod sbin/fsck sbin/fsck_ffs sbin/newfs
+	sbin/newfs_msdos sbin/newfs_udf sbin/newfs_v7fs"
 
 do_src() {
 	if [ ! -d "$src/.git" ]; then
@@ -59,21 +67,80 @@ do_tools() {
 	sed -e 's/^MACHINE=evbarm;/MACHINE=wasm;/' -e 's/^MAKEWRAPPERMACHINE=evbarm;/MAKEWRAPPERMACHINE=wasm;/' \
 		-e 's#destdir.evbarm#destdir.wasm#' "$tools/bin/nbmake-evbarm" > "$tools/bin/nbmake-wasm"
 	chmod +x "$tools/bin/nbmake-wasm"
+	# makefs (the root image) and pax, which it needs to build: not in the
+	# TOOLS_BUILDRUMP set.
+	for t in pax makefs; do
+		(cd "$src/tools/$t" && unset CPPFLAGS CFLAGS LDFLAGS &&
+			"$tools/bin/nbmake-wasm" obj >/dev/null &&
+			"$tools/bin/nbmake-wasm" -j8 dependall && "$tools/bin/nbmake-wasm" install)
+	done
 }
 
 do_kernel() {
+	# kwemu with its JIT (unkernel.kw_host_jit_*, which the SDK host serves).
+	(cd "$root" && zig build -Dkwemu-jit=true)
+	cp "$root/include/kw_emu.h" "$src/sys/arch/wasm/include/kw_emu.h"
 	mkdir -p "$compile"
 	cd "$compile"
 	unset CPPFLAGS CFLAGS LDFLAGS
 	"$tools/bin/nbconfig" -s ../../../.. -b . ../../conf/GENERIC
-	"$tools/bin/nbmake-wasm" -j8 LLVM_BIN="$LLVM_BIN" WASM_LD="$WASM_LD"
+	"$tools/bin/nbmake-wasm" -j8 LLVM_BIN="$LLVM_BIN" WASM_LD="$WASM_LD" \
+		KWEMU="$root/zig-out/lib/libkwemu.a"
 	ls -l "$compile/netbsd"
 }
 
+# root.fs: /rescue, bin and sbin linking to it, /dev/{console,tty,null}
+# (conf/majors.std: cons 240, ctty 241, mem 242), /tmp, /etc. The kernel
+# reads it as the host's "initrd" into md0, the root (MEMORY_DISK_DYNAMIC).
+do_rootfs() {
+	mkdir -p "$out"
+	set=$out/rescue.tar.xz
+	if [ ! -f "$set" ] || [ "$(shasum -a 512 "$set" | cut -d' ' -f1)" != "$RESCUE_SHA512" ]; then
+		curl -fL -o "$set.tmp" "$RESCUE_URL"
+		[ "$(shasum -a 512 "$set.tmp" | cut -d' ' -f1)" = "$RESCUE_SHA512" ] ||
+			{ echo "rescue.tar.xz: checksum mismatch" >&2; exit 1; }
+		mv "$set.tmp" "$set"
+	fi
+	stage=$out/root
+	rm -rf "$stage"
+	mkdir -p "$stage"
+	tar xJf "$set" -C "$stage"
+	rm -rf "$stage/etc"
+	mkdir -p "$stage/dev" "$stage/tmp" "$stage/etc"
+	ln -s rescue "$stage/bin"
+	ln -s rescue "$stage/sbin"
+	python3 -I - "$stage" > "$out/root.spec" <<'PY'
+import os, stat, sys
+root = sys.argv[1]
+print("/set uid=0 gid=0")
+print(". type=dir mode=0755")
+for dp, dns, fns in os.walk(root):
+    rel = os.path.relpath(dp, root)
+    for n in sorted(dns + fns):
+        p = os.path.join(dp, n)
+        r = "./" + (n if rel == "." else os.path.join(rel, n))
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode):
+            print(f"{r} type=link mode=0755 link={os.readlink(p)}")
+        elif stat.S_ISDIR(st.st_mode):
+            print(f"{r} type=dir mode={'1777' if r == './tmp' else '0755'}")
+        else:
+            print(f"{r} type=file mode=0555")
+print("./dev/console type=char mode=0600 device=netbsd,240,0")
+print("./dev/tty type=char mode=0666 device=netbsd,241,0")
+print("./dev/null type=char mode=0666 device=netbsd,242,2")
+PY
+	rm -f "$out/root.fs"
+	"$tools/bin/nbmakefs" -t ffs -B le -o version=1 -s 16m -F "$out/root.spec" "$out/root.fs" "$stage"
+	ls -l "$out/root.fs"
+}
+
+# Single user (-s): init asks for a shell; RETURN takes /rescue/sh.
 do_run() {
 	cd "$root"
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
-		--kernel "$compile/netbsd" --initrd none --distro none --no-net --no-jit --mem 128 "$@"
+		--kernel "$compile/netbsd" --initrd "$out/root.fs" --append "-s" \
+		--distro none --no-net --mem 128 "$@"
 }
 
 do_export() {
@@ -85,8 +152,9 @@ case "${1:-all}" in
 src) do_src ;;
 tools) do_tools ;;
 kernel) do_kernel ;;
-all) do_src; do_tools; do_kernel ;;
+rootfs) do_rootfs ;;
+all) do_src; do_tools; do_kernel; do_rootfs ;;
 run) shift; do_run "$@" ;;
 export) do_export ;;
-*) echo "usage: $0 src|tools|kernel|all|run [ARGS]|export" >&2; exit 2 ;;
+*) echo "usage: $0 src|tools|kernel|rootfs|all|run [ARGS]|export" >&2; exit 2 ;;
 esac
