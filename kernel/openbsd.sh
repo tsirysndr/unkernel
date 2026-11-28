@@ -80,7 +80,7 @@ do_tools() {
 		    "$c"/mkswap.c "$c"/pack.c "$c"/sem.c "$c"/util.c \
 		    "$root/kernel/tools/openbsd-config-compat.c"; do
 			cc -c -I. -I"$c" -include "$root/kernel/tools/openbsd-config-compat.h" \
-				-Werror=implicit-function-declaration -Wno-everything "$f"
+				-Werror=implicit-function-declaration -Wno-everything "$f" || exit 1
 		done &&
 		cc -o "$tools/bin/config" ./*.o)
 	# makefs(8), FFS only (cd9660 and msdos are stubbed out), with the
@@ -105,13 +105,15 @@ struct uuid {
 	uint8_t		node[_UUID_NODE_LEN];
 };
 UUID
+	# <util.h>: glibc has none; what makefs uses of it is in the shims.
+	echo '/* OpenBSD libutil: see kernel/tools/openbsd-makefs-compat.h */' > "$b/inc/util.h"
 	(cd "$b" &&
 		for f in "$m"/makefs.c "$m"/walk.c "$m"/xmalloc.c "$m"/ffs.c "$m"/ffs/*.c \
 		    "$root/kernel/tools/openbsd-makefs-compat.c"; do
 			cc -c -I"$m" -Iinc -include "$root/kernel/tools/openbsd-makefs-compat.h" \
-				-Werror=implicit-function-declaration -Wno-everything "$f"
+				-Werror=implicit-function-declaration -Wno-everything "$f" || exit 1
 		done &&
-		cc -o "$tools/bin/makefs" ./*.o 2>/dev/null)
+		cc -o "$tools/bin/makefs" ./*.o)
 	ls -l "$tools/bin/makefs"
 }
 
@@ -172,16 +174,19 @@ make_ffs() {
 	ls -l "$4"
 }
 
-# root.fs: the base set's /bin and /sbin (static) and the password files,
-# for single-user (init asks for a shell; RETURN takes /bin/sh). The
-# kernel reads it as the host's "initrd" into rd0, the root.
+# root.fs: the base set's /bin and /sbin (static), uname(1) with ld.so and
+# libc (the one dynamic program, for checks), and the password files, for
+# single-user (init asks for a shell; RETURN takes /bin/sh). The kernel
+# reads it as the host's "initrd" into rd0, the root.
 do_rootfs() {
 	fetch_base
 	stage=$out/root
 	rm -rf "$stage" "$out/etc-set"
 	mkdir -p "$stage/etc" "$stage/tmp" "$stage/root" "$stage/mnt" "$out/etc-set"
 	chmod 1777 "$stage/tmp"
-	tar xzf "$set" -C "$stage" ./bin ./sbin ./var/sysmerge/etc.tgz
+	tar xzf "$set" -C "$stage" ./bin ./sbin ./var/sysmerge/etc.tgz \
+		./usr/bin/uname ./usr/libexec/ld.so \
+		"$(tar tzf "$set" | grep '^\./usr/lib/libc\.so\.' | head -1)"
 	tar xzf "$stage/var/sysmerge/etc.tgz" -C "$out/etc-set"
 	rm -rf "$stage/var"
 	for f in master.passwd passwd pwd.db spwd.db group login.conf; do
