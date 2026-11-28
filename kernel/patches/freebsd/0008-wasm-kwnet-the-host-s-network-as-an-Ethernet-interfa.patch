@@ -1,0 +1,309 @@
+From 1b43cde7d0a75746d57d13b51bec70eece8df55f Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 17:35:00 +0300
+Subject: [PATCH] wasm: kwnet, the host's network as an Ethernet interface
+
+Frames are copied to and from the host (wasm_driver_net_init, _send,
+_rx_len, _recv; the protocol NetBSD's kwnet uses): received frames
+raise IRQ 2 and a software interrupt passes them to if_input. GENERIC
+gains INET, INET6, ether and bpf, DEFAULTS CC_CUBIC as elsewhere.
+---
+ sys/conf/files.wasm     |   1 +
+ sys/wasm/conf/DEFAULTS  |   3 +
+ sys/wasm/conf/GENERIC   |   4 +
+ sys/wasm/dev/if_kwnet.c | 241 ++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 249 insertions(+)
+ create mode 100644 sys/wasm/dev/if_kwnet.c
+
+diff --git a/sys/conf/files.wasm b/sys/conf/files.wasm
+index aae2d4fd..1b2bf48b 100644
+--- a/sys/conf/files.wasm
++++ b/sys/conf/files.wasm
+@@ -33,3 +33,4 @@ wasm/dev/kwcons.c		standard
+ wasm/wasm/locore.S		standard	no-obj
+ wasm/wasm/compiler_rt.c		standard
+ wasm/dev/kwblk.c		standard
++wasm/dev/if_kwnet.c		standard
+diff --git a/sys/wasm/conf/DEFAULTS b/sys/wasm/conf/DEFAULTS
+index d6eeed01..2c650146 100644
+--- a/sys/wasm/conf/DEFAULTS
++++ b/sys/wasm/conf/DEFAULTS
+@@ -14,3 +14,6 @@ options 	GEOM_PART_MBR
+ options 	GEOM_PART_GPT
+ 
+ options 	NETLINK			# netlink(4) support
++
++# Default congestion control algorithm
++options 	CC_CUBIC		# include CUBIC congestion control
+diff --git a/sys/wasm/conf/GENERIC b/sys/wasm/conf/GENERIC
+index 33aad204..7df114dd 100644
+--- a/sys/wasm/conf/GENERIC
++++ b/sys/wasm/conf/GENERIC
+@@ -10,6 +10,8 @@ ident		GENERIC
+ 
+ options 	SCHED_ULE		# ULE scheduler
+ options 	PREEMPTION		# Enable kernel thread preemption
++options 	INET			# InterNETworking
++options 	INET6			# IPv6 communications protocols
+ options 	FFS			# Berkeley Fast Filesystem
+ options 	SOFTUPDATES		# Enable FFS soft updates support
+ options 	UFS_DIRHASH		# Improve performance on big directories
+@@ -26,6 +28,8 @@ options 	KBD_INSTALL_CDEV	# install a CDEV entry in /dev
+ 
+ # Pseudo devices.
+ device		loop			# Network loopback
++device		ether			# Ethernet support
++device		bpf			# Berkeley packet filter (dhclient)
+ device		md			# Memory "disks"
+ device		pty			# BSD-style compatibility pseudo ttys
+ options 	MAXPHYS=(128*1024)	# each pager buffer's KVA is real memory here
+diff --git a/sys/wasm/dev/if_kwnet.c b/sys/wasm/dev/if_kwnet.c
+new file mode 100644
+index 00000000..e688d728
+--- /dev/null
++++ b/sys/wasm/dev/if_kwnet.c
+@@ -0,0 +1,241 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. FreeBSD on wasm (unkernel). */
++
++/*
++ * kwnet: an Ethernet interface whose frames are copied to and from the
++ * host (unkernel's kwnet protocol, .agents/kernel/devices.md in unkernel;
++ * the host's user-mode stack or a relay, js/core/net.ts). The host gives
++ * the MAC at init; received frames raise IRQ 2 and a software interrupt
++ * drains them (rx_len, then recv) into if_input. The host does not need
++ * our checksums, but no offload is claimed: FreeBSD computes them.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/bus.h>
++#include <sys/epoch.h>
++#include <sys/interrupt.h>
++#include <sys/kernel.h>
++#include <sys/lock.h>
++#include <sys/malloc.h>
++#include <sys/mbuf.h>
++#include <sys/module.h>
++#include <sys/mutex.h>
++#include <sys/socket.h>
++#include <sys/sockio.h>
++
++#include <net/bpf.h>
++#include <net/ethernet.h>
++#include <net/if.h>
++#include <net/if_var.h>
++#include <net/if_media.h>
++#include <net/if_types.h>
++
++#include <machine/machdep.h>
++
++#define	KWNET_MAX_FRAME	(ETHER_HDR_LEN + 65535)
++
++#define	KWNET_IMPORT(name) \
++	__attribute__((import_module("unkernel"), import_name(#name)))
++long	wasm_driver_net_init(uint8_t *mac)
++	KWNET_IMPORT(wasm_driver_net_init);
++long	wasm_driver_net_send(const void *buf, size_t len)
++	KWNET_IMPORT(wasm_driver_net_send);
++long	wasm_driver_net_rx_len(void)
++	KWNET_IMPORT(wasm_driver_net_rx_len);
++long	wasm_driver_net_recv(void *buf, size_t max)
++	KWNET_IMPORT(wasm_driver_net_recv);
++
++struct kwnet_softc {
++	device_t		sc_dev;
++	struct ifnet		*sc_ifp;
++	struct mtx		sc_mtx;		/* the transmit buffer */
++	uint8_t			sc_enaddr[ETHER_ADDR_LEN];
++	void			*sc_ih;		/* the receive swi */
++	uint8_t			*sc_txbuf;	/* a frame, linearised */
++	uint8_t			*sc_rxbuf;
++};
++
++static MALLOC_DEFINE(M_KWNET, "kwnet", "host network frames");
++
++/* The host may be asked once: the MAC from the first call. */
++static uint8_t kwnet_mac[ETHER_ADDR_LEN];
++static bool kwnet_probed, kwnet_present;
++
++static bool
++kwnet_host(void)
++{
++
++	if (!kwnet_probed) {
++		kwnet_present = wasm_driver_net_init(kwnet_mac) >= 0;
++		kwnet_probed = true;
++	}
++	return (kwnet_present);
++}
++
++static void
++kwnet_start(struct ifnet *ifp)
++{
++	struct kwnet_softc *sc = if_getsoftc(ifp);
++	struct mbuf *m;
++
++	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0)
++		return;
++	mtx_lock(&sc->sc_mtx);
++	for (;;) {
++		m = if_dequeue(ifp);
++		if (m == NULL)
++			break;
++		BPF_MTAP(ifp, m);
++		if (m->m_pkthdr.len > KWNET_MAX_FRAME) {
++			if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
++			m_freem(m);
++			continue;
++		}
++		m_copydata(m, 0, m->m_pkthdr.len, sc->sc_txbuf);
++		(void)wasm_driver_net_send(sc->sc_txbuf, m->m_pkthdr.len);
++		if_inc_counter(ifp, IFCOUNTER_OPACKETS, 1);
++		if_inc_counter(ifp, IFCOUNTER_OBYTES, m->m_pkthdr.len);
++		m_freem(m);
++	}
++	mtx_unlock(&sc->sc_mtx);
++}
++
++/* The software interrupt: the host's frames into the stack. */
++static void
++kwnet_rx(void *arg)
++{
++	struct kwnet_softc *sc = arg;
++	struct ifnet *ifp = sc->sc_ifp;
++	struct epoch_tracker et;
++	long len;
++
++	NET_EPOCH_ENTER(et);
++	while ((len = wasm_driver_net_rx_len()) > 0) {
++		struct mbuf *m;
++
++		if (len > KWNET_MAX_FRAME ||
++		    (if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0) {
++			(void)wasm_driver_net_recv(NULL, 0);	/* drop it */
++			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
++			continue;
++		}
++		(void)wasm_driver_net_recv(sc->sc_rxbuf, len);
++		m = m_devget(sc->sc_rxbuf, len, ETHER_ALIGN, ifp, NULL);
++		if (m == NULL) {
++			if_inc_counter(ifp, IFCOUNTER_IQDROPS, 1);
++			continue;
++		}
++		if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
++		if_input(ifp, m);
++	}
++	NET_EPOCH_EXIT(et);
++}
++
++/* IRQ 2, in the poll's interrupt context: the host has frames for us. */
++static void
++kwnet_intr(void *arg)
++{
++	struct kwnet_softc *sc = arg;
++
++	swi_sched(sc->sc_ih, 0);
++}
++
++static void
++kwnet_init(void *arg)
++{
++	struct kwnet_softc *sc = arg;
++
++	if_setdrvflagbits(sc->sc_ifp, IFF_DRV_RUNNING, IFF_DRV_OACTIVE);
++	if_link_state_change(sc->sc_ifp, LINK_STATE_UP);
++	swi_sched(sc->sc_ih, 0);	/* frames that came before */
++}
++
++static int
++kwnet_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
++{
++	struct kwnet_softc *sc = if_getsoftc(ifp);
++
++	switch (cmd) {
++	case SIOCSIFFLAGS:
++		if ((if_getflags(ifp) & IFF_UP) != 0) {
++			if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0)
++				kwnet_init(sc);
++		} else
++			if_setdrvflagbits(ifp, 0, IFF_DRV_RUNNING);
++		return (0);
++	case SIOCADDMULTI:
++	case SIOCDELMULTI:
++		return (0);	/* no filter: the host sees everything */
++	default:
++		return (ether_ioctl(ifp, cmd, data));
++	}
++}
++
++static void
++kwnet_identify(driver_t *driver, device_t parent)
++{
++
++	if (kwnet_host() && device_find_child(parent, "kwnet", 0) == NULL)
++		BUS_ADD_CHILD(parent, 20, "kwnet", 0);
++}
++
++static int
++kwnet_probe(device_t dev)
++{
++
++	device_set_desc(dev, "host network");
++	return (BUS_PROBE_NOWILDCARD);
++}
++
++static int
++kwnet_attach(device_t dev)
++{
++	struct kwnet_softc *sc = device_get_softc(dev);
++	static const uint8_t zero[ETHER_ADDR_LEN];
++	struct ifnet *ifp;
++
++	sc->sc_dev = dev;
++	memcpy(sc->sc_enaddr, kwnet_mac, ETHER_ADDR_LEN);
++	if (memcmp(sc->sc_enaddr, zero, ETHER_ADDR_LEN) == 0) {
++		/* A locally administered address of our own. */
++		sc->sc_enaddr[0] = 0x52;
++		sc->sc_enaddr[1] = 0x54;
++		sc->sc_enaddr[5] = 0x01;
++	}
++	mtx_init(&sc->sc_mtx, "kwnet", NULL, MTX_DEF);
++	sc->sc_txbuf = malloc(KWNET_MAX_FRAME, M_KWNET, M_WAITOK);
++	sc->sc_rxbuf = malloc(KWNET_MAX_FRAME, M_KWNET, M_WAITOK);
++	if (swi_add(NULL, "kwnet", kwnet_rx, sc, SWI_NET, INTR_MPSAFE,
++	    &sc->sc_ih) != 0)
++		return (ENXIO);
++
++	ifp = sc->sc_ifp = if_alloc(IFT_ETHER);
++	if_setsoftc(ifp, sc);
++	if_initname(ifp, device_get_name(dev), device_get_unit(dev));
++	if_setflags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST);
++	if_setinitfn(ifp, kwnet_init);
++	if_setioctlfn(ifp, kwnet_ioctl);
++	if_setstartfn(ifp, kwnet_start);
++	if_setsendqlen(ifp, ifqmaxlen);
++	if_setsendqready(ifp);
++	ether_ifattach(ifp, sc->sc_enaddr);
++
++	wasm_irq_establish(WASM_IRQ_NET, kwnet_intr, sc);
++	return (0);
++}
++
++static device_method_t kwnet_methods[] = {
++	DEVMETHOD(device_identify,	kwnet_identify),
++	DEVMETHOD(device_probe,		kwnet_probe),
++	DEVMETHOD(device_attach,	kwnet_attach),
++	DEVMETHOD_END
++};
++
++static driver_t kwnet_driver = {
++	"kwnet",
++	kwnet_methods,
++	sizeof(struct kwnet_softc),
++};
++
++DRIVER_MODULE(kwnet, nexus, kwnet_driver, 0, 0);
+-- 
+2.53.0
+

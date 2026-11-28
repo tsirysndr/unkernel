@@ -1,0 +1,122 @@
+From 86a96e98679fece665a1de2bef4061b4ee15a15c Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 17:30:00 +0300
+Subject: [PATCH] netinet: give SYSINIT functions the SYSINIT argument
+
+in_pcbhashseed_init, the ICMP and ICMPv6 rate limit (un)initialisers,
+vnet_arp_init and the IP ID (un)initialisers took (void) but are called
+through the SYSINIT type, which traps on wasm.
+---
+ sys/netinet/if_ether.c | 2 +-
+ sys/netinet/in_pcb.c   | 2 +-
+ sys/netinet/ip_icmp.c  | 4 ++--
+ sys/netinet/ip_id.c    | 8 ++++----
+ sys/netinet6/icmp6.c   | 4 ++--
+ 5 files changed, 10 insertions(+), 10 deletions(-)
+
+diff --git a/sys/netinet/if_ether.c b/sys/netinet/if_ether.c
+index 8800c129..a05d1407 100644
+--- a/sys/netinet/if_ether.c
++++ b/sys/netinet/if_ether.c
+@@ -1492,7 +1492,7 @@ arp_iflladdr(void *arg __unused, struct ifnet *ifp)
+ }
+ 
+ static void
+-vnet_arp_init(void)
++vnet_arp_init(void *arg __unused)
+ {
+ 
+ 	if (IS_DEFAULT_VNET(curvnet)) {
+diff --git a/sys/netinet/in_pcb.c b/sys/netinet/in_pcb.c
+index df1cd54b..e9f796e5 100644
+--- a/sys/netinet/in_pcb.c
++++ b/sys/netinet/in_pcb.c
+@@ -235,7 +235,7 @@ SYSCTL_COUNTER_U64(_net_inet_ip_rl, OID_AUTO, chgrl, CTLFLAG_RD,
+ 
+ VNET_DEFINE(uint32_t, in_pcbhashseed);
+ static void
+-in_pcbhashseed_init(void)
++in_pcbhashseed_init(void *arg __unused)
+ {
+ 
+ 	V_in_pcbhashseed = arc4random();
+diff --git a/sys/netinet/ip_icmp.c b/sys/netinet/ip_icmp.c
+index 7fdae311..6c3ca101 100644
+--- a/sys/netinet/ip_icmp.c
++++ b/sys/netinet/ip_icmp.c
+@@ -1144,7 +1144,7 @@ sysctl_icmplim_and_jitter(SYSCTL_HANDLER_ARGS)
+ }
+ 
+ static void
+-icmp_bandlimit_init(void)
++icmp_bandlimit_init(void *arg __unused)
+ {
+ 
+ 	for (int i = 0; i < BANDLIM_MAX; i++) {
+@@ -1157,7 +1157,7 @@ VNET_SYSINIT(icmp_bandlimit, SI_SUB_PROTO_DOMAIN, SI_ORDER_ANY,
+ 
+ #ifdef VIMAGE
+ static void
+-icmp_bandlimit_uninit(void)
++icmp_bandlimit_uninit(void *arg __unused)
+ {
+ 
+ 	for (int i = 0; i < BANDLIM_MAX; i++)
+diff --git a/sys/netinet/ip_id.c b/sys/netinet/ip_id.c
+index 4a224a15..e0e71279 100644
+--- a/sys/netinet/ip_id.c
++++ b/sys/netinet/ip_id.c
+@@ -129,8 +129,8 @@ static int	sysctl_ip_random_id(SYSCTL_HANDLER_ARGS);
+ static int	sysctl_ip_id_change(SYSCTL_HANDLER_ARGS);
+ static void	ip_initid(int);
+ static uint16_t ip_randomid(void);
+-static void	ipid_sysinit(void);
+-static void	ipid_sysuninit(void);
++static void	ipid_sysinit(void *);
++static void	ipid_sysuninit(void *);
+ 
+ SYSCTL_DECL(_net_inet_ip);
+ SYSCTL_PROC(_net_inet_ip, OID_AUTO, random_id,
+@@ -271,7 +271,7 @@ ip_fillid(struct ip *ip, bool do_randomid)
+ }
+ 
+ static void
+-ipid_sysinit(void)
++ipid_sysinit(void *arg __unused)
+ {
+ 	int i;
+ 
+@@ -284,7 +284,7 @@ ipid_sysinit(void)
+ VNET_SYSINIT(ip_id, SI_SUB_PROTO_DOMAIN, SI_ORDER_ANY, ipid_sysinit, NULL);
+ 
+ static void
+-ipid_sysuninit(void)
++ipid_sysuninit(void *arg __unused)
+ {
+ 
+ 	if (V_id_array != NULL) {
+diff --git a/sys/netinet6/icmp6.c b/sys/netinet6/icmp6.c
+index 290d4019..c1a9de24 100644
+--- a/sys/netinet6/icmp6.c
++++ b/sys/netinet6/icmp6.c
+@@ -2755,7 +2755,7 @@ VNET_DEFINE_STATIC(struct counter_rate *, icmp6_rates[RATELIM_MAX]);
+ #define	V_icmp6_rates	VNET(icmp6_rates)
+ 
+ static void
+-icmp6_ratelimit_init(void)
++icmp6_ratelimit_init(void *arg __unused)
+ {
+ 
+ 	for (int i = 0; i < RATELIM_MAX; i++) {
+@@ -2768,7 +2768,7 @@ VNET_SYSINIT(icmp6_ratelimit, SI_SUB_PROTO_DOMAIN, SI_ORDER_ANY,
+ 
+ #ifdef VIMAGE
+ static void
+-icmp6_ratelimit_uninit(void)
++icmp6_ratelimit_uninit(void *arg __unused)
+ {
+ 
+ 	for (int i = 0; i < RATELIM_MAX; i++)
+-- 
+2.53.0
+
