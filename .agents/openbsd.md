@@ -171,11 +171,17 @@ disk of the base set to a console login in 15–35 s (first boot generates
 the SSH host keys); networking with `dhcpleased` and `resolvd` on the
 host's stack (ping, HTTP); GENERIC.MP on N CPUs.
 
-Measured (2026-11-28, Node 24, an M-series Mac; `/usr/bin/time -p` of
-`awk` loops of 3M iterations, JIT on, multi-user, 1 CPU): one `awk`
-11.2 s; four in parallel 28.9 s (user 28.6 s, sys 0.3 s). The SMP
-kernel boots and runs the same on 2 and 4 CPUs; its scaling is not
-measured yet (the host was loaded when tried).
+Measured (2026-11-29, Node 24, an M-series Mac under load, so by the
+host CPU time of the kernel's node process rather than wall time; one
+`awk` loop of 3M iterations, JIT on, multi-user, 1 CPU): OpenBSD 7 s
+against FreeBSD 5–6 s for the same command, because OpenBSD's `awk`
+executes 3.14 G instructions where FreeBSD's executes 2.19 G (kwemu's
+`icount`, exec to exit): the same speed per instruction, 1.4× the
+instructions. The difference is user space's: OpenBSD's binaries carry
+retguard, PAC, BTI and the stack protector in every function (`awk`
+20250116 against FreeBSD's 20250804), and the samples fall in `awk`'s
+own interpreter loop, not in libc. The SMP kernel boots and runs the
+same on 2 and 4 CPUs; its scaling is not measured yet.
 
 ## Running
 
