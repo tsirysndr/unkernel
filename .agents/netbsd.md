@@ -15,11 +15,14 @@ FFSv2 disk of NetBSD 11.1's evbarm64 base and etc sets: `/etc/rc` runs
 (syslogd, securelevel 1), getty prints `login:` on the console, root
 logs in without a password, and `shutdown -p now` powers off (exit 0);
 writes persist across boots. About 26 s from rc's start to the login
-prompt (Node 24, M-series Mac). `kernel/netbsd.sh run` boots
-single-user from the rescue set instead. Both work in Node and Bun.
-Checked by hand: `uname`, `df`, `mount`, `ps`, `sysctl`, `awk`, `dmesg`,
-pipes, tmpfs, `sleep`, `date`, signal handlers, job control, a fatal
-SIGSEGV. Not there: networking, a bundle, the page.
+prompt (Node 24, M-series Mac). dhcpcd configures `kwnet0` from the
+host's stack (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3): `ping`,
+DNS and HTTP (`ftp -o - http://example.com/`) work through the CLI's
+default backend. `kernel/netbsd.sh run` boots single-user from the
+rescue set instead. Both work in Node and Bun. Checked by hand:
+`uname`, `df`, `mount`, `ps`, `sysctl`, `awk`, `dmesg`, pipes, tmpfs,
+`sleep`, `date`, signal handlers, job control, a fatal SIGSEGV. Not
+there: SMP (one CPU), a bundle, the page.
 
 ## Goal and non-goals
 
@@ -54,8 +57,10 @@ kernel/netbsd.sh export         # kernel/patches/netbsd/ from the kw-wasm branch
   group and mode come from the sets' own mtree lists (`etc/mtree/set.*`),
   and `/dev` is generated for this kernel's majors (NetBSD's `MAKEDEV` is
   evbarm's, whose majors differ; `conf/majors.std`, `majors.storage`).
-  `rc.conf` turns off postfix, inetd, cron, makemandb, swap and savecore;
-  `fstab` has no fsck pass. Note the console line in `/etc/ttys` is
+  `rc.conf` turns off postfix, inetd, cron, makemandb, swap and savecore,
+  and turns on dhcpcd (it needs `/dev/bpf`, major 11, and the kernel's
+  `bpfilter`); `fstab` has no fsck pass. `boot` keeps the network (the
+  CLI's default backend; `--no-net` or `--net-wisp URL` change it). Note the console line in `/etc/ttys` is
   `constty` (240,1), not `console`.
 - `run` boots single-user (`--append -s`) with `--initrd root.fs`.
   init has no `/etc/pwd.db` and asks "Enter pathname of shell or RETURN
@@ -76,9 +81,10 @@ kernel/netbsd.sh export         # kernel/patches/netbsd/ from the kw-wasm branch
   stays `aarch64`: user space is).
 - `config` copies `conf/Makefile.wasm` into the build directory: after
   editing it, rerun `nbconfig` (`kernel/netbsd.sh kernel` does). Objects
-  are not rebuilt when a header changes (no `make depend`); delete the
-  `.o` files in `compile/GENERIC` (and `lib/kern`) after a header change
-  that matters.
+  are not rebuilt when a header changes (no `make depend`), including
+  config's own count headers: after adding a device, delete the `.o`
+  files in `compile/GENERIC` (and `lib/kern`). Adding kwnet left `in.o`
+  compiled with `NARP 0` (no ARP table), which traps in `arplookup`.
 - `node test/wasi-node.ts --run` (node:wasi) crashes V8 on this kernel
   ("IsOnCentralStack", a GC inside uvwasi's `fd_write` on a JSPI stack);
   use the SDK host.
@@ -199,6 +205,10 @@ never returns.
   - `uvm_io` (ptrace, `ps` reading another process's arguments): fault
     each page of the extracted range in, copy through the direct map.
   - lwpctl pages: `lcp_kbase` is the wired page's direct address.
+  - Interrupt context (pools grow from the network softints): a single
+    page comes from `uvm_pagealloc` (with the reserve when the caller
+    cannot wait); a contiguous run fails there instead of calling
+    `uvm_pglistalloc`, which asserts it is not in interrupt context.
   - `sosend_loan`: off (`SOSEND_NO_LOAN`).
   A trap with "memory access out of bounds" in a stack with
   `uvm_map`/`uvm_km_alloc(..., UVM_KMF_VAONLY)` or a `kernel_map` address
@@ -298,8 +308,17 @@ The root: `md0` when the host gave an `initrd` image (`MEMORY_DISK_DYNAMIC`;
 `_start` clears `md_is_root` without one), the device named by `root=`
 on the command line (`rootspec`), or else `ld0a` (`cpu_rootconf` sets
 `booted_device`). Entropy: a random source (`wasi`, `RND_TYPE_RNG`) whose
-callback reads the host's `random_get`. Not there yet: `if_kwnet`, the
-window size (`wasm_driver_console_size`).
+callback reads the host's `random_get`.
+
+`dev/if_kwnet.c` (`kwnet0 at kwbus`, when `wasm_driver_net_init` gives a
+MAC): an Ethernet `ifnet` on the kwnet protocol (devices.md). TX
+linearises each mbuf chain into one buffer (`m_copydata`) for
+`wasm_driver_net_send`; RX is IRQ 2 → a `SOFTINT_NET` softint that reads
+`rx_len`/`recv` into a buffer and queues `m_devget` copies with
+`if_percpuq_enqueue`. No offload is claimed, so NetBSD computes its
+checksums; the host computes those of the frames it sends. The
+multicast filter is the host's business (ENETRESET is ignored). Not
+there yet: the window size (`wasm_driver_console_size`).
 
 ## The MI patches and why (kernel/patches/netbsd/)
 
@@ -350,9 +369,23 @@ memory work with user processes; all under `#ifdef __wasm__` or
 4. **Disks and multi-user** (done 2026-11-28): `ld_kwblk`, root on `ld0a`
    from the base and etc sets, `/etc/rc` to `login:`, entropy from
    `random_get`, the lowered 32-bit module.
-5. **Network** (`if_kwnet`, then dhcpcd and the SDK's stack), a **bundle**
-   (the kernel and a disk image the page can fetch), **snapshots**
-   (parking), **SMP**, the page.
+5. **Network** (done 2026-11-28): `if_kwnet`, dhcpcd, ICMP, DNS and TCP
+   through the SDK's stack.
+6. A **bundle** (the kernel and a disk image the page can fetch), the
+   page, **snapshots** (parking), **SMP** (below).
+
+## SMP
+
+The NetBSD kernel is uniprocessor: `MAXCPUS 1`, one `struct cpu_info`,
+`spl` a variable, no kernel preemption, `atomic_wasm.c` built without the
+atomics feature. The Linux port's SMP kernel (kernel/smp.md) is the
+template, and kwemu and the host already support it (a `kw_cpu` per CPU,
+`-Dkwemu-atomics`, `wasm_cpu_start` running each CPU as another instance
+on a shared memory in a worker). NetBSD needs: a link with
+`--shared-memory` and `-matomics`, `wasm_cpu_start` from
+`cpu_boot_secondary_processors`, per-CPU IRQ words and IPIs (xcalls,
+and shootdowns of the other CPUs' kwemu TLBs), real spin locks, and a
+JSPI stack per CPU for its idle LWP. Not started.
 
 ## Risks and open questions
 
