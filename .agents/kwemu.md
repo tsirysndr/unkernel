@@ -340,7 +340,7 @@ These imports exist only with `-Dkwemu-jit`. The kernel host is
 | Import | |
 | --- | --- |
 | `kw_host_jit_caps() -> u32` | Called once from `kw_cpu_init`, by each CPU on its own host. Bit 0 = JIT available (0: never compile). Bit 1 = 32-bit memory (lowered kernel: the code imports a 32-bit `env.memory` and wraps addresses). Bit 2 = eager. Bit 3 = shared memory (the code declares `env.memory` shared, with a maximum of 65536 pages for memory32 and 262144 for memory64, and reads `*irqp` atomically; set when the kernel's memory is a SharedArrayBuffer). Bit 4 = the host passes the kernel's function table as `env.table` (A64 calls its interpreter through it; `jit.ts` always sets it). Bit 5 = the engine compiles fixed-width SIMD (`jit.ts` sets it when `WebAssembly.validate` accepts a small SIMD module; the test host unless `KWEMU_JIT_SIMD=0`). |
-| `kw_host_jit_compile(ptr, len, slot, flags) -> i32` | Compile the module at `ptr` (imports `env.memory`, maybe `env.table`, exports `f`) synchronously with `new WebAssembly.Module` and `table.set` its `f` into `slot` (a BigInt for table64). 0 = installed, < 0 = failed (slot untouched, that block is never compiled). `flags` bit 0: `f(0, 0, 0, 0)` returns at once, and the host calls it once so V8 compiles it inside the compile window. |
+| `kw_host_jit_compile(ptr, len, slot, flags) -> i32` | Compile the module at `ptr` (imports `env.memory`, maybe `env.table`, exports `f`) synchronously with `new WebAssembly.Module` and `table.set` its `f` into `slot` (a BigInt for table64). 0 = installed, < 0 = failed (slot untouched, that block is never compiled). `flags` bit 0: `f(0, 0, 0, 0)` returns at once, and the host calls it once so V8 compiles it inside the compile window. Bit 1: the module has proven hot (a region grown along a hot exit, or a self-loop); the host may compile it with its optimizing tier at once (js/core/jit.ts `tierUp`: a V8 `compilationHints` section, below). |
 | `kw_host_jit_free(slot)` | Put back the stub that was there before the first compile, and drop the module. |
 
 kwemu's 1024 stubs are the last 1024 entries of the kernel's exported
@@ -385,6 +385,25 @@ tier-up already runs on background threads. Even if compiling were free,
 a set of shell commands would gain 2.4% and `npx --version` 4.5%; an
 asynchronous install could only land at the 20 ms yields, leaving a hot
 block interpreted that long instead of the ~0.25 ms compiling takes.
+
+**Optimizing tier per module** (V8; 2026-11-28, NetBSD guest, Node 24,
+4+6-core Mac). V8 runs a new module in Liftoff and tiers it up on
+background threads; with every core running a guest CPU those wait, and
+each CPU's modules run Liftoff code (about 5x slower than TurboFan for a
+hot loop) for long. The host can ask V8 for TurboFan at the first call per
+module: a `compilationHints` section (one byte per function: eager,
+optimized baseline and top tier), read with
+`--experimental-wasm-compilation-hints`, which js/node/platform.ts sets
+(V8's newer `metadata.code.compilation_priority` is not implemented in
+Node 24; other engines ignore the section). `tierUp` (JitHostOptions;
+`UNKERNEL_JIT_TIER_UP` in Node for measuring) is `hot` by default (flags
+bit 1), `all` or `off`. Eight parallel awk loops on 8 CPUs: hints on every
+module 4.55-7.36 s, `node --no-liftoff` 4.17-7.00 s, back to back (default
+5.5-7.7 s); but TurboFan compiles cost about 6 ms a module against 0.35
+(CPU 0: 4941 ms for 839 modules against 145 ms for 413), so `all` is not the
+default. `hot` misses a region that runs long after its only compile (awk's
+loop is one 23 KiB region, never grown): a counter of a module's entries or
+time, re-installing it with bit 1 past a second threshold, would catch it.
 
 ## Measuring
 

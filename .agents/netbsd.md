@@ -519,9 +519,11 @@ for it (kwemu.md, JIT on several CPUs).
   are allocated outside it.
 
 Next:
-1. Tier-up: compile hot modules with TurboFan where it pays (a region
-   that ran long, on SMP when every core is busy), if V8 offers a way
-   per module; otherwise accept 3.7x at 8 CPUs as `--no-liftoff` shows.
+1. Tier-up: per-module TurboFan works (V8 `compilationHints`, kwemu.md,
+   Optimizing tier per module; hints on every module match
+   `--no-liftoff`), but it pays only for modules that stay hot; kwemu's
+   `hot` bit misses awk's loop. A long-running-region signal in kwemu is
+   next.
 2. Moving LWPs where their stack can be dropped, so long-lived processes
    are balanced too (today only placement at creation balances).
 3. A stress test (`make -j`, network traffic under load) and the copyin
