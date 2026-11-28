@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+package:
+  name: unkernel
+  dependencies:
+    - aff
+    - aff-promise
+    - effect
+    - prelude
+  test:
+    main: Test.Main
+    dependencies:
+      - console
+workspace:
+  packageSet:
+    registry: 82.0.1

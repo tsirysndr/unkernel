@@ -11,3 +11,5 @@ web/kernel/
 web/public/distros/
 tmp/
 /gleam/build/
+/purescript/.spago/
+/purescript/output/
