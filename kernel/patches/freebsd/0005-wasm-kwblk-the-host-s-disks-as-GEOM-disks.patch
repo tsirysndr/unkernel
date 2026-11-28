@@ -1,0 +1,400 @@
+From 94ff38605fc4108ca1215c77d34a6b6ebba5d61f Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 17:05:00 +0300
+Subject: [PATCH] wasm: kwblk, the host's disks as GEOM disks
+
+The host's block protocol (wasm_driver_block_info, _submit, _reap; the
+one NetBSD's ld_kwblk uses): requests take the bio's pages as linear
+segments, mapped or unmapped, and complete at once or on IRQ 3; a
+software interrupt calls biodone. One disk per unit the host reports,
+under nexus.
+---
+ sys/conf/files.wasm  |   1 +
+ sys/wasm/dev/kwblk.c | 366 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 367 insertions(+)
+ create mode 100644 sys/wasm/dev/kwblk.c
+
+diff --git a/sys/conf/files.wasm b/sys/conf/files.wasm
+index f7db740c..aae2d4fd 100644
+--- a/sys/conf/files.wasm
++++ b/sys/conf/files.wasm
+@@ -32,3 +32,4 @@ wasm/dev/clock.c		standard
+ wasm/dev/kwcons.c		standard
+ wasm/wasm/locore.S		standard	no-obj
+ wasm/wasm/compiler_rt.c		standard
++wasm/dev/kwblk.c		standard
+diff --git a/sys/wasm/dev/kwblk.c b/sys/wasm/dev/kwblk.c
+new file mode 100644
+index 00000000..046f19d1
+--- /dev/null
++++ b/sys/wasm/dev/kwblk.c
+@@ -0,0 +1,366 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Tsiry Sandratraina. FreeBSD on wasm (unkernel). */
++
++/*
++ * kwblk: the host's disks (unkernel's kwblk protocol, .agents/kernel/
++ * devices.md in unkernel; the host is js/core) as GEOM disks. A request
++ * names the disk, the op, the 512-byte sector and the memory segments by
++ * linear address; the host completes it at once (submit returns <= 0, the
++ * status) or later (returns 1, writes the status into the request and
++ * raises IRQ 3, and reap gives the finished requests back). Completions
++ * go through a software interrupt, so biodone() never runs in the poll's
++ * interrupt context.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/bio.h>
++#include <sys/bus.h>
++#include <sys/interrupt.h>
++#include <sys/kernel.h>
++#include <sys/lock.h>
++#include <sys/malloc.h>
++#include <sys/module.h>
++#include <sys/mutex.h>
++#include <sys/queue.h>
++
++#include <geom/geom_disk.h>
++
++#include <vm/vm.h>
++#include <vm/pmap.h>
++#include <vm/vm_page.h>
++
++#include <machine/machdep.h>
++
++#define	KWBLK_MAX_DISKS		16
++#define	KWBLK_MAX_SEGS		128
++#define	KWBLK_QUEUE_DEPTH	32
++
++#define	KWBLK_OP_READ		0
++#define	KWBLK_OP_WRITE		1
++#define	KWBLK_OP_FLUSH		2
++
++#define	KWBLK_F_RO		(1U << 0)
++#define	KWBLK_F_FLUSH		(1U << 1)
++
++struct kwblk_info {
++	uint64_t size;
++	uint32_t flags;
++	uint32_t block_size;
++} __packed;
++
++struct kwblk_seg {
++	uint64_t addr;
++	uint64_t len;
++} __packed;
++
++struct kwblk_req {
++	uint32_t dev;
++	uint32_t op;
++	uint64_t sector;
++	uint64_t bytes;
++	uint32_t nr_segs;
++	int32_t status;			/* written by the host: 0 or -errno */
++	struct kwblk_seg segs[KWBLK_MAX_SEGS];
++} __packed;
++_Static_assert(offsetof(struct kwblk_req, segs) == 32, "kwblk_req layout");
++
++#define	KWBLK_IMPORT(name) \
++	__attribute__((import_module("unkernel"), import_name(#name)))
++int	wasm_driver_block_info(uint32_t dev, struct kwblk_info *info)
++	KWBLK_IMPORT(wasm_driver_block_info);
++int	wasm_driver_block_submit(struct kwblk_req *req)
++	KWBLK_IMPORT(wasm_driver_block_submit);
++struct kwblk_req *wasm_driver_block_reap(void)
++	KWBLK_IMPORT(wasm_driver_block_reap);
++
++struct kwblk_softc;
++
++struct kwblk_slot {
++	struct kwblk_req	s_req;		/* first: reap returns its address */
++	struct kwblk_softc	*s_sc;
++	struct bio		*s_bp;
++	TAILQ_ENTRY(kwblk_slot)	s_list;
++};
++
++struct kwblk_softc {
++	device_t		sc_dev;
++	uint32_t		sc_unit;
++	struct kwblk_info	sc_info;
++	struct disk		*sc_disk;
++	struct mtx		sc_mtx;		/* the lists and the queue */
++	struct bio_queue_head	sc_queue;	/* waiting for a slot */
++	struct kwblk_slot	*sc_slots;
++	TAILQ_HEAD(, kwblk_slot) sc_free, sc_done;
++	LIST_ENTRY(kwblk_softc)	sc_all;
++};
++
++static MALLOC_DEFINE(M_KWBLK, "kwblk", "host disk requests");
++static LIST_HEAD(, kwblk_softc) kwblk_all = LIST_HEAD_INITIALIZER(kwblk_all);
++static void *kwblk_ih;
++static struct kwblk_info kwblk_probe_info;
++
++/* A finished request: to the done list for the software interrupt. */
++static void
++kwblk_complete(struct kwblk_slot *s)
++{
++	struct kwblk_softc *sc = s->s_sc;
++
++	mtx_lock_spin(&sc->sc_mtx);
++	TAILQ_INSERT_TAIL(&sc->sc_done, s, s_list);
++	mtx_unlock_spin(&sc->sc_mtx);
++	swi_sched(kwblk_ih, 0);
++}
++
++/* IRQ 3: the host finished requests. */
++static void
++kwblk_intr(void *arg)
++{
++	struct kwblk_req *req;
++
++	while ((req = wasm_driver_block_reap()) != NULL)
++		kwblk_complete((struct kwblk_slot *)req);
++}
++
++/* Add [pa, pa + len) to the request's segments, merging neighbours. */
++static int
++kwblk_seg(struct kwblk_req *req, vm_paddr_t pa, size_t len)
++{
++	uint32_t n = req->nr_segs;
++
++	if (n > 0 && req->segs[n - 1].addr + req->segs[n - 1].len == pa) {
++		req->segs[n - 1].len += len;
++		return (0);
++	}
++	if (n == KWBLK_MAX_SEGS)
++		return (E2BIG);
++	req->segs[n].addr = pa;
++	req->segs[n].len = len;
++	req->nr_segs = n + 1;
++	return (0);
++}
++
++/* The bio's memory as physical (linear) segments. */
++static int
++kwblk_segs(struct kwblk_req *req, struct bio *bp)
++{
++	size_t len = bp->bio_bcount;
++	int error;
++
++	req->nr_segs = 0;
++	if ((bp->bio_flags & BIO_UNMAPPED) != 0) {
++		vm_offset_t off = bp->bio_ma_offset;
++
++		for (int i = 0; len > 0; i++) {
++			size_t chunk = MIN(len, PAGE_SIZE - (off & PAGE_MASK));
++
++			error = kwblk_seg(req, VM_PAGE_TO_PHYS(bp->bio_ma[i]) +
++			    (off & PAGE_MASK), chunk);
++			if (error)
++				return (error);
++			off = 0;
++			len -= chunk;
++		}
++		return (0);
++	}
++	for (vm_offset_t va = (vm_offset_t)bp->bio_data; len > 0;) {
++		size_t chunk = MIN(len, PAGE_SIZE - (va & PAGE_MASK));
++
++		error = kwblk_seg(req, pmap_kextract(va), chunk);
++		if (error)
++			return (error);
++		va += chunk;
++		len -= chunk;
++	}
++	return (0);
++}
++
++/* Start what the queue holds while there are slots (sc_mtx held). */
++static void
++kwblk_start(struct kwblk_softc *sc)
++{
++	struct kwblk_slot *s;
++	struct kwblk_req *req;
++	struct bio *bp;
++	int error, ret;
++
++	mtx_assert(&sc->sc_mtx, MA_OWNED);
++	while ((s = TAILQ_FIRST(&sc->sc_free)) != NULL &&
++	    (bp = bioq_takefirst(&sc->sc_queue)) != NULL) {
++		TAILQ_REMOVE(&sc->sc_free, s, s_list);
++		req = &s->s_req;
++		memset(req, 0, offsetof(struct kwblk_req, segs));
++		req->dev = sc->sc_unit;
++		s->s_bp = bp;
++		error = 0;
++		switch (bp->bio_cmd) {
++		case BIO_READ:
++		case BIO_WRITE:
++			req->op = bp->bio_cmd == BIO_READ ? KWBLK_OP_READ :
++			    KWBLK_OP_WRITE;
++			req->sector = bp->bio_offset / DEV_BSIZE;
++			req->bytes = bp->bio_bcount;
++			error = kwblk_segs(req, bp);
++			break;
++		case BIO_FLUSH:
++			req->op = KWBLK_OP_FLUSH;
++			break;
++		default:
++			error = EOPNOTSUPP;
++			break;
++		}
++		if (error) {
++			req->status = -error;
++			TAILQ_INSERT_TAIL(&sc->sc_done, s, s_list);
++			swi_sched(kwblk_ih, 0);
++			continue;
++		}
++		ret = wasm_driver_block_submit(req);
++		if (ret <= 0) {
++			req->status = ret;
++			TAILQ_INSERT_TAIL(&sc->sc_done, s, s_list);
++			swi_sched(kwblk_ih, 0);
++		}
++	}
++}
++
++static void
++kwblk_strategy(struct bio *bp)
++{
++	struct kwblk_softc *sc = bp->bio_disk->d_drv1;
++
++	if (bp->bio_cmd == BIO_WRITE && (sc->sc_info.flags & KWBLK_F_RO)) {
++		biofinish(bp, NULL, EROFS);
++		return;
++	}
++	if (bp->bio_cmd == BIO_FLUSH &&
++	    (sc->sc_info.flags & KWBLK_F_FLUSH) == 0) {
++		biofinish(bp, NULL, 0);
++		return;
++	}
++	mtx_lock_spin(&sc->sc_mtx);
++	bioq_insert_tail(&sc->sc_queue, bp);
++	kwblk_start(sc);
++	mtx_unlock_spin(&sc->sc_mtx);
++}
++
++/* The software interrupt: finish requests, start waiting ones. */
++static void
++kwblk_done(void *arg)
++{
++	struct kwblk_softc *sc;
++	struct kwblk_slot *s;
++
++	LIST_FOREACH(sc, &kwblk_all, sc_all) {
++		for (;;) {
++			struct bio *bp;
++			int status;
++
++			mtx_lock_spin(&sc->sc_mtx);
++			s = TAILQ_FIRST(&sc->sc_done);
++			if (s != NULL)
++				TAILQ_REMOVE(&sc->sc_done, s, s_list);
++			mtx_unlock_spin(&sc->sc_mtx);
++			if (s == NULL)
++				break;
++			bp = s->s_bp;
++			status = s->s_req.status;
++			s->s_bp = NULL;
++			mtx_lock_spin(&sc->sc_mtx);
++			TAILQ_INSERT_TAIL(&sc->sc_free, s, s_list);
++			kwblk_start(sc);
++			mtx_unlock_spin(&sc->sc_mtx);
++			if (status != 0) {
++				bp->bio_error = -status;
++				bp->bio_flags |= BIO_ERROR;
++				bp->bio_resid = bp->bio_bcount;
++			} else
++				bp->bio_resid = 0;
++			biodone(bp);
++		}
++	}
++}
++
++static void
++kwblk_identify(driver_t *driver, device_t parent)
++{
++
++	for (int unit = 0; unit < KWBLK_MAX_DISKS; unit++) {
++		if (wasm_driver_block_info(unit, &kwblk_probe_info) != 0)
++			break;
++		if (device_find_child(parent, "kwblk", unit) == NULL)
++			BUS_ADD_CHILD(parent, 10, "kwblk", unit);
++	}
++}
++
++static int
++kwblk_probe(device_t dev)
++{
++
++	device_set_desc(dev, "host disk");
++	return (BUS_PROBE_NOWILDCARD);
++}
++
++static int
++kwblk_attach(device_t dev)
++{
++	struct kwblk_softc *sc = device_get_softc(dev);
++	struct disk *d;
++
++	sc->sc_dev = dev;
++	sc->sc_unit = device_get_unit(dev);
++	if (wasm_driver_block_info(sc->sc_unit, &sc->sc_info) != 0)
++		return (ENXIO);
++	mtx_init(&sc->sc_mtx, "kwblk", NULL, MTX_SPIN);
++	bioq_init(&sc->sc_queue);
++	TAILQ_INIT(&sc->sc_free);
++	TAILQ_INIT(&sc->sc_done);
++	sc->sc_slots = malloc(sizeof(*sc->sc_slots) * KWBLK_QUEUE_DEPTH,
++	    M_KWBLK, M_WAITOK | M_ZERO);
++	for (int i = 0; i < KWBLK_QUEUE_DEPTH; i++) {
++		sc->sc_slots[i].s_sc = sc;
++		TAILQ_INSERT_TAIL(&sc->sc_free, &sc->sc_slots[i], s_list);
++	}
++	if (kwblk_ih == NULL) {
++		if (swi_add(NULL, "kwblk", kwblk_done, NULL, SWI_CAMBIO,
++		    INTR_MPSAFE, &kwblk_ih) != 0)
++			return (ENXIO);
++		wasm_irq_establish(WASM_IRQ_BLOCK, kwblk_intr, NULL);
++	}
++	LIST_INSERT_HEAD(&kwblk_all, sc, sc_all);
++
++	d = disk_alloc();
++	d->d_name = "kwblk";
++	d->d_unit = sc->sc_unit;
++	d->d_strategy = kwblk_strategy;
++	d->d_sectorsize = sc->sc_info.block_size ? sc->sc_info.block_size :
++	    DEV_BSIZE;
++	d->d_mediasize = sc->sc_info.size;
++	d->d_maxsize = maxphys;
++	d->d_flags = DISKFLAG_UNMAPPED_BIO;
++	if (sc->sc_info.flags & KWBLK_F_FLUSH)
++		d->d_flags |= DISKFLAG_CANFLUSHCACHE;
++	if (sc->sc_info.flags & KWBLK_F_RO)
++		d->d_flags |= DISKFLAG_WRITE_PROTECT;
++	d->d_drv1 = sc;
++	sc->sc_disk = d;
++	device_printf(dev, "%ju MB%s\n", (uintmax_t)(sc->sc_info.size >> 20),
++	    (sc->sc_info.flags & KWBLK_F_RO) ? ", read-only" : "");
++	disk_create(d, DISK_VERSION);
++	return (0);
++}
++
++static device_method_t kwblk_methods[] = {
++	DEVMETHOD(device_identify,	kwblk_identify),
++	DEVMETHOD(device_probe,		kwblk_probe),
++	DEVMETHOD(device_attach,	kwblk_attach),
++	DEVMETHOD_END
++};
++
++static driver_t kwblk_driver = {
++	"kwblk",
++	kwblk_methods,
++	sizeof(struct kwblk_softc),
++};
++
++DRIVER_MODULE(kwblk, nexus, kwblk_driver, 0, 0);
+-- 
+2.53.0
+
