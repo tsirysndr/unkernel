@@ -4,7 +4,8 @@
 
 - `arch/wasm/configs/kw_defconfig` is a hand-written list of explicit
   choices, and the last patch of the UP series. Never replace it with
-  `savedefconfig` output. `kw_smp.config` adds the SMP options (smp.md).
+  `savedefconfig` output. `kw_smp.config` adds the SMP options (smp.md),
+  `kw_zfs.config` ZFS with `KW_ZFS=1` (zfs.md).
 - build.sh reruns `make kw_defconfig` (plus `kw_smp.config` for SMP)
   whenever a fragment is newer than `$KOUT/.config`, which overwrites any
   menuconfig change, and then checks that every option the fragments set is

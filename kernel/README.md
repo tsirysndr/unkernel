@@ -13,6 +13,7 @@ reference for changing anything here is in `.agents/` (start at
 | `build.sh` | every kernel-side build step (below) |
 | `patches/linux/` | the kernel series on Linux v7.3.4 (`7595a62d45e`), applied as branch `kw-arm64-user` in `vendor/src/linux-wasm-kernel` (.agents/kernel.md, Tree and patch workflow) |
 | `patches/llvm/` | the wasm-ld patches (.agents/toolchain.md) |
+| `patches/zfs/` | the OpenZFS series, for a kernel with ZFS built in (`KW_ZFS=1`; .agents/kernel/zfs.md) |
 | `tools/` | `bundle.mjs` (the bundle), `kwdiff.mjs` (the UP-to-SMP patch), `kwsparse.mjs`, `fake-llvm/` (Kbuild's toolchain wrapper), `env.sh` (host tools and the build helpers) |
 
 ## Build
@@ -32,6 +33,7 @@ build` and `kernel/build.sh all`. Steps, each on its own:
 | `distro [NAME...]` | the distro images `vendor/build/distro/NAME.{erofs,ext4}`, their ids `NAME.id` and the index `distros.json` (`guest/build.sh distro`) |
 | `all` | all of the above |
 | `stats` | `vendor/build/bundle/unkernel-stats.wasm`, kwemu with exit counters (`--stats`; not in `all`) |
+| `patches`, `zfs-patches` | export the kernel tree's branch, or the OpenZFS tree's, as its patch series |
 
 `kernel`, `smp`, `lower` and `datadisk` refresh the bundle when
 `base.cpio` exists, and `distros.json` (its ABI and base id) when there are

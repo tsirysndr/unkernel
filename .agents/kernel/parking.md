@@ -47,7 +47,8 @@ kernel (SMP, below).
   end (`wait_event*()`) also end on `kw_park_pending()`, and the loop then
   skips its work. **A new kernel thread (a driver, a config option) needs
   a park point too**, or every cycle fails with EBUSY naming it; `cat
-  /proc/kwpark` after a cycle shows which.
+  /proc/kwpark` after a cycle shows which. OpenZFS's threads get theirs
+  from a patch of its tree (zfs.md).
 - **Consistent point**: `arch_cpu_idle()` sees `kw_park_final` and, inside
   `irqentry_enter()` with interrupts off and nothing runnable, checks that
   every task is `KW_PARK_PARKED` (and not on a runqueue), a zombie, or

@@ -14,6 +14,7 @@ Run the row for what you changed, and no more.
 | --- | --- |
 | Emulator (`src/`, `test/guest/`, `include/`) | `zig build test` |
 | Kernel, `kw_emu.h`, JIT | `kernel/build.sh kernel`; `node js/cli.ts --append "console=hvc0 rdinit=/usr/bin/kwtest"` (`kwtest: 0 failure(s)`, exit 0); for JIT changes, again with `--no-jit` |
+| ZFS (`KW_ZFS=1`, `kernel/patches/zfs/`) | `KW_ZFS=1 kernel/build.sh kernel`; the kernel row (`park:` must pass); a pool on a `--disk` image in Alpine (kernel/zfs.md, Checks) |
 | JIT control flow, regions, budget or polls | the row above; `zig build test -Dkwemu-a64-fuzz=20000` (the A64 block fuzz; a64/jit.md) |
 | Base initramfs, kw layer, distro images (`guest/`) | `KW_BASE_OUT=/tmp/b kernel/build.sh base`, `KW_BASE_OUT=/tmp/b KW_DISTRO_OUT=/tmp/d guest/build.sh distro`, then `UNKERNEL_TEST_BASE_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm test:distro` and `UNKERNEL_TEST_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm test:api` (or the same in place: `kernel/build.sh base`, `kernel/build.sh distro`, `pnpm test:distro`, `pnpm test:api`); `UNKERNEL_TEST_DISTRO_FORMAT=ext4` for the ext4 images; optional: `node js/cli.ts --timeout 120 --input '{8}uname -a; apk --version\n{2}poweroff\n'` |
 | distros.json, `fetchDistro()` (`guest/tools/distros-json.mjs`, `js/node/distro-fetch.ts`) | `guest/build.sh index` (with the same `KW_BASE_OUT`/`KW_DISTRO_OUT` as the build); `pnpm build`, then the downloader against a local copy of the release (below, SDK row) |

@@ -11,6 +11,7 @@ break. Longer topics are in `.agents/kernel/`:
 | [kernel/config.md](kernel/config.md) | `kw_defconfig` rules, what is on and off, measured options |
 | [kernel/tests.md](kernel/tests.md) | kwtest and abitest coverage, other checks, debugging |
 | [kernel/guest.md](kernel/guest.md) | the base initramfs and its shell, the kw layer, the Alpine and Debian images, guest tools and shims |
+| [kernel/zfs.md](kernel/zfs.md) | OpenZFS built in (`KW_ZFS=1`): the pinned tree and its patches, how it gets into the kernel tree, parking its threads, the guest tools, numbers |
 
 ## Tree and patch workflow
 
@@ -43,7 +44,8 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 
 - One patch per piece, in this order: generic changes (Joel's two, stock
   LLVM, the mm changes (`VMALLOC_FLAT`, percpu-km with it, the
-  `folio_ref_add()` skip, `drop_caches()` for callers in the kernel), 9p
+  `folio_ref_add()` skip, `drop_caches()` for callers in the kernel, the
+  fs/zfs hook for a built-in OpenZFS tree), 9p
   `metatimeout`, the kthread park points, the random vmfork reseed, the
   sched, kthread, workqueue and csd hooks for tasks that stay on their
   CPU, the `cond_resched()` poll, the switch for NET_DEVMEM, the
