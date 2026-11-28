@@ -1,0 +1,578 @@
+From 45ad5da60e4a2fbd4c5f3afca6557afb5d1472f2 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 13:16:00 +0300
+Subject: [PATCH] wasm: keep the machine-dependent state per CPU
+
+For MULTIPROCESSOR kernels, where every CPU is another instance of the
+module on a shared memory: cpu_info_store is an array, curcpu() is a wasm
+global (each instance has its own), and the spl level, the pending-IRQ
+word, the clock deadline and kwemu's interrupt word are per CPU. Host
+device bits arrive in CPU 0's word; bits 24-28 are IPIs, set atomically
+and notified (xcalls, generic IPIs, reschedule, halt, kick). A secondary
+idles in memory.atomic.wait32 on its word. cpu_need_resched no longer
+overwrites the flags the scheduler set; it notifies a remote CPU. The
+host's CPU count (wasm_cpu_count), capped by MAXCPUS and ncpu=, is the
+number of CPUs to bring up, and the data-segment flag of the shared
+memory is kept out of the page allocator. cpu_reboot halts the others.
+---
+ sys/arch/wasm/dev/clock.c       |  29 ++++----
+ sys/arch/wasm/include/cpu.h     |  35 ++++++++--
+ sys/arch/wasm/include/intr.h    |  14 +++-
+ sys/arch/wasm/include/machdep.h |   2 +
+ sys/arch/wasm/wasm/intr.c       | 115 +++++++++++++++++++++++++-------
+ sys/arch/wasm/wasm/kwemu.c      |   2 +-
+ sys/arch/wasm/wasm/machdep.c    |  79 +++++++++++++++++++---
+ sys/arch/wasm/wasm/process.c    |  11 ++-
+ 8 files changed, 236 insertions(+), 51 deletions(-)
+
+diff --git a/sys/arch/wasm/dev/clock.c b/sys/arch/wasm/dev/clock.c
+index 4264967a..06c99ff1 100644
+--- a/sys/arch/wasm/dev/clock.c
++++ b/sys/arch/wasm/dev/clock.c
+@@ -40,9 +40,7 @@ static struct timecounter clock_timecounter = {
+ 	.tc_quality = 1000,
+ };
+ 
+-static int64_t clock_deadline_ns = -1;	/* next hardclock, or -1 */
+-static int64_t clock_period_ns;
+-static bool clock_running;
++static int64_t clock_period_ns;		/* 1/hz; each CPU keeps its deadline */
+ 
+ static int
+ clock_match(device_t parent, cfdata_t match, void *aux)
+@@ -70,8 +68,14 @@ void
+ cpu_initclocks(void)
+ {
+ 	clock_period_ns = 1000000000 / hz;
+-	clock_deadline_ns = wasi_clock_monotonic_ns() + clock_period_ns;
+-	clock_running = true;
++	wasm_clock_start_cpu(curcpu());
++}
++
++/* This CPU's clock: hardclock every tick from now (cpu_initclocks, cpu_hatch). */
++void
++wasm_clock_start_cpu(struct cpu_info *ci)
++{
++	ci->ci_clock_deadline = wasi_clock_monotonic_ns() + clock_period_ns;
+ }
+ 
+ void
+@@ -83,33 +87,34 @@ setstatclockrate(int newhz)
+ int64_t
+ wasm_clock_next_deadline_ns(void)
+ {
+-	return clock_running ? clock_deadline_ns : -1;
++	return curcpu()->ci_clock_deadline;
+ }
+ 
+ /* Run hardclock() for every tick that has passed (intr.c). */
+ void
+ wasm_clock_poll(void)
+ {
++	struct cpu_info *ci = curcpu();
+ 	struct clockframe cf = { .cf_user = 0 };
+ 	int64_t now;
+ 	int n = 0;
+ 
+-	if (!clock_running)
++	if (ci->ci_clock_deadline < 0)
+ 		return;
+ 	now = wasi_clock_monotonic_ns();
+-	while (now >= clock_deadline_ns && n < 1000) {
+-		clock_deadline_ns += clock_period_ns;
++	while (now >= ci->ci_clock_deadline && n < 1000) {
++		ci->ci_clock_deadline += clock_period_ns;
+ 		n++;
+ 	}
+ 	if (n >= 1000)	/* the host was away a long time: do not replay a second */
+-		clock_deadline_ns = now + clock_period_ns;
++		ci->ci_clock_deadline = now + clock_period_ns;
+ 	if (n > 0) {
+ 		int s = splsched();
+ 
+-		curcpu()->ci_idepth++;
++		ci->ci_idepth++;
+ 		while (n-- > 0)
+ 			hardclock(&cf);
+-		curcpu()->ci_idepth--;
++		ci->ci_idepth--;
+ 		splx(s);
+ 	}
+ }
+diff --git a/sys/arch/wasm/include/cpu.h b/sys/arch/wasm/include/cpu.h
+index aac6be2b..88cf4578 100644
+--- a/sys/arch/wasm/include/cpu.h
++++ b/sys/arch/wasm/include/cpu.h
+@@ -7,30 +7,55 @@
+ #include <sys/cpu_data.h>
+ #include <sys/device_if.h>
+ 
++/*
++ * One per CPU. On a MULTIPROCESSOR kernel every CPU is another instance of
++ * the module on the shared memory (the host's wasm_cpu_start), so a wasm
++ * global, which each instance has its own copy of, holds curcpu()
++ * (locore.S).
++ */
+ struct cpu_info {
+ 	struct cpu_data	ci_data;	/* MI per-cpu data */
+ 	device_t	ci_dev;
+ 	cpuid_t		ci_cpuid;
+ 	struct lwp	*ci_curlwp;
+ 	struct lwp	*ci_onproc;
+-	int		ci_want_resched;
++	u_int		ci_want_resched;
+ 	int		ci_idepth;
+ 	int		ci_mtx_count;
+ 	int		ci_mtx_oldspl;
+ 	volatile int	ci_astpending;
++	int		ci_ipl;		/* the spl level (intr.c) */
+ 	struct kw_cpu	*ci_kw;		/* kwemu state (kw_cpu_storage) */
+ 	struct pmap	*ci_pmap_cur;	/* the pmap kwemu walks (kw_set_pgd) */
++	volatile uint32_t *ci_irq_word;	/* pending IRQ and IPI bits: CPU 0's is wasm_host_irqs */
++	int64_t		ci_clock_deadline; /* next hardclock (monotonic ns), or -1 */
++	volatile uint32_t ci_hatched;	/* a secondary is up (cpu_hatch) */
++	volatile uint32_t ci_irq_own __aligned(64); /* a secondary's pending word */
+ };
+ 
+-extern struct cpu_info cpu_info_store;
+-#define	curcpu()	(&cpu_info_store)
++extern struct cpu_info cpu_info_store[MAXCPUS];
++
++#ifdef MULTIPROCESSOR
++struct cpu_info *wasm_curcpu(void);		/* locore.S */
++void	wasm_set_curcpu(struct cpu_info *);	/* locore.S */
++#define	curcpu()	wasm_curcpu()
++#define	cpu_number()	(curcpu()->ci_index)
++#define	CPU_IS_PRIMARY(ci)	((ci)->ci_index == 0)
++#define	CPU_INFO_ITERATOR	u_int
++/* cpu_info_store is indexed by cpu_index (kwbus attaches cpu0, cpu1, ... in order). */
++#define	CPU_INFO_FOREACH(cii, ci)	\
++	cii = 0, ci = &cpu_info_store[0]; cii < (ncpu ? ncpu : 1) && (ci = &cpu_info_store[cii]) != NULL; cii++
++void	cpu_boot_secondary_processors(void);
++#else
++#define	curcpu()	(&cpu_info_store[0])
+ #define	cpu_number()	0
+ #define	CPU_IS_PRIMARY(ci)	1
+ #define	CPU_INFO_ITERATOR	int
+ #define	CPU_INFO_FOREACH(cii, ci)	\
+-	(void)cii, ci = &cpu_info_store; ci != NULL; ci = NULL
++	(void)cii, ci = &cpu_info_store[0]; ci != NULL; ci = NULL
++#endif
+ 
+-#define	curlwp		(cpu_info_store.ci_curlwp)
++#define	curlwp		(curcpu()->ci_curlwp)
+ #define	__HAVE_CPU_CURLWP
+ 
+ #define	cpu_proc_fork(p1, p2)
+diff --git a/sys/arch/wasm/include/intr.h b/sys/arch/wasm/include/intr.h
+index 1ed6eb8b..c04a7efb 100644
+--- a/sys/arch/wasm/include/intr.h
++++ b/sys/arch/wasm/include/intr.h
+@@ -36,11 +36,23 @@ splraiseipl(ipl_cookie_t icookie)
+ 
+ #include <sys/spl.h>
+ 
+-/* Host IRQ bits (wasm_host_irqs), fixed by the host (js/core). */
++/*
++ * Pending bits of a CPU's word (cpu_info ci_irq_word). Host IRQ bits arrive
++ * only in CPU 0's (wasm_host_irqs), fixed by the host (js/core); bits 24-28
++ * are IPIs between CPUs.
++ */
+ #define	WASM_IRQ_CONSOLE	1
+ #define	WASM_IRQ_NET		2
+ #define	WASM_IRQ_BLOCK		3
+ #define	WASM_IRQ_SYNC		4
++#define	WASM_IPI_XCALL		24	/* xc_ipi_handler */
++#define	WASM_IPI_GENERIC	25	/* ipi_cpu_handler */
++#define	WASM_IPI_RESCHED	26	/* ci_want_resched is set: look */
++#define	WASM_IPI_HALT		27	/* stop this CPU for good */
++#define	WASM_IPI_KICK		28	/* only end a wait */
++
++struct cpu_info;
++void	wasm_ipi_send(struct cpu_info *, int ipi);
+ 
+ typedef void (*wasm_irq_handler_t)(void *);
+ void	wasm_irq_establish(int irq, wasm_irq_handler_t, void *);
+diff --git a/sys/arch/wasm/include/machdep.h b/sys/arch/wasm/include/machdep.h
+index aeba5625..6b965ffc 100644
+--- a/sys/arch/wasm/include/machdep.h
++++ b/sys/arch/wasm/include/machdep.h
+@@ -9,6 +9,8 @@ extern char	cpu_model[];
+ extern vaddr_t	wasm_kernel_end, wasm_memory_end, wasm_kva_start, wasm_kva_end;
+ extern paddr_t	wasm_avail_start, wasm_avail_end;
+ void	wasm_reboot(int howto);
++extern u_int	wasm_ncpu;
++void	wasm_clock_start_cpu(struct cpu_info *);
+ void	consinit(void);
+ void	kwcons_consinit(void);
+ 
+diff --git a/sys/arch/wasm/wasm/intr.c b/sys/arch/wasm/wasm/intr.c
+index 088dece2..87228033 100644
+--- a/sys/arch/wasm/wasm/intr.c
++++ b/sys/arch/wasm/wasm/intr.c
+@@ -2,26 +2,30 @@
+ /* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
+ 
+ /*
+- * "Interrupts": nothing interrupts kernel code on wasm. The host sets bits
+- * in wasm_host_irqs; the kernel polls them at defined points (idle, the
+- * end of a user slice, long kernel loops) and runs the handlers. The spl
+- * level is a variable that only defers softints.
++ * "Interrupts": nothing interrupts kernel code on wasm. Each CPU has a
++ * word of pending bits (ci_irq_word): the host sets device bits in CPU 0's
++ * (wasm_host_irqs), CPUs set IPI bits in each other's. The kernel polls
++ * its word at defined points (idle, the end of a user slice, long kernel
++ * loops) and runs the handlers. The spl level is a per-CPU variable that
++ * only defers softints.
+  */
+ 
++#include "opt_multiprocessor.h"
++
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <sys/cpu.h>
+ #include <sys/intr.h>
++#include <sys/xcall.h>
++#include <sys/ipi.h>
+ 
+ #include <machine/intr.h>
+ #include <machine/machdep.h>
+ 
+-int wasm_ipl = IPL_NONE;
+-
+ static struct {
+ 	wasm_irq_handler_t	fn;
+ 	void			*arg;
+-} wasm_irqs[32];
++} wasm_irqs[24];
+ 
+ void
+ splinit(void)
+@@ -31,54 +35,119 @@ splinit(void)
+ int
+ splraise(int x)
+ {
+-	int old = wasm_ipl;
++	struct cpu_info *ci = curcpu();
++	int old = ci->ci_ipl;
+ 
+-	if (x > wasm_ipl)
+-		wasm_ipl = x;
++	if (x > old)
++		ci->ci_ipl = x;
+ 	return old;
+ }
+ 
+ void
+ spllower(int x)
+ {
+-	if (wasm_ipl > x)
+-		wasm_ipl = x;
++	struct cpu_info *ci = curcpu();
++
++	if (ci->ci_ipl > x)
++		ci->ci_ipl = x;
+ }
+ 
++/* A host device's handler; it runs on CPU 0, where the host's bits arrive. */
+ void
+ wasm_irq_establish(int irq, wasm_irq_handler_t fn, void *arg)
+ {
+-	KASSERT(irq > 0 && irq < 32);
++	KASSERT(irq > 0 && irq < 24);
+ 	wasm_irqs[irq].fn = fn;
+ 	wasm_irqs[irq].arg = arg;
+ }
+ 
++/* Set an IPI bit in ci's word and wake it if it waits on the word. */
++void
++wasm_ipi_send(struct cpu_info *ci, int ipi)
++{
++	__atomic_fetch_or(ci->ci_irq_word, 1u << ipi, __ATOMIC_SEQ_CST);
++#ifdef MULTIPROCESSOR
++	/* A secondary in memory.atomic.wait32; CPU 0's host watches its word. */
++	(void)__builtin_wasm_memory_atomic_notify(
++	    (int *)__UNVOLATILE(ci->ci_irq_word), 1);
++#endif
++}
++
++static void __dead
++wasm_cpu_halted(void)
++{
++	splhigh();
++	for (;;) {
++#ifdef MULTIPROCESSOR
++		static int never;
++
++		(void)__builtin_wasm_memory_atomic_wait32(&never, 0, -1);
++#endif
++	}
++}
++
+ /* Take every pending bit; bits without a handler are cleared and ignored. */
+ void
+ wasm_poll_irqs(void)
+ {
+ 	extern void wasm_clock_poll(void);
++	struct cpu_info *ci = curcpu();
+ 	uint32_t bits;
+ 	int s;
+ 
+ 	wasm_clock_poll();
+-	bits = wasm_host_irqs;
++	bits = __atomic_exchange_n(ci->ci_irq_word, 0, __ATOMIC_SEQ_CST);
+ 	if (bits == 0)
+ 		return;
+-	wasm_host_irqs = 0;
+ 	s = splhigh();
+-	curcpu()->ci_idepth++;
+-	for (int i = 1; i < 32 && bits != 0; i++) {
+-		if ((bits & (1u << i)) == 0)
+-			continue;
+-		bits &= ~(1u << i);
+-		if (wasm_irqs[i].fn != NULL)
++	ci->ci_idepth++;
++	for (int i = 1; i < 24; i++)
++		if ((bits & (1u << i)) != 0 && wasm_irqs[i].fn != NULL)
+ 			wasm_irqs[i].fn(wasm_irqs[i].arg);
+-	}
+-	curcpu()->ci_idepth--;
++#ifdef MULTIPROCESSOR
++	if (bits & (1u << WASM_IPI_HALT))
++		wasm_cpu_halted();
++	if (bits & (1u << WASM_IPI_XCALL))
++		xc_ipi_handler();
++	if (bits & (1u << WASM_IPI_GENERIC))
++		ipi_cpu_handler();
++	/* WASM_IPI_RESCHED: ci_want_resched is set; idle and userret look. */
++#endif
++	ci->ci_idepth--;
+ 	splx(s);
+ }
+ 
++#ifdef MULTIPROCESSOR
++static void
++wasm_ipi_others(struct cpu_info *target, int ipi)
++{
++	CPU_INFO_ITERATOR cii;
++	struct cpu_info *ci;
++
++	if (target != NULL) {
++		wasm_ipi_send(target, ipi);
++		return;
++	}
++	for (CPU_INFO_FOREACH(cii, ci))
++		if (ci != curcpu() && ci->ci_hatched)
++			wasm_ipi_send(ci, ipi);
++}
++
++/* subr_xcall.c: a high-priority cross call for ci (NULL: every other CPU). */
++void
++xc_send_ipi(struct cpu_info *ci)
++{
++	wasm_ipi_others(ci, WASM_IPI_XCALL);
++}
++
++/* subr_ipi.c: an asynchronous IPI for ci (NULL: every other CPU). */
++void
++cpu_ipi(struct cpu_info *ci)
++{
++	wasm_ipi_others(ci, WASM_IPI_GENERIC);
++}
++#endif
++
+ bool
+ cpu_intr_p(void)
+ {
+diff --git a/sys/arch/wasm/wasm/kwemu.c b/sys/arch/wasm/wasm/kwemu.c
+index 1def979d..ac3d1775 100644
+--- a/sys/arch/wasm/wasm/kwemu.c
++++ b/sys/arch/wasm/wasm/kwemu.c
+@@ -57,7 +57,7 @@ wasm_kwemu_init(void)
+ 		panic("kwemu ABI %u, kernel expects %u", v, KW_ABI_VERSION);
+ 	kw_cpu_init(cpu);
+ 	cpu->phys_base = 0;
+-	cpu->irq_pending = &wasm_host_irqs;
++	cpu->irq_pending = ci->ci_irq_word;
+ 	cpu->budget = 0;
+ 	isa = kw_set_isa(cpu, kw_isa_supported());
+ 	ci->ci_kw = cpu;
+diff --git a/sys/arch/wasm/wasm/machdep.c b/sys/arch/wasm/wasm/machdep.c
+index 0cac07a4..1c7a6fd0 100644
+--- a/sys/arch/wasm/wasm/machdep.c
++++ b/sys/arch/wasm/wasm/machdep.c
+@@ -41,11 +41,29 @@
+ 
+ void kernmain(void);
+ 
+-struct cpu_info cpu_info_store = {
+-	.ci_cpuid = 0,
+-	.ci_curlwp = &lwp0,
++/* The host's pending interrupts: CPU 0's word, exported, written by the host. */
++volatile uint32_t wasm_host_irqs __aligned(128);
++
++struct cpu_info cpu_info_store[MAXCPUS] = {
++	[0] = {
++		.ci_cpuid = 0,
++		.ci_curlwp = &lwp0,
++		.ci_irq_word = &wasm_host_irqs,
++		.ci_clock_deadline = -1,
++	},
+ };
+ 
++/* CPUs to bring up: the host's count, capped by MAXCPUS and ncpu=. */
++u_int wasm_ncpu = 1;
++static u_int wasm_ncpu_limit = MAXCPUS;
++
++#ifdef MULTIPROCESSOR
++#define	WASM_UNKERNEL(name) \
++	__attribute__((import_module("unkernel"), import_name(#name)))
++uint64_t	wasm_init_flag(void) WASM_UNKERNEL(wasm_init_flag);
++int		wasm_cpu_count(void) WASM_UNKERNEL(wasm_cpu_count);
++#endif
++
+ char wasm_bootargs[256];
+ char machine[] = MACHINE;
+ char machine_arch[] = MACHINE_ARCH;
+@@ -60,8 +78,6 @@ static void *wasm_msgbuf;
+ /* wasm-ld: the first byte after .bss. The stack lies below the data (--stack-first). */
+ extern char __heap_base[];
+ 
+-/* The host's pending interrupts; exported, written by the host, polled. */
+-volatile uint32_t wasm_host_irqs __aligned(128);
+ 
+ /* The host writes the JS/wasm stack trace of the caller into buf (debugging). */
+ void wasm_dump_stacktrace(char *buf, unsigned long max)
+@@ -84,6 +100,15 @@ wasm_parse_bootargs(void)
+ 			p += 2;
+ 			continue;
+ 		}
++		if (strncmp(p, "ncpu=", 5) == 0) {
++			u_int n = 0;
++
++			for (p += 5; *p >= '0' && *p <= '9'; p++)
++				n = n * 10 + (*p - '0');
++			if (n >= 1)
++				wasm_ncpu_limit = MIN(n, MAXCPUS);
++			continue;
++		}
+ 		if (strncmp(p, "root=", 5) == 0) {
+ 			static char rootbuf[32];
+ 			size_t n = 0;
+@@ -133,6 +158,9 @@ __attribute__((export_name("_start")))
+ void
+ _start(void)
+ {
++#ifdef MULTIPROCESSOR
++	wasm_set_curcpu(&cpu_info_store[0]);
++#endif
+ 	wasm_kernel_end = round_page((vaddr_t)__heap_base);
+ 	wasm_memory_end = (vaddr_t)__builtin_wasm_memory_size(0) * 65536;	/* wasm pages */
+ 	wasm_avail_start = wasm_kernel_end;
+@@ -142,6 +170,22 @@ _start(void)
+ 
+ 	(void)wasi_args(wasm_bootargs, sizeof(wasm_bootargs));
+ 	wasm_parse_bootargs();
++#ifdef MULTIPROCESSOR
++	/*
++	 * A shared memory's data segments are initialised by the start function
++	 * of the first instance only, while the word __wasm_init_memory_flag
++	 * (past the image, where wasm-ld puts it) says so: keep it out of the
++	 * page allocator. The host tells us where it is (from the export).
++	 */
++	{
++		vaddr_t flag = (vaddr_t)wasm_init_flag();
++
++		if (flag + 4 > wasm_kernel_end)
++			wasm_kernel_end = round_page(flag + 4);
++		wasm_avail_start = wasm_kernel_end;
++	}
++	wasm_ncpu = MIN((u_int)MAX(wasm_cpu_count(), 1), wasm_ncpu_limit);
++#endif
+ 
+ 	consinit();
+ 
+@@ -199,6 +243,16 @@ cpu_reboot(int howto, char *bootstr)
+ 	if ((howto & RB_DUMP) != 0)
+ 		printf("(no crash dumps on wasm)\n");
+ 	pmf_system_shutdown(boothowto);
++#ifdef MULTIPROCESSOR
++	{
++		CPU_INFO_ITERATOR cii;
++		struct cpu_info *ci;
++
++		for (CPU_INFO_FOREACH(cii, ci))
++			if (ci != curcpu())
++				wasm_ipi_send(ci, WASM_IPI_HALT);
++	}
++#endif
+ 	splhigh();
+ 	/* RB_POWERDOWN includes RB_HALT: test it first. */
+ 	if ((howto & RB_POWERDOWN) == RB_POWERDOWN) {
+@@ -273,12 +327,21 @@ void
+ wasm_cpu_idle(void)
+ {
+ 	extern int64_t wasm_clock_next_deadline_ns(void);
+-	int64_t now, dl;
++	struct cpu_info *ci = curcpu();
++	int64_t now, dl, timeout;
+ 
+-	if (wasm_host_irqs == 0) {
++	if (*ci->ci_irq_word == 0) {
+ 		now = wasi_clock_monotonic_ns();
+ 		dl = wasm_clock_next_deadline_ns();
+-		wasi_idle(dl > now ? dl - now : 0);
++		timeout = dl > now ? dl - now : 0;
++		if (CPU_IS_PRIMARY(ci))
++			wasi_idle(timeout);	/* stdin too; the host also ends it on an IPI */
++#ifdef MULTIPROCESSOR
++		else if (timeout > 0)		/* a secondary blocks its own thread */
++			(void)__builtin_wasm_memory_atomic_wait32(
++			    (int *)__UNVOLATILE(ci->ci_irq_word), 0,
++			    MIN(timeout, 1000000000LL));
++#endif
+ 	}
+ 	/* The clock (hardclock, so callouts and sleeps) and the host's IRQs. */
+ 	wasm_poll_irqs();
+diff --git a/sys/arch/wasm/wasm/process.c b/sys/arch/wasm/wasm/process.c
+index 885cf956..a06149d6 100644
+--- a/sys/arch/wasm/wasm/process.c
++++ b/sys/arch/wasm/wasm/process.c
+@@ -20,6 +20,7 @@
+ #include <machine/pcb.h>
+ #include <machine/machdep.h>
+ #include <machine/psl.h>
++#include <machine/intr.h>
+ 
+ lwp_t *wasm_arch_switch(lwp_t *, lwp_t *, int, int);
+ uint64_t wasm_lwp_sp(uint64_t);
+@@ -108,17 +109,25 @@ cpu_lwp_free2(lwp_t *l)
+ {
+ }
+ 
++/* The scheduler set ci_want_resched (kern_runq.c); make ci notice. */
+ void
+ cpu_need_resched(struct cpu_info *ci, lwp_t *l, int flags)
+ {
+-	ci->ci_want_resched = 1;
+ 	aston(ci);
++#ifdef MULTIPROCESSOR
++	if (ci != curcpu())
++		wasm_ipi_send(ci, WASM_IPI_RESCHED);
++#endif
+ }
+ 
+ void
+ cpu_signotify(lwp_t *l)
+ {
+ 	aston(l->l_cpu);
++#ifdef MULTIPROCESSOR
++	if (l->l_cpu != curcpu())
++		wasm_ipi_send(l->l_cpu, WASM_IPI_KICK);	/* kwemu returns; userret sees it */
++#endif
+ }
+ 
+ void
+-- 
+2.53.0
+

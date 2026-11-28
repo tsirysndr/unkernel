@@ -1,0 +1,346 @@
+From aef40c4a5e83c69e84acf5bdf437f32470e56164 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 13:19:00 +0300
+Subject: [PATCH] wasm: bring up the secondary CPUs (GENERIC_MP)
+
+kwbus attaches one cpu per host CPU (MAXCPUS 32). After autoconf,
+cpu_boot_secondary_processors has the host start each one
+(wasm_cpu_start): a new instance enters kw_secondary_entry with the
+CPU's idle LWP, moves to its stack, sets curcpu, starts its clock and
+goes to idle_loop. GENERIC_MP links with a shared memory and wasm
+atomics. Until LWPs can move between CPUs (a JSPI stack belongs to the
+CPU that made it), secondaries are offline to the scheduler: they run
+only their bound threads (idle, softints, xcall).
+---
+ sys/arch/wasm/conf/GENERIC       |   2 +-
+ sys/arch/wasm/conf/GENERIC_MP    |  11 ++++
+ sys/arch/wasm/conf/Makefile.wasm |  12 +++-
+ sys/arch/wasm/dev/cpu.c          | 104 +++++++++++++++++++++++++++++--
+ sys/arch/wasm/dev/kwbus.c        |   9 ++-
+ sys/arch/wasm/include/param.h    |   6 +-
+ sys/arch/wasm/wasm/locore.S      |  45 +++++++++++++
+ sys/arch/wasm/wasm/stubs.c       |   8 +++
+ 8 files changed, 186 insertions(+), 11 deletions(-)
+ create mode 100644 sys/arch/wasm/conf/GENERIC_MP
+
+diff --git a/sys/arch/wasm/conf/GENERIC b/sys/arch/wasm/conf/GENERIC
+index b3a5987e..ef1939c9 100644
+--- a/sys/arch/wasm/conf/GENERIC
++++ b/sys/arch/wasm/conf/GENERIC
+@@ -40,7 +40,7 @@ options 	INET
+ config		netbsd	root on ? type ?
+ 
+ mainbus0	at root
+-cpu0		at mainbus?
++cpu*		at mainbus?		# one per host CPU (GENERIC_MP; one here)
+ clock0		at mainbus?
+ kwcons0		at mainbus?
+ ld*		at mainbus?		# the host's disks (--disk)
+diff --git a/sys/arch/wasm/conf/GENERIC_MP b/sys/arch/wasm/conf/GENERIC_MP
+new file mode 100644
+index 00000000..0ec8727d
+--- /dev/null
++++ b/sys/arch/wasm/conf/GENERIC_MP
+@@ -0,0 +1,11 @@
++#	$NetBSD$
++#
++# GENERIC_MP: GENERIC with several CPUs. Each CPU is another instance of
++# the module on a shared memory, started by the host (--cpus N); the
++# kernel takes the host's count, capped by MAXCPUS and the ncpu= boot
++# argument. Needs kwemu built with atomics (kernel/netbsd.sh kernel).
++
++include 	"arch/wasm/conf/GENERIC"
++
++options 	MULTIPROCESSOR
++makeoptions	KW_SMP="1"
+diff --git a/sys/arch/wasm/conf/Makefile.wasm b/sys/arch/wasm/conf/Makefile.wasm
+index 6e464a31..7b6f4ed0 100644
+--- a/sys/arch/wasm/conf/Makefile.wasm
++++ b/sys/arch/wasm/conf/Makefile.wasm
+@@ -67,6 +67,16 @@ GENASSYM_CONF=	${WASM}/wasm/genassym.cf
+ 
+ # kwemu, the guest CPU: zig build's wasm64 static library (unkernel's
+ # zig-out/lib/libkwemu.a); KWEMU=none builds the stubs (no user mode).
++# A MULTIPROCESSOR kernel (GENERIC_MP): wasm atomics and a shared memory,
++# whose first instance initialises the data (the host checks the flag), and
++# the entry of the other CPUs' instances.
++.if defined(KW_SMP) && ${KW_SMP} == "1"
++CFLAGS+=	-matomics -mbulk-memory
++AFLAGS+=	-matomics -mbulk-memory
++EXTRA_LINKFLAGS+=	--shared-memory --max-memory=4294967296 --export=__wasm_init_memory_flag \
++		--export=kw_secondary_entry
++.endif
++
+ KWEMU?=		${S}/../../../../zig-out/lib/libkwemu.a	# unkernel/zig-out (kernel/netbsd.sh passes it)
+ .if ${KWEMU} != "none"
+ MD_LIBS=	${KWEMU}
+@@ -89,7 +99,7 @@ LINKFLAGS=	-mwasm64 --no-entry --import-memory --export-table \
+ 		--export=_start --export=ret_from_fork --export=wasm_host_irqs \
+ 		--export=__heap_base \
+ 		${EXTRA_LINKFLAGS}
+-EXTRA_LINKFLAGS?=	--error-limit=0
++EXTRA_LINKFLAGS+=	--error-limit=0
+ LINKFLAGS_DEBUG=
+ LINKFLAGS_NORMAL=
+ KERNLDSCRIPT=
+diff --git a/sys/arch/wasm/dev/cpu.c b/sys/arch/wasm/dev/cpu.c
+index d305a001..1949998b 100644
+--- a/sys/arch/wasm/dev/cpu.c
++++ b/sys/arch/wasm/dev/cpu.c
+@@ -3,16 +3,24 @@
+ 
+ /* cpu: the one CPU; kwemu's state is attached here (milestone 3). */
+ 
++#include "opt_multiprocessor.h"
++
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <sys/device.h>
+ #include <sys/cpu.h>
+ #include <sys/conf.h>
+ #include <sys/rndsource.h>
++#include <sys/kcpuset.h>
++#include <sys/idle.h>
++#include <sys/lwp.h>
++#include <sys/proc.h>
+ #include <dev/md.h>
+ 
+ #include <machine/kwbus.h>
+ #include <machine/machdep.h>
++#include <machine/intr.h>
++#include <machine/pcb.h>
+ 
+ static int	cpu_match(device_t, cfdata_t, void *);
+ static void	wasm_rnd_attach(void);
+@@ -37,17 +45,101 @@ static void
+ cpu_attach(device_t parent, device_t self, void *aux)
+ {
+ 	struct cpu_softc *sc = device_private(self);
+-	struct cpu_info *ci = curcpu();
++	struct kwbus_attach_args *kaa = aux;
++	struct cpu_info *ci;
+ 	extern void wasm_kwemu_init(void);
+ 
+-	aprint_naive("\n");
+-	aprint_normal(": %s\n", cpu_model);
+ 	sc->sc_dev = self;
+-	sc->sc_ci = ci;
++	if (kaa->kaa_unit == 0) {
++		ci = curcpu();
++		aprint_naive("\n");
++		aprint_normal(": %s\n", cpu_model);
++		sc->sc_ci = ci;
++		ci->ci_dev = self;
++		wasm_kwemu_init();
++		wasm_rnd_attach();
++		return;
++	}
++#ifdef MULTIPROCESSOR
++	/* A secondary: another instance of the module, started later (cpu_boot_secondary_processors). */
++	ci = &cpu_info_store[kaa->kaa_unit];
++	ci->ci_cpuid = kaa->kaa_unit;
+ 	ci->ci_dev = self;
+-	wasm_kwemu_init();
+-	wasm_rnd_attach();
++	ci->ci_irq_word = &ci->ci_irq_own;
++	ci->ci_clock_deadline = -1;
++	sc->sc_ci = ci;
++	if (mi_cpu_attach(ci) != 0) {
++		aprint_error(": mi_cpu_attach failed\n");
++		return;
++	}
++	aprint_naive("\n");
++	aprint_normal(": %s\n", cpu_model);
++#endif
++}
++
++#ifdef MULTIPROCESSOR
++#define	WASM_UNKERNEL(name) \
++	__attribute__((import_module("unkernel"), import_name(#name)))
++int	wasm_cpu_start(int cpu, struct lwp *idle) WASM_UNKERNEL(wasm_cpu_start);
++void	wasm_secondary_start(struct lwp *idle);
++
++/*
++ * main(), after autoconf: start every attached secondary. The host runs a
++ * new instance of the module in a thread of its own on the shared memory
++ * and enters kw_secondary_entry(idle) (locore.S) there.
++ */
++void
++cpu_boot_secondary_processors(void)
++{
++	CPU_INFO_ITERATOR cii;
++	struct cpu_info *ci;
++
++	for (CPU_INFO_FOREACH(cii, ci)) {
++		struct lwp *idle = ci->ci_data.cpu_idlelwp;
++		int error, waited;
++
++		if (CPU_IS_PRIMARY(ci))
++			continue;
++		error = wasm_cpu_start(cpu_index(ci), idle);
++		if (error != 0) {
++			printf("%s: the host did not start it (%d)\n",
++			    device_xname(ci->ci_dev), error);
++			continue;
++		}
++		/* The host instantiates the module first: allow it a while. */
++		for (waited = 0; !ci->ci_hatched && waited < 30 * hz; waited++)
++			kpause("cpuhatch", false, 1, NULL);
++		if (!ci->ci_hatched)
++			printf("%s: did not come up\n", device_xname(ci->ci_dev));
++	}
++}
++
++/*
++ * A secondary's first C code, on its idle LWP's stack (locore.S). It
++ * starts in the idle loop as that LWP, as the ports' cpu_hatch does.
++ * For now a secondary is offline to the scheduler: it runs the threads
++ * bound to it (its softints, its xcall and idle threads) and nothing else
++ * (a JSPI stack belongs to the CPU that made it, so LWPs may not move yet).
++ */
++void
++wasm_secondary_start(struct lwp *idle)
++{
++	struct cpu_info *ci = idle->l_cpu;
++	struct pcb *pcb = lwp_getpcb(idle);
++
++	wasm_set_curcpu(ci);
++	ci->ci_curlwp = idle;
++	ci->ci_onproc = idle;
++	ci->ci_ipl = IPL_NONE;
++	pcb->pcb_new = 0;
++	ci->ci_schedstate.spc_flags |= SPCF_OFFLINE;
++	wasm_clock_start_cpu(ci);
++	kcpuset_atomic_set(kcpuset_running, cpu_index(ci));
++	__atomic_store_n(&ci->ci_hatched, 1, __ATOMIC_SEQ_CST);
++	idle_loop(NULL);
++	panic("idle_loop returned");
+ }
++#endif
+ 
+ /* Entropy: the host's random_get (crypto.getRandomValues), on demand. */
+ static struct krndsource wasm_rndsource;
+diff --git a/sys/arch/wasm/dev/kwbus.c b/sys/arch/wasm/dev/kwbus.c
+index 18e37b1a..dd96e70d 100644
+--- a/sys/arch/wasm/dev/kwbus.c
++++ b/sys/arch/wasm/dev/kwbus.c
+@@ -8,6 +8,7 @@
+ #include <sys/device.h>
+ 
+ #include <machine/kwbus.h>
++#include <machine/machdep.h>
+ 
+ #include "ld.h"
+ #include "kwnet.h"
+@@ -42,9 +43,13 @@ mainbus_attach(device_t parent, device_t self, void *aux)
+ 	aprint_normal("\n");
+ 	sc->sc_dev = self;
+ 
++	/* cpu0, then the host's other CPUs (wasm_ncpu: machdep.c). */
++	for (u_int cpu = 0; cpu < wasm_ncpu; cpu++) {
++		kaa.kaa_type = KWBUS_TYPE_CPU;
++		kaa.kaa_unit = cpu;
++		config_found(self, &kaa, mainbus_print, CFARGS_NONE);
++	}
+ 	kaa.kaa_unit = 0;
+-	kaa.kaa_type = KWBUS_TYPE_CPU;
+-	config_found(self, &kaa, mainbus_print, CFARGS_NONE);
+ 	kaa.kaa_type = KWBUS_TYPE_CONS;
+ 	config_found(self, &kaa, mainbus_print, CFARGS_NONE);
+ 	kaa.kaa_type = KWBUS_TYPE_CLOCK;
+diff --git a/sys/arch/wasm/include/param.h b/sys/arch/wasm/include/param.h
+index 8c6c52ba..acf7aeb9 100644
+--- a/sys/arch/wasm/include/param.h
++++ b/sys/arch/wasm/include/param.h
+@@ -28,7 +28,11 @@
+ #define	USPACE		(UPAGES * NBPG)
+ #define	USPACE_ALIGN	0
+ 
+-#define	MAXCPUS		1
++/*
++ * CPUs: the host's (--cpus N, wasm_cpu_count), capped here and by the
++ * ncpu= boot argument. A kernel without MULTIPROCESSOR uses one.
++ */
++#define	MAXCPUS		32
+ #define	COHERENCY_UNIT	64
+ #define	CACHE_LINE_SIZE	64
+ #define	MAXINTERP	MAXPATHLEN
+diff --git a/sys/arch/wasm/wasm/locore.S b/sys/arch/wasm/wasm/locore.S
+index 7a017108..b6fbd7c0 100644
+--- a/sys/arch/wasm/wasm/locore.S
++++ b/sys/arch/wasm/wasm/locore.S
+@@ -1,6 +1,8 @@
+ /* SPDX-License-Identifier: BSD-2-Clause */
+ /* Copyright (c) 2026 Tsiry Sandratraina. NetBSD on wasm (unkernel). */
+ 
++#include "opt_multiprocessor.h"
++
+ /*
+  * The two places the kernel touches the wasm stack pointer global
+  * directly: the JSPI task switch and a new LWP's first entry. Everything
+@@ -60,3 +62,46 @@ ret_from_fork:
+ 	call		wasm_lwp_start
+ 	unreachable
+ 	end_function
++
++#ifdef MULTIPROCESSOR
++/*
++ * curcpu(): a wasm global, so each CPU's instance has its own. CPU 0 sets
++ * it first thing in _start, a secondary in wasm_secondary_start.
++ */
++	.section	.globals,"",@
++	.globaltype	wasm_curcpu_g, i64
++wasm_curcpu_g:
++
++	.section	.text,"",@
++	.globl	wasm_curcpu
++wasm_curcpu:
++	.functype	wasm_curcpu() -> (i64)
++	global.get	wasm_curcpu_g
++	end_function
++
++	.globl	wasm_set_curcpu
++wasm_set_curcpu:
++	.functype	wasm_set_curcpu(i64) -> ()
++	local.get	0
++	global.set	wasm_curcpu_g
++	end_function
++
++	.functype	wasm_secondary_start(i64) -> ()
++
++/*
++ * void kw_secondary_entry(lwp_t *idle): where the host enters a secondary
++ * CPU's new instance (a "promising" export, wasm_cpu_start). The C stack
++ * pointer starts as the linker's, which CPU 0 uses: move to the idle
++ * LWP's u-area before any C code.
++ */
++	.globl	kw_secondary_entry
++kw_secondary_entry:
++	.functype	kw_secondary_entry(i64) -> ()
++	local.get	0
++	call		wasm_lwp_sp
++	global.set	__stack_pointer
++	local.get	0
++	call		wasm_secondary_start
++	unreachable
++	end_function
++#endif
+diff --git a/sys/arch/wasm/wasm/stubs.c b/sys/arch/wasm/wasm/stubs.c
+index da8a7d55..521ddc08 100644
+--- a/sys/arch/wasm/wasm/stubs.c
++++ b/sys/arch/wasm/wasm/stubs.c
+@@ -128,3 +128,11 @@ userconf_bootinfo(void)
+ 
+ /* dev/cons.c: no split upper/lower console. */
+ struct consdev * const cn_hw = NULL;
++
++/* Device interrupts all arrive on CPU 0: they cannot be moved. */
++int
++interrupt_distribute_handler(const char *intrid, const kcpuset_t *newset,
++    kcpuset_t *oldset)
++{
++	return EOPNOTSUPP;
++}
+-- 
+2.53.0
+
