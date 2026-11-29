@@ -206,9 +206,10 @@ holds:
 - From `kernel/tools/xnu-root/`: launchd's configuration (a trimmed
   `/System/Library/xpc/launchd.plist` made by `xnu-launchd-plist.py`, with
   the jobs in `daemons` and a console getty), /etc (pam_permit for login,
-  sudo and su; ttys), stubs for the fsck and BootCacheControl boot tasks
-  (launchd's boot waits forever on `BootCacheControl tag` without the
-  BootCache kext), and the default user (`XNU_USER`,
+  sudo and su; ttys), stubs for the fsck, BootCacheControl and
+  apfs_boot_util boot tasks (launchd's boot waits forever on
+  `BootCacheControl tag` without the BootCache kext; the mount phases
+  want a System, Data and VM volume group), and the default user (`XNU_USER`,
   default `mac`, uid 501, in admin and wheel) with passwordless sudo
   through `/etc/sudoers.d`.
 - The brew and port tools, with no packages: a shallow clone of

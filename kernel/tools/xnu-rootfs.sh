@@ -176,11 +176,13 @@ done
 python3 -I "$here/xnu-launchd-plist.py" "$mnt/System/Library/xpc/launchd.plist" \
 	"$cfg/LaunchDaemons/"*.plist -- $(grep -v '^#' "$cfg/daemons")
 # Boot tasks that need what the guest has not: fsck (the root is mounted
-# as it is) and BootCacheControl (the BootCache kext; launchd's boot waits
-# on its "tag" forever).
-rm -f "$mnt/sbin/fsck" "$mnt/usr/sbin/BootCacheControl"
+# as it is), BootCacheControl (the BootCache kext; launchd's boot waits
+# on its "tag" forever) and apfs_boot_util (the mount phases want a
+# System, Data and VM volume group; the root here is one flat volume).
+rm -f "$mnt/sbin/fsck" "$mnt/usr/sbin/BootCacheControl" "$mnt/sbin/apfs_boot_util"
 cp -p "$cfg/sbin/fsck" "$mnt/sbin/fsck"
 cp -p "$cfg/sbin/fsck" "$mnt/usr/sbin/BootCacheControl"
+cp -p "$cfg/sbin/fsck" "$mnt/sbin/apfs_boot_util"
 
 # The brew and port tools (no packages): Homebrew's repository as the
 # installer lays it out, and MacPorts' base.
