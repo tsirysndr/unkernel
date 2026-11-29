@@ -298,7 +298,13 @@ Boot args (`osfmk/wasm/trap.c`, `intr.c`):
 - sudo is not in macOS's /usr/bin as copied. It is setuid root and not
   readable by an ordinary user, so the image has its configuration but not
   the program.
-- One CPU (`ml_set_max_cpus(1)`).
+- One CPU (`ml_set_max_cpus(1)`). Towards SMP: per-CPU state is held
+  per instance (wasm globals: the current thread and `struct kw_pcpu`,
+  locore.s), and `KW_SMP=1 kernel/xnu.sh kernel` builds the SMP kernel
+  (`vendor/build/xnu/obj-smp`: shared memory, wasm atomics, kwemu's SMP
+  build, 128-bit atomics under a lock), which `CPUS=N kernel/xnu.sh boot`
+  loads with `--cpus N`; it boots on one CPU, and the secondaries'
+  bring-up (`kw_secondary_start`) is not written.
 - Names resolve with `dig` and `nslookup`, not through libinfo (no
   mDNSResponder).
 - The kext CPU runs without the JIT (`kw_set_jit`): the host's slots

@@ -86,13 +86,21 @@ EOF
 	echo "$a"
 }
 
+# KW_SMP=1 (kernel-smp): the SMP kernel, built apart ($obj, $kwemu, the
+# kexts' objects), on shared memory with wasm atomics and kwemu's SMP build.
+obj=$out/obj${KW_SMP:+-smp}
+kwemu=$root/zig-out/lib/libkwemu.a
+[ -n "${KW_SMP:-}" ] && kwemu=$root/vendor/build/kwemu-smp/lib/libkwemu.a
+kwkexts=$out/libkwkexts${KW_SMP:+-smp}.a
+kernel_wasm=$obj/RELEASE_ARM64_WASM/kernel.wasm
+
 xnu_make() {
 	(cd "$src" && env RC_DARWIN_KERNEL_VERSION=24.6.0 AVAILABILITY_PL="$(availability)" \
 		make SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=RELEASE MACHINE_CONFIGS=WASM \
-		OBJROOT="$out/obj" SYMROOT="$out/sym" DSTROOT="$out/dst" \
+		OBJROOT="$obj" SYMROOT="$out/sym" DSTROOT="$out/dst" \
 		CC="$LLVM_BIN/clang" CXX="$LLVM_BIN/clang++" MIGCC="$(xcrun -find clang)" \
-		WASM_LD="$WASM_LD" KWEMU="$root/zig-out/lib/libkwemu.a" KWKEXTS="$out/libkwkexts.a" \
-		KWBRIDGE="$out/kwbridge.dylib" \
+		WASM_LD="$WASM_LD" KWEMU="$kwemu" KWKEXTS="$kwkexts" \
+		KWBRIDGE="$out/kwbridge.dylib" KW_SMP="${KW_SMP:-}" \
 		BUILD_WERROR=0 -j"$(sysctl -n hw.ncpu)" "$@")
 }
 
@@ -119,7 +127,7 @@ do_kexts() {
 	cc="$LLVM_BIN/clang --target=wasm64-unknown-unknown -O2 -g -nostdlibinc -ffreestanding \
 	 -fpass-plugin=$out/kwbridge.dylib \
 	 -fno-builtin -fno-common -fblocks -fno-stack-protector -ffunction-sections -fdata-sections \
-	 -mbulk-memory -mnontrapping-fptoint -msign-ext -mmutable-globals \
+	 -mbulk-memory -mnontrapping-fptoint -msign-ext -mmutable-globals ${KW_SMP:+-matomics -DKW_SMP=1} \
 	 -include $src/osfmk/wasm/kw_wasm_prefix.h \
 	 -D__arm64__=1 -D__arm64=1 -D__AARCH64EL__=1 -D__ARM_64BIT_STATE=1 -D__APPLE__=1 -D__MACH__=1 \
 	 -D__MACHO__=1 -DLP64 -DPAGE_SIZE_FIXED -D__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__=150600 \
@@ -158,21 +166,25 @@ do_kexts() {
 	# shellcheck disable=SC2086
 	python3 -I "$tools/xnu-kpi-thunks.py" "$src/config" "$o/kpi-thunks.s" $objs
 	"$LLVM_BIN/clang" --target=wasm64-unknown-unknown -c "$o/kpi-thunks.s" -o "$o/kpi-thunks.o"
-	rm -f "$out/libkwkexts.a"
+	rm -f "$kwkexts"
 	# shellcheck disable=SC2086
-	"$LLVM_BIN/llvm-ar" rcs "$out/libkwkexts.a" $objs "$o/kpi-thunks.o"
+	"$LLVM_BIN/llvm-ar" rcs "$kwkexts" $objs "$o/kpi-thunks.o"
 }
 
 do_kernel() {
-	(cd "$root" && zig build -Dkwemu-jit=true)
+	if [ -n "${KW_SMP:-}" ]; then
+		(cd "$root" && zig build -Dkwemu-jit=true -Dkwemu-atomics=true --prefix vendor/build/kwemu-smp)
+	else
+		(cd "$root" && zig build -Dkwemu-jit=true)
+	fi
 	cp "$root/include/kw_emu.h" "$src/osfmk/wasm/kw_emu.h"
 	mkdir -p "$out"
 	xnu_make installhdrs > "$out/installhdrs.log" 2>&1 || { tail -20 "$out/installhdrs.log"; exit 1; }
 	do_kwbridge
 	do_kexts
-	rm -f "$out/obj/RELEASE_ARM64_WASM/kernel.wasm"
+	rm -f "$kernel_wasm"
 	xnu_make > "$out/build.log" 2>&1 || { grep -m20 "error:" "$out/build.log"; exit 1; }
-	ls -l "$out/obj/RELEASE_ARM64_WASM/kernel.wasm"
+	ls -l "$kernel_wasm"
 }
 
 # The kexts the bridge loads, in order (a kext after those it uses): what a
@@ -230,10 +242,16 @@ do_boot() {
 	*" --append "*) ;;
 	*) set -- --append "$bootargs" "$@" ;;
 	esac
+	cpus=
+	if [ "${CPUS:-1}" -gt 1 ]; then
+		# The SMP kernel (KW_SMP=1 kernel/xnu.sh kernel) on N CPUs.
+		kernel_wasm=$out/obj-smp/RELEASE_ARM64_WASM/kernel.wasm
+		cpus="--cpus $CPUS"
+	fi
 	# shellcheck disable=SC2086
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
-		--kernel "$out/obj/RELEASE_ARM64_WASM/kernel.wasm" --initrd none --disk "$rootimg" \
-		$kexts --distro none --mem "$MEM" "$@"
+		--kernel "$kernel_wasm" --initrd none --disk "$rootimg" \
+		$kexts $cpus --distro none --mem "$MEM" "$@"
 }
 
 do_priv() {

@@ -1,0 +1,516 @@
+From 17aa12e2ebfdf7a66077ae2238bb934a59ac4b07 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 22:51:35 +0300
+Subject: [PATCH] wasm: per-CPU state per instance, and the SMP kernel's build
+
+The current thread and this CPU's block (its kwemu CPU, interrupt mask,
+loaded pmap, user registers, idle state) live in wasm globals, which are
+per instance, so per CPU (locore.s: kw_cur_get/set, kw_pcpu). KW_SMP=1
+links on shared memory with wasm atomics (128-bit ones under a lock:
+wasm has none), exports kw_secondary_entry, and keeps the data-segment
+flag's page out of the memory handed out. CPU bring-up comes next.
+---
+ makedefs/MakeInc.wasm   | 11 +++++-
+ osfmk/arm/cpu_data.h    |  8 ++--
+ osfmk/wasm/cpu.c        | 13 +++++++
+ osfmk/wasm/cswitch.c    |  7 ++--
+ osfmk/wasm/intr.c       |  8 ++--
+ osfmk/wasm/kw_machdep.h | 23 ++++++++++-
+ osfmk/wasm/kwemu.c      |  3 +-
+ osfmk/wasm/libc.c       | 86 +++++++++++++++++++++++++++++++++++++++++
+ osfmk/wasm/locore.s     | 60 ++++++++++++++++++++++++++++
+ osfmk/wasm/machdep.c    | 12 +++++-
+ osfmk/wasm/pmap.c       | 19 ++++++++-
+ osfmk/wasm/trap.c       |  5 +--
+ 12 files changed, 231 insertions(+), 24 deletions(-)
+
+diff --git a/makedefs/MakeInc.wasm b/makedefs/MakeInc.wasm
+index f93648a..99a6b70 100644
+--- a/makedefs/MakeInc.wasm
++++ b/makedefs/MakeInc.wasm
+@@ -34,7 +34,9 @@ CFLAGS_GEN := $(filter-out -fno-c++-static-destructors -flto -DBUILT_LTO=1,$(CFL
+ 	-mbulk-memory -mnontrapping-fptoint -msign-ext -mmutable-globals \
+ 	-fblocks -fno-stack-protector -ffunction-sections -fdata-sections \
+ 	-include $(SRCROOT)/osfmk/wasm/kw_wasm_prefix.h \
+-	$(if $(KWBRIDGE),-fpass-plugin=$(KWBRIDGE))
++	$(if $(KWBRIDGE),-fpass-plugin=$(KWBRIDGE)) \
++	$(if $(KW_SMP),-matomics -DKW_SMP=1)
++SFLAGS_ARM64 += $(if $(KW_SMP),-matomics -DKW_SMP=1)
+ CXXFLAGS_GEN = -std=gnu++2b -fsized-deallocation -fno-exceptions -fno-rtti \
+ 	-fno-c++-static-destructors $(OTHER_CXXFLAGS)
+ 
+@@ -63,10 +65,15 @@ SEG_HACK = $(SRCROOT)/makedefs/wasm-seghack
+ # (js/core/kernel.ts), a function table for kwemu's JIT. KWEMU is kwemu's
+ # static library (kernel/xnu.sh passes it).
+ WASM_LD ?= /opt/homebrew/bin/wasm-ld
++# KW_SMP=1 (kernel/xnu.sh kernel-smp): the memory shared with the other
++# CPUs' instances, which the host enters at kw_secondary_entry, and the
++# word that keeps a new instance from initialising the data again.
+ LDFLAGS_KERNEL_WASM = -mwasm64 --no-entry --import-memory --export-table \
+ 	--growable-table --stack-first -z stack-size=65536 \
+ 	--export=_start --export=ret_from_fork --export=wasm_host_irqs \
+-	--export=__heap_base --error-limit=0 -Map=$(TARGET)/kernel.map $(KW_LDFLAGS)
++	--export=__heap_base --error-limit=0 -Map=$(TARGET)/kernel.map $(KW_LDFLAGS) \
++	$(if $(KW_SMP),--shared-memory --max-memory=4294967296 \
++	--export=__wasm_init_memory_flag --export=kw_secondary_entry)
+ # KWKEXTS: the kexts built in (bsd/dev/wasm/kw_kexts.c), built against
+ # the installed Kernel.framework headers as kexts are (kernel/xnu.sh).
+ LD_KERNEL_LIBS_WASM = $(KWKEXTS) $(KWEMU)
+diff --git a/osfmk/arm/cpu_data.h b/osfmk/arm/cpu_data.h
+index 455ff22..99b7b0e 100644
+--- a/osfmk/arm/cpu_data.h
++++ b/osfmk/arm/cpu_data.h
+@@ -52,8 +52,8 @@ static inline __attribute__((const)) thread_t
+ current_thread_fast(void)
+ {
+ #if defined(__wasm__)
+-	extern thread_t kw_current_thread;
+-	return kw_current_thread;
++	extern thread_t kw_cur_get(void);       /* a wasm global: per CPU */
++	return kw_cur_get();
+ #elif defined(__arm64__)
+ 	/*
+ 	 * rdar://73762648 clang nowadays insists that this is not constant
+@@ -97,8 +97,8 @@ current_thread_volatile(void)
+ 	 * The mrc used for arm32 should be treated as volatile however.
+ 	 */
+ #if defined(__wasm__)
+-	extern thread_t kw_current_thread;
+-	return *(thread_t volatile *)&kw_current_thread;
++	extern thread_t kw_cur_get(void);
++	return kw_cur_get();
+ #elif defined(__arm64__)
+ 	unsigned long result;
+ 	__asm__ volatile ("mrs %0, TPIDR_EL1" : "=r" (result));
+diff --git a/osfmk/wasm/cpu.c b/osfmk/wasm/cpu.c
+index 561cd61..19f4db8 100644
+--- a/osfmk/wasm/cpu.c
++++ b/osfmk/wasm/cpu.c
+@@ -690,3 +690,16 @@ void
+ kdp_set_ip_and_mac_addresses(struct in_addr *ipaddr __unused, struct ether_addr *macaddr __unused)
+ {
+ }
++
++#pragma mark secondary CPUs
++
++/*
++ * Where a secondary CPU's instance starts running C (locore.s,
++ * kw_secondary_entry): on the idle thread's kernel stack, with this
++ * instance's globals unset. The SMP kernel (KW_SMP) brings the CPU up here.
++ */
++void
++kw_secondary_start(thread_t idle)
++{
++	panic("kw_secondary_start: CPU bring-up is not implemented (idle %p)", idle);
++}
+diff --git a/osfmk/wasm/cswitch.c b/osfmk/wasm/cswitch.c
+index 636e692..8aba0ef 100644
+--- a/osfmk/wasm/cswitch.c
++++ b/osfmk/wasm/cswitch.c
+@@ -27,7 +27,6 @@
+ #include <wasm/kw_kext.h>
+ #include <wasm/kw_machdep.h>
+ 
+-thread_t kw_current_thread;
+ 
+ extern thread_t kw_arch_switch(thread_t prev, thread_t next, int next_fresh, int prev_dead);
+ uint64_t kw_thread_sp(uint64_t thread);
+@@ -37,13 +36,13 @@ void kw_thread_start(uint64_t prev, uint64_t next) __attribute__((noreturn));
+ thread_t
+ (current_thread)(void)
+ {
+-	return kw_current_thread;
++	return kw_cur_get();
+ }
+ 
+ void
+ machine_set_current_thread(thread_t thread)
+ {
+-	kw_current_thread = thread;
++	kw_cur_set(thread);
+ 	if (thread->machine.CpuDatap != NULL) {
+ 		thread->machine.CpuDatap->cpu_active_thread = thread;
+ 	}
+@@ -117,7 +116,7 @@ Call_continuation(thread_continue_t continuation, void *parameter,
+ void
+ machine_load_context(thread_t thread)
+ {
+-	thread_t boot = kw_current_thread;
++	thread_t boot = kw_cur_get();
+ 
+ 	machine_set_current_thread(thread);
+ 	if (!(thread->machine.kw_flags & (KW_TH_FRESH | KW_TH_CONT))) {
+diff --git a/osfmk/wasm/intr.c b/osfmk/wasm/intr.c
+index 6bb30c5..d7ee482 100644
+--- a/osfmk/wasm/intr.c
++++ b/osfmk/wasm/intr.c
+@@ -43,7 +43,7 @@ static struct {
+ static int64_t kw_boot_ns;
+ 
+ /* A kernel "interrupted state" for interrupts taken while idle. */
+-static arm_saved_state_t kw_idle_state;
++arm_saved_state_t kw_idle_state0;        /* CPU 0's: kw_pcpu()->idle_state */
+ 
+ uint64_t
+ ml_get_hwclock(void)
+@@ -126,8 +126,6 @@ ml_timer_forced_evaluation(void)
+ boolean_t
+ ml_get_interrupts_enabled(void)
+ {
+-	extern uint32_t kw_daif;
+-
+ 	return (kw_daif & DAIF_STANDARD_DISABLE) != DAIF_STANDARD_DISABLE;
+ }
+ 
+@@ -142,7 +140,7 @@ kw_irq_establish(int irq, void (*fn)(void *), void *arg)
+ /*
+  * Run what is pending: the clock, then the host's lines, in an interrupt
+  * context (masked, cpu_int_state set). The caller set cpu_int_state for a
+- * user slice; idle uses kw_idle_state.
++ * user slice; idle uses this CPU's idle state.
+  */
+ void
+ kw_poll_irqs(void)
+@@ -154,7 +152,7 @@ kw_poll_irqs(void)
+ 	uint32_t bits;
+ 
+ 	if (own_state) {
+-		cdp->cpu_int_state = &kw_idle_state;
++		cdp->cpu_int_state = kw_pcpu()->idle_state;
+ 	}
+ 	now = ml_get_timebase();
+ 	if (now >= cdp->rtcPop || (cdp->cpu_idle_pop != 0 && now >= cdp->cpu_idle_pop)) {
+diff --git a/osfmk/wasm/kw_machdep.h b/osfmk/wasm/kw_machdep.h
+index f6c674b..e121293 100644
+--- a/osfmk/wasm/kw_machdep.h
++++ b/osfmk/wasm/kw_machdep.h
+@@ -54,8 +54,29 @@ void kw_idle(void);
+ void kw_clock_poll(void);
+ uint64_t kw_next_deadline(void);
+ 
++/*
++ * This CPU's state (locore.s: the pointer and the current thread are wasm
++ * globals, one per instance, so per CPU). CPU 0's is static (machdep.c);
++ * a secondary's comes with its idle thread (cpu.c).
++ */
++struct kw_pcpu {
++	struct kw_cpu *kwemu;           /* the user-mode CPU */
++	uint32_t daif;                  /* the interrupt mask (machdep.c) */
++	int64_t last_yield;             /* trap.c */
++	void *user_pmap;                /* the pmap in kwemu (pmap.c) */
++	struct kw_regs *user_regs;      /* trap.c */
++	void *idle_state;               /* intr.c: an arm_saved_state_t */
++};
++struct kw_pcpu *kw_pcpu(void);
++void kw_pcpu_set(struct kw_pcpu *p);
++struct thread *kw_cur_get(void);
++void kw_cur_set(struct thread *t);
++#define kw_daif         (kw_pcpu()->daif)
++#define kw_boot_cpu     (kw_pcpu()->kwemu)
++#define kw_last_yield   (kw_pcpu()->last_yield)
++void kw_secondary_start(struct thread *idle) __attribute__((noreturn));
++
+ /* kwemu.c */
+-extern struct kw_cpu *kw_boot_cpu;
+ void kw_kwemu_init(void);
+ 
+ /* trap.c: the user loop and the user state of a thread. */
+diff --git a/osfmk/wasm/kwemu.c b/osfmk/wasm/kwemu.c
+index 283d579..6e9fe2f 100644
+--- a/osfmk/wasm/kwemu.c
++++ b/osfmk/wasm/kwemu.c
+@@ -16,7 +16,6 @@
+ extern volatile uint32_t wasm_host_irqs[];
+ 
+ static uint64_t kw_cpu_storage[KW_CPU_SIZE / sizeof(uint64_t)] __attribute__((aligned(64)));
+-struct kw_cpu *kw_boot_cpu;
+ uint64_t kw_isa;
+ 
+ void
+@@ -33,6 +32,6 @@ kw_kwemu_init(void)
+ 	cpu->irq_pending = &wasm_host_irqs[0];
+ 	cpu->budget = 0;
+ 	kw_isa = kw_set_isa(cpu, kw_isa_supported());
+-	kw_boot_cpu = cpu;
++	kw_pcpu()->kwemu = cpu;
+ 	printf("kwemu: ABI %u, ISA extensions %#llx\n", v, (unsigned long long)kw_isa);
+ }
+diff --git a/osfmk/wasm/libc.c b/osfmk/wasm/libc.c
+index 4bcd119..c8af031 100644
+--- a/osfmk/wasm/libc.c
++++ b/osfmk/wasm/libc.c
+@@ -417,3 +417,89 @@ __wasm_longjmp(void *env, int val)
+ 	arg->val = val != 0 ? val : 1;
+ 	__builtin_wasm_throw(1, arg);
+ }
++
++#if KW_SMP
++/*
++ * 128-bit atomics (sched_clutch's root buckets, the pthread workqueue's
++ * requests): wasm has none, so clang calls libatomic's. Under one lock
++ * word, which is enough as nothing else touches those words.
++ */
++static volatile uint32_t kw_atomic16_lock;
++
++static inline void
++kw_atomic16_take(void)
++{
++	while (__atomic_exchange_n(&kw_atomic16_lock, 1, __ATOMIC_ACQUIRE) != 0) {
++		continue;
++	}
++}
++
++static inline void
++kw_atomic16_drop(void)
++{
++	__atomic_store_n(&kw_atomic16_lock, 0, __ATOMIC_RELEASE);
++}
++
++unsigned __int128
++__atomic_load_16(const volatile void *ptr, int memorder __unused)
++{
++	unsigned __int128 v;
++
++	kw_atomic16_take();
++	v = *(const volatile unsigned __int128 *)ptr;
++	kw_atomic16_drop();
++	return v;
++}
++
++void
++__atomic_store_16(volatile void *ptr, unsigned __int128 val, int memorder __unused)
++{
++	kw_atomic16_take();
++	*(volatile unsigned __int128 *)ptr = val;
++	kw_atomic16_drop();
++}
++
++bool
++__atomic_compare_exchange_16(volatile void *ptr, void *expected, unsigned __int128 desired,
++    bool weak __unused, int success __unused, int failure __unused)
++{
++	volatile unsigned __int128 *p = ptr;
++	unsigned __int128 *e = expected;
++	bool ok;
++
++	kw_atomic16_take();
++	if ((ok = (*p == *e))) {
++		*p = desired;
++	} else {
++		*e = *p;
++	}
++	kw_atomic16_drop();
++	return ok;
++}
++
++unsigned __int128
++__atomic_fetch_add_16(volatile void *ptr, unsigned __int128 val, int memorder __unused)
++{
++	volatile unsigned __int128 *p = ptr;
++	unsigned __int128 old;
++
++	kw_atomic16_take();
++	old = *p;
++	*p = old + val;
++	kw_atomic16_drop();
++	return old;
++}
++
++unsigned __int128
++__atomic_fetch_sub_16(volatile void *ptr, unsigned __int128 val, int memorder __unused)
++{
++	volatile unsigned __int128 *p = ptr;
++	unsigned __int128 old;
++
++	kw_atomic16_take();
++	old = *p;
++	*p = old - val;
++	kw_atomic16_drop();
++	return old;
++}
++#endif /* KW_SMP */
+diff --git a/osfmk/wasm/locore.s b/osfmk/wasm/locore.s
+index 5fefeb2..a0f77f3 100644
+--- a/osfmk/wasm/locore.s
++++ b/osfmk/wasm/locore.s
+@@ -9,6 +9,47 @@
+ 
+ 	.globaltype	__stack_pointer, i64
+ 
++/*
++ * Per-CPU state is per instance (one instance of the module per CPU, on one
++ * memory): the current thread and this CPU's block (kw_machdep.h, struct
++ * kw_pcpu) are wasm globals, read and set through these.
++ */
++	.section	.globals,"",@
++	.globaltype	kw_cur_g, i64
++kw_cur_g:
++	.globaltype	kw_pcpu_g, i64
++kw_pcpu_g:
++
++	.section	.text.kw_cur_get,"",@
++	.globl		kw_cur_get
++kw_cur_get:
++	.functype	kw_cur_get() -> (i64)
++	global.get	kw_cur_g
++	end_function
++
++	.section	.text.kw_cur_set,"",@
++	.globl		kw_cur_set
++kw_cur_set:
++	.functype	kw_cur_set(i64) -> ()
++	local.get	0
++	global.set	kw_cur_g
++	end_function
++
++	.section	.text.kw_pcpu,"",@
++	.globl		kw_pcpu
++kw_pcpu:
++	.functype	kw_pcpu() -> (i64)
++	global.get	kw_pcpu_g
++	end_function
++
++	.section	.text.kw_pcpu_set,"",@
++	.globl		kw_pcpu_set
++kw_pcpu_set:
++	.functype	kw_pcpu_set(i64) -> ()
++	local.get	0
++	global.set	kw_pcpu_g
++	end_function
++
+ 	.functype	wasm_switch_to(i64, i64, i32, i32) -> (i64)
+ 	.import_module	wasm_switch_to, unkernel
+ 	.import_name	wasm_switch_to, wasm_switch_to
+@@ -64,6 +105,25 @@ ret_from_fork:
+ 	unreachable
+ 	end_function
+ 
++/*
++ * void kw_secondary_entry(thread_t idle): where the host enters a secondary
++ * CPU's new instance (a "promising" export, wasm_cpu_start; the SMP kernel).
++ * The C stack pointer starts as the linker's, which CPU 0 uses: move to
++ * the idle thread's kernel stack before any C code (cpu.c).
++ */
++	.functype	kw_secondary_start(i64) -> ()
++	.section	.text.kw_secondary_entry,"",@
++	.globl		kw_secondary_entry
++kw_secondary_entry:
++	.functype	kw_secondary_entry(i64) -> ()
++	local.get	0
++	call		kw_thread_sp
++	global.set	__stack_pointer
++	local.get	0
++	call		kw_secondary_start
++	unreachable
++	end_function
++
+ /* The C longjmp tag of LLVM's wasm setjmp/longjmp (libc.c). */
+ 	.tagtype	__c_longjmp i64
+ 	.globl	__c_longjmp
+diff --git a/osfmk/wasm/machdep.c b/osfmk/wasm/machdep.c
+index f5b193d..2d9616c 100644
+--- a/osfmk/wasm/machdep.c
++++ b/osfmk/wasm/machdep.c
+@@ -74,6 +74,9 @@ extern void machine_startup(boot_args *args) __attribute__((noreturn));
+ 
+ void _start(void) __attribute__((noreturn));
+ 
++/* CPU 0's state (kw_machdep.h): it starts as arm64's does, everything masked. */
++static struct kw_pcpu kw_pcpu0 = { .daif = DAIF_DEBUGF | DAIF_STANDARD_DISABLE };
++
+ void
+ _start(void)
+ {
+@@ -82,6 +85,13 @@ _start(void)
+ 	thread_t thread;
+ 	uint32_t dtsize;
+ 
++	extern arm_saved_state_t kw_idle_state0;        /* intr.c */
++	extern struct kw_regs kw_user_regs0;            /* trap.c */
++
++	kw_pcpu0.idle_state = &kw_idle_state0;
++	kw_pcpu0.user_regs = &kw_user_regs0;
++	kw_pcpu_set(&kw_pcpu0);
++
+ 	(void)wasi_args(kw_bootargs, sizeof(kw_bootargs));
+ 
+ 	kw_boot_args.Revision = kBootArgsRevision2;
+@@ -159,8 +169,6 @@ _start(void)
+ 
+ #pragma mark system registers
+ 
+-/* The kernel starts as arm64's does: everything masked. */
+-uint32_t kw_daif = DAIF_DEBUGF | DAIF_STANDARD_DISABLE;
+ 
+ /* The hardware clock: the host's monotonic clock, ns since boot (intr.c). */
+ extern uint64_t ml_get_hwclock(void);
+diff --git a/osfmk/wasm/pmap.c b/osfmk/wasm/pmap.c
+index 3d06bee..911a8e0 100644
+--- a/osfmk/wasm/pmap.c
++++ b/osfmk/wasm/pmap.c
+@@ -100,7 +100,8 @@ static zone_t kw_pv_zone;
+ static zone_t kw_pmap_zone;
+ 
+ /* The current user pmap of this CPU (kwemu's pgd). */
+-static pmap_t kw_user_pmap;
++/* The pmap in this CPU's kwemu (kw_pcpu). */
++#define kw_user_pmap    (*(pmap_t *)&kw_pcpu()->user_pmap)
+ 
+ /* The commpage: one page, read-only to user space at its two addresses. */
+ static pmap_paddr_t kw_commpage_pa;
+@@ -141,6 +142,22 @@ kw_pmap_bootstrap(vm_offset_t heap_base, vm_offset_t mem_end, unsigned int arena
+ 	 * the page info here, and slack for the rest of the early users.
+ 	 */
+ 	steal_base = round_page(heap_base);
++#if KW_SMP
++	/*
++	 * The word __wasm_init_memory_flag, which wasm-ld places past the data
++	 * and the host reads before it instantiates another CPU (it must stay
++	 * 2: the data is initialised), is kept out of the memory handed out.
++	 */
++	{
++		extern uint64_t wasm_init_flag(void)
++		__attribute__((import_module("unkernel"), import_name("wasm_init_flag")));
++		vm_offset_t flag = (vm_offset_t)wasm_init_flag();
++
++		if (flag >= heap_base && flag < steal_base + PAGE_SIZE) {
++			steal_base = round_page(flag + sizeof(uint32_t));
++		}
++	}
++#endif
+ 	steal_size = round_page(atop(mem_end) * (sizeof(struct kw_page) + 128) +
+ 	    16 * 1024 * 1024);
+ 	kw_steal_next = (ppnum_t)atop(steal_base);
+diff --git a/osfmk/wasm/trap.c b/osfmk/wasm/trap.c
+index ba5173e..caf3c45 100644
+--- a/osfmk/wasm/trap.c
++++ b/osfmk/wasm/trap.c
+@@ -39,7 +39,7 @@ extern void pmap_kw_activate(pmap_t pmap, struct kw_cpu *cpu);
+ extern bool pmap_kw_fault(pmap_t pmap, vm_map_address_t va, int access);
+ 
+ /* The user registers kwemu runs (one CPU). */
+-static struct kw_regs kw_user_regs;
++struct kw_regs kw_user_regs0;    /* CPU 0's: kw_pcpu()->user_regs */
+ 
+ extern int proc_selfpid(void);
+ extern void proc_name(int pid, char *buf, int size);
+@@ -56,7 +56,6 @@ void longjmp(kw_jmp_buf env, int val) __attribute__((noreturn));
+ /* Hand the host's event loop a turn this often while user code is busy. */
+ #define KW_YIELD_NS     20000000
+ 
+-static int64_t kw_last_yield;
+ 
+ /* kw_trace=1 (a boot-arg, for debugging): every user exception but svc. */
+ static TUNABLE(uint32_t, kw_trace, "kw_trace", 0);
+@@ -189,7 +188,7 @@ static void __attribute__((noinline))
+ kw_user_slice(thread_t th, uint64_t *budget)
+ {
+ 	struct kw_cpu *cpu = kw_boot_cpu;
+-	struct kw_regs *regs = &kw_user_regs;
++	struct kw_regs *regs = kw_pcpu()->user_regs;
+ 	uint64_t esr, far;
+ 	uint32_t ev;
+ 
+-- 
+2.53.0
+
