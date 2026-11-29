@@ -443,7 +443,6 @@ build_kernel() {
 	[ "$zfs" != 1 ] || frags+=(kw_zfs.config)
 	[ -x "$toolchain/wasm-ld" ] || build_toolchain
 	prepare_kernel_tree
-	kernel_stamps
 	kwemu="$(kwemu_obj "$variant")" || exit 1
 	local make_cmd=(make -C "$ksrc" O="$out" ARCH=wasm
 		LLVM="$root/kernel/tools/fake-llvm/" REAL_LLVM="$toolchain/"
@@ -476,6 +475,10 @@ build_kernel() {
 		"${make_cmd[@]}" "${frags[@]}"
 		check_config "$out" "${frags[@]}" || exit 1
 	fi
+	# After the ZFS step: the build id hashes the tree's untracked files, so
+	# fs/zfs must be in place for both kernels or their banners differ and
+	# the bundle gets no SMP patch.
+	kernel_stamps
 	"${make_cmd[@]}" -j"$jobs" vmlinux
 	echo "kernel ($variant): $out/vmlinux"
 	lower_kernel "$out"
