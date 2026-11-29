@@ -88,7 +88,7 @@ KW_WARM_SCRIPT="${KW_WARM_SCRIPT:-}"
 KW_WARM_EXCLUDE="${KW_WARM_EXCLUDE:-}"
 KW_WARM_FILES="${KW_WARM_FILES:-}"
 
-distro_out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
+distro_out="$(abspath "${KW_DISTRO_OUT:-$build/distro}")"
 
 # distro_report FILE: raw size and what it takes to download compressed.
 distro_report() {

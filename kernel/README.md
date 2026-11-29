@@ -35,6 +35,10 @@ build` and `kernel/build.sh all`. Steps, each on its own:
 | `stats` | `vendor/build/bundle/unkernel-stats.wasm`, kwemu with exit counters (`--stats`; not in `all`) |
 | `patches`, `zfs-patches` | export the kernel tree's branch, or the OpenZFS tree's, as its patch series |
 
+On macOS every step runs in a Linux container (`kernel/tools/Dockerfile`,
+`kernel/tools/docker-build.sh`; .agents/toolchain.md, macOS host), and
+`kernel/build.sh shell` opens a shell in it, with the kernel tree.
+
 `kernel`, `smp`, `lower` and `datadisk` refresh the bundle when
 `base.cpio` exists, and `distros.json` (its ABI and base id) when there are
 images. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into

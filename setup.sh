@@ -17,6 +17,11 @@
 # without its JIT tier), KW_SMP=0 (no SMP kernel; see kernel/build.sh). Downloads go to
 # vendor/ (gitignored); nothing is installed outside the repository and
 # nothing runs as root. Missing system packages are reported, not installed.
+#
+# On macOS the build runs in a Linux container (Docker Desktop or OrbStack;
+# kernel/tools/docker-build.sh, .agents/toolchain.md): the host needs docker
+# and, to run the result, Node.js >= 24. KW_DOCKER=0 checks and builds
+# natively instead.
 set -euo pipefail
 
 . "$(dirname "$0")/kernel/tools/env.sh"   # root, vendor, zig, real_bin, ...
@@ -133,6 +138,48 @@ check() {
 	fi
 	echo "All prerequisites found."
 }
+
+# macOS: the container has the toolchain; the host runs the result.
+check_docker_host() {
+	local v t
+	echo "Checking prerequisites (macOS: the build runs in the Linux container):"
+	if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+		note docker "$(docker --version | sed 's/^Docker version //; s/,.*//')"
+	else
+		fail docker "Docker Desktop or OrbStack, running"
+	fi
+	if command -v node >/dev/null; then
+		v="$(node --version)"
+		t="${v#v}"
+		if [ "${t%%.*}" -lt 24 ] 2>/dev/null || ! node -e 'process.exit(typeof WebAssembly.Suspending === "function" ? 0 : 1)'; then
+			fail node "need >= 24 with JSPI, have $v"
+		else
+			note node "$v (JSPI ok)"
+		fi
+	else
+		fail node "Node.js >= 24 from https://nodejs.org/"
+	fi
+	if [ ${#missing[@]} -gt 0 ]; then
+		echo
+		echo "Missing or unusable: ${missing[*]}"
+		return 1
+	fi
+	echo "All prerequisites found."
+}
+
+if use_docker_host; then
+	check_docker_host || exit 1
+	[ "${1:-}" = --check ] && exit 0
+	start=$SECONDS
+	echo
+	echo "== kernel/build.sh all (in the build container)"
+	"$root/kernel/build.sh" all
+	echo
+	echo "Done in $(( (SECONDS - start) / 60 )) min $(( (SECONDS - start) % 60 )) s. Try:"
+	echo "  node js/cli.ts                                                       # Alpine shell, Ctrl-] quits"
+	echo "  kernel/build.sh shell                                                # a shell in the build container"
+	exit 0
+fi
 
 check || exit 1
 [ "${1:-}" = --check ] && exit 0

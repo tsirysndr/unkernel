@@ -22,7 +22,8 @@ file. On a fresh clone build.sh (`prepare_kernel_tree`) creates the
 branch with `git am` on a shallow fetch (`git fetch --deepen=100` for
 more history; `LINUX_REPO` names where the base comes from); it warns
 when the checked-out HEAD of `KSRC` has another number of commits than
-the series has patches.
+the series has patches. On macOS the tree is a Docker volume: work in it
+from `kernel/build.sh shell` (toolchain.md, macOS host).
 
 `arch/wasm` grew from Joel Severin's linux-wasm series (`joelseverin/linux`,
 branch `wasm-7.0`); nothing is fetched from that fork. The first two

@@ -74,6 +74,52 @@ The API differs from 0.13-0.15. Examples of all of these are in
 - `setup.sh` runs only ELF binaries for its version checks, so a wrapper
   that installs packages on first use is never triggered.
 
+## macOS host
+
+A macOS host cannot build the kernel natively: the Linux tree has file names
+that differ only in case (APFS is case-insensitive by default), and Kbuild
+wants GNU tools and `elf.h`. `kernel/build.sh` therefore runs every step in
+a Linux container when `uname -s` is Darwin (`use_docker_host` in
+`kernel/tools/env.sh`; `KW_DOCKER=1` forces it on Linux, `KW_DOCKER=0`
+builds natively), through `kernel/tools/docker-build.sh`:
+
+- The image is `unkernel-build:<hash of kernel/tools/Dockerfile>` (Ubuntu
+  24.04, clang/lld/llvm 22 from apt.llvm.org, Zig 0.16.0 and Node 26 (the
+  distro builds boot a guest, which needs JSPI; Node 24 has it only behind a
+  flag) with pinned checksums, the packages setup.sh checks for), built when
+  missing.
+- The checkout is mounted at `/work`. The trees that need a case-sensitive
+  file system and the large outputs are Docker volumes mounted over their
+  places: `kw-linux` (`vendor/src/linux-wasm-kernel`), `kw-llvm`
+  (`vendor/src/llvm22`), `kw-lld` (`vendor/build/lld22`), `kw-toolchain`
+  (`vendor/toolchain`), `kw-kout` and `kw-kout-smp` (`vendor/build/kernel`,
+  `kernel-smp`), `kw-distro` (`vendor/build/distro`: tar as root cannot
+  give the staging trees their owners and modes on the bind mount) and
+  `kw-cache` at `/kw` (Zig's caches). The bundle and the base initramfs
+  land in the host's `vendor/build` as usual.
+- When a step ends, build.sh copies `vmlinux`, `vmlinux32.wasm` and
+  `.config` of each kernel it has to the host's `vendor/build/kernel` and
+  `kernel-smp`, and the distro images (`NAME.erofs`, `NAME.ext4`,
+  `NAME.id`) with `distros.json` to its `vendor/build/distro`
+  (`publish_outputs`), so `node js/cli.ts`, `--kernel
+  vendor/build/kernel/vmlinux32.wasm` and checking `.config` work on the
+  host. The rest of those trees, and the kernel tree itself, are reached
+  with `kernel/build.sh shell` (an interactive shell in the container):
+  that is where to commit on `kw-arm64-user` and run `kernel/build.sh
+  patches` (kernel.md).
+- `KW_ZFS`, `KW_SMP`, `JOBS`, `KWEMU_JIT`, `KWEMU_STATS`, `KSRC`, `KOUT`,
+  `KOUT_SMP`, `ZSRC`, `LINUX_REPO`, `ZFS_REPO` and the `KBUILD_BUILD_*`
+  stamps pass through; paths among them are container paths (a `KSRC`
+  worktree under `/kw`, say). `KW_BUILD` does not (the volumes sit at the
+  default places). A `KOUT` under `/work/vendor/build` is on the host mount
+  and is not copied.
+- The scripts themselves stay portable: `kernel/tools/env.sh` has `abspath`
+  (no `realpath -m` on macOS), `ncpu` (no `nproc`) and `sha256_of` (no
+  `sha256sum -c`); build.sh has `utc_date` (no `date -d`). The guest builds
+  (`guest/`) are Linux-only and run in the container too.
+- The BSD and XNU kernels (`kernel/netbsd.sh`, `freebsd.sh`, `openbsd.sh`,
+  `xnu.sh`) build natively on macOS and do not use the container.
+
 ## Pinned downloads
 
 The kernel base commit and the LLVM tag and commit are in build.sh, and

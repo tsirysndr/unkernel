@@ -12,6 +12,17 @@
 # ./setup.sh at the repository root checks the prerequisites and runs `all`.
 #
 #   kernel/build.sh [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|zfs-patches|all]  (default: all)
+#   kernel/build.sh shell    (macOS: a shell in the build container)
+#
+# On macOS every step runs in a Linux container (kernel/tools/docker-build.sh,
+# the image from kernel/tools/Dockerfile; .agents/toolchain.md, macOS host):
+# the kernel tree has file names that differ only in case and Kbuild wants
+# GNU tools. The kernel tree, the LLVM sources and the kernel outputs are
+# Docker volumes; vmlinux, vmlinux32.wasm and .config are copied to
+# vendor/build/kernel and kernel-smp when a step ends, and `shell` is where
+# to commit in the kernel tree. KW_DOCKER=1 does the same on Linux,
+# KW_DOCKER=0 builds natively on macOS (a case-sensitive volume and GNU
+# tools are yours to arrange).
 #
 # `patches` exports the commits of the kernel tree ($KSRC, what it has
 # checked out) on $LINUX_BASE to kernel/patches/linux
@@ -99,7 +110,7 @@
 #                  Default 1
 #   KWEMU_STATS=1  build the UP library with -Dkwemu-stats into vendor/build/kwemu-stats
 #                  (what `stats` sets; ignored with KWEMU=)
-#   JOBS=n         parallelism (default: nproc)
+#   JOBS=n         parallelism (default: the online CPUs)
 #   KSRC=dir       kernel source tree, e.g. a git worktree (default: vendor/src/linux-wasm-kernel)
 #   KOUT=dir       UP kernel build output (default: vendor/build/kernel)
 #   KOUT_SMP=dir   SMP kernel build output (default: vendor/build/kernel-smp)
@@ -114,8 +125,15 @@
 set -euo pipefail
 
 . "$(dirname "$0")/tools/env.sh"   # root, vendor, build, zig, pins, real_bin, ...
-jobs="${JOBS:-$(nproc)}"
+jobs="${JOBS:-$(ncpu)}"
 what="${1:-all}"
+if use_docker_host; then
+	exec "$root/kernel/tools/docker-build.sh" "$@"
+fi
+if [ "$what" = shell ]; then
+	echo "$0 shell: a shell in the build container, which only macOS (or KW_DOCKER=1) uses" >&2
+	exit 2
+fi
 use_real_host_tools
 
 # Kernel base: Linux v7.3.4 from kernel.org, fetched by exact commit (shallow).
@@ -138,8 +156,8 @@ ksrc="${KSRC:-$vendor/src/linux-wasm-kernel}"
 kout="${KOUT:-$build/kernel}"
 zsrc="${ZSRC:-$vendor/src/zfs}"
 # The base initramfs and its bundle (guest/lib/env.sh), the distro images.
-base_out="$(realpath -m "${KW_BASE_OUT:-$build/initramfs}")"
-distro_out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
+base_out="$(abspath "${KW_BASE_OUT:-$build/initramfs}")"
+distro_out="$(abspath "${KW_DISTRO_OUT:-$build/distro}")"
 kout_smp="${KOUT_SMP:-$build/kernel-smp}"
 toolchain="$vendor/toolchain/bin"
 
@@ -337,6 +355,11 @@ kwemu_obj() {
 	echo "$k"
 }
 
+# utc_date EPOCH: the date as `date -u` prints it (GNU date -d, BSD date -r).
+utc_date() {
+	LC_ALL=C date -u -d "@$1" 2>/dev/null || LC_ALL=C date -u -r "$1"
+}
+
 # digest_files DIR PATH...: sha256 lines of the files under PATH (tracked or
 # untracked but not ignored, when DIR is a git checkout).
 digest_files() {
@@ -375,7 +398,7 @@ kernel_stamps() {
 	export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-unkernel}"
 	export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-unkernel}"
 	export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$id}"
-	export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-$(LC_ALL=C date -u -d "@$when")}"
+	export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-$(utc_date "$when")}"
 	echo "kernel stamps: #$KBUILD_BUILD_VERSION $KBUILD_BUILD_TIMESTAMP ($KBUILD_BUILD_USER@$KBUILD_BUILD_HOST)"
 }
 
@@ -637,6 +660,36 @@ refresh_index() {
 	"$root/guest/build.sh" index || echo "warning: distros.json in $distro_out not updated" >&2
 }
 
+# publish_outputs: in the build container (docker-build.sh) the kernel output
+# trees are Docker volumes, which the host does not see: copy what the host
+# uses from each (vmlinux, vmlinux32.wasm, .config) to the same directory
+# name under the host's vendor/build, mounted at $KW_HOST_BUILD, and the
+# distro images with distros.json likewise. An output tree on the repository
+# mount (a KOUT under vendor/build) needs no copy.
+publish_outputs() {
+	local host="${KW_HOST_BUILD:-}" d f
+	[ -n "$host" ] || return 0
+	for d in "$kout" "$kout_smp"; do
+		[ -f "$d/vmlinux" ] || continue
+		[ "$(stat -c %d "$d")" != "$(stat -c %d "$root")" ] || continue
+		mkdir -p "$host/${d##*/}"
+		for f in vmlinux vmlinux32.wasm .config; do
+			[ ! -f "$d/$f" ] || cp -p "$d/$f" "$host/${d##*/}/$f"
+		done
+		echo "kernel ($d): vmlinux, vmlinux32.wasm and .config copied to the host's vendor/build/${d##*/}"
+	done
+	# The distro images and their index, when the staging volume has them.
+	if [ -d "$distro_out" ] && [ "$(stat -c %d "$distro_out")" != "$(stat -c %d "$root")" ]; then
+		local n=0
+		mkdir -p "$host/distro"
+		for f in "$distro_out"/*.erofs "$distro_out"/*.ext4 "$distro_out"/*.id "$distro_out"/distros.json; do
+			[ -f "$f" ] || continue
+			cp -p "$f" "$host/distro/" && n=$((n + 1))
+		done
+		[ "$n" = 0 ] || echo "distro ($distro_out): $n files (images, ids, distros.json) copied to the host's vendor/build/distro"
+	fi
+}
+
 case "$what" in
 patches) "$root/kernel/tools/export-patches.sh" "$ksrc" "$LINUX_BASE..HEAD" "$root/kernel/patches/linux" ;;
 zfs-patches) "$root/kernel/tools/export-patches.sh" "$zsrc" "$ZFS_COMMIT..HEAD" "$root/kernel/patches/zfs" ;;
@@ -669,5 +722,6 @@ all)
 	bundle_base
 	"$root/guest/build.sh" distro   # every distro, then distros.json
 	;;
-*) echo "usage: $0 [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|zfs-patches|all]" >&2; exit 2 ;;
+*) echo "usage: $0 [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|zfs-patches|all|shell]" >&2; exit 2 ;;
 esac
+publish_outputs
