@@ -51,9 +51,86 @@ starts them:
     `unkernel,wasm`, brings the CPU up, publishes IORTC, and its
     haltRestart calls the host's exit.
 
-Closed arm64e kexts (APFS, AppleMobileFileIntegrity) do not load: that
-needs a bridge that runs their arm64e code in kwemu in kernel mode and
-thunks their calls into the kernel. Until then the root is HFS+.
+## The kext bridge
+
+Apple's closed arm64e kexts run too, from this Mac's own kernel
+collection (the Preboot volume's `kernelcache` of the same XNU):
+corecrypto, IOStorageFamily, APFS, AppleImage4 and what they need.
+`kernel/xnu.sh kc` packs them (`KC_KEXTS` picks the set, in dependency
+order) into `vendor/build/xnu/kexts.kwkc`, which `KEXTS=1 kernel/xnu.sh
+boot` attaches as the second disk; `bsd/dev/wasm/kw_kc.c` loads it before
+the root is mounted. The parts:
+
+- **The pack** (`kernel/tools/xnu-kc.py`): the chosen kexts' segments,
+  moved by whole pages (ADRPs that reach another segment of the kext are
+  rewritten; a kext's own Mach-O header gets its new addresses, corecrypto
+  finds its segments through it), the chained fixups turned into rebases
+  and binds by name (Apple's `config/*.exports` aliases applied), a stub
+  slot per imported function that branches out of a kext land on, each
+  kext's info dictionary, kmod_info and static initialisers, and the
+  kexts' exports. The file is padded to 16 KiB blocks: the loader reads
+  it through the buffer cache. corecrypto's integrity self-test hashes its
+  code, which the pack changed: `fips_mode=64` (its own boot-arg) skips
+  that test, every other self-test passes.
+- **The runtime** (`osfmk/wasm/kw_kext.c`): a second `struct kw_cpu`,
+  without the JIT (`kw_set_jit`: the JIT's host slots belong to one CPU
+  per instance), on page tables that map all of memory at its own address
+  (4 KiB pages: kwemu's, not XNU's 16 KiB), the kexts' code executable,
+  the stub slots unmapped. A call out of a kext is a fetch fault: at a
+  stub (an import), at a kernel function's table index (a pointer the
+  kernel handed it, a vtable slot), or at the outermost return address. A
+  misaligned pc is the same thing (an odd table index). Each thread that
+  runs kext code gets a 256 KiB arm64 stack, shared by nested calls. A
+  slice of 4 M instructions ends in `thread_block()`: the kernel's threads
+  are cooperative, and a kext may wait for another one. The kext CPU runs
+  at "EL1" as far as it can tell: TPIDR_EL1 is the thread, DAIF follows
+  `ml_set_interrupts_enabled()`, cache and TLB maintenance is nothing.
+- **The compiler plugin** (`kernel/tools/xnu-kwbridge.cpp`, built by
+  `kernel/xnu.sh kernel` into `vendor/build/xnu/kwbridge.dylib` and used
+  for every kernel and built-in kext object): every indirect call gets a
+  range check (a target at or above `kw_kext_lo` is arm64 code and goes to
+  `kw_kext_call()` with its arguments laid out by Darwin's arm64 rules),
+  every external or address-taken function gets an entry that reads its
+  arguments from arm64 registers and stack, and `kw_syms` records every
+  function and global (name, address, entry). Variadic functions get
+  manual entries (`kw_manual` in `kw_kext.c`: printf, panic, snprintf,
+  IOLog, kprintf, `_os_log_internal`, devfs_make_node, sscanf): Darwin's
+  arm64 puts variadic arguments on the stack. Names are looked up as they
+  are, without leading underscores (`__bzero`), with one more
+  (`_strlcpy`, `string.h`'s asm names), and the kexts' own exports after
+  loading.
+- **OSKext** (`libkern/c++/OSKext.cpp`, `kwInitBridged`,
+  `kwStartBridged`): each kext becomes an OSKext as `load()` would make
+  one, its constructors run, its classes register, its start routine runs
+  and its personalities go to the catalogue. `mac_policy_register`
+  accepts late policies on wasm (AppleImage4's), and
+  `security.mac.img4.ignition_blob` is refused in `name2oid`: its handler
+  waits on a gate a boot manifest would open.
+- **Storage** (`iokit/Kernel/KWBlockStorageDevice.cpp`): the host's disks
+  as IOBlockStorageDevices, from the kext's own abstract class (an
+  instance made by hand with its constructor, a copy of its vtable with
+  our functions in the fourteen pure virtual slots, numbered from the
+  collection's `__ZTV20IOBlockStorageDevice`). IOStorageFamily publishes
+  the IOMedia, `diskN` names them (kwblk's own nodes are `kwblkN`), the
+  APFS container scheme publishes a container's volumes (`disk3`,
+  `disk3s1` for a whole-disk container on the third disk), and
+  `mount_apfs` mounts one. `rd=diskN` makes `IOFindBSDRoot` take the root
+  from IOMedia; without it kwblk's is used as before. kwblk's `d_psize`
+  is the block size (`set_blocksize`), not the sector count: the reads of
+  a small disk through the buffer cache came back displaced before.
+- The device tree holds what AppleImage4 reads: `/chosen/manifest-
+  properties`, `crypto-hash-method`, and an `/options` entry without
+  NVRAM behind it; the platform expert leaves every node in the
+  IODeviceTree plane (`deleteList`).
+
+Not done: an APFS root. PID 1's ignition (libignition, in every process
+1) asks the root for its container's Preboot volume (`fsctl` 'J' on `/`)
+and stops when it is HFS; it carries on when the lookup is refused
+outright, but then re-execs into a path that expects the volume. The root
+needs the macOS layout (System, Data, Preboot with the cryptexes) with
+root-owned files, so building it is a `sudo` step (hdiutil as root), or
+an in-guest copy. Until then `kw_init=PATH` runs another program as
+process 1 (a shell, for a look around).
 
 ## What XNU needed
 
@@ -134,6 +211,9 @@ memory:
   arm64 and `sw_vers` macOS 15.6. `brew` and `port` are in
   /opt/homebrew/bin and /opt/local/bin.
 - corecrypto's FIPS self-tests pass in user space.
+- With `KEXTS=1` (2026-11-29): eight closed kexts start; the root comes
+  through IOStorageFamily's IOMedia with `rd=disk0`; `mount_apfs` mounts a
+  volume of an APFS image on the third disk, from a shell as process 1.
 
 ## Running
 
@@ -147,8 +227,17 @@ Boot args (`osfmk/wasm/trap.c`, `intr.c`):
 
 - `kw_trace=1` logs exceptions. It exhausts Node's heap on long runs.
 - `kw_trace=2` also logs syscalls with their paths.
-- `kw_hang=SECONDS` dumps every thread with its user backtrace when
-  nothing has run for that long.
+- `kw_hang=SECONDS` dumps every thread with its user backtrace that long
+  after boot (`debug=0x8` for the console to carry it).
+- `kw_ktrace=1` logs every call a kext makes into the kernel, with the
+  strings of lookup-like calls; `kw_ktrace_kext=STR` only from kexts whose
+  bundle ID contains STR. `kw_ktrace=2` runs kexts one instruction at a
+  time and keeps a trail for a fault.
+- `kw_init=PATH` runs PATH as process 1 instead of launchd.
+- `rd=diskN` takes the root from that IOMedia (the kexts loaded).
+- Panics print their message straight to the host first
+  (`DebuggerTrapWithState`), before the console path, which goes through
+  indirect calls.
 
 `vm_shared_region` prints the shared cache's slide under `kw_trace`.
 
@@ -157,5 +246,9 @@ Boot args (`osfmk/wasm/trap.c`, `intr.c`):
 - sudo is not in macOS's /usr/bin as copied. It is setuid root and not
   readable by an ordinary user, so the image has its configuration but not
   the program.
-- One CPU (`ml_set_max_cpus(1)`); no network; no APFS or other closed
-  kexts.
+- One CPU (`ml_set_max_cpus(1)`); no network.
+- With the kexts, launchd does not reach the console login (the APFS root
+  above). The kext CPU runs without the JIT.
+- `MEM` is 2048 by default: XNU sizes its kmem ranges from the memory
+  (the data range was 25 MB at 1 GiB), and the loaded kexts need the
+  room; at 1 GiB their mappings failed in launchd's exec.
