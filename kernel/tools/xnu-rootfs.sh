@@ -71,6 +71,10 @@ apfs)
 	diskutil quiet apfs addVolume "$cdev" APFS Preboot -role B -nomount
 	diskutil quiet mount -mountPoint "$mnt" "${cdev}s1"
 	diskutil quiet mount -mountPoint "$pmnt" "${cdev}s2"
+	# An image's volumes ignore ownership by default: every file would be
+	# uid 99 on disk, and XNU maps a dyld cache only when root owns it.
+	diskutil quiet enableOwnership "$mnt"
+	diskutil quiet enableOwnership "$pmnt"
 	diskutil info "${cdev}s1" | awk '/Volume UUID/{print $3}' > "$out.uuid"
 	;;
 *)
