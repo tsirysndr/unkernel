@@ -211,7 +211,6 @@ postfix=NO
 inetd=NO
 cron=NO
 makemandb=NO
-update_motd=NO
 virecover=NO
 dhcpcd=YES		# kwnet0 on the host's stack (10.0.2.15, gateway 10.0.2.2)
 RC
