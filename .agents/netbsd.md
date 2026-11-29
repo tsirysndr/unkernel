@@ -44,7 +44,7 @@ tried; SMP). Not there: a bundle, the page.
 ```sh
 kernel/netbsd.sh all            # clone (sparse, pinned), patch, host tools, kwemu + kernel, root.fs, netbsd.img
 kernel/netbsd.sh kernel         # after a source change: zig build, config, make, lower (netbsd32.wasm)
-kernel/netbsd.sh rootfs         # vendor/build/netbsd/root.fs from the rescue set (SHA512-pinned)
+kernel/netbsd.sh rootfs         # vendor/build/netbsd/root.fs from the rescue set (SHA512-pinned), uname from base
 kernel/netbsd.sh image          # vendor/build/netbsd/netbsd.img from the base and etc sets (SHA512-pinned)
 kernel/netbsd.sh boot           # multi-user from netbsd.img, interactive (Ctrl-] quits); --snapshot keeps it unchanged
 kernel/netbsd.sh boot --snapshot --timeout 200 --input $'root\nuname -a\nshutdown -p now\n' --input-delay 50

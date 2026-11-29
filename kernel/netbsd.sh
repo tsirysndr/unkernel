@@ -121,9 +121,11 @@ kernel_args() {
 	fi
 }
 
-# root.fs: /rescue, bin and sbin linking to it, /dev/{console,tty,null}
-# (conf/majors.std: cons 240, ctty 241, mem 242), /tmp, /etc. The kernel
-# reads it as the host's "initrd" into md0, the root (MEMORY_DISK_DYNAMIC).
+# root.fs: /rescue, bin and sbin linking to it, uname(1) with ld.elf_so and
+# libc from the base set (the one dynamic program, for checks),
+# /dev/{console,tty,null} (conf/majors.std: cons 240, ctty 241, mem 242),
+# /tmp, /etc. The kernel reads it as the host's "initrd" into md0, the root
+# (MEMORY_DISK_DYNAMIC).
 do_rootfs() {
 	mkdir -p "$out"
 	set=$out/rescue.tar.xz
@@ -141,6 +143,10 @@ do_rootfs() {
 	mkdir -p "$stage/dev" "$stage/tmp" "$stage/etc"
 	ln -s rescue "$stage/bin"
 	ln -s rescue "$stage/sbin"
+	fetch "$SETS_URL/base.tar.xz" "$out/base.tar.xz" "$BASE_SHA512"
+	tar xJf "$out/base.tar.xz" -C "$stage" ./usr/bin/uname ./libexec/ld.elf_so \
+		./usr/libexec/ld.elf_so ./lib/libc.so.12 ./usr/lib/libc.so.12 \
+		"$(tar tJf "$out/base.tar.xz" | grep '^\./lib/libc\.so\.12\.[0-9]*$' | head -1)"
 	python3 -I - "$stage" > "$out/root.spec" <<'PY'
 import os, stat, sys
 root = sys.argv[1]
@@ -163,7 +169,7 @@ print("./dev/tty type=char mode=0666 device=netbsd,241,0")
 print("./dev/null type=char mode=0666 device=netbsd,242,2")
 PY
 	rm -f "$out/root.fs"
-	"$tools/bin/nbmakefs" -t ffs -B le -o version=1 -s 16m -F "$out/root.spec" "$out/root.fs" "$stage"
+	"$tools/bin/nbmakefs" -t ffs -B le -o version=1 -s 24m -F "$out/root.spec" "$out/root.fs" "$stage"
 	ls -l "$out/root.fs"
 }
 
