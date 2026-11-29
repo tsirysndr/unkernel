@@ -12,8 +12,11 @@ State (2026-11-28): `kernel/freebsd.sh boot` boots GENERIC (the lowered
 32-bit module) on the SDK host multi-user from a 2 GiB UFS1 disk (room for pkg: it caps a catalogue entry at half the free space) of
 FreeBSD 15.1/arm64's base set (`kwblk0`): `/etc/rc` runs (fsck, devd,
 syslogd, motd), getty prints `login:` on the console, root logs in
-without a password, and `shutdown -p now` powers off (exit 0); writes
-persist across boots. rc configures `kwnet0` by DHCP from the host's
+without a password (and sees neofetch, from root's `.profile`), and
+`shutdown -p now` powers off (exit 0); writes persist across boots. The
+`image` step installs `IMAGE_PKGS` (default `neofetch`, which brings
+bash) with `pkg install` in one boot of the fresh image, which also
+bootstraps pkg. rc configures `kwnet0` by DHCP from the host's
 stack (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3): `ping`, DNS
 (`host`) and HTTP and HTTPS (`fetch`) work through the CLI's default
 backend. `kernel/freebsd.sh run` boots single-user from the

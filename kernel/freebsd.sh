@@ -202,6 +202,11 @@ RC
 	cat > "$stage/etc/fstab" <<'FSTAB'
 /dev/kwblk0	/		ufs	rw	1	1
 FSTAB
+	cat >> "$stage/root/.profile" <<'PROFILE'
+
+# unkernel (kernel/freebsd.sh image): neofetch at login
+[ -x /usr/local/bin/neofetch ] && neofetch
+PROFILE
 	# (sed -i differs between BSD and GNU sed: a new file instead.)
 	sed -e 's#^console	none				unknown	off secure#console	"/usr/libexec/getty 3wire"	vt100	on secure#' \
 		"$stage/etc/ttys" > "$stage/etc/ttys.new" && mv "$stage/etc/ttys.new" "$stage/etc/ttys"
@@ -234,6 +239,25 @@ PY
 	"$MAKEFS" -t ffs -B le -o version=1,bsize=4096,fsize=4096,density=16384 \
 		-s 2g -F "$out/image.spec" "$out/freebsd.img" "$stage"
 	ls -l "$out/freebsd.img"
+	install_pkgs
+}
+
+# The packages the image ships (IMAGE_PKGS; empty: none), installed by pkg
+# itself in one boot of the fresh image, which writes the disk in place (a
+# network is needed). Root's .profile runs neofetch at login.
+IMAGE_PKGS=${IMAGE_PKGS-neofetch}
+install_pkgs() {
+	[ -n "$IMAGE_PKGS" ] || return 0
+	local log=$out/pkgs.log
+	echo "image: installing $IMAGE_PKGS with pkg in a boot of freebsd.img ($log)"
+	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+		$(kernel_args) --initrd none --disk "$out/freebsd.img" \
+		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" --distro none --mem 1024 \
+		--timeout 1500 --input "root
+{10}pkg install -y $IMAGE_PKGS && echo KW-PKGS-\"OK\"; shutdown -p now
+" --input-delay 120 < /dev/null > "$log" 2>&1) || true
+	# The marker is quoted in the typed (echoed) command, whole in the output.
+	grep -q '^KW-PKGS-OK' "$log" || { echo "image: installing $IMAGE_PKGS failed (see $log)" >&2; exit 1; }
 }
 
 # Multi-user from freebsd.img: rc, then getty and login on the console.
