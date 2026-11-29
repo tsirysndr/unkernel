@@ -40,7 +40,9 @@ generates `sys/wasm/include/atomic.h` (`kernel/tools/freebsd-atomic.py`),
 runs config(8) and FreeBSD's make with `share/mk` through Homebrew's
 `bmake` (MACHINE=wasm MACHINE_ARCH=wasm64 MACHINE_CPUARCH=wasm), and
 lowers `compile/GENERIC/kernel` with wasm-opt like the other kernels.
-`rootfs` takes `/rescue` from base.txz (SHA-256 pinned) and writes UFS1
+`rootfs` takes `/rescue`, and uname(1) with ld-elf.so.1, libc and libsys
+(the one dynamic program, for checks), from base.txz (SHA-256 pinned) and
+writes UFS1
 with 4 KiB blocks and fragments (Memory) with NetBSD's makefs, whose
 `version=2` writes NetBSD's own UFS2 variant, which FreeBSD rejects.
 `image` writes the whole base set the same way to `freebsd.img`, with an

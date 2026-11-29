@@ -126,7 +126,8 @@ kernel_args() {
 	fi
 }
 
-# root.fs: /rescue with sbin/init and bin/sh linked to it, /dev (devfs is
+# root.fs: /rescue with sbin/init and bin/sh linked to it, uname(1) with
+# ld-elf.so.1, libc and libsys (the one dynamic program, for checks), /dev (devfs is
 # mounted there), /tmp, /etc. UFS1 with 4 KiB blocks: FreeBSD reads UFS1
 # (NetBSD's makefs writes its own UFS2 variant), and one-page blocks keep
 # the buffer cache's buffers at their pages (flat kmem, vfs_bio.c). The
@@ -148,7 +149,8 @@ do_rootfs() {
 	rm -rf "$stage"
 	mkdir -p "$stage"
 	tar xf "$set" -C "$stage" ./rescue ./etc/master.passwd ./etc/group \
-		./etc/pwd.db ./etc/spwd.db ./etc/login.conf
+		./etc/pwd.db ./etc/spwd.db ./etc/login.conf \
+		./usr/bin/uname ./libexec/ld-elf.so.1 ./lib/libc.so.7 ./lib/libsys.so.7
 	mkdir -p "$stage/dev" "$stage/tmp" "$stage/sbin" "$stage/bin" "$stage/root"
 	ln "$stage/rescue/init" "$stage/sbin/init"
 	ln "$stage/rescue/sh" "$stage/bin/sh"
