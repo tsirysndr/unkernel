@@ -29,6 +29,10 @@ pub const Regs = extern struct {
     /// on wasm that becomes a compiler-rt call (__ashlti3, __multi3) that
     /// the kernel does not link. Use common.lanes/fromLanes instead.
     v: [32]u128 align(16) = @splat(0),
+    /// TPIDRRO_EL0: read-only from EL0 (Darwin's thread pointer); the
+    /// kernel sets it.
+    tpidrro_el0: u64 = 0,
+    _pad2: u64 = 0,
 };
 
 /// The A64 part of kwemu's private area in struct kw_cpu. Everything here

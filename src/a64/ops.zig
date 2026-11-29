@@ -592,6 +592,22 @@ fn branch(inst: u32, pc: u64) Decoded {
         return generic(inst, pc, false);
     }
     if (inst & 0xfe00_0000 == 0xd600_0000) { // BR, BLR, RET
+        // BRAA(Z), BRAB(Z), BLRAA(Z), BLRAB(Z), RETAA, RETAB: keyless
+        // (KW_ISA_PAUTH) they are BR, BLR, RET. Decoded whatever the ISA
+        // set: every other CPU of ARMv8.3 runs them, and kwemu's only
+        // users of them (Darwin's arm64e) enable it.
+        if (inst & 0x001f_f800 == 0x001f_0800) {
+            const op4 = inst & 31;
+            const n = c.rn(inst);
+            return switch (bits(inst, 24, 21)) {
+                0 => if (op4 == 31) ends(mk(.br, 0, xz(n), 0, 0, 0, 0, 0, 0)) else generic(inst, pc, true),
+                1 => if (op4 == 31) ends(mk(.blr, 0, xz(n), 0, 0, 0, 0, 0, 0)) else generic(inst, pc, true),
+                2 => if (n == 31 and op4 == 31) ends(mk(.br, 0, 30, 0, 0, 0, 0, 0, 0)) else generic(inst, pc, true),
+                8 => ends(mk(.br, 0, xz(n), 0, 0, 0, 0, 0, 0)),
+                9 => ends(mk(.blr, 0, xz(n), 0, 0, 0, 0, 0, 0)),
+                else => generic(inst, pc, true),
+            };
+        }
         if (inst & 0x001f_fc1f != 0x001f_0000) return generic(inst, pc, true);
         return switch (bits(inst, 24, 21)) {
             0, 2 => ends(mk(.br, 0, xz(c.rn(inst)), 0, 0, 0, 0, 0, 0)),

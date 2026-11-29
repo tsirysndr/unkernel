@@ -147,6 +147,20 @@ inline fn writeback(s: c.St, idx: u32, n: u32, base: u64, off: u64) void {
 
 const Mode = enum { uimm, unscaled, post, unpriv, pre, regoff };
 
+/// LDRAA, LDRAB (FEAT_PAuth: 11111000 M S 1 imm9 W 1 Rn Rt): LDR Xt from
+/// Xn|SP + simm10 * 8, Xn written back with the address when W. Without a
+/// key (KW_ISA_PAUTH) authenticating Xn always succeeds.
+fn ldra(s: c.St, inst: u32) c.Error!c.Exit {
+    if (inst & 0xff20_0400 != 0xf820_0400 or !c.has(s, .pauth)) return c.ill(s, inst);
+    const n = c.rn(inst);
+    const simm: u64 = c.sextN((@as(u64, c.bits(inst, 22, 22)) << 9) | c.bits(inst, 20, 12), 10) << 3;
+    const va = c.xsp(s, n) +% simm;
+    const v = try c.load(s, u64, va);
+    if (c.bit(inst, 11)) c.setXsp(s, n, va);
+    c.setX(s, c.rd(inst), v);
+    return .next;
+}
+
 fn single(s: c.St, inst: u32) c.Error!c.Exit {
     // Atomic memory operations (FEAT_LSE): bit 24 = 0, bit 21 = 1, bits 11..10 = 00.
     if (inst & 0x0120_0c00 == 0x0020_0000) return lse.atomicOp(s, inst);
@@ -156,7 +170,7 @@ fn single(s: c.St, inst: u32) c.Error!c.Exit {
         2 => .unpriv,
         3 => .pre,
         else => unreachable,
-    } else if (c.bits(inst, 11, 10) == 2) .regoff else return c.ill(s, inst); // LDRAA/LDRAB
+    } else if (c.bits(inst, 11, 10) == 2) .regoff else return ldra(s, inst);
     if (c.bit(inst, 25)) return c.ill(s, inst);
     const size = c.bits(inst, 31, 30);
     const opc = c.bits(inst, 23, 22);

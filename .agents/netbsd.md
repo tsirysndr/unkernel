@@ -99,7 +99,7 @@ kernel/netbsd.sh export         # kernel/patches/netbsd/ from the kw-wasm branch
 
 ## What is reused unchanged
 
-- **kwemu** (`src/a64`, `src/emu`) through `include/kw_emu.h` (ABI 4,
+- **kwemu** (`src/a64`, `src/emu`) through `include/kw_emu.h` (ABI 5,
   copied into `sys/arch/wasm/include/` by `kernel/netbsd.sh kernel`).
   The kernel owns `struct kw_cpu` (`kw_cpu_storage`, `KW_CPU_SIZE`, in
   `kwemu.c`) and a `struct kw_regs` per LWP (`l_md.md_regs`), writes Sv48

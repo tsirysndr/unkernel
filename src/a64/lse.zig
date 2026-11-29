@@ -59,6 +59,12 @@ pub const Op = enum(u4) { add = 0, clr = 1, eor = 2, set = 3, smax = 4, smin = 5
 /// Atomic memory operations: size 111 V 00 A R 1 Rs o3 opc 00 Rn Rt
 /// (ldst.zig routes bit 24 = 0, bit 21 = 1, bits 11..10 = 00 here).
 pub fn atomicOp(s: c.St, inst: u32) c.Error!c.Exit {
+    // LDAPRB, LDAPRH, LDAPR (FEAT_LRCPC): o3 = 1, opc = 100, A = 1, R = 0,
+    // Rs = 11111. RCpc is weaker than LDAR's RCsc: LDAR's load does.
+    if (inst & 0x3fe0_fc00 == 0x38a0_c000 and c.rm(inst) == 31) {
+        if (!c.has(s, .lrcpc)) return c.ill(s, inst);
+        return @import("excl.zig").loadAcquire(s, @intCast(c.bits(inst, 31, 30)), c.rn(inst), c.rd(inst));
+    }
     if (!c.has(s, .lse) or c.bit(inst, 26) or c.bit(inst, 25)) return c.ill(s, inst);
     const opc = c.bits(inst, 14, 12);
     const op: Op = if (!c.bit(inst, 15)) @enumFromInt(opc) else if (opc == 0) .swp else return c.ill(s, inst);

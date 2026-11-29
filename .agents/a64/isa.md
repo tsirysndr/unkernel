@@ -64,6 +64,19 @@ kernel never decodes an MRS.
 | CRC32 | CRC32 | CRC32 = 1 | CRC32B/H/W/X, CRC32C* |
 | LSE | ATOMICS | Atomic = 2 | LD<op>, SWP, CAS, CASP |
 | SHA3 | SHA3 | SHA3 = 1 | EOR3, BCAX, RAX1, XAR |
+| LRCPC | LRCPC | (ISAR1) | LDAPR, LDAPRB, LDAPRH (as LDAR) |
+| PAUTH | - | - | PAC*, AUT*, XPAC*, PACGA, BRAA..RETAB, LDRAA/LDRAB |
+| TBI | - | - | data addresses ignore bits 63..56 (TCR_EL1.TBI0) |
+
+PAUTH has no key: signing leaves a pointer as it is, authenticating always
+succeeds and XPAC has nothing to strip; PACGA is a fixed mix of its
+operands. That is what Darwin's arm64e user space needs on this machine
+(the kernel signs nothing, osfmk/vm/vm_dyld_pager.c). The decoded-op tier
+gives the authenticated branches the BR/BLR ops whatever the ISA set. TBI
+lives in the page walk (`src/emu/kwemu.zig`, `translate`): a data access
+walks the address without its top byte, the TLB keeps the tagged page, a
+fault reports the address without the tag, and instruction fetches are
+not TBI'd.
 
 The architecture has no SHA-512 without SHA-256, so `kw_set_isa` keeps
 SHA512 only with SHA2: `kw.isa=-sha2` turns both off, `kw.isa=-sha512`
@@ -118,7 +131,7 @@ LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX, LDUMIN and SWP
 0, bit 21 = 1, bits 11..10 = 00), CAS (from excl.zig: o2 = 1, o1 = 1) and
 CASP (o2 = 0, o1 = 1, size 0x), every size and A/L variant; ST<op> is
 LD<op> with Rt = XZR. ILLEGAL: all of it while `.lse` is off; V = 1
-(FEAT_LSFE); o3 = 1 with opc != 000 (LDAPR, ST64B, LD64B, RCW); CAS/CASP
+(FEAT_LSFE); o3 = 1 with opc != 000 except LDAPR (`.lrcpc`: ST64B, LD64B, RCW); CAS/CASP
 with Rt2 != 11111; CASP with an odd Rs or Rt. Rs = 30 in CASP pairs x30
 with XZR.
 

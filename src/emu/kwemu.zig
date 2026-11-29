@@ -22,7 +22,7 @@ const std = @import("std");
 const core = @import("../cpu/core.zig");
 const c = @import("kw_h"); // include/kw_emu.h via translate-c
 
-pub const abi_version: u32 = 4;
+pub const abi_version: u32 = 5;
 pub const cpu_size: usize = 9 << 20;
 
 pub const Event = extern struct {
@@ -46,6 +46,11 @@ const invalid_tag = std.math.maxInt(u64);
 /// Write-TLB tag flag: the page holds decoded code, so stores must take the
 /// slow path (which invalidates the affected blocks). Never matches a vpn.
 const code_flag: u64 = 1 << 63;
+/// Top Byte Ignore (KW_ISA_TBI, a64 common.Feature.tbi): the address bits
+/// a data access keeps, and the page-number bits of a TLB tag without them.
+const tbi_bit: u64 = 1 << 10;
+const tbi_mask: u64 = 0x00ff_ffff_ffff_ffff;
+const tbi_vpn_mask: u64 = ~(@as(u64, 0xff) << (56 - page_shift));
 
 /// Data TLB entry: host address = va +% add.
 const Tlb = extern struct { tag: u64, add: u64 };
@@ -328,8 +333,9 @@ pub const Cpu = extern struct {
         while (true) : (vpn += 1) {
             const i: usize = @intCast(vpn & (tlb_n - 1));
             const d: usize = @intCast(vpn & (dtlb_n - 1));
-            if (self.priv.tlb_r[d].tag == vpn) self.priv.tlb_r[d].tag = invalid_tag;
-            if (self.priv.tlb_w[d].tag & ~code_flag == vpn) self.priv.tlb_w[d].tag = invalid_tag;
+            // Data entries of tagged addresses (TBI) of the page too.
+            if (self.priv.tlb_r[d].tag & tbi_vpn_mask == vpn) self.priv.tlb_r[d].tag = invalid_tag;
+            if (self.priv.tlb_w[d].tag & ~code_flag & tbi_vpn_mask == vpn) self.priv.tlb_w[d].tag = invalid_tag;
             for (self.priv.tlb_x[2 * i ..][0..2]) |*x| {
                 if (x.tag == vpn) {
                     x.tag = invalid_tag;
@@ -439,19 +445,23 @@ pub const Cpu = extern struct {
             .exec => count(self, "walks_x", 1),
         }
         // User addresses are the whole 48 bits the four levels index (as
-        // arm64's TTBR0 with 48-bit VAs): no sign-extended upper half.
-        if (va >> 48 != 0) return self.fault(va, access);
+        // arm64's TTBR0 with 48-bit VAs): no sign-extended upper half. With
+        // Top Byte Ignore (KW_ISA_TBI, TCR_EL1.TBI0) a data access ignores
+        // bits 63..56: the walk takes the address without them, the TLB
+        // keeps the tagged page (flushRange drops those too).
+        const wva = if (access != .exec and self.priv.a64.isa & tbi_bit != 0) va & tbi_mask else va;
+        if (wva >> 48 != 0) return self.fault(wva, access);
         var table = self.pgd;
         var level: u6 = 3;
         const pte: u64 = while (true) : (level -= 1) {
-            const idx = (va >> (page_shift + 9 * @as(u6, level))) & 511;
+            const idx = (wva >> (page_shift + 9 * @as(u6, level))) & 511;
             const e = hostLoad(u64, self.phys_base +% table +% idx * 8);
-            if (e & pte_v == 0) return self.fault(va, access);
+            if (e & pte_v == 0) return self.fault(wva, access);
             if (e & (pte_r | pte_w | pte_x) != 0) {
-                if (level != 0) return self.fault(va, access); // no superpages
+                if (level != 0) return self.fault(wva, access); // no superpages
                 break e;
             }
-            if (level == 0) return self.fault(va, access);
+            if (level == 0) return self.fault(wva, access);
             table = ((e >> 10) & ppn_mask) << page_shift;
         };
         const need: u64 = switch (access) {
@@ -459,8 +469,8 @@ pub const Cpu = extern struct {
             .write => pte_w | pte_u | pte_a | pte_d,
             .exec => pte_x | pte_u | pte_a,
         };
-        if (pte & need != need) return self.fault(va, access);
-        if (pte & (pte_w | pte_r) == pte_w) return self.fault(va, access); // reserved
+        if (pte & need != need) return self.fault(wva, access);
+        if (pte & (pte_w | pte_r) == pte_w) return self.fault(wva, access); // reserved
         const host = self.phys_base +% (((pte >> 10) & ppn_mask) << page_shift);
         const vpn = va >> page_shift;
         const i: usize = @intCast(vpn & (tlb_n - 1));

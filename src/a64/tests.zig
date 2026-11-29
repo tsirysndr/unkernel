@@ -11,6 +11,7 @@ const t = std.testing;
 const c = @import("common.zig");
 const decode = @import("decode.zig");
 const mach = @import("machine.zig");
+const dp_reg = @import("dp_reg.zig");
 const Machine = mach.Machine;
 const fpu = c.fpu;
 
@@ -445,4 +446,71 @@ test "a64 simd_move, simd_ldst: reserved encodings raise ILLEGAL" {
         try t.expectEqual(@as(u32, mach.EV_ILLEGAL), m.run(10));
         try t.expectEqual(@as(u64, w), m.cpu.ev.insn);
     }
+}
+
+test "a64 pauth: keyless PAC, AUT, XPAC, PACGA, authenticated branches and LDRAA" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const p: u64 = 0x0000_0001_2345_6780;
+    m.regs.x[0] = p;
+    m.regs.x[1] = 0x55;
+    // pacia x0, x1; autia x0, x1; paciza x0; xpaci x0; pacga x2, x0, x1; svc #0
+    m.code(0x10000, &.{ 0xdac10020, 0xdac11020, 0xdac123e0, 0xdac143e0, 0x9ac13002, mach.svc0 });
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+    try t.expectEqual(p, m.regs.x[0]);
+    try t.expectEqual(@as(u64, 0), m.regs.x[2] & 0xffff_ffff);
+    try t.expectEqual(dp_reg.pacga(p, 0x55), m.regs.x[2]);
+    // blraa x3, x4 to 0x11000, which does retaa back
+    m.code(0x11000, &.{0xd65f0bff}); // retaa
+    m.code(0x12000, &.{ 0xd73f0864, mach.svc0 }); // blraa x3, x4; svc #0
+    m.regs.x[3] = 0x11000;
+    m.regs.pc = 0x12000;
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+    try t.expectEqual(@as(u64, 0x12008), m.regs.pc);
+    try t.expectEqual(@as(u64, 0x12004), m.regs.x[30]);
+    // ldraa x5, [x6, #16]; ldraa x5, [x6, #-8]!
+    m.mapData(0x20000, 1);
+    std.mem.writeInt(u64, m.at(0x20020)[0..8], 0x1111, .little);
+    std.mem.writeInt(u64, m.at(0x20008)[0..8], 0x2222, .little);
+    m.regs.x[6] = 0x20010;
+    m.code(0x13000, &.{ 0xf82024c5, mach.svc0, 0xf87ffcc5, mach.svc0 });
+    m.regs.pc = 0x13000;
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+    try t.expectEqual(@as(u64, 0x1111), m.regs.x[5]);
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+    try t.expectEqual(@as(u64, 0x2222), m.regs.x[5]);
+    try t.expectEqual(@as(u64, 0x20008), m.regs.x[6]);
+}
+
+test "a64 lrcpc: LDAPR, LDAPRB, LDAPRH" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.mapData(0x20000, 1);
+    std.mem.writeInt(u64, m.at(0x20000)[0..8], 0x8877_6655_4433_2211, .little);
+    m.regs.x[0] = 0x20000;
+    // ldapr x8, [x0]; ldaprb w9, [x0]; ldaprh w10, [x0]; svc #0
+    m.code(0x10000, &.{ 0xf8bfc008, 0x38bfc009, 0x78bfc00a, mach.svc0 });
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+    try t.expectEqual(@as(u64, 0x8877_6655_4433_2211), m.regs.x[8]);
+    try t.expectEqual(@as(u64, 0x11), m.regs.x[9]);
+    try t.expectEqual(@as(u64, 0x2211), m.regs.x[10]);
+}
+
+test "a64 tbi: data accesses ignore the top byte, fetches do not" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.mapData(0x20000, 1);
+    std.mem.writeInt(u64, m.at(0x20008)[0..8], 0x1234, .little);
+    m.regs.x[0] = 0x8000_0000_0002_0000; // the top bit set, as libobjc does
+    m.regs.x[1] = 0x5a00_0000_0002_0000;
+    // ldr x2, [x0, #8]; str x2, [x1, #16]; svc #0
+    m.code(0x10000, &.{ 0xf9400402, 0xf9000822, mach.svc0 });
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+    try t.expectEqual(@as(u64, 0x1234), m.regs.x[2]);
+    try t.expectEqual(@as(u64, 0x1234), std.mem.readInt(u64, m.at(0x20010)[0..8], .little));
+    // a branch to a tagged pc faults
+    m.regs.x[3] = 0x8000_0000_0001_0000;
+    m.code(0x11000, &.{0xd61f0060}); // br x3
+    m.regs.pc = 0x11000;
+    try t.expectEqual(@as(u32, mach.EV_FAULT), m.run(10));
 }

@@ -123,7 +123,8 @@ fn condSelect(s: c.St, inst: u32) c.Exit {
 
 fn oneSource(s: c.St, inst: u32) c.Exit {
     const sf = c.bit(inst, 31);
-    if (c.bit(inst, 29) or c.bits(inst, 20, 16) != 0) return c.ill(s, inst); // PAC (opcode2 = 1), unallocated
+    if (sf and !c.bit(inst, 29) and c.bits(inst, 20, 16) == 1) return pacOneSource(s, inst);
+    if (c.bit(inst, 29) or c.bits(inst, 20, 16) != 0) return c.ill(s, inst); // unallocated
     const a = c.reg(s, sf, c.rn(inst));
     const r: u64 = switch (c.bits(inst, 15, 10)) {
         0 => if (sf) @bitReverse(a) else @bitReverse(@as(u32, @truncate(a))), // RBIT
@@ -136,6 +137,31 @@ fn oneSource(s: c.St, inst: u32) c.Exit {
     };
     c.setR(s, sf, c.rd(inst), r);
     return .next;
+}
+
+/// PACIA..AUTDB, PACIZA..AUTDZB, XPACI, XPACD (FEAT_PAuth, opcode2 = 1).
+/// There is no key (KW_ISA_PAUTH): a pointer carries no code, so signing
+/// leaves Xd as it is, authenticating succeeds and stripping has nothing
+/// to strip.
+fn pacOneSource(s: c.St, inst: u32) c.Exit {
+    if (!c.has(s, .pauth)) return c.ill(s, inst);
+    const op = c.bits(inst, 15, 10);
+    switch (op) {
+        0...7 => {}, // PACIA, PACIB, PACDA, PACDB, AUTIA, AUTIB, AUTDA, AUTDB
+        8...15, 16, 17 => if (c.rn(inst) != 31) return c.ill(s, inst), // the Z forms, XPACI, XPACD
+        else => return c.ill(s, inst),
+    }
+    return .next;
+}
+
+/// PACGA: a 32-bit code for Xn with modifier Xm|SP in the top half. Any
+/// function of the two does without a key; this one mixes all their bits.
+pub fn pacga(n: u64, m: u64) u64 {
+    var h = n *% 0x9e37_79b9_7f4a_7c15 ^ (m +% 0x6a09_e667_f3bc_c909);
+    h ^= h >> 29;
+    h *%= 0xbf58_476d_1ce4_e5b9;
+    h ^= h >> 32;
+    return h << 32;
 }
 
 /// Byte-swap each halfword.
@@ -163,7 +189,8 @@ fn twoSource(s: c.St, inst: u32) c.Exit {
         3 => sdiv(sf, a, b),
         8, 9, 10, 11 => c.shiftReg(sf, a, @intCast(c.bits(inst, 11, 10)), @truncate(if (sf) b & 63 else b & 31)), // LSLV, LSRV, ASRV, RORV
         16...23 => return @import("crypto.zig").crc32(s, inst), // CRC32B/H/W/X, CRC32CB/CH/CW/CX
-        else => return c.ill(s, inst), // MTE, PACGA
+        12 => if (sf and c.has(s, .pauth)) pacga(a, c.xsp(s, c.rm(inst))) else return c.ill(s, inst), // PACGA
+        else => return c.ill(s, inst), // MTE
     };
     c.setR(s, sf, c.rd(inst), r);
     return .next;

@@ -65,7 +65,7 @@ linker script.
 
 ## What is reused and what changed
 
-Reused as for NetBSD: kwemu through `kw_emu.h` (ABI 4), the host (WASI
+Reused as for NetBSD: kwemu through `kw_emu.h` (ABI 5), the host (WASI
 preview 1, `unkernel.wasm_switch_to`, `ret_from_fork`, `wasm_host_irqs`,
 the JIT imports), the lowering. User space is FreeBSD/arm64's ABI on
 kwemu's register file: the sysentvec, ELF brand and `ld-elf.so.1`,

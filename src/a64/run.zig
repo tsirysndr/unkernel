@@ -31,18 +31,18 @@ comptime {
     // Layout must match struct kw_regs in include/kw_emu.h exactly.
     const H = kw_h.struct_kw_regs;
     std.debug.assert(@sizeOf(Regs) == @sizeOf(H));
-    std.debug.assert(@sizeOf(Regs) == 800);
+    std.debug.assert(@sizeOf(Regs) == 816);
     std.debug.assert(@alignOf(Regs) == 16 and @alignOf(H) == 16);
-    for (.{ "x", "sp", "pc", "nzcv", "fpcr", "fpsr", "_pad", "tpidr_el0", "v" }, .{ 0, 248, 256, 264, 268, 272, 276, 280, 288 }) |f, off| {
+    for (.{ "x", "sp", "pc", "nzcv", "fpcr", "fpsr", "_pad", "tpidr_el0", "v", "tpidrro_el0" }, .{ 0, 248, 256, 264, 268, 272, 276, 280, 288, 800 }) |f, off| {
         std.debug.assert(@offsetOf(Regs, f) == @offsetOf(H, f));
         std.debug.assert(@offsetOf(Regs, f) == off);
     }
     // common.zig's register views rely on sp following x30.
     std.debug.assert(@offsetOf(Regs, "sp") == 31 * 8);
     // Optional features: common.Feature matches the KW_ISA_* bits.
-    for (.{ "aes", "pmull", "sha1", "sha2", "crc32", "lse", "sha512", "sha3" }, .{ kw_h.KW_ISA_AES, kw_h.KW_ISA_PMULL, kw_h.KW_ISA_SHA1, kw_h.KW_ISA_SHA2, kw_h.KW_ISA_CRC32, kw_h.KW_ISA_LSE, kw_h.KW_ISA_SHA512, kw_h.KW_ISA_SHA3 }) |name, v|
+    for (.{ "aes", "pmull", "sha1", "sha2", "crc32", "lse", "sha512", "sha3", "pauth", "lrcpc", "tbi" }, .{ kw_h.KW_ISA_AES, kw_h.KW_ISA_PMULL, kw_h.KW_ISA_SHA1, kw_h.KW_ISA_SHA2, kw_h.KW_ISA_CRC32, kw_h.KW_ISA_LSE, kw_h.KW_ISA_SHA512, kw_h.KW_ISA_SHA3, kw_h.KW_ISA_PAUTH, kw_h.KW_ISA_LRCPC, kw_h.KW_ISA_TBI }) |name, v|
         std.debug.assert(c.featureBit(@field(c.Feature, name)) == v);
-    std.debug.assert(@typeInfo(c.Feature).@"enum".fields.len == 8);
+    std.debug.assert(@typeInfo(c.Feature).@"enum".fields.len == 11);
 }
 
 fn event(cpu: *Cpu, kind: core.Kind, access: u32, addr: u64, insn: u64) u32 {

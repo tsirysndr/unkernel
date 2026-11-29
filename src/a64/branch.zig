@@ -55,6 +55,7 @@ fn condBranch(s: c.St, inst: u32) c.Exit {
 
 fn branchReg(s: c.St, inst: u32) c.Exit {
     // opc<24:21> op2<20:16> = 11111, op3<15:10> = 0, op4<4:0> = 0
+    if (inst & 0x001f_f800 == 0x001f_0800) return branchRegPac(s, inst);
     if (inst & 0x001f_fc1f != 0x001f_0000) return c.ill(s, inst);
     const target = c.xr(s, c.rn(inst));
     switch (c.bits(inst, 24, 21)) {
@@ -63,6 +64,30 @@ fn branchReg(s: c.St, inst: u32) c.Exit {
         2 => {}, // RET
         else => return c.ill(s, inst),
     }
+    return c.jump(s, target);
+}
+
+/// BRAA(Z), BRAB(Z), BLRAA(Z), BLRAB(Z), RETAA, RETAB (FEAT_PAuth: op3 =
+/// 00001x). Without a key (KW_ISA_PAUTH) authenticating always succeeds:
+/// BR, BLR and RET.
+fn branchRegPac(s: c.St, inst: u32) c.Exit {
+    if (!c.has(s, .pauth)) return c.ill(s, inst);
+    const op4 = inst & 31;
+    const n = c.rn(inst);
+    var target: u64 = undefined;
+    switch (c.bits(inst, 24, 21)) {
+        0, 1 => { // BRAAZ, BRABZ; BLRAAZ, BLRABZ
+            if (op4 != 31) return c.ill(s, inst);
+            target = c.xr(s, n);
+        },
+        2 => { // RETAA, RETAB
+            if (n != 31 or op4 != 31) return c.ill(s, inst);
+            target = s.r.x[30];
+        },
+        8, 9 => target = c.xr(s, n), // BRAA, BRAB; BLRAA, BLRAB (Xm|SP the modifier)
+        else => return c.ill(s, inst), // ERETAA, ERETAB (EL1), unallocated
+    }
+    if (c.bits(inst, 24, 21) & 1 != 0) s.r.x[30] = s.r.pc +% 4;
     return c.jump(s, target);
 }
 
@@ -123,7 +148,7 @@ fn system(s: c.St, inst: u32) c.Error!c.Exit {
             .nzcv => s.r.nzcv,
             .fpcr => s.r.fpcr,
             .fpsr => s.r.fpsr,
-            .tpidrro_el0 => 0,
+            .tpidrro_el0 => s.r.tpidrro_el0,
             .dczid_el0 => dczid,
             .ctr_el0 => ctr,
             .cntfrq_el0 => cntfrq,
