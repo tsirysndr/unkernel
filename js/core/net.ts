@@ -450,9 +450,7 @@ class TcpConn implements TcpEndpoint {
 	}
 
 	connect(): void {
-		const host = this.stack.backendHost(this.ip);
-		if (host === null) return this.refuse();
-		this.handle = this.stack.backend.connect({ host, port: this.port }, {
+		const ev: NetConnectionEvents = {
 			onConnect: () => {
 				if (this.state !== "connecting") return;
 				this.state = "synrcvd";
@@ -487,7 +485,14 @@ class TcpConn implements TcpEndpoint {
 					this.flush();
 				}
 			},
-		});
+		};
+		if (this.port === 53 && (this.ip === this.stack.dns || this.ip === this.stack.gw)) {
+			this.handle = this.stack.dnsConnection(ev);
+			return;
+		}
+		const host = this.stack.backendHost(this.ip);
+		if (host === null) return this.refuse();
+		this.handle = this.stack.backend.connect({ host, port: this.port }, ev);
 	}
 
 	refuse(err?: Error | null): void {
@@ -1102,18 +1107,71 @@ export class NetStack implements NetDevice {
 
 	bytes4(n: number): number[] { return [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
 
+	/** A DNS query over UDP: the answer goes back the same way. */
 	async dnsQuery(q: Uint8Array, src: number, sport: number, dst: number): Promise<void> {
-		if (q.length < 12) return;
+		const r = await this.dnsAnswer(q);
+		if (r) this.sendUdp(dst, 53, src, sport, r);
+	}
+
+	/**
+	 * DNS over TCP (RFC 1035 4.2.2: each message after its two-byte length)
+	 * on port 53 of the DNS and gateway addresses, the same answers as UDP.
+	 * Resolvers use it after a truncated answer and with RES_USEVC, which
+	 * FreeBSD's sethostent(1) sets (`getent hosts`), as do `dig +tcp` and
+	 * `host -T`. Queries on one connection are answered in order; the server
+	 * closes after the client's FIN.
+	 */
+	dnsConnection(ev: NetConnectionEvents): NetConnection {
+		let buf = new Uint8Array(0), closed = false, busy: Promise<void> = Promise.resolve();
+		const finish = (): void => {
+			if (closed) return;
+			closed = true;
+			ev.onEnd();
+			ev.onClose(null);
+		};
+		queueMicrotask(() => { if (!closed) ev.onConnect(); });
+		return {
+			write: (u8) => {
+				if (closed) return;
+				const b = new Uint8Array(buf.length + u8.length);
+				b.set(buf);
+				b.set(u8, buf.length);
+				buf = b;
+				while (buf.length >= 2) {
+					const n = (buf[0]! << 8) | buf[1]!;
+					if (buf.length < 2 + n) break;
+					const q = buf.slice(2, 2 + n);
+					buf = buf.slice(2 + n);
+					busy = busy.then(() => this.dnsAnswer(q)).then((r) => {
+						if (closed || !r) return;
+						const f = new Uint8Array(2 + r.length);
+						f[0] = r.length >> 8; f[1] = r.length & 255;
+						f.set(r, 2);
+						ev.onData(f);
+					});
+				}
+			},
+			end: () => { void busy.then(finish); },
+			destroy: () => { closed = true; },
+			pause: () => {},
+			resume: () => {},
+			get buffered() { return 0; },
+		};
+	}
+
+	/** The answer to one DNS message (null for one not worth answering). */
+	async dnsAnswer(q: Uint8Array): Promise<Uint8Array | null> {
+		if (q.length < 12) return null;
 		const dv = new DataView(q.buffer, q.byteOffset, q.byteLength);
-		if (q[2]! & 0x80 || dv.getUint16(4) !== 1) return; // one question, queries only
+		if (q[2]! & 0x80 || dv.getUint16(4) !== 1) return null; // one question, queries only
 		const labels: string[] = [];
 		let i = 12;
 		while (i < q.length && q[i] !== 0) {
-			if (q[i]! & 0xc0) return;
+			if (q[i]! & 0xc0) return null;
 			labels.push(new TextDecoder().decode(q.subarray(i + 1, i + 1 + q[i]!)));
 			i += 1 + q[i]!;
 		}
-		if (i + 5 > q.length) return;
+		if (i + 5 > q.length) return null;
 		const qtype = dv.getUint16(i + 1), qclass = dv.getUint16(i + 3);
 		const qend = i + 5;
 		const name = labels.join(".");
@@ -1127,7 +1185,7 @@ export class NetStack implements NetDevice {
 			const st = this.stats.tunnel!;
 			if (r) {
 				st.dnsForwarded++;
-				return this.sendUdp(dst, 53, src, sport, r);
+				return r;
 			}
 			st.dnsFailed++;
 			rcode = 2;
@@ -1158,7 +1216,7 @@ export class NetStack implements NetDevice {
 			rv.setUint32(o + 6, 60); rv.setUint16(o + 10, 4); rv.setUint32(o + 12, ip4(a));
 			o += 16;
 		}
-		this.sendUdp(dst, 53, src, sport, r);
+		return r;
 	}
 
 	// --- TCP ---------------------------------------------------------------------

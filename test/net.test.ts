@@ -75,6 +75,58 @@ test("DNS A query is answered from the backend, AAAA is empty, failures map to r
 	assert.equal(byId[9]!.payload[3]! & 15, 3);
 });
 
+test("DNS over TCP on the DNS address: length-framed queries answered in order, closed after the client's FIN", async () => {
+	const { stack, out } = mkStack({ lookup: async (n) => (n === "example.com" ? ["93.184.215.14"] : []) });
+	const dns = ip4("10.0.2.3");
+	const q = (name: string, type: number, id: number) => {
+		const parts = name.split(".").flatMap((l) => [l.length, ...new TextEncoder().encode(l)]);
+		return Uint8Array.from([id >> 8, id & 255, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, ...parts, 0, 0, type, 0, 1]);
+	};
+	const framed = (m: Uint8Array) => Uint8Array.from([m.length >> 8, m.length & 255, ...m]);
+	stack.send(tcp(40010, dns, 53, 500, 0, 2));
+	await until(() => out.length === 1);
+	const synack = out.shift()!;
+	assert.equal(synack.flags, 2 | 16);
+	let snd = 501, rcv = (synack.seq! + 1) >>> 0;
+	stack.send(tcp(40010, dns, 53, snd, rcv, 16));
+	// Two queries: the first whole, the second split across two segments.
+	const q1 = framed(q("example.com", 1, 21)), q2 = framed(q("example.com", 28, 22));
+	const first = Uint8Array.from([...q1, ...q2.subarray(0, 5)]);
+	stack.send(tcp(40010, dns, 53, snd, rcv, 16, first));
+	snd += first.length;
+	stack.send(tcp(40010, dns, 53, snd, rcv, 16, q2.subarray(5)));
+	snd += q2.length - 5;
+	const got: number[] = [];
+	let finSeen = false;
+	const pump = () => {
+		while (out.length) {
+			const r = out.shift()!;
+			if (r.flags! & 4) throw new Error("unexpected RST");
+			if (r.payload.length) {
+				assert.equal(r.seq, rcv);
+				got.push(...r.payload);
+				rcv = (rcv + r.payload.length) >>> 0;
+			}
+			if (r.flags! & 1) { finSeen = true; rcv = (rcv + 1) >>> 0; }
+			stack.send(tcp(40010, dns, 53, snd, rcv, 16));
+		}
+	};
+	// Answers: 45 bytes (the question plus one A record) and 29 (AAAA: none), each after its length.
+	await until(() => { pump(); return got.length >= 2 + 45 + 2 + 29; });
+	assert.equal(got.length, 78);
+	assert.deepEqual(got.slice(0, 2), [0, 45]);
+	assert.equal((got[2]! << 8) | got[3]!, 21);
+	assert.equal(got[9], 1);                                   // ANCOUNT
+	assert.deepEqual(got.slice(43, 47), [93, 184, 215, 14]);
+	assert.deepEqual(got.slice(47, 49), [0, 29]);
+	assert.equal((got[49]! << 8) | got[50]!, 22);
+	assert.equal(got[56], 0);                                  // ANCOUNT
+	stack.send(tcp(40010, dns, 53, snd, rcv, 17)); // FIN: the server answers with its own
+	snd++;
+	await until(() => { pump(); return finSeen; });
+	await until(() => stack.tcp.size === 0);
+});
+
 test("ping the gateway; UDP elsewhere gets port unreachable without a backend udp()", () => {
 	const { stack, out } = mkStack({});
 	const icmp = Uint8Array.from([8, 0, 0, 0, 0, 1, 0, 1, 1, 2, 3, 4]);

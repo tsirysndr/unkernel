@@ -2190,7 +2190,10 @@ parts that are easy to get wrong.
 
 - `NetStack` is a user-mode stack that terminates the guest's frames:
   guest 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3. It handles ARP,
-  DHCP, DNS A (AAAA gets an empty answer), ping, TCP (MSS, window
+  DHCP, DNS A (AAAA gets an empty answer) over UDP and over TCP (port 53
+  of the DNS and gateway addresses, length-framed; resolvers use it after
+  a truncated answer and with RES_USEVC, which FreeBSD's `sethostent(1)`
+  sets, so `getent hosts` needs it), ping, TCP (MSS, window
   scaling, flow control, go-back-N retransmit, FIN, RST) and UDP flows.
   Each TCP connection goes to a backend (any object with `connect` and
   `lookup`), each UDP flow to its optional `udp`. `net` may also be a spec
