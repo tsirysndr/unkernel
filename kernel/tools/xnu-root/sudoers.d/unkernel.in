@@ -1,0 +1,2 @@
+# The XNU guest's default user (kernel/tools/xnu-rootfs.sh): sudo without a password.
+@USER@ ALL = (ALL) NOPASSWD: ALL

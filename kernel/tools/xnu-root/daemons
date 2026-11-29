@@ -1,0 +1,5 @@
+# The macOS daemons the XNU guest runs (kernel/tools/xnu-launchd-plist.py),
+# by launchd label, from this Mac's /System/Library/xpc/launchd.plist.
+com.apple.taskgated
+com.apple.notifyd
+com.apple.syslogd

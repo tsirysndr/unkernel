@@ -1,0 +1,3 @@
+# The XNU guest's terminals (kernel/tools/xnu-root): launchd runs the
+# console's getty (/Library/LaunchDaemons/com.unkernel.getty.plist).
+console	"/usr/libexec/getty std.9600"	vt100	on secure

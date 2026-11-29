@@ -1,0 +1,9 @@
+# The XNU guest's sudoers (kernel/tools/xnu-rootfs.sh): administrators may
+# run anything; sudoers.d/unkernel lets the default user do it without a
+# password.
+Defaults	env_reset
+Defaults	env_keep += "BLOCKSIZE COLORFGBG COLORTERM HOME LANG LC_* TERM TZ"
+Defaults	lecture_file = "/etc/sudo_lecture"
+root	ALL = (ALL) ALL
+%admin	ALL = (ALL) ALL
+#includedir /private/etc/sudoers.d

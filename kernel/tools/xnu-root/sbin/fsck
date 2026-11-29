@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+#
+# The XNU guest's fsck (kernel/tools/xnu-rootfs.sh): macOS's cannot identify
+# the root's volume without IOKit's storage stack, and launchd's fsck boot
+# task makes that fatal. The image is made clean offline: nothing to do.
+exit 0

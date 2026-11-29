@@ -1,0 +1,8 @@
+# login: auth account password session
+# The XNU guest (kernel/tools/xnu-root): no opendirectoryd, so no password
+# check; the accounts are /etc/passwd's.
+auth       sufficient     pam_permit.so
+account    required       pam_nologin.so
+account    required       pam_permit.so
+password   required       pam_deny.so
+session    required       pam_permit.so
