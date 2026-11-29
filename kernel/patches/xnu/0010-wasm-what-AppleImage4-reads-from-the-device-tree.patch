@@ -1,0 +1,104 @@
+From 288665a153c232d2193389fb33e8508c22aabb91 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 16:05:00 +0300
+Subject: [PATCH] wasm: what AppleImage4 reads from the device tree
+
+/chosen/manifest-properties, crypto-hash-method, an /options entry
+without NVRAM behind it, property values padded to four bytes, and every
+node left in the IODeviceTree plane.
+---
+ iokit/Kernel/KWPlatformExpert.cpp | 22 ++++++++++++++++++++--
+ osfmk/wasm/devicetree.c           |  9 ++++++++-
+ 2 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/KWPlatformExpert.cpp b/iokit/Kernel/KWPlatformExpert.cpp
+index cc47da8..463d1b0 100644
+--- a/iokit/Kernel/KWPlatformExpert.cpp
++++ b/iokit/Kernel/KWPlatformExpert.cpp
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include <IOKit/IOPlatformExpert.h>
++#include <IOKit/IODeviceTreeSupport.h>
+ #include <IOKit/IOLib.h>
+ #include <IOKit/pwr_mgt/RootDomain.h>
+ #include <libkern/c++/OSString.h>
+@@ -53,6 +54,21 @@ KWPlatformExpert::start(IOService *provider)
+ 	registerService();
+ 	/* The real-time clock is the host's (getUTCTimeOfDay). */
+ 	publishResource("IORTC", this);
++	/*
++	 * /options without NVRAM behind it: kexts look variables up there
++	 * (AppleImage4's nonce seeds) and take a missing one; a missing node
++	 * they do not. PEReadNVRAMProperty sees it is no IODTNVRAM and fails.
++	 */
++	if (IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane)) {
++		IORegistryEntry *options = new IORegistryEntry;
++
++		if (options != NULL && options->init()) {
++			options->setName("options");
++			options->attachToParent(root, gIODTPlane);
++		}
++		OSSafeReleaseNULL(options);
++		root->release();
++	}
+ 	return true;
+ }
+ 
+@@ -73,15 +89,17 @@ KWPlatformExpert::setUTCTimeOfDay(clock_sec_t secs __unused, clock_nsec_t nsecs
+ 
+ /* The device tree nodes not to make nubs of: none are devices. */
+ const char *
++/* Nothing of the device tree is removed from the IODeviceTree plane
++ * (kexts read /chosen); these are the names Apple's experts delete. */
+ KWPlatformExpert::deleteList(void)
+ {
+-	return "('cpus', 'chosen', 'memory-map', 'defaults', 'product')";
++	return "('packages', 'psuedo-usb', 'psuedo-hid', 'multiboot', 'rtas')";
+ }
+ 
+ const char *
+ KWPlatformExpert::excludeList(void)
+ {
+-	return "('chosen', 'options', 'memory-map', 'defaults', 'product')";
++	return "('chosen', 'memory', 'openprom', 'AAPL,ROM', 'rom', 'options', 'aliases', 'defaults', 'product')";
+ }
+ 
+ bool
+diff --git a/osfmk/wasm/devicetree.c b/osfmk/wasm/devicetree.c
+index cf4c08c..8834b59 100644
+--- a/osfmk/wasm/devicetree.c
++++ b/osfmk/wasm/devicetree.c
+@@ -51,7 +51,8 @@ kw_dt_prop(DeviceTreeNode *node, const char *name, const void *value, uint32_t l
+ 	bzero(p->name, sizeof(p->name));
+ 	strlcpy(p->name, name, sizeof(p->name));
+ 	p->length = len;
+-	memcpy(kw_dt_put(len), value, len);
++	/* Values are padded to 4 bytes (device_tree.c's next_prop). */
++	memcpy(kw_dt_put((len + 3) & ~3u), value, len);
+ 	node->nProperties++;
+ }
+ 
+@@ -108,6 +109,7 @@ kw_devicetree_build(uint32_t *size, vm_offset_t mem_end, const char *bootargs)
+ 	kw_dt_u32(chosen, "chip-id", 0);
+ 	kw_dt_u32(chosen, "security-domain", 0);
+ 	kw_dt_u32(chosen, "secure-boot", 0);
++	kw_dt_str(chosen, "crypto-hash-method", "sha2-384");       /* iBoot's; AppleImage4 reads it */
+ 	kw_dt_prop(chosen, "random-seed", seed, sizeof(seed));
+ 	kw_dt_str(chosen, "boot-args", bootargs);
+ 
+@@ -115,6 +117,11 @@ kw_devicetree_build(uint32_t *size, vm_offset_t mem_end, const char *bootargs)
+ 	chosen->nChildren++;
+ 	kw_dt_str(n, "name", "memory-map");
+ 
++	/* What iBoot says of the boot manifest (AppleImage4 reads it). */
++	n = kw_dt_node();
++	chosen->nChildren++;
++	kw_dt_str(n, "name", "manifest-properties");
++
+ 	/*
+ 	 * The local boot policy: SIP off ("csrutil disable": every CSR_ALLOW_*
+ 	 * but Apple-internal), and an unsealed root (kern_csr.c).
+-- 
+2.53.0
+

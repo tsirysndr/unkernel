@@ -1,0 +1,39 @@
+From 62da18c51496bb67c5917c35060033b77d301b14 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 16:20:00 +0300
+Subject: [PATCH] wasm: kw_init runs another program as process 1
+
+---
+ bsd/kern/kern_exec.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 7d2694f..0951ff1 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7277,6 +7277,22 @@ load_init_program(proc_t p)
+ 	(void) memorystatus_init_at_boot_snapshot();
+ #endif /* CONFIG_MEMORYSTATUS */
+ 
++#if defined(__wasm__)
++	/* kw_init=PATH (a boot-arg): that program as process 1 instead of launchd (maintenance). */
++	{
++		char kw_init[128];
++
++		if (PE_parse_boot_argn("kw_init", kw_init, sizeof(kw_init))) {
++			printf("load_init_program: attempting to load %s\n", kw_init);
++			error = load_init_program_at_path(p, (user_addr_t)scratch_addr, kw_init);
++			if (!error) {
++				return;
++			}
++			printf("load_init_program: failed loading %s: errno %d\n", kw_init, error);
++		}
++	}
++#endif
++
+ #if DEBUG || DEVELOPMENT
+ 	/* Check for boot-arg suffix first */
+ 	char launchd_suffix[64];
+-- 
+2.53.0
+

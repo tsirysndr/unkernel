@@ -17,9 +17,18 @@
 #                           lowered: Binaryen's lowering fails on locore.s's table.get)
 #   kernel/xnu.sh image     vendor/build/xnu/root.img: HFS+ root of this Mac's macOS
 #                           (kernel/tools/xnu-rootfs.sh)
+#   kernel/xnu.sh kc        vendor/build/xnu/kexts.kwkc: closed kexts (APFS and what it
+#                           needs) from this Mac's kernelcache of the same XNU, for the kext
+#                           bridge (kernel/tools/xnu-kc.py); boot attaches it as a disk
 #   kernel/xnu.sh all       src, kernel, image
 #   kernel/xnu.sh boot [ARGS]  boot multi-user from root.img (--disk) to a console login
-#   MEM=MiB kernel/xnu.sh boot  memory (default 1024)
+#   KEXTS=1 kernel/xnu.sh boot  with kexts.kwkc as the second disk (the bridge loads it); until the
+#                           root is APFS, launchd's ignition stops at its preboot stage, so
+#                           --append "kw_init=/bin/zsh ..." or a maintenance init is the way in
+#   MEM=MiB kernel/xnu.sh boot  memory (default 2048: XNU sizes its kmem ranges from it, and the
+#                           closed kexts need the room)
+#   kernel/xnu.sh priv      print the one root command that copies sudo and visudo
+#                           (readable by root only) to vendor/build/xnu/priv for the image
 #   kernel/xnu.sh export    re-export kernel/patches/xnu from branch kw-wasm
 #
 # Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
@@ -30,7 +39,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 vsrc=$root/vendor/src
 src=$vsrc/xnu
 out=$root/vendor/build/xnu
-MEM=${MEM:-1024}
+MEM=${MEM:-2048}
 XNU_TAG=${XNU_TAG:-xnu-11417.140.69}			# macOS 15.6
 XNU_BASE=43a90889846e00bfb5cf1d255cdc0a701a1e05a4	# $XNU_TAG
 PTHREAD_TAG=${PTHREAD_TAG:-libpthread-536}
@@ -82,7 +91,20 @@ xnu_make() {
 		OBJROOT="$out/obj" SYMROOT="$out/sym" DSTROOT="$out/dst" \
 		CC="$LLVM_BIN/clang" CXX="$LLVM_BIN/clang++" MIGCC="$(xcrun -find clang)" \
 		WASM_LD="$WASM_LD" KWEMU="$root/zig-out/lib/libkwemu.a" KWKEXTS="$out/libkwkexts.a" \
+		KWBRIDGE="$out/kwbridge.dylib" \
 		BUILD_WERROR=0 -j"$(sysctl -n hw.ncpu)" "$@")
+}
+
+# The kext bridge's compiler plugin (kernel/tools/xnu-kwbridge.cpp), for
+# every kernel and built-in kext object.
+do_kwbridge() {
+	mkdir -p "$out"
+	if [ ! -f "$out/kwbridge.dylib" ] || [ "$tools/xnu-kwbridge.cpp" -nt "$out/kwbridge.dylib" ]; then
+		# shellcheck disable=SC2046
+		"$LLVM_BIN/clang++" -shared -fPIC -O2 $("$LLVM_BIN/llvm-config" --cxxflags) \
+			"$tools/xnu-kwbridge.cpp" -o "$out/kwbridge.dylib" \
+			-L"$("$LLVM_BIN/llvm-config" --libdir)" -lLLVM
+	fi
 }
 
 # The kexts XNU's kernelcache would hold, built against the installed
@@ -94,6 +116,7 @@ do_kexts() {
 	rm -rf "$o"
 	mkdir -p "$o"
 	cc="$LLVM_BIN/clang --target=wasm64-unknown-unknown -O2 -g -nostdlibinc -ffreestanding \
+	 -fpass-plugin=$out/kwbridge.dylib \
 	 -fno-builtin -fno-common -fblocks -fno-stack-protector -ffunction-sections -fdata-sections \
 	 -mbulk-memory -mnontrapping-fptoint -msign-ext -mmutable-globals \
 	 -include $src/osfmk/wasm/kw_wasm_prefix.h \
@@ -144,10 +167,33 @@ do_kernel() {
 	cp "$root/include/kw_emu.h" "$src/osfmk/wasm/kw_emu.h"
 	mkdir -p "$out"
 	xnu_make installhdrs > "$out/installhdrs.log" 2>&1 || { tail -20 "$out/installhdrs.log"; exit 1; }
+	do_kwbridge
 	do_kexts
 	rm -f "$out/obj/RELEASE_ARM64_WASM/kernel.wasm"
 	xnu_make > "$out/build.log" 2>&1 || { grep -m20 "error:" "$out/build.log"; exit 1; }
 	ls -l "$out/obj/RELEASE_ARM64_WASM/kernel.wasm"
+}
+
+# The kexts the bridge loads, in order (a kext after those it uses): what a
+# headless macOS needs for an APFS root, from the collection's own
+# dependency lists.
+KC_KEXTS=${KC_KEXTS:-"com.apple.driver.AppleEffaceableStorage com.apple.iokit.CoreAnalyticsFamily \
+	com.apple.iokit.IOStorageFamily com.apple.kec.corecrypto com.apple.iokit.IOCryptoAcceleratorFamily \
+	com.apple.kext.CoreTrust com.apple.security.AppleImage4 com.apple.filesystems.apfs"}
+
+# This Mac's kernelcache of the XNU built here (its Preboot volume keeps
+# one per installed macOS).
+do_kc() {
+	want=$(echo "$XNU_TAG" | sed 's/^xnu-//')
+	for k in /System/Volumes/Preboot/*/boot/*/System/Library/Caches/com.apple.kernelcaches/kernelcache; do
+		if python3 -I "$tools/xnu-kc.py" --version "$k" | grep -q "xnu-$want~"; then
+			# shellcheck disable=SC2086
+			python3 -I "$tools/xnu-kc.py" "$k" "$src/config" "$out/kexts.kwkc" $KC_KEXTS
+			return
+		fi
+	done
+	echo "no kernelcache of $XNU_TAG on this Mac" >&2
+	exit 1
 }
 
 do_image() {
@@ -155,11 +201,29 @@ do_image() {
 }
 
 # Multi-user from root.img: launchd, then getty and login on the console.
+# KEXTS=1: kexts.kwkc (kc) rides along as the second disk. fips_mode=64 is
+# corecrypto's own boot-arg to skip its integrity self-test: the packer
+# rewrites its code (xnu-kc.py), so the stored MAC cannot match.
 do_boot() {
 	cd "$root"
+	kexts=
+	if [ -n "${KEXTS:-}" ] && [ -f "$out/kexts.kwkc" ]; then
+		kexts="--disk $out/kexts.kwkc"
+		case " $* " in
+		*" --append "*) ;;
+		*) set -- --append "fips_mode=64" "$@" ;;
+		esac
+	fi
+	# shellcheck disable=SC2086
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		--kernel "$out/obj/RELEASE_ARM64_WASM/kernel.wasm" --initrd none --disk "$out/root.img" \
-		--distro none --no-net --mem "$MEM" "$@"
+		$kexts --distro none --no-net --mem "$MEM" "$@"
+}
+
+do_priv() {
+	echo "sudo sh -c 'mkdir -p $out/priv/usr/bin $out/priv/usr/sbin &&" \
+		"cp /usr/bin/sudo $out/priv/usr/bin/ && cp /usr/sbin/visudo $out/priv/usr/sbin/ &&" \
+		"chmod 0444 $out/priv/usr/bin/sudo $out/priv/usr/sbin/visudo'"
 }
 
 do_export() {
@@ -172,8 +236,10 @@ case "${1:-all}" in
 src) do_src ;;
 kernel) do_kernel ;;
 image) do_image ;;
+kc) do_kc ;;
 all) do_src; do_kernel; do_image ;;
 boot) shift; do_boot "$@" ;;
+priv) do_priv ;;
 export) do_export ;;
-*) echo "usage: $0 src|kernel|image|all|boot [ARGS]|export" >&2; exit 2 ;;
+*) echo "usage: $0 src|kernel|kc|image|all|boot [ARGS]|priv|export" >&2; exit 2 ;;
 esac

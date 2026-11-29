@@ -1,0 +1,1761 @@
+From b467bf278175ec6a3a83410fc5db67666c88a504 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 15:10:00 +0300
+Subject: [PATCH] wasm: a bridge that runs the collection's kexts
+
+Apple's arm64e kexts, packed from this Mac's kernel collection, run in
+kwemu on a second CPU at EL1: the kernel's memory at its own address,
+fetch faults for their calls out, a stack per thread, a yield per slice.
+The kwbridge compiler plugin generates the wasm side of both directions
+and a registry of the kernel's symbols; variadic functions get manual
+entries. OSKext starts each kext as load() would, MAC policies may
+register late, and the ignition blob sysctl is refused. Panics print
+their message straight to the host first.
+---
+ bsd/conf/files.wasm          |   1 +
+ bsd/dev/wasm/kw_kc.c         | 259 +++++++++++
+ bsd/dev/wasm/kw_kexts.c      |  11 +
+ bsd/kern/bsd_init.c          |   7 +
+ bsd/kern/kern_newsysctl.c    |  11 +
+ libkern/c++/OSKext.cpp       |  83 ++++
+ libkern/libkern/c++/OSKext.h |   7 +
+ makedefs/MakeInc.wasm        |   3 +-
+ osfmk/arm/thread.h           |   3 +
+ osfmk/arm64/pcb.c            |  10 +
+ osfmk/conf/files.wasm        |   2 +
+ osfmk/kern/debug.c           |  31 ++
+ osfmk/wasm/cswitch.c         |  13 +
+ osfmk/wasm/kw_emu.h          |  15 +
+ osfmk/wasm/kw_kext.c         | 862 +++++++++++++++++++++++++++++++++++
+ osfmk/wasm/kw_kext.h         |  77 ++++
+ osfmk/wasm/never.c           |  40 ++
+ osfmk/wasm/trap.c            |  26 ++
+ osfmk/wasm/wasi.c            |  25 +
+ security/mac_base.c          |   7 +
+ 20 files changed, 1492 insertions(+), 1 deletion(-)
+ create mode 100644 bsd/dev/wasm/kw_kc.c
+ create mode 100644 osfmk/wasm/kw_kext.c
+ create mode 100644 osfmk/wasm/kw_kext.h
+ create mode 100644 osfmk/wasm/never.c
+
+diff --git a/bsd/conf/files.wasm b/bsd/conf/files.wasm
+index 7baa846..44c0223 100644
+--- a/bsd/conf/files.wasm
++++ b/bsd/conf/files.wasm
+@@ -16,4 +16,5 @@ bsd/dev/arm/unix_signal.c	standard
+ # Kexts built in (bsd/dev/wasm/kw_kexts.c).
+ bsd/dev/wasm/kw_kexts.c		standard
+ bsd/dev/wasm/kwblk.c		standard
++bsd/dev/wasm/kw_kc.c		standard
+ bsd/dev/wasm/kw_amfi.c		standard
+diff --git a/bsd/dev/wasm/kw_kc.c b/bsd/dev/wasm/kw_kc.c
+new file mode 100644
+index 0000000..19505ba
+--- /dev/null
++++ b/bsd/dev/wasm/kw_kc.c
+@@ -0,0 +1,259 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * Kexts from a kernel collection: a kwkc file (made on the host by
++ * kernel/tools/xnu-kc.py in the unkernel tree from the Mac's own
++ * kernelcache) on one of the host's disks. Its image goes into kernel
++ * memory, its pointers are rebased and bound to the kernel's symbols
++ * (osfmk/wasm/kw_kext.c's registry), its code is made runnable by kwemu,
++ * and each kext is made an OSKext and started (libkern/c++/OSKext.cpp,
++ * kwStartBridged) in the order the file lists them.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/kauth.h>
++#include <sys/proc.h>
++#include <sys/uio.h>
++#include <sys/vnode.h>
++#include <sys/vnode_internal.h>
++#include <sys/fcntl.h>
++#include <mach/kmod.h>
++#include <kern/kalloc.h>
++#include <vm/vm_kern_xnu.h>
++#include <wasm/kw_kext.h>
++#include <pexpert/pexpert.h>
++
++extern dev_t kwblk_dev(int unit);
++extern int kw_oskext_start(const char *xml, kmod_info_t *kmod, const uint64_t *inits, unsigned ninits);
++void kw_kc_load(void);
++
++struct kwkc_hdr {
++	char magic[4];
++	uint32_t version;
++	uint64_t image_size, image_off;
++	uint32_t nrebase, rebase_off, nbind, bind_off, nimport, import_off;
++	uint32_t nkext, kext_off, str_off, str_size;
++	uint32_t nexport, export_off;
++};
++_Static_assert(sizeof(struct kwkc_hdr) == 72, "kwkc header");
++
++struct kwkc_export {
++	uint32_t name, addr;
++};
++
++struct kwkc_bind {
++	uint32_t slot, name;
++	int64_t addend;
++	uint32_t flags, _pad;
++};
++
++struct kwkc_import {
++	uint32_t name, stub;
++};
++
++struct kwkc_kext {
++	uint32_t name, plist, plist_len, kmod, mi, nmi, mt, nmt, nseg, seg_off, kt, ktz, kv, kvz, _pad[2];
++};
++
++struct kwkc_seg {
++	uint32_t off, size, prot;
++	char name[16];
++} __attribute__((packed));
++
++#define KWKC_BIND_FUNC  0x1
++#define KW_VM_PROT_EXEC 0x4
++
++static int
++kw_kc_read(vnode_t vp, vfs_context_t ctx, void *buf, size_t len, off_t off)
++{
++	while (len) {
++		size_t n = len > (1 << 20) ? (1 << 20) : len;
++		int resid = 0, err;
++
++		err = vn_rdwr(UIO_READ, vp, (caddr_t)buf, (int)n, off, UIO_SYSSPACE, 0,
++		    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++		if (err || resid) {
++			return err ? err : EIO;
++		}
++		buf = (char *)buf + n;
++		off += n;
++		len -= n;
++	}
++	return 0;
++}
++
++void
++kw_kc_load(void)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	struct kwkc_hdr h;
++	vnode_t vp = NULLVP;
++	vm_offset_t base = 0, file = 0;
++	uint64_t total;
++	dev_t dev = NODEV;
++	char *str;
++	uint32_t *reb;
++	struct kwkc_bind *bind;
++	struct kwkc_import *imp;
++	struct kwkc_kext *kx;
++	const char **names;
++	uint64_t stub_lo = ~0ULL, stub_hi = 0;
++	static uint8_t kw_missing_data[16384] __attribute__((aligned(4096)));
++	int unit, nmissing = 0;
++
++	uint32_t on = 1;
++
++	/* kw_kc=0 (a boot-arg): leave the kexts on their disk. */
++	(void)PE_parse_boot_argn("kw_kc", &on, sizeof(on));
++	if (!on) {
++		return;
++	}
++	for (unit = 1; (dev = kwblk_dev(unit)) != NODEV; unit++) {
++		if (bdevvp(dev, &vp) != 0) {
++			continue;
++		}
++		if (VNOP_OPEN(vp, FREAD, ctx) == 0) {
++			if (kw_kc_read(vp, ctx, &h, sizeof(h), 0) == 0 && memcmp(h.magic, "KWKC", 4) == 0) {
++				break;
++			}
++			VNOP_CLOSE(vp, FREAD, ctx);
++		}
++		vnode_put(vp);
++		vp = NULLVP;
++	}
++	if (vp == NULLVP) {
++		return;
++	}
++	if (h.version != 2) {
++		printf("kw_kc: disk%d: kwkc version %u, not 2\n", unit, h.version);
++		goto out;
++	}
++	/*
++	 * The whole file, read from its start (the disk reads whole blocks): the
++	 * image is page-aligned in it and runs where it is.
++	 */
++	total = h.image_off + h.image_size;
++	if (kmem_alloc(kernel_map, &file, total, KMA_ZERO | KMA_KOBJECT | KMA_DATA,
++	    VM_KERN_MEMORY_OSKEXT) != KERN_SUCCESS ||
++	    kw_kc_read(vp, ctx, (void *)file, total, 0) != 0) {
++		printf("kw_kc: disk%d: cannot load it (%llu KiB)\n", unit, total >> 10);
++		goto out;
++	}
++	base = file + h.image_off;
++	str = (char *)(file + h.str_off);
++	reb = (uint32_t *)(file + h.rebase_off);
++	bind = (struct kwkc_bind *)(file + h.bind_off);
++	imp = (struct kwkc_import *)(file + h.import_off);
++	kx = (struct kwkc_kext *)(file + h.kext_off);
++
++	/* Rebase, then the stubs, then the binds. */
++	for (uint32_t i = 0; i < h.nrebase; i++) {
++		*(uint64_t *)(base + reb[i]) += base;
++	}
++	for (uint32_t i = 0; i < h.nimport; i++) {
++		stub_lo = MIN(stub_lo, base + imp[i].stub);
++		stub_hi = MAX(stub_hi, base + imp[i].stub + 4);
++	}
++	if (h.nimport == 0) {
++		stub_lo = stub_hi = base + h.image_size;
++	}
++	names = kalloc_type(const char *, (stub_hi - stub_lo) / 4 + 1, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	for (uint32_t i = 0; i < h.nimport; i++) {
++		names[(base + imp[i].stub - stub_lo) / 4] = str + imp[i].name;
++	}
++	kw_kext_map(base, h.image_size, stub_lo, stub_hi, names);
++	for (uint32_t i = 0; i < h.nbind; i++) {
++		const char *name = str + bind[i].name;
++		const struct kw_sym *s = kw_sym_lookup(name);
++		uint64_t v;
++
++		if (bind[i].flags & KWKC_BIND_FUNC) {
++			if (s && !(s->flags & KW_SYM_DATA)) {
++				v = s->addr;
++			} else {
++				v = 0;
++				for (uint32_t j = 0; j < h.nimport; j++) {
++					if (imp[j].name == bind[i].name) {
++						v = base + imp[j].stub;
++						break;
++					}
++				}
++			}
++		} else if (s) {
++			v = s->addr + (uint64_t)bind[i].addend;
++		} else {
++			if (nmissing++ < 32) {
++				printf("kw_kc: no %s for the kexts (zeroes instead)\n", name);
++			}
++			v = (uint64_t)kw_missing_data + ((uint64_t)bind[i].addend & 0x3fff);
++		}
++		*(uint64_t *)(base + bind[i].slot) = v;
++	}
++	if (nmissing > 32) {
++		printf("kw_kc: %d more data symbols missing\n", nmissing - 32);
++	}
++
++	/* Their exports, for the kernel's own use of their classes. */
++	for (uint32_t i = 0; i < h.nexport; i++) {
++		const struct kwkc_export *e = (const struct kwkc_export *)(file + h.export_off) + i;
++
++		kw_sym_add(str + e->name, base + e->addr, KW_SYM_KEXT);
++	}
++
++	/* The kexts' code, their names, then each kext in order. */
++	for (uint32_t k = 0; k < h.nkext; k++) {
++		struct kwkc_seg *seg = (struct kwkc_seg *)(file + kx[k].seg_off);
++		uint64_t lo = ~0ULL, hi = 0, text = 0, textsize = 0;
++
++		for (uint32_t i = 0; i < kx[k].nseg; i++) {
++			if (seg[i].prot & KW_VM_PROT_EXEC) {
++				kw_kext_exec(base + seg[i].off, seg[i].size);
++			}
++			if (strncmp(seg[i].name, "__TEXT", 16) == 0) {
++				text = base + seg[i].off;
++				textsize = seg[i].size;
++			}
++			lo = MIN(lo, base + seg[i].off);
++			hi = MAX(hi, base + seg[i].off + seg[i].size);
++		}
++		kw_kext_name(str + kx[k].name, lo, hi - lo);
++		if (kx[k].kmod) {
++			kmod_info_t *ki = (kmod_info_t *)(base + kx[k].kmod);
++
++			ki->address = text;
++			ki->size = textsize;
++		}
++	}
++	printf("kw_kc: disk%d: %u kexts, %llu KiB at %#lx, %u imports, %d missing data symbols\n",
++	    unit, h.nkext, h.image_size >> 10, (unsigned long)base, h.nimport, nmissing);
++	for (uint32_t k = 0; k < h.nkext; k++) {
++		const char *xml = (const char *)(file + kx[k].plist);   /* NUL-terminated */
++		uint64_t *inits = kalloc_data(kx[k].nmi * sizeof(uint64_t) + 1, Z_WAITOK);
++		kmod_info_t *ki = kx[k].kmod ? (kmod_info_t *)(base + kx[k].kmod) : NULL;
++		int err;
++
++		for (uint32_t i = 0; i < kx[k].nmi; i++) {
++			inits[i] = *(uint64_t *)(base + kx[k].mi + 8 * i);
++		}
++		if (!ki) {
++			printf("kw_kc: %s: no kmod_info, not started\n", str + kx[k].name);
++			continue;
++		}
++		printf("kw_kc: starting %s\n", str + kx[k].name);
++		err = kw_oskext_start(xml, ki, inits, kx[k].nmi);
++		printf("kw_kc: %s: %s\n", str + kx[k].name, err == 0 ? "started" : "failed");
++		kfree_data(inits, kx[k].nmi * sizeof(uint64_t) + 1);
++	}
++	/* With IOStorageFamily up, the disks become IOMedia (and the root is found as one). */
++	if (kw_sym_lookup("_ZN20IOBlockStorageDevice10gMetaClassE") != NULL) {
++		extern void kwblk_publish_iomedia(void);
++
++		kwblk_publish_iomedia();
++	}
++out:
++	VNOP_CLOSE(vp, FREAD, ctx);
++	vnode_put(vp);
++}
+diff --git a/bsd/dev/wasm/kw_kexts.c b/bsd/dev/wasm/kw_kexts.c
+index 05ddd99..81e5ea1 100644
+--- a/bsd/dev/wasm/kw_kexts.c
++++ b/bsd/dev/wasm/kw_kexts.c
+@@ -43,3 +43,14 @@ kw_kexts_start_vfs(void)
+ {
+ 	(void)kw_hfs_start();
+ }
++
++/* Kexts from a kernel collection (the kext bridge), before the root's mount. */
++extern void kw_kc_load(void);
++
++void kw_kexts_start_root(void);
++
++void
++kw_kexts_start_root(void)
++{
++	kw_kc_load();
++}
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 9514165..25be563 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -892,6 +892,13 @@ bsd_init(void)
+ 	bsd_init_kprintf("calling inittodr\n");
+ 	inittodr(0);
+ 
++#if defined(__wasm__)
++	{
++		extern void kw_kexts_start_root(void);
++
++		kw_kexts_start_root();  /* bsd/dev/wasm/kw_kexts.c: the kext bridge's */
++	}
++#endif
+ 	/* Mount the root file system. */
+ 	while (TRUE) {
+ 		int err;
+diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
+index 4d57bb5..37be5d9 100644
+--- a/bsd/kern/kern_newsysctl.c
++++ b/bsd/kern/kern_newsysctl.c
+@@ -1086,6 +1086,17 @@ SYSCTL_NODE(_sysctl, 2, next, CTLFLAG_RD | CTLFLAG_LOCKED, sysctl_sysctl_next, "
+ STATIC int
+ name2oid(char *name, int *oid, size_t *len)
+ {
++#if defined(__wasm__)
++	/*
++	 * AppleImage4's (a kext the bridge loads, bsd/dev/wasm/kw_kc.c): its
++	 * handler waits on a gate that the evaluation of a boot manifest
++	 * would open, and there is none here. launchd's libignition reads it
++	 * at every boot; unresolved, it goes on without the blob.
++	 */
++	if (strcmp(name, "security.mac.img4.ignition_blob") == 0) {
++		return ENOENT;
++	}
++#endif
+ 	struct sysctl_oid_iterator it;
+ 	struct sysctl_oid *oidp;
+ 	char *p;
+diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
+index 8c4d510..1212ff5 100644
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -16992,3 +16992,86 @@ sysctl_willuserspacereboot
+ static SYSCTL_PROC(_kern, OID_AUTO, willuserspacereboot,
+     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+     NULL, 0, sysctl_willuserspacereboot, "I", "");
++
++#if defined(__wasm__)
++/*
++ * The wasm machine's kext bridge (osfmk/wasm/kw_kext.c, bsd/dev/wasm/kw_kc.c):
++ * an arm64e kext from a kernel collection, already in memory and bound,
++ * made an OSKext as load() would make one: registered, loaded, its C++
++ * initialised, started, and its personalities sent to the catalogue.
++ */
++bool
++OSKext::kwInitBridged(OSDictionary * aDict, kmod_info_t * aKmod)
++{
++	if (!super::init() || !setInfoDictionaryAndPath(aDict, NULL)) {
++		return false;
++	}
++	kmod_info = aKmod;
++	flags.prelinked = true;
++	flags.unloadUnsupported = 1;
++	/* The bundle ID and version over the kmod_info's, as loadExecutable does. */
++	strlcpy(kmod_info->name, getIdentifierCString(), sizeof(kmod_info->name));
++	if (OSString * v = OSDynamicCast(OSString, getPropertyForHostArch(kCFBundleVersionKey))) {
++		strlcpy(kmod_info->version, v->getCStringNoCopy(), sizeof(kmod_info->version));
++	}
++	return registerIdentifier() == kOSKextInitialized;
++}
++
++OSReturn
++OSKext::kwStartBridged(const uint64_t * inits, unsigned ninits)
++{
++	OSKext *last;
++	void *meta;
++	OSReturn result;
++
++	IORecursiveLockLock(sKextLock);
++	loadTag = sNextLoadTag++;
++	kmod_info->id = loadTag;
++	last = OSDynamicCast(OSKext, sLoadedKexts->getLastObject());
++	flags.loaded = true;
++	sLoadedKexts->setObject(this);
++	if (last && !last->isKernel()) {
++		kmod_info->next = last->kmod_info;
++	}
++	kmod = kmod_info;
++	IORecursiveLockUnlock(sKextLock);
++
++	meta = OSMetaClass::preModLoad(kmod_info->name);
++	for (unsigned i = 0; i < ninits; i++) {
++		((void (*)(void))(uintptr_t)inits[i])();
++	}
++	result = OSMetaClass::postModLoad(meta);
++	if (result != kOSReturnSuccess) {
++		printf("kw_kc: %s: its classes did not register (%#x)\n", getIdentifierCString(), result);
++		return result;
++	}
++	setCPPInitialized(true);
++	if (kmod_info->start) {
++		kern_return_t kr = (*kmod_info->start)(kmod_info, NULL);
++
++		if (kr != KERN_SUCCESS) {
++			printf("kw_kc: %s: its start routine failed (%#x)\n", getIdentifierCString(), kr);
++			return kr;
++		}
++	}
++	flags.started = 1;
++	sendPersonalitiesToCatalog(true, NULL);
++	return kOSReturnSuccess;
++}
++
++extern "C" int
++kw_oskext_start(const char *xml, kmod_info_t *kmod, const uint64_t *inits, unsigned ninits)
++{
++	OSSharedPtr<OSObject> obj = OSUnserializeXML(xml);
++	OSDictionary *dict = OSDynamicCast(OSDictionary, obj.get());
++	OSSharedPtr<OSKext> kext = OSMakeShared<OSKext>();
++	int result = -1;
++
++	if (dict && kext && kext->kwInitBridged(dict, kmod)) {
++		result = kext->kwStartBridged(inits, ninits);
++	} else {
++		printf("kw_kc: %s: not a kext (its info dictionary)\n", kmod->name);
++	}
++	return result;
++}
++#endif /* __wasm__ */
+diff --git a/libkern/libkern/c++/OSKext.h b/libkern/libkern/c++/OSKext.h
+index 50d2a87..7f46354 100644
+--- a/libkern/libkern/c++/OSKext.h
++++ b/libkern/libkern/c++/OSKext.h
+@@ -301,6 +301,13 @@ class OSKext : public OSObject
+ 
+ #endif /* XNU_KERNEL_PRIVATE */
+ 
++#if defined(__wasm__) && defined(XNU_KERNEL_PRIVATE)
++/* The wasm machine's kext bridge (osfmk/wasm/kw_kext.c, bsd/dev/wasm/kw_kc.c). */
++public:
++	bool kwInitBridged(OSDictionary * infoDict, kmod_info_t * kmod);
++	OSReturn kwStartBridged(const uint64_t * inits, unsigned ninits);
++#endif
++
+ private:
+ 
+ /*************************
+diff --git a/makedefs/MakeInc.wasm b/makedefs/MakeInc.wasm
+index a42d03c..f93648a 100644
+--- a/makedefs/MakeInc.wasm
++++ b/makedefs/MakeInc.wasm
+@@ -33,7 +33,8 @@ DEPLOYMENT_LINKER_FLAGS =
+ CFLAGS_GEN := $(filter-out -fno-c++-static-destructors -flto -DBUILT_LTO=1,$(CFLAGS_GEN)) \
+ 	-mbulk-memory -mnontrapping-fptoint -msign-ext -mmutable-globals \
+ 	-fblocks -fno-stack-protector -ffunction-sections -fdata-sections \
+-	-include $(SRCROOT)/osfmk/wasm/kw_wasm_prefix.h
++	-include $(SRCROOT)/osfmk/wasm/kw_wasm_prefix.h \
++	$(if $(KWBRIDGE),-fpass-plugin=$(KWBRIDGE))
+ CXXFLAGS_GEN = -std=gnu++2b -fsized-deallocation -fno-exceptions -fno-rtti \
+ 	-fno-c++-static-destructors $(OTHER_CXXFLAGS)
+ 
+diff --git a/osfmk/arm/thread.h b/osfmk/arm/thread.h
+index 4367878..001603b 100644
+--- a/osfmk/arm/thread.h
++++ b/osfmk/arm/thread.h
+@@ -188,6 +188,9 @@ struct machine_thread {
+ 	void                     *kw_cont_param;
+ 	int                       kw_cont_wresult;
+ 	long                      kw_jmpbuf[4];
++	/* osfmk/wasm/kw_kext.c: the arm64 stack for kext code */
++	void                     *kw_kext_stack;
++	uint64_t                  kw_kext_sp;
+ #endif
+ };
+ #endif
+diff --git a/osfmk/arm64/pcb.c b/osfmk/arm64/pcb.c
+index 7ddaf1d..b0b0997 100644
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -26,6 +26,9 @@
+  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
+  */
+ 
++#if defined(__wasm__)
++#include <vm/vm_kern_xnu.h>
++#endif
+ #include <debug.h>
+ 
+ #include <types.h>
+@@ -547,6 +550,13 @@ machine_thread_destroy(thread_t thread)
+ {
+ 	arm_context_t *thread_user_ss;
+ 
++#if defined(__wasm__)
++	if (thread->machine.kw_kext_stack) {
++		kmem_free(kernel_map, (vm_offset_t)thread->machine.kw_kext_stack, 256 * 1024);
++		thread->machine.kw_kext_stack = NULL;
++	}
++#endif
++
+ 	if (thread->machine.contextData) {
+ 		/* Disassociate the user save state from the thread before we free it. */
+ 		thread_user_ss = thread->machine.contextData;
+diff --git a/osfmk/conf/files.wasm b/osfmk/conf/files.wasm
+index 4ae4742..1ef6819 100644
+--- a/osfmk/conf/files.wasm
++++ b/osfmk/conf/files.wasm
+@@ -48,6 +48,8 @@ osfmk/wasm/copyio.c		standard
+ osfmk/wasm/pmap.c		standard
+ osfmk/wasm/intr.c		standard
+ osfmk/wasm/kwemu.c		standard
++osfmk/wasm/kw_kext.c		standard
++osfmk/wasm/never.c		standard
+ osfmk/wasm/cpu.c		standard
+ osfmk/wasm/stubs.c		standard
+ osfmk/wasm/kwcrypto.c		standard
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index c556abc..40209e1 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -724,6 +724,37 @@ DebuggerTrapWithState(debugger_op db_op, const char *db_message, const char *db_
+ {
+ 	kern_return_t ret;
+ 
++#if defined(__wasm__)
++	/*
++	 * The message straight to the host first: the console path below goes
++	 * through indirect calls, which a broken kernel may not survive.
++	 */
++	if (db_panic_str != NULL) {
++		extern void wasi_raw_write(const char *, size_t);
++		extern int vsnprintf(char *, size_t, const char *, va_list);
++		char kw_msg[512];
++		int kw_n;
++
++		if (db_panic_args != NULL) {
++			va_list kw_args;
++
++			va_copy(kw_args, *db_panic_args);
++			kw_n = vsnprintf(kw_msg, sizeof(kw_msg) - 1, db_panic_str, kw_args);
++			va_end(kw_args);
++		} else {
++			kw_n = snprintf(kw_msg, sizeof(kw_msg) - 1, "%s", db_panic_str);
++		}
++		if (kw_n > 0) {
++			if (kw_n > (int)sizeof(kw_msg) - 2) {
++				kw_n = (int)sizeof(kw_msg) - 2;
++			}
++			kw_msg[kw_n] = '\n';
++			wasi_raw_write("kw_panic: ", 10);
++			wasi_raw_write(kw_msg, (size_t)kw_n + 1);
++		}
++	}
++#endif
++
+ #if defined(__arm64__) && (DEVELOPMENT || DEBUG)
+ 	if (!PE_arm_debug_and_trace_initialized()) {
+ 		/*
+diff --git a/osfmk/wasm/cswitch.c b/osfmk/wasm/cswitch.c
+index 0bc2604..636e692 100644
+--- a/osfmk/wasm/cswitch.c
++++ b/osfmk/wasm/cswitch.c
+@@ -24,6 +24,7 @@
+ #include <arm/misc_protos.h>
+ #include <arm/machine_cpu.h>
+ #include <machine/machine_routines.h>
++#include <wasm/kw_kext.h>
+ #include <wasm/kw_machdep.h>
+ 
+ thread_t kw_current_thread;
+@@ -162,6 +163,12 @@ KW_FNTYPES(KW_FNTYPE_DECL)
+ static void
+ kw_call_continuation(thread_continue_t cont, void *param, wait_result_t wresult)
+ {
++	if ((uint64_t)(uintptr_t)cont >= kw_kext_lo) {     /* a kext's (kw_kext.c) */
++		uint64_t args[2] = { (uint64_t)(uintptr_t)param, (uint64_t)(uint32_t)wresult };
++
++		(void)kw_kext_call_args((uint64_t)(uintptr_t)cont, 2, args);
++		return;
++	}
+ #define KW_FNTYPE_CALL(n, ret, params, args)                                   \
+ 	if (kw_fntype_##n((void *)cont)) {                                     \
+ 	        (void)((ret (*) params)(uintptr_t)cont) args;                  \
+@@ -194,6 +201,12 @@ KW_FNTYPES2(KW_FNTYPE_DECL)
+ void
+ kw_call_fn2(void *fn, void *a, void *b)
+ {
++	if ((uint64_t)(uintptr_t)fn >= kw_kext_lo) {
++		uint64_t args[2] = { (uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b };
++
++		(void)kw_kext_call_args((uint64_t)(uintptr_t)fn, 2, args);
++		return;
++	}
+ #define KW_FNTYPE_CALL2(n, ret, params, args)                                  \
+ 	if (kw_fntype_##n(fn)) {                                               \
+ 	        (void)((ret (*) params)(uintptr_t)fn) args;                    \
+diff --git a/osfmk/wasm/kw_emu.h b/osfmk/wasm/kw_emu.h
+index 39e9866..7f480c2 100644
+--- a/osfmk/wasm/kw_emu.h
++++ b/osfmk/wasm/kw_emu.h
+@@ -210,6 +210,13 @@ uint32_t kw_abi_version(void);
+ #define KW_ISA_SHA512	(1ULL << 6)	/* SHA512H, SHA512H2, SHA512SU0/1 (HWCAP_SHA512);
+ 					   needs KW_ISA_SHA2: kw_set_isa drops it without */
+ #define KW_ISA_SHA3	(1ULL << 7)	/* EOR3, BCAX, RAX1, XAR (HWCAP_SHA3) */
++#define KW_ISA_PAUTH	(1ULL << 8)	/* pointer authentication (FEAT_PAuth) with
++					   no key: PAC* leave the pointer as it is,
++					   AUT* always succeed (Darwin's arm64e) */
++#define KW_ISA_LRCPC	(1ULL << 9)	/* LDAPR, LDAPRB, LDAPRH (HWCAP_LRCPC) */
++#define KW_ISA_TBI	(1ULL << 10)	/* Top Byte Ignore: data addresses' bits 63..56
++					   are not translated (TCR_EL1.TBI0); a fault
++					   reports the address without them */
+ 
+ /* The KW_ISA_* features this kwemu build implements. */
+ uint64_t kw_isa_supported(void);
+@@ -231,6 +238,14 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
+  */
+ void kw_host_reset(struct kw_cpu *cpu);
+ 
++/*
++ * Whether this CPU compiles with the JIT tier (below), when one is built in:
++ * a second struct kw_cpu on the same host (a kernel that runs guest code of
++ * its own on another one) must not, since the host's slots belong to one
++ * CPU per instance. Compiled and decoded code is dropped. On by default.
++ */
++void kw_set_jit(struct kw_cpu *cpu, uint32_t on);
++
+ /*
+  * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
+  * blocks are compiled to wasm (src/a64/jit on the ISA-neutral core in
+diff --git a/osfmk/wasm/kw_kext.c b/osfmk/wasm/kw_kext.c
+new file mode 100644
+index 0000000..b5b2b68
+--- /dev/null
++++ b/osfmk/wasm/kw_kext.c
+@@ -0,0 +1,862 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * The kext bridge's runtime: arm64e kexts (bsd/dev/wasm/kw_kc.c loads
++ * them) run in kwemu on a second struct kw_cpu, in an address space of
++ * their own: every page of the wasm memory mapped at its own address,
++ * readable and writable, so kernel pointers mean the same to both sides;
++ * only the kexts' code executable; page 0 and the kexts' import stubs not
++ * mapped. A call out of a kext is a fetch fault: at an import stub, at a
++ * function pointer the kernel gave it (a wasm table index), or at the
++ * return address of the outermost frame. The kwbridge plugin generated
++ * the wasm side of both directions (kw_kext.h).
++ *
++ * Kext code runs at "EL1" for what it reads of the CPU: TPIDR_EL1 is the
++ * current thread, DAIF follows ml_set_interrupts_enabled(); cache and TLB
++ * maintenance does nothing. Every thread that runs kext code gets an arm64
++ * stack of its own (machine.kw_kext_stack), shared by the nested calls of
++ * kext -> kernel -> kext.
++ */
++
++#include <mach/mach_types.h>
++#include <kern/debug.h>
++#include <kern/kalloc.h>
++#include <kern/misc_protos.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <kern/startup.h>
++#include <vm/vm_kern_xnu.h>
++#include <machine/machine_routines.h>
++#include <wasm/kw_emu.h>
++#include <wasm/kw_kext.h>
++#include <wasm/kw_machdep.h>
++#include <string.h>
++#include <stdarg.h>
++
++extern int vsnprintf(char *, size_t, const char *, va_list) __printflike(3, 0);
++
++uint64_t kw_kext_lo = ~0ULL;
++static uint64_t kw_kext_hi;             /* the end of the kexts' image */
++
++/*
++ * kw_ktrace=1 (a boot-arg): every call a kext makes into the kernel;
++ * kw_ktrace_kext=STR: only from kexts whose bundle ID contains STR.
++ */
++static TUNABLE(uint32_t, kw_ktrace, "kw_ktrace", 0);
++static TUNABLE_STR(kw_ktrace_kext, 64, "kw_ktrace_kext", "");
++
++/* A C string argument of a lookup-like function, for the trace. */
++static const char *
++kw_trace_str(const char *fn, uint64_t a, char *buf, size_t n)
++{
++	static const char *const strfns[] = { "fromPath", "withCString", "getProperty", "copyProperty",
++		"getObject", "SecureDT", "Lookup", "lookup", "childFromPath", "setProperty", "setName",
++		"ioctl", "sysctl", "strcmp", NULL };
++	bool want = false;
++
++	for (int i = 0; strfns[i]; i++) {
++		if (strnstr(fn, strfns[i], 128)) {
++			want = true;
++		}
++	}
++	if (!want || a < 4096 || a >= (uint64_t)__builtin_wasm_memory_size(0) * 65536) {
++		return "";
++	}
++	snprintf(buf, n, " \"%.*s\"", 60, (const char *)a);
++	return buf;
++}
++
++extern struct kw_sym __start_kw_syms[], __stop_kw_syms[];
++
++#define KW_RET          0x10ULL                 /* the outermost return address */
++#define KW_KSTACK_SIZE  (256 * 1024)
++#define KW_PG           4096ULL                 /* kwemu's page (not XNU's 16 KiB) */
++#define KW_PTE_V 0x1
++#define KW_PTE_R 0x2
++#define KW_PTE_W 0x4
++#define KW_PTE_X 0x8
++#define KW_PTE_U 0x10
++#define KW_PTE_A 0x40
++#define KW_PTE_D 0x80
++
++static struct kw_cpu *kw_kcpu;
++static uint64_t kw_kroot;
++static uint64_t kw_stub_lo, kw_stub_hi;
++static const struct kw_sym **kw_stub_sym;
++static const char *const *kw_stub_name;
++
++/* Where a pc is, for messages. */
++#define KW_KEXT_NAMES 16
++static struct {
++	char bundle[64];
++	uint64_t start, size;
++} kw_names[KW_KEXT_NAMES];
++static int kw_nnames;
++
++/* The registry: by name (binds) and by address (calls through pointers). */
++static const struct kw_sym **kw_by_name, **kw_by_addr;
++static uint32_t kw_hmask;
++
++static uint32_t
++kw_hash_str(const char *s)
++{
++	uint32_t h = 2166136261u;
++
++	while (*s) {
++		h = (h ^ (uint8_t)*s++) * 16777619u;
++	}
++	return h;
++}
++
++static uint32_t
++kw_hash_addr(uint64_t a)
++{
++	a *= 0x9e3779b97f4a7c15ULL;
++	return (uint32_t)(a >> 32);
++}
++
++static void
++kw_registry_init(void)
++{
++	size_t n = (size_t)(__stop_kw_syms - __start_kw_syms), size = 1;
++
++	while (size < 4 * n) {         /* room for the kexts' exports (kw_sym_add) */
++		size <<= 1;
++	}
++	kw_hmask = (uint32_t)size - 1;
++	{
++		vm_offset_t a = 0, b = 0;
++
++		if (kmem_alloc(kernel_map, &a, size * sizeof(void *), KMA_ZERO | KMA_KOBJECT | KMA_DATA,
++		    VM_KERN_MEMORY_OSKEXT) != KERN_SUCCESS ||
++		    kmem_alloc(kernel_map, &b, size * sizeof(void *), KMA_ZERO | KMA_KOBJECT | KMA_DATA,
++		    VM_KERN_MEMORY_OSKEXT) != KERN_SUCCESS) {
++			panic("kw_kext: no memory for the symbol registry");
++		}
++		kw_by_name = (const struct kw_sym **)a;
++		kw_by_addr = (const struct kw_sym **)b;
++	}
++	for (struct kw_sym *s = __start_kw_syms; s < __stop_kw_syms; s++) {
++		if (s->name[0]) {
++			uint32_t h = kw_hash_str(s->name) & kw_hmask;
++
++			while (kw_by_name[h] && strcmp(kw_by_name[h]->name, s->name) != 0) {
++				h = (h + 1) & kw_hmask;
++			}
++			if (!kw_by_name[h]) {
++				kw_by_name[h] = s;
++			}
++		}
++		if (!(s->flags & KW_SYM_DATA)) {
++			uint32_t h = kw_hash_addr(s->addr) & kw_hmask;
++
++			while (kw_by_addr[h] && kw_by_addr[h]->addr != s->addr) {
++				h = (h + 1) & kw_hmask;
++			}
++			if (!kw_by_addr[h] || (!kw_by_addr[h]->entry && s->entry)) {
++				kw_by_addr[h] = s;
++			}
++		}
++	}
++	printf("kw_kext: %lu kernel symbols for kexts\n", (unsigned long)n);
++}
++
++void
++kw_sym_add(const char *name, uint64_t addr, uint64_t flags)
++{
++	struct kw_sym *s;
++	uint32_t h;
++
++	if (!kw_by_name) {
++		kw_registry_init();
++	}
++	s = kalloc_type(struct kw_sym, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	{
++		size_t n = strlen(name) + 1;
++		char *copy = kalloc_data(n, Z_WAITOK | Z_NOFAIL);
++
++		memcpy(copy, name, n);
++		s->name = copy;
++	}
++	s->addr = addr;
++	s->flags = flags;
++	for (h = kw_hash_str(name) & kw_hmask; kw_by_name[h]; h = (h + 1) & kw_hmask) {
++		if (strcmp(kw_by_name[h]->name, name) == 0) {
++			return;         /* the kernel's wins */
++		}
++	}
++	kw_by_name[h] = s;
++}
++
++static const struct kw_sym *
++kw_sym_find(const char *name)
++{
++	uint32_t h;
++
++	for (h = kw_hash_str(name) & kw_hmask; kw_by_name[h]; h = (h + 1) & kw_hmask) {
++		if (strcmp(kw_by_name[h]->name, name) == 0) {
++			return kw_by_name[h];
++		}
++	}
++	return NULL;
++}
++
++/*
++ * By name, or by the name without its leading underscores: Apple's arm64
++ * assembly routines (__bzero, __memcpy_chk) and a few C names
++ * (_get_commpage_priv_address) carry more than the C functions here.
++ */
++const struct kw_sym *
++kw_sym_lookup(const char *name)
++{
++	const struct kw_sym *s;
++	char under[256];
++
++	if (!kw_by_name) {
++		kw_registry_init();
++	}
++	s = kw_sym_find(name);
++	while (s == NULL && name[0] == '_' && name[1] != 'Z' && name[1] != '\0') {
++		name++;
++		s = kw_sym_find(name);
++	}
++	if (s == NULL && strlen(name) < sizeof(under) - 1) {
++		/* ... or with one more: string.h's __asm("_strlcpy") and friends. */
++		under[0] = '_';
++		strlcpy(under + 1, name, sizeof(under) - 1);
++		s = kw_sym_find(under);
++	}
++	return s;
++}
++
++static const struct kw_sym *
++kw_sym_at(uint64_t addr)
++{
++	for (uint32_t h = kw_hash_addr(addr) & kw_hmask; kw_by_addr[h]; h = (h + 1) & kw_hmask) {
++		if (kw_by_addr[h]->addr == addr) {
++			return kw_by_addr[h];
++		}
++	}
++	return NULL;
++}
++
++static const char *
++kw_where(uint64_t pc, uint64_t *off)
++{
++	for (int i = 0; i < kw_nnames; i++) {
++		if (pc - kw_names[i].start < kw_names[i].size) {
++			*off = pc - kw_names[i].start;
++			return kw_names[i].bundle;
++		}
++	}
++	*off = pc;
++	return "?";
++}
++
++void
++kw_kext_name(const char *bundle, uint64_t start, uint64_t size)
++{
++	if (kw_nnames < KW_KEXT_NAMES) {
++		strlcpy(kw_names[kw_nnames].bundle, bundle, sizeof(kw_names[kw_nnames].bundle));
++		kw_names[kw_nnames].start = start;
++		kw_names[kw_nnames].size = size;
++		kw_nnames++;
++	}
++}
++
++/*
++ * Page tables (kw_emu.h's Sv48 layout); a table is one page, all of them
++ * from one block: one last-level table per 2 MiB of memory, and a few more.
++ */
++static uint64_t kw_pt_next, kw_pt_end;
++
++static uint64_t
++kw_pt_page(void)
++{
++	uint64_t a = kw_pt_next;
++
++	if (a >= kw_pt_end) {
++		panic("kw_kext: out of page-table pages");
++	}
++	kw_pt_next += KW_PG;
++	return a;
++}
++
++static uint64_t *
++kw_pte(uint64_t va, bool make)
++{
++	uint64_t t = kw_kroot;
++
++	for (int level = 3; level > 0; level--) {
++		uint64_t *e = (uint64_t *)t + ((va >> (12 + 9 * level)) & 511);
++
++		if (!(*e & KW_PTE_V)) {
++			if (!make) {
++				return NULL;
++			}
++			*e = (kw_pt_page() >> 12) << 10 | KW_PTE_V;
++		}
++		t = (*e >> 10) << 12;
++	}
++	return (uint64_t *)t + ((va >> 12) & 511);
++}
++
++static void
++kw_kcpu_init(void)
++{
++	vm_offset_t a = 0;
++	uint64_t mem_end = (uint64_t)__builtin_wasm_memory_size(0) * 65536;
++
++	if (kmem_alloc(kernel_map, &a, KW_CPU_SIZE, KMA_ZERO | KMA_KOBJECT | KMA_DATA,
++	    VM_KERN_MEMORY_OSKEXT) != KERN_SUCCESS) {
++		panic("kw_kext: no memory for the kext CPU");
++	}
++	kw_kcpu = (struct kw_cpu *)a;
++	kw_cpu_init(kw_kcpu);
++	kw_kcpu->phys_base = 0;
++	kw_kcpu->irq_pending = NULL;
++	kw_set_isa(kw_kcpu, kw_isa_supported());
++	kw_set_jit(kw_kcpu, 0);         /* the JIT's host slots are the user CPU's */
++	{
++		vm_size_t pts = round_page(((mem_end >> 21) + 16) * KW_PG);
++		vm_offset_t pt = 0;
++
++		if (kmem_alloc(kernel_map, &pt, pts, KMA_ZERO | KMA_KOBJECT | KMA_DATA,
++		    VM_KERN_MEMORY_OSKEXT) != KERN_SUCCESS) {
++			panic("kw_kext: no memory for page tables");
++		}
++		kw_pt_next = pt;
++		kw_pt_end = pt + pts;
++	}
++	kw_kroot = kw_pt_page();
++	/* All of memory, at its own address, but page 0. */
++	for (uint64_t va = KW_PG; va < mem_end; va += KW_PG) {
++		*kw_pte(va, true) = (va >> 12) << 10 | KW_PTE_V | KW_PTE_R | KW_PTE_W | KW_PTE_U |
++		    KW_PTE_A | KW_PTE_D;
++	}
++	kw_set_pgd(kw_kcpu, kw_kroot);
++	if (!kw_by_name) {
++		kw_registry_init();
++	}
++}
++
++extern void IOLog(const char *, ...) __printflike(1, 2);
++
++/*
++ * printf-like functions: Darwin's arm64 passes variadic arguments in
++ * 8-byte stack slots, wasm's va_list packs them by type. The format says
++ * which is which.
++ */
++static void
++kw_va_convert(const char *fmt, const uint64_t *slot, uint64_t *buf, size_t nbuf)
++{
++	uint8_t *out = (uint8_t *)buf, *end = out + nbuf * 8;
++
++#define KW_PUT(type, v) do { \
++	out = (uint8_t *)(((uintptr_t)out + sizeof(type) - 1) & ~(sizeof(type) - 1)); \
++	if (out + sizeof(type) <= end) { *(type *)out = (type)(v); out += sizeof(type); } \
++} while (0)
++	for (const char *p = fmt; *p; p++) {
++		int longs = 0;
++
++		if (*p != '%') {
++			continue;
++		}
++		p++;
++		if (*p == '%') {
++			continue;
++		}
++		for (; *p; p++) {
++			if (*p == '*') {
++				KW_PUT(int32_t, *slot++);
++			} else if (*p == 'l' || *p == 'q' || *p == 'j' || *p == 'z' || *p == 't' || *p == 'L') {
++				longs++;
++			} else if (!strchr("-+ #0123456789.h", *p)) {
++				break;
++			}
++		}
++		switch (*p) {
++		case 'd': case 'i': case 'u': case 'o': case 'x': case 'X': case 'c': case 'D': case 'U': case 'O':
++			if (longs) {
++				KW_PUT(uint64_t, *slot++);
++			} else {
++				KW_PUT(uint32_t, *slot++);
++			}
++			break;
++		case 'b':                       /* %b: value, then the bit names */
++			KW_PUT(uint32_t, *slot++);
++			KW_PUT(uint64_t, *slot++);
++			break;
++		case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A':
++		case 's': case 'p': case 'S': case 'n':
++			KW_PUT(uint64_t, *slot++);
++			break;
++		case '\0':
++			return;
++		default:
++			break;
++		}
++	}
++#undef KW_PUT
++}
++
++static int
++kw_va_format(char *dst, size_t size, const char *fmt, const uint64_t *slot)
++{
++	uint64_t buf[64];
++
++	bzero(buf, sizeof(buf));
++	kw_va_convert(fmt, slot, buf, 64);
++	return vsnprintf(dst, size, fmt, (va_list)(void *)buf);
++}
++
++static void
++kw_e_printf(struct kw_regs *r)
++{
++	char b[1024];
++
++	r->x[0] = (uint64_t)kw_va_format(b, sizeof(b), (const char *)r->x[0], (const uint64_t *)r->sp);
++	printf("%s", b);
++}
++
++static void
++kw_e_vprintf(struct kw_regs *r)
++{
++	char b[1024];
++
++	r->x[0] = (uint64_t)kw_va_format(b, sizeof(b), (const char *)r->x[0], (const uint64_t *)r->x[1]);
++	printf("%s", b);
++}
++
++static void
++kw_e_IOLog(struct kw_regs *r)
++{
++	char b[1024];
++
++	kw_va_format(b, sizeof(b), (const char *)r->x[0], (const uint64_t *)r->sp);
++	IOLog("%s", b);
++}
++
++static void
++kw_e_kprintf(struct kw_regs *r)
++{
++	char b[1024];
++
++	kw_va_format(b, sizeof(b), (const char *)r->x[0], (const uint64_t *)r->sp);
++	kprintf("%s", b);
++}
++
++static void
++kw_e_snprintf(struct kw_regs *r)
++{
++	r->x[0] = (uint64_t)kw_va_format((char *)r->x[0], (size_t)r->x[1], (const char *)r->x[2],
++	    (const uint64_t *)r->sp);
++}
++
++static void
++kw_e_panic(struct kw_regs *r)
++{
++	char b[1024];
++	uint64_t off;
++	const char *k = kw_where(r->x[30], &off);
++
++	kw_va_format(b, sizeof(b), (const char *)r->x[0], (const uint64_t *)r->sp);
++	panic("%s (from %s+%#llx)", b, k, off);
++}
++
++/*
++ * _os_log_internal(dso, log, type, format, ...): the message goes to the
++ * console. os_log's "%{public}s" qualifiers are dropped for vsnprintf.
++ */
++static void
++kw_e_os_log(struct kw_regs *r)
++{
++	const char *fmt = (const char *)r->x[3];
++	char f[512], b[1024];
++	size_t o = 0;
++
++	for (const char *p = fmt; *p && o < sizeof(f) - 1; p++) {
++		if (p[0] == '%' && p[1] == '{') {
++			const char *e = strchr(p + 2, '}');
++
++			if (e != NULL) {
++				f[o++] = '%';
++				p = e;
++				continue;
++			}
++		}
++		f[o++] = *p;
++	}
++	f[o] = '\0';
++	kw_va_format(b, sizeof(b), f, (const uint64_t *)r->sp);
++	printf("%s\n", b);
++}
++
++/* devfs_make_node(dev, type, uid, gid, perms, fmt, ...): the name formatted. */
++extern void *devfs_make_node(int dev, int type, uint32_t uid, uint32_t gid, int perms, const char *fmt, ...);
++
++static void
++kw_e_devfs_make_node(struct kw_regs *r)
++{
++	char name[128];
++
++	kw_va_format(name, sizeof(name), (const char *)r->x[5], (const uint64_t *)r->sp);
++	r->x[0] = (uint64_t)(uintptr_t)devfs_make_node((int)r->x[0], (int)r->x[1], (uint32_t)r->x[2],
++	    (uint32_t)r->x[3], (int)r->x[4], "%s", name);
++}
++
++/* sscanf(str, fmt, ...): every conversion takes a pointer, so the stack is the va_list. */
++extern int vsscanf(const char *, const char *, va_list);
++
++static void
++kw_e_sscanf(struct kw_regs *r)
++{
++	r->x[0] = (uint64_t)(int64_t)vsscanf((const char *)r->x[0], (const char *)r->x[1], (va_list)(void *)r->sp);
++}
++
++static struct kw_sym kw_manual[] = {
++	{ "sscanf", 0, kw_e_sscanf, 0 },
++	{ "devfs_make_node", 0, kw_e_devfs_make_node, 0 },
++	{ "_os_log_internal", 0, kw_e_os_log, 0 },
++	{ "printf", 0, kw_e_printf, 0 },
++	{ "vprintf", 0, kw_e_vprintf, 0 },
++	{ "IOLog", 0, kw_e_IOLog, 0 },
++	{ "kprintf", 0, kw_e_kprintf, 0 },
++	{ "snprintf", 0, kw_e_snprintf, 0 },
++	{ "panic", 0, kw_e_panic, 0 },
++};
++
++/* The entry a kext's call to `name` takes: a manual one, or the registry's. */
++static const struct kw_sym *
++kw_callable(const char *name)
++{
++	for (size_t i = 0; i < sizeof(kw_manual) / sizeof(kw_manual[0]); i++) {
++		if (strcmp(kw_manual[i].name, name) == 0) {
++			return &kw_manual[i];
++		}
++	}
++	return kw_sym_lookup(name);
++}
++
++int
++kw_kext_map(uint64_t base, uint64_t size, uint64_t stub_lo, uint64_t stub_hi,
++    const char *const *import_names)
++{
++	uint64_t n = (stub_hi - stub_lo) / 4;
++
++	if (!kw_kcpu) {
++		kw_kcpu_init();
++	}
++	kw_stub_lo = stub_lo;
++	kw_stub_hi = stub_hi;
++	kw_stub_name = import_names;
++	kw_stub_sym = kalloc_type(const struct kw_sym *, n, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	for (uint64_t i = 0; i < n; i++) {
++		if (import_names[i]) {
++			kw_stub_sym[i] = kw_callable(import_names[i]);
++		}
++	}
++	for (uint64_t va = stub_lo & ~(KW_PG - 1); va < stub_hi; va += KW_PG) {
++		*kw_pte(va, true) = 0;
++	}
++	kw_flush_tlb_all(kw_kcpu);
++	if (kw_kext_lo > base) {
++		kw_kext_lo = base;
++	}
++	if (kw_kext_hi < base + size) {
++		kw_kext_hi = base + size;
++	}
++	return 0;
++}
++
++void
++kw_kext_exec(uint64_t start, uint64_t size)
++{
++	for (uint64_t va = start & ~(KW_PG - 1); va < start + size; va += KW_PG) {
++		*kw_pte(va, true) |= KW_PTE_X;
++	}
++	kw_flush_tlb_all(kw_kcpu);
++}
++
++/* The few EL1 system registers kexts read or write. */
++#define KW_SR(op0, op1, crn, crm, op2) \
++	((((op0) & 1) << 14) | ((op1) << 11) | ((crn) << 7) | ((crm) << 3) | (op2))
++
++static bool
++kw_sysreg(struct kw_regs *r, uint32_t insn)
++{
++	unsigned rt = insn & 31;
++
++	if ((insn & 0xfff00000) == 0xd5300000) {          /* MRS */
++		uint64_t v = 0;
++
++		switch ((insn >> 5) & 0x7fff) {
++		case KW_SR(3, 0, 13, 0, 4):                 /* TPIDR_EL1 */
++			v = (uint64_t)current_thread();
++			break;
++		case KW_SR(3, 3, 4, 2, 1):                  /* DAIF */
++			v = ml_get_interrupts_enabled() ? 0 : 0x3c0;
++			break;
++		case KW_SR(3, 0, 4, 2, 2):                  /* CurrentEL */
++			v = 1 << 2;
++			break;
++		case KW_SR(3, 0, 0, 0, 5):                  /* MPIDR_EL1 */
++			v = 0x80000000ULL | cpu_number();
++			break;
++		default:
++			break;                              /* ID registers and the rest: 0 */
++		}
++		if (rt != 31) {
++			r->x[rt] = v;
++		}
++		return true;
++	}
++	if ((insn & 0xfff00000) == 0xd5100000) {          /* MSR (register) */
++		if (((insn >> 5) & 0x7fff) == KW_SR(3, 3, 4, 2, 1)) {
++			ml_set_interrupts_enabled(!((rt == 31 ? 0 : r->x[rt]) & 0x80));
++		}
++		return true;
++	}
++	if ((insn & 0xfff8f01f) == 0xd500401f) {          /* MSR (immediate): PSTATE */
++		unsigned op1 = (insn >> 16) & 7, crm = (insn >> 8) & 15, op2 = (insn >> 5) & 7;
++
++		if (op1 == 3 && (op2 == 6 || op2 == 7) && (crm & 2)) {  /* DAIFSet, DAIFClr: I */
++			ml_set_interrupts_enabled(op2 == 7);
++		}
++		return true;
++	}
++	if ((insn & 0xfff80000) == 0xd5080000) {          /* SYS: DC, IC, TLBI, AT */
++		return true;
++	}
++	return false;
++}
++
++/* kw_ktrace=2: one instruction at a time, the last pcs kept for a panic. */
++static uint64_t kw_trail[32];
++static unsigned kw_ntrail;
++
++static void
++kw_trail_dump(void)
++{
++	for (unsigned i = 0; i < 32 && i < kw_ntrail; i++) {
++		uint64_t pc = kw_trail[(kw_ntrail - 1 - i) & 31], off;
++		const char *k = kw_where(pc, &off);
++
++		printf("kw_kext: trail %u: %s+%#llx\n", i, k, off);
++	}
++}
++
++/* Run arm64 code from r until it returns to KW_RET. */
++#define KW_KEXT_SLICE   (4u << 20)      /* instructions between yields */
++
++static void
++kw_kext_run(struct kw_regs *r)
++{
++	thread_t th = current_thread();
++	uint64_t ran = 0;
++
++	for (;;) {
++		uint32_t ev;
++
++		kw_clear_reservation(kw_kcpu);
++		kw_kcpu->budget = kw_ktrace >= 2 ? 1 : KW_KEXT_SLICE;
++		if (kw_ktrace >= 2) {
++			kw_trail[kw_ntrail++ & 31] = r->pc;
++		}
++		ev = kw_run(kw_kcpu, r);
++		if (ev != KW_EV_BUDGET && ev != KW_EV_FAULT && kw_ktrace >= 2) {
++			kw_trail_dump();
++		}
++		/*
++		 * A pc the kexts' tables do not map is a call out: a stub, or a
++		 * kernel function by its table index (which kwemu reports as a
++		 * misaligned pc when the index is not a multiple of four).
++		 */
++		if (ev == KW_EV_MISALIGNED && kw_kcpu->ev.addr == r->pc) {
++			ev = KW_EV_FAULT;
++			kw_kcpu->ev.access = KW_ACCESS_EXEC;
++		}
++		switch (ev) {
++		case KW_EV_BUDGET:
++			/*
++			 * Threads are cooperative here: a kext that waits for another
++			 * thread (a spin, a flag) must let it run. A very long run is
++			 * reported once: a loop that waits for nothing.
++			 */
++			ran += KW_KEXT_SLICE;
++			if (ran == 256 * (uint64_t)KW_KEXT_SLICE) {
++				uint64_t off, loff;
++				const char *k = kw_where(r->pc, &off);
++				const char *l = kw_where(r->x[30], &loff);
++
++				printf("kw_kext: %s+%#llx runs for %llu M instructions (lr %s+%#llx, x0 %#llx x8 %#llx)\n",
++				    k, off, ran >> 20, l, loff, r->x[0], r->x[8]);
++			}
++			if (kw_ktrace < 2) {
++				thread_block(THREAD_CONTINUE_NULL);
++			}
++			continue;
++		case KW_EV_FAULT:
++			if (kw_kcpu->ev.access == KW_ACCESS_EXEC) {
++				uint64_t pc = r->pc;
++				const struct kw_sym *s = NULL;
++
++				if (pc == KW_RET) {
++					return;
++				}
++				if (pc >= kw_stub_lo && pc < kw_stub_hi) {
++					uint64_t i = (pc - kw_stub_lo) / 4;
++
++					s = kw_stub_sym[i];
++					if (!s || !s->entry) {
++						panic("kw_kext: a kext called %s, which this kernel %s",
++						    kw_stub_name[i], s ? "cannot call from arm64" : "does not have");
++					}
++				} else if ((s = kw_sym_at(pc)) != NULL && !s->entry && s->name[0]) {
++					s = kw_callable(s->name);
++				}
++				if (!s || !s->entry) {
++					uint64_t off, loff;
++					const char *k = kw_where(r->x[30], &off);
++
++					(void)kw_where(pc, &loff);
++					panic("kw_kext: jump to %#llx (%s) from %s+%#llx", pc,
++					    s ? "a kernel function with no entry" : "nowhere", k, off);
++				}
++				{
++					uint64_t off;
++					const char *k = kw_where(r->x[30], &off);
++					bool trace = kw_ktrace && (kw_ktrace_kext[0] == '\0' || strnstr(k, kw_ktrace_kext, 128));
++					char b0[80], b1[80];
++
++					if (trace) {
++						printf("kw_kext: %s+%#llx -> %s(%#llx%s, %#llx%s, %#llx)\n", k, off,
++						    s->name[0] ? s->name : "?", r->x[0], kw_trace_str(s->name, r->x[0], b0, sizeof(b0)),
++						    r->x[1], kw_trace_str(s->name, r->x[1], b1, sizeof(b1)), r->x[2]);
++					}
++					th->machine.kw_kext_sp = r->sp;
++					s->entry(r);
++					if (trace) {
++						printf("kw_kext:   = %#llx\n", r->x[0]);
++					}
++				}
++				r->pc = r->x[30];
++				continue;
++			} else {
++				uint64_t off;
++				const char *k = kw_where(r->pc, &off);
++
++				panic("kw_kext: %s fault at %#llx in %s+%#llx (lr %#llx)",
++				    kw_kcpu->ev.access == KW_ACCESS_WRITE ? "write" : "read",
++				    kw_kcpu->ev.addr, k, off, r->x[30]);
++			}
++		case KW_EV_ILLEGAL:
++			if (kw_sysreg(r, (uint32_t)kw_kcpu->ev.insn)) {
++				r->pc += 4;
++				continue;
++			}
++			OS_FALLTHROUGH;
++		default: {
++			uint64_t off;
++			const char *k = kw_where(r->pc, &off);
++
++			panic("kw_kext: event %u (insn %#llx) at %s+%#llx (lr %#llx)", ev,
++			    kw_kcpu->ev.insn, k, off, r->x[30]);
++		}
++		}
++	}
++}
++
++void
++kw_kext_call(void *fn, struct kw_xframe *f, uint32_t stack_bytes)
++{
++	thread_t th = current_thread();
++	uint64_t saved, sp;
++	struct kw_regs r;
++
++	if (!kw_kcpu || (uint64_t)(uintptr_t)fn < kw_kext_lo || (uint64_t)(uintptr_t)fn >= kw_kext_hi) {
++		/*
++		 * Not a kext's code (a user pointer, say, which the plugin's range
++		 * check cannot tell from a kext's): a table index with an entry is
++		 * called as itself.
++		 */
++		const struct kw_sym *s = kw_by_addr ? kw_sym_at((uint64_t)(uintptr_t)fn) : NULL;
++
++		if (s != NULL && s->entry != NULL) {
++			struct kw_regs r;
++
++			bzero(&r, sizeof(r));
++			for (int i = 0; i < 9; i++) {
++				r.x[i] = f->x[i];
++			}
++			for (int i = 0; i < 8; i++) {
++				r.v[i][0] = f->v[i];
++			}
++			r.sp = (uint64_t)(uintptr_t)f->stack;
++			s->entry(&r);
++			f->rx[0] = r.x[0];
++			f->rx[1] = r.x[1];
++			for (int i = 0; i < 4; i++) {
++				f->rv[i] = r.v[i][0];
++			}
++			return;
++		}
++		panic("kw_kext: call to %p is no kext's (image %#llx-%#llx)", fn, kw_kext_lo, kw_kext_hi);
++	}
++	if (!th->machine.kw_kext_stack) {
++		vm_offset_t a = 0;
++
++		if (kmem_alloc(kernel_map, &a, KW_KSTACK_SIZE, KMA_KOBJECT | KMA_DATA, VM_KERN_MEMORY_OSKEXT) != KERN_SUCCESS) {
++			panic("kw_kext: no stack");
++		}
++		th->machine.kw_kext_stack = (void *)a;
++		th->machine.kw_kext_sp = (uint64_t)a + KW_KSTACK_SIZE;
++	}
++	saved = th->machine.kw_kext_sp;
++	sp = ((saved - 128) & ~15ULL) - ((stack_bytes + 15) & ~15U);
++	if (sp < (uint64_t)th->machine.kw_kext_stack + PAGE_SIZE) {
++		panic("kw_kext: kext stack overflow");
++	}
++	memcpy((void *)sp, f->stack, stack_bytes);
++	bzero(&r, sizeof(r));
++	for (int i = 0; i < 9; i++) {
++		r.x[i] = f->x[i];
++	}
++	for (int i = 0; i < 8; i++) {
++		r.v[i][0] = f->v[i];
++	}
++	r.sp = sp;
++	r.pc = (uint64_t)fn;
++	r.x[30] = KW_RET;
++	th->machine.kw_kext_sp = sp;
++	kw_kext_run(&r);
++	th->machine.kw_kext_sp = saved;
++	f->rx[0] = r.x[0];
++	f->rx[1] = r.x[1];
++	for (int i = 0; i < 4; i++) {
++		f->rv[i] = r.v[i][0];
++	}
++}
++
++uint64_t
++kw_kext_call_args(uint64_t fn, unsigned n, const uint64_t *args)
++{
++	struct kw_xframe f;
++
++	bzero(&f, sizeof(f));
++	for (unsigned i = 0; i < n && i < 8; i++) {
++		f.x[i] = args[i];
++	}
++	kw_kext_call((void *)fn, &f, 0);
++	return f.rx[0];
++}
++
++void
++kw_kext_call_unsupported(void *fn)
++{
++	uint64_t off;
++	const char *k = kw_where((uint64_t)fn, &off);
++
++	panic("kw_kext: a call to %s+%#llx the bridge cannot make (its signature)", k, off);
++}
+diff --git a/osfmk/wasm/kw_kext.h b/osfmk/wasm/kw_kext.h
+new file mode 100644
+index 0000000..d124573
+--- /dev/null
++++ b/osfmk/wasm/kw_kext.h
+@@ -0,0 +1,77 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * The kext bridge (osfmk/wasm/kw_kext.c): arm64e kexts from a kernel
++ * collection, run by kwemu at "EL1" on the kernel's memory. The wasm side
++ * of every call between them and the kernel is generated by the kwbridge
++ * compiler plugin (kernel/tools/xnu-kwbridge.cpp in the unkernel tree),
++ * which also fixes the layouts below.
++ */
++
++#ifndef _WASM_KW_KEXT_H_
++#define _WASM_KW_KEXT_H_
++
++#include <stdint.h>
++#include <stddef.h>
++
++struct kw_regs;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* One call into arm64 code: arguments by Darwin's arm64 rules, and results. */
++struct kw_xframe {
++	uint64_t x[9];          /* x0..x7, x8 (indirect result) */
++	uint64_t v[8];          /* low 64 bits of v0..v7 */
++	uint64_t rx[2];         /* x0, x1 on return */
++	uint64_t rv[4];         /* low 64 bits of v0..v3 on return */
++	uint64_t _pad[1];
++	uint8_t stack[];        /* stack arguments, as they go at sp */
++};
++_Static_assert(offsetof(struct kw_xframe, rx) == 136, "kw_xframe.rx");
++_Static_assert(offsetof(struct kw_xframe, rv) == 152, "kw_xframe.rv");
++_Static_assert(offsetof(struct kw_xframe, stack) == 192, "kw_xframe.stack");
++
++/* A record of section kw_syms: a function or global the kexts may use. */
++struct kw_sym {
++	const char *name;       /* "" for an address-taken local function */
++	uint64_t addr;          /* the function pointer (table index) or address */
++	void (*entry)(struct kw_regs *);
++	uint64_t flags;
++};
++#define KW_SYM_DATA     0x1
++#define KW_SYM_LOCAL    0x2
++#define KW_SYM_NOENTRY  0x4     /* no generated entry (variadic, vectors) */
++#define KW_SYM_KEXT     0x8     /* a loaded kext's export (arm64 code or data) */
++
++/* A loaded kext's export, for kw_sym_lookup(). */
++void kw_sym_add(const char *name, uint64_t addr, uint64_t flags);
++
++/* Code at or above kw_kext_lo is arm64 (the plugin's range check). */
++extern uint64_t kw_kext_lo;
++
++void kw_kext_call(void *fn, struct kw_xframe *f, uint32_t stack_bytes);
++void kw_kext_call_unsupported(void *fn);
++
++/* A call from C into arm64 code with up to eight integer arguments. */
++uint64_t kw_kext_call_args(uint64_t fn, unsigned n, const uint64_t *args);
++
++const struct kw_sym *kw_sym_lookup(const char *name);
++
++/*
++ * The image of kexts at [base, base + size): code in [code ranges] runs, the
++ * stub slots [stub_lo, stub_hi) are imports (names[i], one 4-byte slot each).
++ */
++int kw_kext_map(uint64_t base, uint64_t size, uint64_t stub_lo, uint64_t stub_hi,
++    const char *const *import_names);
++void kw_kext_exec(uint64_t start, uint64_t size);
++/* Where a pc is, for messages: "bundle+offset" into buf. */
++void kw_kext_name(const char *bundle, uint64_t start, uint64_t size);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* _WASM_KW_KEXT_H_ */
+diff --git a/osfmk/wasm/never.c b/osfmk/wasm/never.c
+new file mode 100644
+index 0000000..02a3574
+--- /dev/null
++++ b/osfmk/wasm/never.c
+@@ -0,0 +1,40 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * Functions only code the wasm machine never runs calls: the kext
++ * bridge's registry (osfmk/wasm/kw_kext.c) keeps every kernel function
++ * linked, those that call these too. Deliberately without the kernel's
++ * declarations of them: each traps.
++ */
++
++#include <stdint.h>
++#include <stddef.h>
++
++extern void panic(const char *, ...) __attribute__((noreturn));
++extern int strncmp(const char *, const char *, size_t);
++
++#define KW_NEVER(name) \
++	void name(void); \
++	void name(void) { panic(#name " on wasm"); }
++
++KW_NEVER(cpu_stack_alloc)
++KW_NEVER(ml_gpu_stat_update)
++KW_NEVER(ml_hibernate_active_post)
++KW_NEVER(ml_hibernate_active_pre)
++KW_NEVER(ml_interrupt_prewarm)
++KW_NEVER(ml_map_high_window)
++KW_NEVER(ml_static_if_entry_patch)
++KW_NEVER(pmap_ledger_verify_size)
++KW_NEVER(pmap_map_block)
++
++/* libkern's assembly name for strncmp (arm64's string routines). */
++int _strncmp(const char *a, const char *b, size_t n);
++int
++_strncmp(const char *a, const char *b, size_t n)
++{
++	return strncmp(a, b, n);
++}
++
++/* libTrustCache's table of trust cache types (no trust caches here). */
++const uint8_t TCTypeConfig[4096];
+diff --git a/osfmk/wasm/trap.c b/osfmk/wasm/trap.c
+index b4591f5..ba5173e 100644
+--- a/osfmk/wasm/trap.c
++++ b/osfmk/wasm/trap.c
+@@ -259,6 +259,32 @@ kw_user_slice(thread_t th, uint64_t *budget)
+ 			(void)copyinstr(ua, path, sizeof(path), &done);
+ 			kprintf("kw_trace: pid %d path %s\n", proc_selfpid(), path);
+ 		}
++		if (n == 202 || n == 274) {     /* sysctl: the name; sysctlbyname: the string */
++			if (n == 274) {
++				char name[96] = "";
++				size_t done = 0;
++
++				(void)copyinstr(regs->x[0], name, sizeof(name), &done);
++				kprintf("kw_trace: pid %d sysctlbyname %s\n", proc_selfpid(), name);
++			} else {
++				int mib[8] = { 0 };
++				unsigned len = (unsigned)regs->x[1];
++
++				if (len > 8) {
++					len = 8;
++				}
++				(void)copyin(regs->x[0], mib, len * sizeof(int));
++				kprintf("kw_trace: pid %d sysctl %d.%d.%d.%d.%d.%d (%u)\n", proc_selfpid(), mib[0], mib[1],
++				    mib[2], mib[3], mib[4], mib[5], len);
++				if (mib[0] == 0 && mib[1] == 3 && regs->x[4] != 0) {      /* name2oid: the name */
++					char name[96] = "";
++					size_t done = 0;
++
++					(void)copyinstr(regs->x[4], name, sizeof(name), &done);
++					kprintf("kw_trace: pid %d   name2oid %s\n", proc_selfpid(), name);
++				}
++			}
++		}
+ 		kprintf("kw_trace: pid %d svc %lld x0 %#llx x1 %#llx x2 %#llx x3 %#llx x4 %#llx x7 %#llx\n",
+ 		    proc_selfpid(), (long long)(int64_t)regs->x[16], (unsigned long long)regs->x[0],
+ 		    (unsigned long long)regs->x[1], (unsigned long long)regs->x[2],
+diff --git a/osfmk/wasm/wasi.c b/osfmk/wasm/wasi.c
+index 4ddad49..3181035 100644
+--- a/osfmk/wasm/wasi.c
++++ b/osfmk/wasm/wasi.c
+@@ -186,6 +186,31 @@ wasi_console_write(const char *buf, size_t count)
+ 	return wasi_write(1, buf, count);
+ }
+ 
++/*
++ * The console with nothing static in the way (a corrupted kernel's last
++ * words): the iov on the stack, the data copied there too.
++ */
++void
++wasi_raw_write(const char *buf, size_t count)
++{
++	struct { uint32_t buf, len; } iov;
++	uint32_t n32 = 0;
++	char copy[256];
++
++	while (count > 0) {
++		size_t n = MIN(count, sizeof(copy));
++
++		memcpy(copy, buf, n);
++		iov.buf = wasi_ptr(copy);
++		iov.len = (uint32_t)n;
++		if (wasi_fd_write(1, wasi_ptr(&iov), 1, wasi_ptr(&n32)) != 0 || n32 == 0) {
++			return;
++		}
++		buf += n;
++		count -= n;
++	}
++}
++
+ void
+ wasi_panic_write(const char *buf, size_t count)
+ {
+diff --git a/security/mac_base.c b/security/mac_base.c
+index 9f90247..7174002 100644
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -637,11 +637,18 @@ mac_policy_register(struct mac_policy_conf *mpc, mac_policy_handle_t *handlep,
+ 	error = 0;
+ 
+ 	if (mac_late) {
++#if !defined(__wasm__)
++		/*
++		 * The wasm machine's kext bridge (bsd/dev/wasm/kw_kc.c) registers
++		 * the collection's policies from bsd_init, after mac_late, before
++		 * any user process: late by this flag, early by its intent.
++		 */
+ 		if (mpc->mpc_loadtime_flags & MPC_LOADTIME_FLAG_NOTLATE) {
+ 			printf("Module %s does not support late loading.\n",
+ 			    mpc->mpc_name);
+ 			return EPERM;
+ 		}
++#endif
+ 		mac_policy_grab_exclusive();
+ 	}
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,578 @@
+From 888a5484445f87a503d4d6de91fd7a8e5f7cb49b Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 15:40:00 +0300
+Subject: [PATCH] wasm: the host's disks as IOBlockStorageDevices
+
+From the kext's own abstract class, with our functions in its pure
+virtual slots, for IOStorageFamily, the partition schemes and APFS's
+container scheme. kwblk's nodes become kwblkN, its d_psize is the block
+size (its reads through the buffer cache came back displaced), it has a
+synchronous transfer for the nub, and rd=diskN picks the root among the
+IOMedia.
+---
+ bsd/dev/wasm/kwblk.c                  | 171 +++++++++++++---
+ iokit/Kernel/KWBlockStorageDevice.cpp | 284 ++++++++++++++++++++++++++
+ iokit/conf/files.wasm                 |   1 +
+ 3 files changed, 422 insertions(+), 34 deletions(-)
+ create mode 100644 iokit/Kernel/KWBlockStorageDevice.cpp
+
+diff --git a/bsd/dev/wasm/kwblk.c b/bsd/dev/wasm/kwblk.c
+index e6b3575..5887f67 100644
+--- a/bsd/dev/wasm/kwblk.c
++++ b/bsd/dev/wasm/kwblk.c
+@@ -16,6 +16,7 @@
+ 
+ #include <sys/param.h>
+ #include <sys/systm.h>
++#include <pexpert/pexpert.h>
+ #include <sys/buf.h>
+ #include <sys/conf.h>
+ #include <sys/disk.h>
+@@ -80,6 +81,7 @@ extern void kw_irq_establish(int irq, void (*fn)(void *), void *arg);
+ 
+ struct kwblk_slot {
+ 	struct kwblk_req s_req;         /* first: reap returns its address */
++	int *s_sync;                    /* a kwblk_io() waiter's status, instead of a buf */
+ 	buf_t s_bp;
+ 	bool s_busy;
+ 	bool s_done;
+@@ -98,6 +100,7 @@ static int kwblk_ndisks;
+ static LCK_GRP_DECLARE(kwblk_grp, "kwblk");
+ static LCK_MTX_DECLARE(kwblk_mtx, &kwblk_grp);
+ static int kwblk_pending;       /* finished asynchronous requests not yet done */
++static bool kwblk_iomedia;      /* the disks are IOMedia too (KWBlockStorageDevice.cpp): root by rd= */
+ 
+ static int
+ kwblk_unit(dev_t dev)
+@@ -135,7 +138,8 @@ kwblk_size(dev_t dev)
+ {
+ 	int unit = kwblk_unit(dev);
+ 
+-	return unit < 0 ? 0 : (int)(kwblk_disks[unit].info.size / KWBLK_SECTOR);
++	/* bdevsw's d_psize is the device's block size (set_blocksize), as a disk's. */
++	return unit < 0 ? 0 : KWBLK_SECTOR;
+ }
+ 
+ /* A request is over: the buffer's mapping, status and completion. */
+@@ -143,24 +147,103 @@ static void
+ kwblk_finish(struct kwblk_slot *s)
+ {
+ 	buf_t bp = s->s_bp;
++	int *sync = s->s_sync;
+ 	int status = s->s_req.status;
+ 
+-	if (s->s_req.op != KWBLK_OP_FLUSH) {
+-		buf_unmap(bp);
+-	}
+-	if (status != 0) {
+-		buf_seterror(bp, -status);
+-		buf_setresid(bp, buf_count(bp));
+-	} else {
+-		buf_setresid(bp, 0);
++	if (bp != NULL) {
++		if (s->s_req.op != KWBLK_OP_FLUSH) {
++			buf_unmap(bp);
++		}
++		if (status != 0) {
++			buf_seterror(bp, -status);
++			buf_setresid(bp, buf_count(bp));
++		} else {
++			buf_setresid(bp, 0);
++		}
+ 	}
+ 	lck_mtx_lock(&kwblk_mtx);
+ 	s->s_bp = NULL;
++	s->s_sync = NULL;
+ 	s->s_busy = false;
+ 	s->s_done = false;
+ 	thread_wakeup(&kwblk_slots);
++	if (sync != NULL) {
++		*sync = status != 0 ? -status : 1;
++		thread_wakeup(sync);
++	}
++	lck_mtx_unlock(&kwblk_mtx);
++	if (bp != NULL) {
++		buf_biodone(bp);
++	}
++}
++
++static struct kwblk_slot *
++kwblk_slot_take(void)
++{
++	struct kwblk_slot *s = NULL;
++
++	lck_mtx_lock(&kwblk_mtx);
++	for (;;) {
++		for (int i = 0; i < KWBLK_QUEUE_DEPTH; i++) {
++			if (!kwblk_slots[i].s_busy) {
++				s = &kwblk_slots[i];
++				break;
++			}
++		}
++		if (s != NULL) {
++			break;
++		}
++		lck_mtx_sleep(&kwblk_mtx, LCK_SLEEP_DEFAULT, &kwblk_slots, THREAD_UNINT);
++	}
++	s->s_busy = true;
++	s->s_done = false;
++	s->s_bp = NULL;
++	s->s_sync = NULL;
++	lck_mtx_unlock(&kwblk_mtx);
++	return s;
++}
++
++int kwblk_io(int unit, uint64_t sector, uint64_t bytes, uint64_t addr, bool write);
++
++/* A transfer to or from kernel memory, waited for (iokit/Kernel/KWBlockStorageDevice.cpp). */
++int
++kwblk_io(int unit, uint64_t sector, uint64_t bytes, uint64_t addr, bool write)
++{
++	struct kwblk_slot *s;
++	struct kwblk_req *req;
++	int status = 0, ret;
++
++	if (unit < 0 || unit >= kwblk_ndisks) {
++		return ENXIO;
++	}
++	if (sector * KWBLK_SECTOR + bytes > kwblk_disks[unit].info.size) {
++		return EINVAL;
++	}
++	if (bytes == 0) {
++		return 0;
++	}
++	s = kwblk_slot_take();
++	s->s_sync = &status;
++	req = &s->s_req;
++	bzero(req, __builtin_offsetof(struct kwblk_req, segs));
++	req->dev = (uint32_t)unit;
++	req->op = write ? KWBLK_OP_WRITE : KWBLK_OP_READ;
++	req->sector = sector;
++	req->bytes = bytes;
++	req->nr_segs = 1;
++	req->segs[0].addr = addr;
++	req->segs[0].len = bytes;
++	ret = wasm_driver_block_submit(req);
++	if (ret <= 0) {
++		req->status = ret;
++		kwblk_finish(s);
++	}
++	lck_mtx_lock(&kwblk_mtx);
++	while (status == 0) {
++		lck_mtx_sleep(&kwblk_mtx, LCK_SLEEP_DEFAULT, &status, THREAD_UNINT);
++	}
+ 	lck_mtx_unlock(&kwblk_mtx);
+-	buf_biodone(bp);
++	return status > 0 ? 0 : -status;
+ }
+ 
+ /* IRQ 3: mark what the host finished, and wake the thread that ends them. */
+@@ -238,26 +321,13 @@ kwblk_strategy(buf_t bp)
+ 		return;
+ 	}
+ 
+-	lck_mtx_lock(&kwblk_mtx);
+-	for (;;) {
+-		for (int i = 0; i < KWBLK_QUEUE_DEPTH; i++) {
+-			if (!kwblk_slots[i].s_busy) {
+-				s = &kwblk_slots[i];
+-				break;
+-			}
+-		}
+-		if (s != NULL) {
+-			break;
+-		}
+-		lck_mtx_sleep(&kwblk_mtx, LCK_SLEEP_DEFAULT, &kwblk_slots, THREAD_UNINT);
+-	}
+-	s->s_busy = true;
+-	s->s_done = false;
++	s = kwblk_slot_take();
+ 	s->s_bp = bp;
+-	lck_mtx_unlock(&kwblk_mtx);
+ 
+-	if (buf_map(bp, &va) != 0) {
+-		panic("kwblk: buf_map failed");
++	ret = buf_map(bp, &va);
++	if (ret != 0) {
++		panic("kwblk: buf_map failed: %d (flags %#x count %u blkno %lld upl %p uploffset %u)", ret,
++		    buf_flags(bp), buf_count(bp), (long long)buf_blkno(bp), (void *)buf_upl(bp), buf_uploffset(bp));
+ 	}
+ 	req = &s->s_req;
+ 	bzero(req, __builtin_offsetof(struct kwblk_req, segs));
+@@ -265,6 +335,7 @@ kwblk_strategy(buf_t bp)
+ 	req->op = (buf_flags(bp) & B_READ) ? KWBLK_OP_READ : KWBLK_OP_WRITE;
+ 	req->sector = (uint64_t)buf_blkno(bp);
+ 	req->bytes = buf_count(bp);
++
+ 	req->nr_segs = 1;
+ 	req->segs[0].addr = (uint64_t)(uintptr_t)va;
+ 	req->segs[0].len = buf_count(bp);
+@@ -418,11 +489,12 @@ kwblk_init(void)
+ 	for (int unit = 0; unit < kwblk_ndisks; unit++) {
+ 		struct kwblk_disk *d = &kwblk_disks[unit];
+ 
++		/* kwblkN: diskN is IOMediaBSDClient's, when IOStorageFamily is loaded. */
+ 		d->bnode = devfs_make_node(makedev(kwblk_bmajor, unit), DEVFS_BLOCK,
+-		    UID_ROOT, GID_OPERATOR, 0640, "disk%d", unit);
++		    UID_ROOT, GID_OPERATOR, 0640, "kwblk%d", unit);
+ 		d->cnode = devfs_make_node(makedev(kwblk_cmajor, unit), DEVFS_CHAR,
+-		    UID_ROOT, GID_OPERATOR, 0640, "rdisk%d", unit);
+-		printf("kwblk: disk%d: %llu MB%s\n", unit,
++		    UID_ROOT, GID_OPERATOR, 0640, "rkwblk%d", unit);
++		printf("kwblk: kwblk%d: %llu MB%s\n", unit,
+ 		    (unsigned long long)(d->info.size >> 20),
+ 		    (d->info.flags & KWBLK_F_RO) ? ", read-only" : "");
+ 	}
+@@ -434,16 +506,47 @@ kwblk_init(void)
+ }
+ 
+ int kwblk_root(char *name, unsigned int size, dev_t *root, uint32_t *flags);
++dev_t kwblk_dev(int unit);
++void kwblk_publish_iomedia(void);
++extern void kw_blockdev_publish(int unit, uint64_t size, bool ro);
+ 
+-/* IOFindBSDRoot: disk 0 when the host has a disk (ENXIO when not). */
++/* Every disk as an IOBlockStorageDevice (after IOStorageFamily is loaded). */
++void
++kwblk_publish_iomedia(void)
++{
++	kwblk_init();
++	kwblk_iomedia = true;
++	for (int unit = 0; unit < kwblk_ndisks; unit++) {
++		kw_blockdev_publish(unit, kwblk_disks[unit].info.size,
++		    (kwblk_disks[unit].info.flags & KWBLK_F_RO) != 0);
++	}
++}
++
++/* The block device of the host's disk `unit`, or NODEV (bsd/dev/wasm/kw_kc.c). */
++dev_t
++kwblk_dev(int unit)
++{
++	kwblk_init();
++	if (unit < 0 || unit >= kwblk_ndisks) {
++		return NODEV;
++	}
++	return makedev(kwblk_bmajor, unit);
++}
++
++/*
++ * IOFindBSDRoot: disk 0 when the host has a disk (ENXIO when not), unless the
++ * disks are IOMedia too and the rd= boot-arg names the root among them.
++ */
+ int
+ kwblk_root(char *name, unsigned int size, dev_t *root, uint32_t *flags)
+ {
++	char rd[32];
++
+ 	kwblk_init();
+-	if (kwblk_ndisks == 0) {
++	if (kwblk_ndisks == 0 || (kwblk_iomedia && PE_parse_boot_argn("rd", rd, sizeof(rd)))) {
+ 		return ENXIO;
+ 	}
+-	snprintf(name, size, "disk0");
++	snprintf(name, size, "kwblk0");
+ 	*root = makedev(kwblk_bmajor, 0);
+ 	*flags = 0;
+ 	return 0;
+diff --git a/iokit/Kernel/KWBlockStorageDevice.cpp b/iokit/Kernel/KWBlockStorageDevice.cpp
+new file mode 100644
+index 0000000..f2738ba
+--- /dev/null
++++ b/iokit/Kernel/KWBlockStorageDevice.cpp
+@@ -0,0 +1,284 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * The host's disks (bsd/dev/wasm/kwblk.c) as IOBlockStorageDevices, for
++ * Apple's IOStorageFamily (a closed kext the bridge loads, osfmk/wasm/
++ * kw_kext.c): its IOBlockStorageDriver attaches, publishes an IOMedia,
++ * and IOMediaBSDClient names it diskN; the partition and container
++ * schemes (APFS) follow.
++ *
++ * IOBlockStorageDevice is the kext's class, so there is no subclassing it
++ * at compile time. An instance is made with its metaclass and given a copy
++ * of its vtable in which the pure virtual slots hold our functions; the
++ * driver calls those through the bridge (table index -> entry), everything
++ * else through the kext's own code. The slot numbers are the class's
++ * (IOBlockStorageDevice.h of IOStorageFamily-337, read from the
++ * collection's __ZTV20IOBlockStorageDevice).
++ */
++
++#include <IOKit/IOService.h>
++#include <IOKit/IOMemoryDescriptor.h>
++#include <IOKit/IOPlatformExpert.h>
++#include <IOKit/IOLib.h>
++#include <libkern/c++/OSDictionary.h>
++#include <libkern/c++/OSString.h>
++#include <libkern/c++/OSMetaClass.h>
++#include <libkern/c++/OSSymbol.h>
++#include <wasm/kw_kext.h>
++
++extern "C" {
++int kwblk_io(int unit, uint64_t sector, uint64_t bytes, uint64_t addr, bool write);
++void kw_blockdev_publish(int unit, uint64_t size, bool ro);
++}
++
++/* IOStorageFamily's IOStorageCompletion. */
++struct kw_storage_completion {
++	void *target;
++	void (*action)(void *target, void *parameter, IOReturn status, UInt64 actual);
++	void *parameter;
++};
++
++/* The vtable slots we fill (the class's pure virtuals). */
++enum {
++	kSlotDoEjectMedia = 272,
++	kSlotDoFormatMedia = 273,
++	kSlotDoGetFormatCapacities = 274,
++	kSlotGetVendorString = 277,
++	kSlotGetProductString = 278,
++	kSlotGetRevisionString = 279,
++	kSlotGetAdditionalDeviceInfoString = 280,
++	kSlotReportBlockSize = 281,
++	kSlotReportEjectability = 282,
++	kSlotReportMaxValidBlock = 284,
++	kSlotReportMediaState = 285,
++	kSlotReportRemovability = 287,
++	kSlotReportWriteProtection = 288,
++	kSlotDoAsyncReadWrite = 291,
++	kVtableEntries = 326,
++};
++
++#define KW_SECTOR 512
++
++struct kw_disk {
++	IOService *dev;
++	int unit;
++	uint64_t size;
++	bool ro;
++	char product[16];
++};
++static struct kw_disk kw_disks[8];
++
++static struct kw_disk *
++kw_disk_of(IOService *self)
++{
++	for (unsigned i = 0; i < sizeof(kw_disks) / sizeof(kw_disks[0]); i++) {
++		if (kw_disks[i].dev == self) {
++			return &kw_disks[i];
++		}
++	}
++	panic("KWBlockStorageDevice: %p is not one of ours", self);
++}
++
++static IOReturn
++kw_doEjectMedia(IOService *self __unused)
++{
++	return kIOReturnUnsupported;
++}
++
++static IOReturn
++kw_doFormatMedia(IOService *self __unused, UInt64 byteCapacity __unused)
++{
++	return kIOReturnUnsupported;
++}
++
++static UInt32
++kw_doGetFormatCapacities(IOService *self, UInt64 *capacities, UInt32 capacitiesMaxCount)
++{
++	if (capacities != NULL && capacitiesMaxCount > 0) {
++		capacities[0] = kw_disk_of(self)->size;
++	}
++	return 1;
++}
++
++static char *
++kw_getVendorString(IOService *self __unused)
++{
++	return (char *)"unkernel";
++}
++
++static char *
++kw_getProductString(IOService *self)
++{
++	return kw_disk_of(self)->product;
++}
++
++static char *
++kw_getRevisionString(IOService *self __unused)
++{
++	return (char *)"1.0";
++}
++
++static char *
++kw_getAdditionalDeviceInfoString(IOService *self __unused)
++{
++	return (char *)"";
++}
++
++static IOReturn
++kw_reportBlockSize(IOService *self __unused, UInt64 *blockSize)
++{
++	*blockSize = KW_SECTOR;
++	return kIOReturnSuccess;
++}
++
++static IOReturn
++kw_reportEjectability(IOService *self __unused, bool *isEjectable)
++{
++	*isEjectable = false;
++	return kIOReturnSuccess;
++}
++
++static IOReturn
++kw_reportMaxValidBlock(IOService *self, UInt64 *maxBlock)
++{
++	*maxBlock = kw_disk_of(self)->size / KW_SECTOR - 1;
++	return kIOReturnSuccess;
++}
++
++static IOReturn
++kw_reportMediaState(IOService *self __unused, bool *mediaPresent, bool *changedState)
++{
++	*mediaPresent = true;
++	if (changedState != NULL) {
++		*changedState = false;
++	}
++	return kIOReturnSuccess;
++}
++
++static IOReturn
++kw_reportRemovability(IOService *self __unused, bool *isRemovable)
++{
++	*isRemovable = false;
++	return kIOReturnSuccess;
++}
++
++static IOReturn
++kw_reportWriteProtection(IOService *self, bool *isWriteProtected)
++{
++	*isWriteProtected = kw_disk_of(self)->ro;
++	return kIOReturnSuccess;
++}
++
++/*
++ * The transfer, synchronously (the host's reads and writes are), then the
++ * driver's completion: a kext function, called through the bridge.
++ */
++static IOReturn
++kw_doAsyncReadWrite(IOService *self, IOMemoryDescriptor *buffer, UInt64 block, UInt64 nblks,
++    void *attributes __unused, struct kw_storage_completion *completion)
++{
++	struct kw_disk *d = kw_disk_of(self);
++	bool write = (buffer->getDirection() & kIODirectionOut) != 0;
++	uint64_t bytes = nblks * KW_SECTOR;
++	IOReturn status = kIOReturnSuccess;
++	IOMemoryMap *map;
++	int err;
++
++	if (write && d->ro) {
++		status = kIOReturnNotWritable;
++	} else if ((map = buffer->map()) == NULL) {
++		status = kIOReturnVMError;
++	} else {
++		if (map->getLength() < bytes) {
++			bytes = map->getLength();
++		}
++		err = kwblk_io(d->unit, block, bytes, (uint64_t)map->getVirtualAddress(), write);
++		if (err != 0) {
++			status = kIOReturnIOError;
++		}
++		map->release();
++	}
++	if (completion != NULL && completion->action != NULL) {
++		completion->action(completion->target, completion->parameter, status,
++		    status == kIOReturnSuccess ? bytes : 0);
++	}
++	return status;
++}
++
++void
++kw_blockdev_publish(int unit, uint64_t size, bool ro)
++{
++	/*
++	 * The class is abstract (its metaclass allocates nothing): the instance
++	 * is made by hand, the kext's constructor run on it through the bridge.
++	 */
++	const OSMetaClass *mc = OSMetaClass::getMetaClassWithName(OSSymbol::withCStringNoCopy("IOBlockStorageDevice"));
++	const struct kw_sym *ctor = kw_sym_lookup("_ZN20IOBlockStorageDeviceC2EPK11OSMetaClass");
++	OSObject *obj = NULL;
++	IOService *dev;
++
++	if (mc != NULL && ctor != NULL) {
++		uint64_t args[2];
++
++		obj = (OSObject *)IOMallocZeroData(mc->getClassSize());
++		args[0] = (uint64_t)(uintptr_t)obj;
++		args[1] = (uint64_t)(uintptr_t)mc;
++		(void)kw_kext_call_args(ctor->addr, 2, args);
++	}
++	dev = OSDynamicCast(IOService, obj);
++	struct kw_disk *d = NULL;
++	OSDictionary *props;
++	uint64_t *vt;
++
++	if (dev == NULL) {
++		printf("KWBlockStorageDevice: no IOBlockStorageDevice class (IOStorageFamily?): %p %p %p\n", mc, ctor, obj);
++		return;
++	}
++	for (unsigned i = 0; i < sizeof(kw_disks) / sizeof(kw_disks[0]); i++) {
++		if (kw_disks[i].dev == NULL) {
++			d = &kw_disks[i];
++			break;
++		}
++	}
++	if (d == NULL) {
++		obj->release();
++		return;
++	}
++	d->dev = dev;
++	d->unit = unit;
++	d->size = size;
++	d->ro = ro;
++	snprintf(d->product, sizeof(d->product), "kwblk%d", unit);
++
++	/* Its vtable, with our slots. */
++	vt = (uint64_t *)IOMallocData(kVtableEntries * sizeof(uint64_t));
++	memcpy(vt, *(uint64_t **)(void *)obj, kVtableEntries * sizeof(uint64_t));
++	vt[kSlotDoEjectMedia] = (uint64_t)(uintptr_t)kw_doEjectMedia;
++	vt[kSlotDoFormatMedia] = (uint64_t)(uintptr_t)kw_doFormatMedia;
++	vt[kSlotDoGetFormatCapacities] = (uint64_t)(uintptr_t)kw_doGetFormatCapacities;
++	vt[kSlotGetVendorString] = (uint64_t)(uintptr_t)kw_getVendorString;
++	vt[kSlotGetProductString] = (uint64_t)(uintptr_t)kw_getProductString;
++	vt[kSlotGetRevisionString] = (uint64_t)(uintptr_t)kw_getRevisionString;
++	vt[kSlotGetAdditionalDeviceInfoString] = (uint64_t)(uintptr_t)kw_getAdditionalDeviceInfoString;
++	vt[kSlotReportBlockSize] = (uint64_t)(uintptr_t)kw_reportBlockSize;
++	vt[kSlotReportEjectability] = (uint64_t)(uintptr_t)kw_reportEjectability;
++	vt[kSlotReportMaxValidBlock] = (uint64_t)(uintptr_t)kw_reportMaxValidBlock;
++	vt[kSlotReportMediaState] = (uint64_t)(uintptr_t)kw_reportMediaState;
++	vt[kSlotReportRemovability] = (uint64_t)(uintptr_t)kw_reportRemovability;
++	vt[kSlotReportWriteProtection] = (uint64_t)(uintptr_t)kw_reportWriteProtection;
++	vt[kSlotDoAsyncReadWrite] = (uint64_t)(uintptr_t)kw_doAsyncReadWrite;
++	*(uint64_t **)(void *)obj = vt;
++
++	props = OSDictionary::withCapacity(2);
++	props->setObject("device-type", OSString::withCString("Generic"));
++	if (!dev->init(props)) {
++		printf("KWBlockStorageDevice: init of disk%d failed\n", unit);
++	} else if (!dev->attach(IOService::getPlatform())) {
++		printf("KWBlockStorageDevice: attach of disk%d failed\n", unit);
++	} else {
++		dev->registerService();
++		printf("KWBlockStorageDevice: disk%d, %llu MB%s\n", unit, size >> 20, ro ? ", read-only" : "");
++	}
++	props->release();
++}
+diff --git a/iokit/conf/files.wasm b/iokit/conf/files.wasm
+index 15a1149..c655ab0 100644
+--- a/iokit/conf/files.wasm
++++ b/iokit/conf/files.wasm
+@@ -2,3 +2,4 @@
+ 
+ iokit/Kernel/IOPMrootDomain.cpp    					optional iokitcpp
+ iokit/Kernel/KWPlatformExpert.cpp					optional iokitcpp
++iokit/Kernel/KWBlockStorageDevice.cpp		optional iokitcpp
+-- 
+2.53.0
+
