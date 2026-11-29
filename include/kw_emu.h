@@ -239,6 +239,14 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
 void kw_host_reset(struct kw_cpu *cpu);
 
 /*
+ * Whether this CPU compiles with the JIT tier (below), when one is built in:
+ * a second struct kw_cpu on the same host (a kernel that runs guest code of
+ * its own on another one) must not, since the host's slots belong to one
+ * CPU per instance. Compiled and decoded code is dropped. On by default.
+ */
+void kw_set_jit(struct kw_cpu *cpu, uint32_t on);
+
+/*
  * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
  * blocks are compiled to wasm (src/a64/jit on the ISA-neutral core in
  * src/emu/jitcore.zig). A library built with it imports these from wasm

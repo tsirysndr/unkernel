@@ -287,6 +287,20 @@ pub fn forgetHost(cpu: *Cpu) void {
     askHost(st);
 }
 
+/// kw_set_jit: whether this CPU compiles at all. Off, it frees its slots
+/// and compiles no more (new blocks start at `never`); the caller drops the
+/// decoded blocks, whose states would otherwise still count towards the
+/// threshold. On again, the threshold is the host's.
+pub fn setEnabled(cpu: *Cpu, on: bool) void {
+    const st = &cpu.priv.jit;
+    if (on) {
+        askHost(st);
+    } else {
+        releaseAll(cpu);
+        st.threshold = never;
+    }
+}
+
 /// Called by kw_cpu_init after the block has been zeroed.
 pub fn init(cpu: *Cpu) void {
     const st = &cpu.priv.jit;
