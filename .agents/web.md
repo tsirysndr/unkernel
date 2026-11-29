@@ -8,7 +8,7 @@ terminals ([wterm](https://wterm.dev/); more sessions over vsock) are
 tabs of Terminal windows; the guest's display, the guest preview
 (Browser), Settings and System, an app's installer and the guest's
 Wayland apps are windows too. Built with React and Tailwind (v4, a dark
-theme after Vercel's Geist), Vite (client) and Nitro (server and route
+and a light theme after Vercel's Geist), Vite (client) and Nitro (server and route
 rules), on the SDK from source. The top-level README.md describes it for
 users.
 
@@ -309,9 +309,11 @@ deploying the page needs no kernel toolchain.
   8 px, for the window's round bottom corners, which the Dock would run into.
   In a home screen app (standalone) `App.tsx` sizes `#app` to the layout viewport's height
   unless the keyboard is up (the visual viewport can stay short after it closed). The
-  status bar style is `black`, not `black-translucent`: with that, iOS 26+ makes the
+  status bar style is `black`, or `default` (white) in the light theme (index.html's
+  first script and ui.ts `showTheme()`), never `black-translucent`: with that, iOS 26+ makes the
   viewport shorter than the screen by the status bar and shows nothing below it (WebKit
-  bug 301108). iOS reads the style when the app is added to the home screen.
+  bug 301108). iOS reads the style when the app is added to the home screen, so the bar
+  keeps the theme shown then.
 - The tab's title is `<mark> unkernel`: one character for the machine's
   state (ui.ts `titleMark()`, from the store's state, label and
   `suspended`, set in the store's listener, so synchronously with each
@@ -613,7 +615,7 @@ deploying the page needs no kernel toolchain.
   (`winmenu.tsx` `windowItems()`, the same items as the top bar's app
   menu). The tiles scroll sideways when they do not fit.
 - Top bar (`TopBar.tsx`, `#topbar`): no background over the wallpaper,
-  nearly black while a maximized window is shown (`data-dark`) and in
+  nearly opaque while a maximized window is shown (`data-dark`) and in
   compact mode. The current app, one control (its icon, as
   on its Dock tile, the focused window's `meta` title, then its own title
   in a quieter tone; unkernel's mark and "Desktop" with none), a menu of

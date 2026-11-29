@@ -103,7 +103,11 @@ kwparkd, on a write to /proc/kwpark or WASM_IRQ_SNAPSHOT, parks every
 task where its whole state is in guest memory: user tasks at the top of
 user_mode_loop() (TIF_NOTIFY_SIGNAL ends interruptible sleeps; the
 syscall restarts), kernel threads at their kw_park_point(), kwparkd
-last. At the consistent point (every task parked, every other CPU
+last. On SMP, between the two phases, work under way finishes first:
+kwparkd waits up to HZ/2 for every workqueue worker to be idle, so that
+a worker in the middle of an item (a netns teardown's cleanup_net())
+is not left waiting for kernel threads that have parked.
+At the consistent point (every task parked, every other CPU
 checked in at idle) the host gets wasm_snapshot_point() and copies the
 memory, optionally after drop_caches(). Every task then resumes on a
 fresh stack through ret_from_fork and kw_park_resume(); the host drops
@@ -191,7 +195,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/panic.h            |   15 +
  arch/wasm/include/asm/park.h             |   77 ++
  arch/wasm/include/asm/pgalloc.h          |   42 +
- arch/wasm/include/asm/pgtable.h          |  535 +++++++++++
+ arch/wasm/include/asm/pgtable.h          |  535 ++++++++++
  arch/wasm/include/asm/processor.h        |   98 ++
  arch/wasm/include/asm/ptrace.h           |   72 ++
  arch/wasm/include/asm/random.h           |    8 +
@@ -201,11 +205,11 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/stacktrace.h       |   16 +
  arch/wasm/include/asm/string.h           |   30 +
  arch/wasm/include/asm/syscall.h          |   95 ++
- arch/wasm/include/asm/syscall_wrapper.h  |   55 ++
+ arch/wasm/include/asm/syscall_wrapper.h  |   55 +
  arch/wasm/include/asm/thread_info.h      |   48 +
  arch/wasm/include/asm/time.h             |   19 +
  arch/wasm/include/asm/tlbflush.h         |   30 +
- arch/wasm/include/asm/uaccess.h          |  108 +++
+ arch/wasm/include/asm/uaccess.h          |  108 ++
  arch/wasm/include/asm/unistd.h           |   13 +
  arch/wasm/include/asm/vmalloc.h          |    6 +
  arch/wasm/include/asm/wasi.h             |  143 +++
@@ -236,14 +240,14 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/irq.c                   |  307 ++++++
  arch/wasm/kernel/irqflags.c              |   10 +
  arch/wasm/kernel/kwemu_stub.c            |   51 +
- arch/wasm/kernel/park.c                  | 1122 ++++++++++++++++++++++
+ arch/wasm/kernel/park.c                  | 1158 ++++++++++++++++++++++
  arch/wasm/kernel/process.c               |  500 ++++++++++
  arch/wasm/kernel/prof.c                  |  314 ++++++
  arch/wasm/kernel/ptrace.c                |  263 +++++
  arch/wasm/kernel/random.c                |   19 +
  arch/wasm/kernel/reboot.c                |   46 +
  arch/wasm/kernel/setup.c                 |   70 ++
- arch/wasm/kernel/signal.c                |  324 +++++++
+ arch/wasm/kernel/signal.c                |  324 ++++++
  arch/wasm/kernel/smp.c                   |  204 ++++
  arch/wasm/kernel/sync.c                  |   35 +
  arch/wasm/kernel/sys.c                   |   27 +
@@ -251,8 +255,8 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/time.c                  |  124 +++
  arch/wasm/kernel/traps.c                 |  258 +++++
  arch/wasm/kernel/vmlinux.lds.S           |   89 ++
- arch/wasm/kernel/wait.c                  |  268 ++++++
- arch/wasm/kernel/wasi.c                  |  382 ++++++++
+ arch/wasm/kernel/wait.c                  |  268 +++++
+ arch/wasm/kernel/wasi.c                  |  382 +++++++
  arch/wasm/lib/Makefile                   |    4 +
  arch/wasm/lib/delay.c                    |   20 +
  arch/wasm/lib/multi3.c                   |   25 +
@@ -265,7 +269,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10377 insertions(+)
+ 106 files changed, 10413 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -5969,7 +5973,7 @@ diff --git a/arch/wasm/kernel/park.c b/arch/wasm/kernel/park.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/park.c
-@@ -0,0 +1,1122 @@
+@@ -0,0 +1,1158 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Parking: bring every task to a point where all of its state is in guest
@@ -6441,6 +6445,41 @@ new file mode 100644
 +	return deadline + (jiffies - j);
 +}
 +
++/*
++ * SMP: with the user tasks parked and every kernel thread still running,
++ * let work that is under way finish. A workqueue worker in the middle of
++ * an item may wait for other kernel threads: a netns teardown's
++ * cleanup_net() waits for grace periods, the expedited grace-period
++ * worker and other work items. Once those have parked it never gets back
++ * to its park point. An idle worker sleeps in TASK_IDLE; wait until every
++ * worker is idle, at most HZ/2 and never past the cycle's deadline.
++ */
++static int kw_park_settle_work(unsigned long deadline)
++{
++	unsigned long until = min(deadline, jiffies + HZ / 2);
++
++	if (!IS_ENABLED(CONFIG_SMP))
++		return 0;
++	while (time_before(jiffies, until)) {
++		struct task_struct *g, *t;
++		bool busy = false;
++
++		rcu_read_lock();
++		for_each_process_thread(g, t) {
++			if ((t->flags & PF_WQ_WORKER) &&
++			    !(READ_ONCE(t->__state) & TASK_NOLOAD)) {
++				busy = true;
++				break;
++			}
++		}
++		rcu_read_unlock();
++		if (!busy)
++			break;
++		schedule_timeout_idle(1);
++	}
++	return 0;	/* never fails the cycle: the phase below names a blocker */
++}
++
 +static void kw_park_cycle(void)
 +{
 +	unsigned long deadline;
@@ -6457,6 +6496,7 @@ new file mode 100644
 +	kw_park_nr_users = kw_park_nr_kthreads = 0;
 +	kw_park_nr_free = 0;	/* /proc/kwpark: this cycle's snapshot's */
 +	if (!kw_park_phase(&kw_park_users, false, deadline) &&
++	    !kw_park_settle_work(deadline) &&
 +	    !kw_park_phase(&kw_park_kthreads, true,
 +			   kw_park_drop ? kw_park_drop_caches(deadline) : deadline)) {
 +		strscpy(kw_park_blocker, "-");

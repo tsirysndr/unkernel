@@ -19,7 +19,8 @@ kernel (SMP, below).
   took, which T leaves out; 0 without them).
 - **Phases**: user tasks first (`kw_park_users`), while kernel threads still
   run, so a user task in a D-state wait for a journal commit or writeback
-  finishes it; then kernel threads (`kw_park_kthreads`); then kwparkd parks
+  finishes it; on SMP, until busy workqueue workers are idle (Settling,
+  below); then kernel threads (`kw_park_kthreads`); then kwparkd parks
   itself and sets `kw_park_final`. A task that has not parked after 2 s
   (stopped or traced, in a D-state sleep, a kernel thread without a park
   point, created but never woken) ends the cycle: every parked task is
@@ -208,12 +209,24 @@ CPUs).
   off their CPUs, so all on fresh stacks), then ends the round.
 - **Park points only SMP has**: the TREE_RCU grace-period kthread
   (`rcu_gp_kthread_loop`, at the top of its loop, where no grace period is
-  in progress; its wait for a request also ends on `kw_park_pending()`,
-  so no grace period starts while kernel threads park). A grace period in
-  flight finishes first, which takes 1-2 jiffies: the kernel-thread phase
-  is then most of a cycle's time (below). The rcu expedited workers and
-  `pool_workqueue_release` are kthread workers; migration, cpuhp and
-  ksoftirqd are smpboot threads.
+  in progress or requested; its wait for a request also ends on
+  `kw_park_pending()`). A grace period in flight or requested finishes
+  first, so that a kernel thread in `synchronize_rcu()` or `rcu_barrier()`
+  can reach its own park point; that takes 1-2 jiffies each, and the
+  kernel-thread phase is then most of a cycle's time (below). The rcu
+  expedited workers and `pool_workqueue_release` are kthread workers;
+  migration, cpuhp and ksoftirqd are smpboot threads.
+- **Settling** (`kw_park_settle_work()`): between the user and the
+  kernel-thread phases kwparkd waits, at most HZ/2, until every workqueue
+  worker is idle (sleeping in `TASK_IDLE`). A worker in the middle of an
+  item may wait for other kernel threads, and once they have parked it
+  never reaches its park point: a netns teardown's `cleanup_net()` waits
+  for grace periods, the expedited grace-period worker and other work
+  items. Without it, a cycle started right after an `unshare -n` exit
+  ended -EBUSY naming that `kworker/u*` 13 times in 15 on 2 CPUs, and 22 of
+  30 beside a loop of netns teardowns; with it none did, and the wait took
+  60-220 ms when a teardown was under way, nothing otherwise (2026-11-28,
+  base shell).
 - **The snapshot point**: every CPU but 0 is held in `arch_cpu_idle()`
   (interrupts off, RCU not watching, tick perhaps stopped) with its idle
   task's stack live in its host. For a snapshot each held CPU drains its

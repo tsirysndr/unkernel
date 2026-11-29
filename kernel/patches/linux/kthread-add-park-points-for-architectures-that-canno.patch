@@ -22,6 +22,11 @@ not redone. Waits that a wakeup does not end (wait_event*()) also end
 while kw_park_pending(), and kcompactd, kswapd and kjournald2 then skip
 their work and go back to the park point.
 
+The TREE_RCU grace-period kthread parks at the top of its loop, but only
+while no grace period is in progress or requested: a kernel thread that
+waits for one (synchronize_rcu(), rcu_barrier(), as a netns teardown's
+cleanup_net() does) could otherwise never get back to its own park point.
+
 kw_park_register_restore_notifier() adds a notifier that the arch runs
 after a snapshot was restored into a new host instance, before any other
 task resumes: for drivers whose host side did not survive.
@@ -34,13 +39,13 @@ Without CONFIG_KW_PARK all helpers are empty inlines.
  fs/jbd2/journal.c             | 25 +++++++++--
  include/linux/kw_park.h       | 80 +++++++++++++++++++++++++++++++++++
  kernel/kthread.c              | 11 +++++
- kernel/rcu/tree.c             | 25 ++++++++---
+ kernel/rcu/tree.c             | 32 +++++++++++---
  kernel/smpboot.c              |  2 +
  kernel/workqueue.c            |  4 ++
  mm/compaction.c               | 23 ++++++++--
  mm/oom_kill.c                 |  5 ++-
  mm/vmscan.c                   | 19 ++++++++-
- 12 files changed, 195 insertions(+), 15 deletions(-)
+ 12 files changed, 202 insertions(+), 15 deletions(-)
  create mode 100644 include/linux/kw_park.h
 
 diff --git a/drivers/base/devtmpfs.c b/drivers/base/devtmpfs.c
@@ -317,7 +322,7 @@ diff --git a/kernel/rcu/tree.c b/kernel/rcu/tree.c
  #include "../time/tick-internal.h"
  
  #include "tree.h"
-@@ -2299,21 +2300,26 @@ static noinline void rcu_gp_cleanup(void)
+@@ -2299,21 +2300,33 @@ static noinline void rcu_gp_cleanup(void)
  }
  
  /*
@@ -333,8 +338,14 @@ diff --git a/kernel/rcu/tree.c b/kernel/rcu/tree.c
  
  		/* Handle grace-period start. */
  		for (;;) {
-+			/* No grace period in progress: park here (kw_park.h). */
-+			kw_park_point(rcu_gp_kthread_loop, NULL);
++			/*
++			 * No grace period in progress: park here (kw_park.h),
++			 * unless one was requested. A kernel thread that waits
++			 * for a grace period (synchronize_rcu(), rcu_barrier())
++			 * cannot reach its own park point until it ends.
++			 */
++			if (!(READ_ONCE(rcu_state.gp_flags) & RCU_GP_FLAG_INIT))
++				kw_park_point(rcu_gp_kthread_loop, NULL);
  			trace_rcu_grace_period(rcu_state.name, rcu_state.gp_seq,
  					       TPS("reqwait"));
  			WRITE_ONCE(rcu_state.gp_state, RCU_GP_WAIT_GPS);
@@ -343,13 +354,14 @@ diff --git a/kernel/rcu/tree.c b/kernel/rcu/tree.c
 -					 RCU_GP_FLAG_INIT);
 +					 (READ_ONCE(rcu_state.gp_flags) &
 +					  RCU_GP_FLAG_INIT) || kw_park_pending());
-+			/* A grace period requested meanwhile starts after the resume. */
-+			if (kw_park_pending())
++			/* Parking and no grace period requested: park first. */
++			if (kw_park_pending() &&
++			    !(READ_ONCE(rcu_state.gp_flags) & RCU_GP_FLAG_INIT))
 +				continue;
  			rcu_gp_torture_wait();
  			WRITE_ONCE(rcu_state.gp_state, RCU_GP_DONE_GPS);
  			/* Locking provides needed memory barrier. */
-@@ -2336,6 +2342,15 @@ static int __noreturn rcu_gp_kthread(void *unused)
+@@ -2336,6 +2349,15 @@ static int __noreturn rcu_gp_kthread(void *unused)
  	}
  }
  
