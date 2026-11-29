@@ -1,4 +1,4 @@
-From 0241149d44b35a9ee881877bc1a23b8698bbb5da Mon Sep 17 00:00:00 2001
+From 8e67044f85fc8807306721940e9c139ec2fcc18f Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 14:31:00 +0300
 Subject: [PATCH] wasm: run user processes on every CPU
@@ -349,7 +349,7 @@ index 1c7a6fd0..f7f496b3 100644
  	wasm_memory_end = (vaddr_t)__builtin_wasm_memory_size(0) * 65536;	/* wasm pages */
  	wasm_avail_start = wasm_kernel_end;
 diff --git a/sys/arch/wasm/wasm/pmap.c b/sys/arch/wasm/wasm/pmap.c
-index 177f31c9..3bb82771 100644
+index b04470c5..dd0fd3b2 100644
 --- a/sys/arch/wasm/wasm/pmap.c
 +++ b/sys/arch/wasm/wasm/pmap.c
 @@ -10,6 +10,14 @@
@@ -612,7 +612,7 @@ index 177f31c9..3bb82771 100644
  {
  	if (pmap == pmap_kernel())
  		return;
-@@ -399,7 +500,19 @@ pmap_protect(pmap_t pmap, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
+@@ -400,7 +501,19 @@ pmap_protect(pmap_t pmap, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
  }
  
  void
@@ -633,7 +633,7 @@ index 177f31c9..3bb82771 100644
  {
  	pd_entry_t *ptep;
  
-@@ -412,8 +525,20 @@ pmap_unwire(pmap_t pmap, vaddr_t va)
+@@ -413,8 +526,20 @@ pmap_unwire(pmap_t pmap, vaddr_t va)
  	}
  }
  
@@ -656,7 +656,7 @@ index 177f31c9..3bb82771 100644
  {
  	if (pmap == pmap_kernel()) {
  		if (va < wasm_memory_end) {
-@@ -445,13 +570,26 @@ pmap_extract(pmap_t pmap, vaddr_t va, paddr_t *pap)
+@@ -446,13 +571,26 @@ pmap_extract(pmap_t pmap, vaddr_t va, paddr_t *pap)
  	}
  }
  
@@ -685,7 +685,7 @@ index 177f31c9..3bb82771 100644
  {
  	pd_entry_t *ptep, pte;
  
-@@ -470,13 +608,24 @@ pmap_user_lookup(pmap_t pmap, vaddr_t va, bool write, paddr_t *pap)
+@@ -471,13 +609,24 @@ pmap_user_lookup(pmap_t pmap, vaddr_t va, bool write, paddr_t *pap)
  	return true;
  }
  
@@ -712,7 +712,7 @@ index 177f31c9..3bb82771 100644
  {
  	pd_entry_t *ptep, pte;
  
-@@ -504,6 +653,19 @@ pmap_fault(pmap_t pmap, vaddr_t va, vm_prot_t atype)
+@@ -505,6 +654,19 @@ pmap_fault(pmap_t pmap, vaddr_t va, vm_prot_t atype)
  	return true;
  }
  
@@ -732,7 +732,7 @@ index 177f31c9..3bb82771 100644
  paddr_t
  vtophys(vaddr_t va)
  {
-@@ -551,8 +713,8 @@ pmap_copy_page(paddr_t src, paddr_t dst)
+@@ -552,8 +714,8 @@ pmap_copy_page(paddr_t src, paddr_t dst)
  }
  
  /* Lower every mapping of the page to prot; VM_PROT_NONE removes them. */
@@ -743,7 +743,7 @@ index 177f31c9..3bb82771 100644
  {
  	struct pv_entry *pv, *next;
  
-@@ -583,6 +745,14 @@ pmap_page_protect(struct vm_page *pg, vm_prot_t prot)
+@@ -584,6 +746,14 @@ pmap_page_protect(struct vm_page *pg, vm_prot_t prot)
  	}
  }
  
@@ -758,7 +758,7 @@ index 177f31c9..3bb82771 100644
  /* Gather the A/D bits of every mapping into the page; clear them if asked. */
  static int
  pmap_sync_bits(struct vm_page *pg, pd_entry_t clear)
-@@ -607,8 +777,8 @@ pmap_sync_bits(struct vm_page *pg, pd_entry_t clear)
+@@ -608,8 +778,8 @@ pmap_sync_bits(struct vm_page *pg, pd_entry_t clear)
  	return flags;
  }
  
@@ -769,7 +769,7 @@ index 177f31c9..3bb82771 100644
  {
  	int flags = pmap_sync_bits(pg, PTE_D);
  
-@@ -617,7 +787,18 @@ pmap_clear_modify(struct vm_page *pg)
+@@ -618,7 +788,18 @@ pmap_clear_modify(struct vm_page *pg)
  }
  
  bool
@@ -789,7 +789,7 @@ index 177f31c9..3bb82771 100644
  {
  	int flags = pmap_sync_bits(pg, PTE_A);
  
-@@ -626,17 +807,50 @@ pmap_clear_reference(struct vm_page *pg)
+@@ -627,17 +808,50 @@ pmap_clear_reference(struct vm_page *pg)
  }
  
  bool

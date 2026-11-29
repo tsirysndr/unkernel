@@ -1,4 +1,4 @@
-From 45ad5da60e4a2fbd4c5f3afca6557afb5d1472f2 Mon Sep 17 00:00:00 2001
+From 5dbaa5c9728a38307b10533b9df3534217296f60 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 13:16:00 +0300
 Subject: [PATCH] wasm: keep the machine-dependent state per CPU

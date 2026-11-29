@@ -1,4 +1,4 @@
-From 3e0beb314401428f3f792287396d9d3967de4b0c Mon Sep 17 00:00:00 2001
+From fba4221b97b56debfd6752a69ec9f5f1a9fb1612 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 12:18:00 +0300
 Subject: [PATCH] wasm: user pmaps on Sv48 page tables
@@ -13,8 +13,8 @@ kernel pmap drops window mappings.
 ---
  sys/arch/wasm/include/cpu.h  |   1 +
  sys/arch/wasm/include/pmap.h |  29 ++-
- sys/arch/wasm/wasm/pmap.c    | 427 +++++++++++++++++++++++++++++++----
- 3 files changed, 410 insertions(+), 47 deletions(-)
+ sys/arch/wasm/wasm/pmap.c    | 428 +++++++++++++++++++++++++++++++----
+ 3 files changed, 411 insertions(+), 47 deletions(-)
 
 diff --git a/sys/arch/wasm/include/cpu.h b/sys/arch/wasm/include/cpu.h
 index 4c030b13..aac6be2b 100644
@@ -77,7 +77,7 @@ index cf49ac49..fa2b168c 100644
  #endif /* _KERNEL */
  #endif /* _WASM_PMAP_H_ */
 diff --git a/sys/arch/wasm/wasm/pmap.c b/sys/arch/wasm/wasm/pmap.c
-index 28082253..177f31c9 100644
+index 28082253..b04470c5 100644
 --- a/sys/arch/wasm/wasm/pmap.c
 +++ b/sys/arch/wasm/wasm/pmap.c
 @@ -2,10 +2,14 @@
@@ -352,7 +352,7 @@ index 28082253..177f31c9 100644
  /* Kernel mappings: identity below RAM's end, recorded in the window above. */
  void
  pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
-@@ -175,30 +314,102 @@ pmap_kremove(vaddr_t va, vsize_t size)
+@@ -175,30 +314,103 @@ pmap_kremove(vaddr_t va, vsize_t size)
  int
  pmap_enter(pmap_t pmap, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
  {
@@ -429,7 +429,8 @@ index 28082253..177f31c9 100644
 +	if (pmap == pmap_kernel())
 +		return;
 +	if ((prot & VM_PROT_READ) == 0) {
-+		pmap_remove(pmap, sva, eva);
++		/* The caller holds pmap_mtx: not pmap_remove(), which takes it. */
++		pmap_remove_locked(pmap, sva, eva);
 +		return;
 +	}
 +	for (vaddr_t va = sva; va < eva; va += PAGE_SIZE) {
@@ -460,7 +461,7 @@ index 28082253..177f31c9 100644
  }
  
  bool
-@@ -221,7 +432,76 @@ pmap_extract(pmap_t pmap, vaddr_t va, paddr_t *pap)
+@@ -221,7 +433,76 @@ pmap_extract(pmap_t pmap, vaddr_t va, paddr_t *pap)
  		}
  		return false;
  	}
@@ -538,7 +539,7 @@ index 28082253..177f31c9 100644
  }
  
  paddr_t
-@@ -242,6 +522,15 @@ pmap_copy(pmap_t dst, pmap_t src, vaddr_t dva, vsize_t len, vaddr_t sva)
+@@ -242,6 +523,15 @@ pmap_copy(pmap_t dst, pmap_t src, vaddr_t dva, vsize_t len, vaddr_t sva)
  void
  pmap_activate(lwp_t *l)
  {
@@ -554,7 +555,7 @@ index 28082253..177f31c9 100644
  }
  
  void
-@@ -261,51 +550,99 @@ pmap_copy_page(paddr_t src, paddr_t dst)
+@@ -261,51 +551,99 @@ pmap_copy_page(paddr_t src, paddr_t dst)
  	memcpy((void *)(vaddr_t)dst, (const void *)(vaddr_t)src, PAGE_SIZE);
  }
  

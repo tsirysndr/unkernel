@@ -1,4 +1,4 @@
-From 2ca0584c771d6c5187d23719dbeb32c6f5a0a798 Mon Sep 17 00:00:00 2001
+From acf08bdea555a3ebf9dd48d9fe1b853d55b112cd Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 14:34:00 +0300
 Subject: [PATCH] wasm: drive the host's disks and network from any CPU

@@ -1,4 +1,4 @@
-From aef40c4a5e83c69e84acf5bdf437f32470e56164 Mon Sep 17 00:00:00 2001
+From 6410fe13429d87925d3b129e5f78e48fbeb13b06 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 13:19:00 +0300
 Subject: [PATCH] wasm: bring up the secondary CPUs (GENERIC_MP)

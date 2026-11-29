@@ -1,4 +1,4 @@
-From 52ac8eb6a937031bad2f3282e4e699c0fd72fa3b Mon Sep 17 00:00:00 2001
+From 2f150bb94df3728b01a309b33b88ed9ecdd5de71 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 12:43:00 +0300
 Subject: [PATCH] wasm: ld at kwbus, the host's disks

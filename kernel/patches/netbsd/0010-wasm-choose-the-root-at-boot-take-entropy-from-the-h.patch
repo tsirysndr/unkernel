@@ -1,4 +1,4 @@
-From 55bd0f8af768e0c445e0d724e1cee8f6d8090e7e Mon Sep 17 00:00:00 2001
+From 21cdcea8d23b5269e4230dea310c1707365f9c54 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 12:46:00 +0300
 Subject: [PATCH] wasm: choose the root at boot, take entropy from the host

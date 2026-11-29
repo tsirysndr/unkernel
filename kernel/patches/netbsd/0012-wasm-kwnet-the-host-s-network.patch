@@ -1,4 +1,4 @@
-From 4b911a9e95d5adf96c830daa3965a4aa373eee4f Mon Sep 17 00:00:00 2001
+From 98d7ea504bd5ee9961a24ed088764a50b5a8c402 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 13:04:00 +0300
 Subject: [PATCH] wasm: kwnet, the host's network

@@ -1,4 +1,4 @@
-From 7d9926de34473c76fae7ac011d3bdf3a81c51aa7 Mon Sep 17 00:00:00 2001
+From 5a6b93e4072ee285ca8b22cbb725d06ffb3765ea Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 12:40:00 +0300
 Subject: [PATCH] uvm: keep pager bounce buffers true to their pages

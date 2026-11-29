@@ -1,4 +1,4 @@
-From e136932391d9fc99e1088b81136bbc371819e2cb Mon Sep 17 00:00:00 2001
+From e39282eeecca940e8f48c795778d8ff8d2333a80 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 14:28:00 +0300
 Subject: [PATCH] kern: keep LWPs on the CPU of their first run on wasm

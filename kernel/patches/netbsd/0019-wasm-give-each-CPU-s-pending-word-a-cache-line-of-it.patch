@@ -1,4 +1,4 @@
-From 5516a005dfd343e5611afb6f2fd63bf8100bc527 Mon Sep 17 00:00:00 2001
+From e069ea6dd1fe3f6ac557fc5e698c0fb92806d0ed Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 15:10:00 +0300
 Subject: [PATCH] wasm: give each CPU's pending word a cache line of its own
