@@ -55,7 +55,9 @@ starts them:
 
 Apple's closed arm64e kexts run too, from this Mac's own kernel
 collection (the Preboot volume's `kernelcache` of the same XNU):
-corecrypto, IOStorageFamily, APFS, AppleImage4 and what they need.
+corecrypto, IOStorageFamily, APFS, AppleImage4, AppleFileSystemDriver
+(it publishes the `boot-uuid-media` resource `rd=uuid` roots wait for)
+and what they need.
 `kernel/xnu.sh kc` packs them (`KC_KEXTS` picks the set, in dependency
 order) into `vendor/build/xnu/kexts.kwkc`, which `kernel/xnu.sh boot`
 attaches as the second disk (`KEXTS=0` leaves it out);
@@ -115,7 +117,13 @@ attaches as the second disk (`KEXTS=0` leaves it out);
   APFS container scheme publishes a container's volumes (`disk3`,
   `disk3s1` for a whole-disk container on the third disk), and
   `mount_apfs` mounts one. `rd=diskN` makes `IOFindBSDRoot` take the root
-  from IOMedia; without it kwblk's is used as before. kwblk's `d_psize`
+  from IOMedia, `rd=uuid boot-uuid=UUID` from the volume with that UUID;
+  without them kwblk's is used as before. The root wait does not give up
+  after its 60 s (the Recovery fallback needs NVRAM and a recovery
+  system): the kexts' APFS takes longer than that on the software CPU.
+  The termination actions have `IOWorkLoop::Action`'s exact type (the
+  first terminated service, a failed probe, trapped on the cast before).
+  kwblk's `d_psize`
   is the block size (`set_blocksize`), not the sector count: the reads of
   a small disk through the buffer cache came back displaced before.
 - The device tree holds what AppleImage4 reads: `/chosen/manifest-
@@ -123,15 +131,19 @@ attaches as the second disk (`KEXTS=0` leaves it out);
   NVRAM behind it; the platform expert leaves every node in the
   IODeviceTree plane (`deleteList`).
 
-Not done: an APFS root. PID 1's ignition (libignition, run by dyld in
-every process 1) asks the root for its container's Preboot volume
-(`fsctl` 'J' on `/`), fails on HFS with or without the kexts, and dyld
-goes on without it. The root needs the macOS layout (System, Data,
-Preboot with the cryptexes) with root-owned files, so building it is a
-`sudo` step (hdiutil as root), or an in-guest copy; the cryptex stage
-(an Image4-signed OS.dmg) is the open question after that.
-`kw_init=PATH` runs another program as process 1 (a shell, for a look
-around).
+An APFS root: `sudo kernel/xnu.sh image-apfs` makes
+`vendor/build/xnu/root-apfs.img` (`kernel/tools/xnu-rootfs.sh ... apfs`
+as root: a container with the system volume and an empty Preboot volume,
+the files root's as on macOS, the system volume's UUID in
+`root-apfs.img.uuid`), and `ROOT=apfs kernel/xnu.sh boot` roots on it
+through the kexts (`rd=uuid boot-uuid=`): the container mounts, the root
+hash iBoot would forward is missing ("Need authenticator", the volume is
+not sealed, so the live file system is mounted), and launchd is loaded
+from it. PID 1's ignition (libignition, run by dyld in every process 1)
+asks the root for its container's Preboot volume (`fsctl` 'J' on `/`);
+on HFS it fails and dyld goes on without it. The cryptex stage (an
+Image4-signed OS.dmg) is the open question after that. `kw_init=PATH`
+runs another program as process 1 (a shell, for a look around).
 
 ## What XNU needed
 

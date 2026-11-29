@@ -1,4 +1,4 @@
-From 3acccb5aa8f5f8a323e99c8825eb58779fac0a2f Mon Sep 17 00:00:00 2001
+From 6ae01b563ea0ab8cef80f8ca27de81c73af85493 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 01:50:00 +0300
 Subject: [PATCH] wasm: boot without hardware

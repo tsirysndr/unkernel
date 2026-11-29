@@ -1,4 +1,4 @@
-From 7b4a16412316ddc6c47c2561f84859ba9caed9f1 Mon Sep 17 00:00:00 2001
+From 2c0d2c02d7ce2fef43ff3c46a276ffe32101562d Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 23:10:00 +0300
 Subject: [PATCH] wasm: add the machine layer
@@ -41,7 +41,7 @@ pmap, context switch, traps, interrupts, the CPU and the host interface
  osfmk/wasm/copyio.c                    |  306 +++++
  osfmk/wasm/cpu.c                       |  692 ++++++++++
  osfmk/wasm/cswitch.c                   |  243 ++++
- osfmk/wasm/devicetree.c                |  160 +++
+ osfmk/wasm/devicetree.c                |  162 +++
  osfmk/wasm/intr.c                      |  307 +++++
  osfmk/wasm/kw_emu.h                    |  249 ++++
  osfmk/wasm/kw_machdep.h                |   79 ++
@@ -62,7 +62,7 @@ pmap, context switch, traps, interrupts, the CPU and the host interface
  pexpert/wasm/pe_wasm.c                 |  168 +++
  san/coverage/Makefile                  |    4 +
  san/memory/Makefile                    |    4 +
- 56 files changed, 7081 insertions(+), 24 deletions(-)
+ 56 files changed, 7083 insertions(+), 24 deletions(-)
  create mode 100644 osfmk/wasm/copyio.c
  create mode 100644 osfmk/wasm/cpu.c
  create mode 100644 osfmk/wasm/cswitch.c
@@ -2173,10 +2173,10 @@ index 0000000..0bc2604
 +}
 diff --git a/osfmk/wasm/devicetree.c b/osfmk/wasm/devicetree.c
 new file mode 100644
-index 0000000..cf4c08c
+index 0000000..e1ecc64
 --- /dev/null
 +++ b/osfmk/wasm/devicetree.c
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,162 @@
 +/*
 + * SPDX-License-Identifier: APSL-2.0
 + * Copyright (C) 2026 Tsiry Sandratraina
@@ -2296,12 +2296,14 @@ index 0000000..cf4c08c
 +
 +	/*
 +	 * The local boot policy: SIP off ("csrutil disable": every CSR_ALLOW_*
-+	 * but Apple-internal), and an unsealed root (kern_csr.c).
++	 * but Apple-internal) and "csrutil authenticated-root disable"
++	 * (CSR_ALLOW_UNAUTHENTICATED_ROOT: APFS mounts an unsealed system
++	 * volume instead of asking for the boot picker), kern_csr.c.
 +	 */
 +	n = kw_dt_node();
 +	chosen->nChildren++;
 +	kw_dt_str(n, "name", "asmb");
-+	kw_dt_u64(n, "lp-sip0", 0x7ef);
++	kw_dt_u64(n, "lp-sip0", 0xfef);
 +	kw_dt_u32(n, "lp-sip1", 1);
 +	kw_dt_u32(n, "lp-sip2", 0);
 +

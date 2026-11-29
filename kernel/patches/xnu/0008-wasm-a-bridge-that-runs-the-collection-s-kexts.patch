@@ -1,4 +1,4 @@
-From b467bf278175ec6a3a83410fc5db67666c88a504 Mon Sep 17 00:00:00 2001
+From 44fccce9ad92ec7cf3f08f024f2ecd22a0da8d72 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 15:10:00 +0300
 Subject: [PATCH] wasm: a bridge that runs the collection's kexts

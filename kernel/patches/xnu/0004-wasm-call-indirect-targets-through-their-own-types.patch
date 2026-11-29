@@ -1,4 +1,4 @@
-From af49da51a153969ab1f47318f8be3baa17d8629a Mon Sep 17 00:00:00 2001
+From 9b4cbe3edee859c8b58bb2172308ee8a557e2848 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 01:05:00 +0300
 Subject: [PATCH] wasm: call indirect targets through their own types
@@ -16,8 +16,10 @@ and strategy routines return void.
  bsd/sys/vnode.h                |   5 ++
  bsd/vfs/vfs_bio.c              |  11 +++-
  bsd/vfs/vfs_init.c             |   5 ++
+ iokit/IOKit/IOService.h        |  15 ++---
+ iokit/Kernel/IOService.cpp     |  54 +++++++++++-----
  osfmk/kern/thread_call.c       |   9 +++
- 10 files changed, 213 insertions(+), 2 deletions(-)
+ 12 files changed, 258 insertions(+), 26 deletions(-)
 
 diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
 index 0906700..a92a830 100644
@@ -370,6 +372,188 @@ index 60abb99..8ead317 100644
  {
  	return ENOTSUP;
  }
+diff --git a/iokit/IOKit/IOService.h b/iokit/IOKit/IOService.h
+index 8760283..4ab94c3 100644
+--- a/iokit/IOKit/IOService.h
++++ b/iokit/IOKit/IOService.h
+@@ -1801,19 +1801,20 @@ private:
+ 	static void waitToBecomeTerminateThread( void );
+ 	static void __attribute__((__noreturn__)) terminateThread( void * arg, wait_result_t unused );
+ 	static void terminateWorker( IOOptionBits options );
+-	static void actionWillTerminate( IOService * victim, IOOptionBits options,
+-	    OSArray * doPhase2List, bool, void * );
+-	static void actionDidTerminate( IOService * victim, IOOptionBits options,
++	/* IOWorkLoop::Action's exact type: typed indirect calls (wasm). */
++	static IOReturn actionWillTerminate( OSObject * victim, void * options,
++	    void * doPhase2List, void * user, void * );
++	static IOReturn actionDidTerminate( OSObject * victim, void * options,
+ 	    void *, void *, void *);
+ 
+-	static void actionWillStop( IOService * victim, IOOptionBits options,
++	static IOReturn actionWillStop( OSObject * victim, void * options,
+ 	    void *, void *, void *);
+-	static void actionDidStop( IOService * victim, IOOptionBits options,
++	static IOReturn actionDidStop( OSObject * victim, void * options,
+ 	    void *, void *, void *);
+ 
+-	static void actionFinalize( IOService * victim, IOOptionBits options,
++	static IOReturn actionFinalize( OSObject * victim, void * options,
+ 	    void *, void *, void *);
+-	static void actionStop( IOService * client, IOService * provider,
++	static IOReturn actionStop( OSObject * provider, void * client,
+ 	    void *, void *, void *);
+ 
+ 	APPLE_KEXT_COMPATIBILITY_VIRTUAL
+diff --git a/iokit/Kernel/IOService.cpp b/iokit/Kernel/IOService.cpp
+index 39f62c7..f771ab2 100644
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -2981,12 +2981,16 @@ IOService::didTerminate( IOService * provider, IOOptionBits options, bool * defe
+ 	return true;
+ }
+ 
+-void
+-IOService::actionWillTerminate( IOService * victim, IOOptionBits options,
+-    OSArray * doPhase2List,
+-    bool user,
++IOReturn
++IOService::actionWillTerminate( OSObject * victim_, void * options_,
++    void * doPhase2List_,
++    void * user_,
+     void *unused3 __unused)
+ {
++	IOService *  victim = (IOService *) victim_;
++	IOOptionBits options = (IOOptionBits)(uintptr_t) options_;
++	OSArray *    doPhase2List = (OSArray *) doPhase2List_;
++	bool         user = (bool)(uintptr_t) user_;
+ 	OSIterator * iter;
+ 	IOService *  client;
+ 	bool         ok;
+@@ -3014,13 +3018,16 @@ IOService::actionWillTerminate( IOService * victim, IOOptionBits options,
+ 		}
+ 		iter->release();
+ 	}
++	return kIOReturnSuccess;
+ }
+ 
+-void
+-IOService::actionDidTerminate( IOService * victim, IOOptionBits options,
++IOReturn
++IOService::actionDidTerminate( OSObject * victim_, void * options_,
+     void *unused1 __unused, void *unused2 __unused,
+     void *unused3 __unused )
+ {
++	IOService *  victim = (IOService *) victim_;
++	IOOptionBits options = (IOOptionBits)(uintptr_t) options_;
+ 	OSIterator * iter;
+ 	IOService *  client;
+ 	bool         defer;
+@@ -3052,14 +3059,17 @@ IOService::actionDidTerminate( IOService * victim, IOOptionBits options,
+ 		}
+ 		iter->release();
+ 	}
++	return kIOReturnSuccess;
+ }
+ 
+ 
+-void
+-IOService::actionWillStop( IOService * victim, IOOptionBits options,
++IOReturn
++IOService::actionWillStop( OSObject * victim_, void * options_,
+     void *unused1 __unused, void *unused2 __unused,
+     void *unused3 __unused )
+ {
++	IOService *  victim = (IOService *) victim_;
++	IOOptionBits options = (IOOptionBits)(uintptr_t) options_;
+ 	OSIterator * iter;
+ 	IOService *  provider;
+ 	bool         ok;
+@@ -3083,13 +3093,16 @@ IOService::actionWillStop( IOService * victim, IOOptionBits options,
+ 		}
+ 		iter->release();
+ 	}
++	return kIOReturnSuccess;
+ }
+ 
+-void
+-IOService::actionDidStop( IOService * victim, IOOptionBits options,
++IOReturn
++IOService::actionDidStop( OSObject * victim_, void * options_,
+     void *unused1 __unused, void *unused2 __unused,
+     void *unused3 __unused )
+ {
++	IOService *  victim = (IOService *) victim_;
++	IOOptionBits options = (IOOptionBits)(uintptr_t) options_;
+ 	OSIterator * iter;
+ 	IOService *  provider;
+ 	bool defer = false;
+@@ -3118,14 +3131,17 @@ IOService::actionDidStop( IOService * victim, IOOptionBits options,
+ 		}
+ 		iter->release();
+ 	}
++	return kIOReturnSuccess;
+ }
+ 
+ 
+-void
+-IOService::actionFinalize( IOService * victim, IOOptionBits options,
++IOReturn
++IOService::actionFinalize( OSObject * victim_, void * options_,
+     void *unused1 __unused, void *unused2 __unused,
+     void *unused3 __unused )
+ {
++	IOService *  victim = (IOService *) victim_;
++	IOOptionBits options = (IOOptionBits)(uintptr_t) options_;
+ 	uint64_t regID1 = victim->getRegistryEntryID();
+ 	TLOG("%s[0x%qx]::finalize(%08llx)\n", victim->getName(), regID1, (long long)options);
+ 	IOServiceTrace(
+@@ -3135,13 +3151,16 @@ IOService::actionFinalize( IOService * victim, IOOptionBits options,
+ 		0, 0);
+ 
+ 	victim->finalize( options );
++	return kIOReturnSuccess;
+ }
+ 
+-void
+-IOService::actionStop( IOService * provider, IOService * client,
++IOReturn
++IOService::actionStop( OSObject * provider_, void * client_,
+     void *unused1 __unused, void *unused2 __unused,
+     void *unused3 __unused )
+ {
++	IOService * provider = (IOService *) provider_;
++	IOService * client = (IOService *) client_;
+ 	uint64_t regID1 = provider->getRegistryEntryID();
+ 	uint64_t regID2 = client->getRegistryEntryID();
+ 
+@@ -3160,6 +3179,7 @@ IOService::actionStop( IOService * provider, IOService * client,
+ 
+ 	TLOG("%s[0x%qx]::detach(%s[0x%qx])\n", client->getName(), regID2, provider->getName(), regID1);
+ 	client->detach( provider );
++	return kIOReturnSuccess;
+ }
+ 
+ #pragma clang diagnostic push
+@@ -3257,7 +3277,7 @@ IOService::terminateWorker( IOOptionBits options )
+ 							_workLoopAction((IOWorkLoop::Action) &actionWillStop,
+ 							    victim, (void *)(uintptr_t) options);
+ 						} else {
+-							actionWillStop(victim, options, NULL, NULL, NULL);
++							actionWillStop(victim, (void *)(uintptr_t) options, NULL, NULL, NULL);
+ 						}
+ 					}
+ 
+@@ -3271,8 +3291,8 @@ IOService::terminateWorker( IOOptionBits options )
+ 					    (void *)(uintptr_t) doPhase2List,
+ 					    (void *)(uintptr_t) false);
+ 
+-					actionWillTerminate(
+-						victim, options, doPhase2List, true, NULL);
++					actionWillTerminate(victim, (void *)(uintptr_t) options,
++					    doPhase2List, (void *)(uintptr_t) true, NULL);
+ 
+ 					didPhase2List->headQ( victim );
+ 				}
 diff --git a/osfmk/kern/thread_call.c b/osfmk/kern/thread_call.c
 index 589f6b0..c526eff 100644
 --- a/osfmk/kern/thread_call.c

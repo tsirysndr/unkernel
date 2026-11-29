@@ -180,7 +180,8 @@ do_kernel() {
 # dependency lists.
 KC_KEXTS=${KC_KEXTS:-"com.apple.driver.AppleEffaceableStorage com.apple.iokit.CoreAnalyticsFamily \
 	com.apple.iokit.IOStorageFamily com.apple.kec.corecrypto com.apple.iokit.IOCryptoAcceleratorFamily \
-	com.apple.kext.CoreTrust com.apple.security.AppleImage4 com.apple.filesystems.apfs"}
+	com.apple.kext.CoreTrust com.apple.security.AppleImage4 com.apple.filesystems.apfs \
+	com.apple.driver.AppleFileSystemDriver"}
 
 # This Mac's kernelcache of the XNU built here (its Preboot volume keeps
 # one per installed macOS).

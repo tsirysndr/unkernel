@@ -1,4 +1,4 @@
-From 288665a153c232d2193389fb33e8508c22aabb91 Mon Sep 17 00:00:00 2001
+From 5803790440e3e76a0a95f3e16e76abf798d70148 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 16:05:00 +0300
 Subject: [PATCH] wasm: what AppleImage4 reads from the device tree
@@ -66,7 +66,7 @@ index cc47da8..463d1b0 100644
  
  bool
 diff --git a/osfmk/wasm/devicetree.c b/osfmk/wasm/devicetree.c
-index cf4c08c..8834b59 100644
+index e1ecc64..79e8ec8 100644
 --- a/osfmk/wasm/devicetree.c
 +++ b/osfmk/wasm/devicetree.c
 @@ -51,7 +51,8 @@ kw_dt_prop(DeviceTreeNode *node, const char *name, const void *value, uint32_t l
@@ -98,7 +98,7 @@ index cf4c08c..8834b59 100644
 +
  	/*
  	 * The local boot policy: SIP off ("csrutil disable": every CSR_ALLOW_*
- 	 * but Apple-internal), and an unsealed root (kern_csr.c).
+ 	 * but Apple-internal) and "csrutil authenticated-root disable"
 -- 
 2.53.0
 

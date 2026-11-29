@@ -1,4 +1,4 @@
-From 2070fc733cc411a791bb3afe8c36155e793bb2c4 Mon Sep 17 00:00:00 2001
+From b5537b6342a994d871e5edbaa804cf45e40000d1 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 00:20:00 +0300
 Subject: [PATCH] vm: keep kernel memory flat on wasm
