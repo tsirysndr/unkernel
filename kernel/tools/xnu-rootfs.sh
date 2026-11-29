@@ -46,7 +46,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+say() {
+	printf 'xnu-rootfs: %s\n' "$*" >&2
+}
+
 rm -f "$out" "$out.dmg" "$out.uuid"
+say "$out: $fs, $size"
 case $fs in
 hfs)
 	hdiutil create -quiet -size "$size" -fs HFS+ -volname Macintosh -layout NONE "$out.dmg"
@@ -86,6 +91,7 @@ ln -s private/etc "$mnt/etc"
 ln -s "$dsc" "$mnt/System/Library/dyld"
 
 # dyld's arm64e shared cache: all of macOS's libraries live there.
+say "the dyld shared cache ($(du -sch "$dsc"/dyld_shared_cache_arm64e* | tail -1 | cut -f1))"
 for f in "$dsc"/dyld_shared_cache_arm64e*; do
 	cp "$f" "$mnt$dsc/"
 done
@@ -100,6 +106,7 @@ fi
 # setuid bits: the manifest (hfs-chown.py) puts back what is not root's or
 # has a set-id bit.
 for d in bin sbin usr/bin usr/sbin usr/libexec usr/lib usr/share; do
+	say "/$d"
 	cp -RPp "/$d" "$mnt/usr/../$d" 2>/dev/null || true
 done
 # The few programs only root can read (sudo, visudo): from a copy root
@@ -115,6 +122,7 @@ for f in usr/bin/sudo usr/sbin/visudo; do
 done
 mkdir -p "$mnt/private/var/db/sudo"
 cp /System/Library/CoreServices/SystemVersion.plist "$mnt/System/Library/CoreServices/"
+say "the file system bundles, the time zone database, /etc"
 # The time zone database (tzinit's boot task), UTC by default.
 mkdir -p "$mnt/private/var/db"
 cp -RP /private/var/db/timezone "$mnt/private/var/db/" 2>/dev/null || true
@@ -171,6 +179,7 @@ cp -p "$cfg/sbin/fsck" "$mnt/usr/sbin/BootCacheControl"
 
 # The brew and port tools (no packages): Homebrew's repository as the
 # installer lays it out, and MacPorts' base.
+say "brew and port"
 if [ -d /opt/homebrew/.git ]; then
 	mkdir -p "$mnt/opt"
 	# (safe.directory: under sudo, git distrusts a directory root owns.)
@@ -211,6 +220,7 @@ EOF
 if [ "$fs" = apfs ]; then
 	# Copied by root: owners and set-id bits are the host's already; the
 	# manifest's lines that are not root's, and the modes, by hand.
+	say "owners and modes"
 	chown -R 0:0 "$mnt/private/etc" "$mnt/System" "$mnt/Library" "$mnt/Applications" "$mnt/Volumes" "$mnt/sbin" 2>/dev/null || true
 	while read -r path uid gid mode; do
 		case $path in ""|\#*) continue ;; esac
@@ -228,6 +238,7 @@ if [ "$fs" = apfs ]; then
 	exit 0
 fi
 
+say "owners and modes"
 sync
 hdiutil detach -quiet "$mnt"
 
