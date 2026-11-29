@@ -1,0 +1,2083 @@
+From 965a2aa8e44f31da24eee00da540c7ebd856f661 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 22:05:00 +0300
+Subject: [PATCH] wasm: build xnu for a wasm64 machine
+
+The WASM machine config of ARM64: arm64's user ABI, the kernel compiled
+to a wasm64 module with LLVM's clang. makedefs/MakeInc.wasm holds the
+compiler and link flags, each component gets files.wasm and Makefile.wasm,
+config/MASTER.arm64.wasm.MacOSX the options. Headers that used arm
+hardware (inline asm, system registers, exclusives, TLB maintenance,
+static_if patching, Mach-O section symbols) get wasm paths, and closed
+headers (TrustCache, CodeSignature) small stand-ins.
+---
+ EXTERNAL_HEADERS/CodeSignature/Entitlements.h |  17 +
+ EXTERNAL_HEADERS/TrustCache/API.h             | 109 +++++++
+ EXTERNAL_HEADERS/os/firehose_buffer_private.h | 168 ++++++++++
+ bsd/conf/Makefile.wasm                        |  10 +
+ bsd/conf/files.wasm                           |   4 +
+ bsd/kern/kern_codesigning.c                   |   4 +-
+ bsd/net/flowhash.c                            |  12 +-
+ bsd/skywalk/core/skywalk_common.h             |  12 +-
+ bsd/sys/make_symbol_aliasing.sh               |   2 +-
+ config/MASTER.arm64.wasm.MacOSX               |  79 +++++
+ iokit/Kernel/IOPlatformExpert.cpp             |   4 +-
+ iokit/conf/Makefile.wasm                      |  10 +
+ iokit/conf/files.wasm                         |   3 +
+ libkern/conf/Makefile.wasm                    |   9 +
+ libkern/conf/files.wasm                       |   1 +
+ libkern/gen/OSDebug.cpp                       |   5 +-
+ libkern/libkern/OSAtomic.h                    |   8 +-
+ libkern/libkern/section_keywords.h            |  16 +
+ libkern/os/atomic_private.h                   |   2 +-
+ libkern/os/atomic_private_arch.h              |   2 +-
+ libsa/conf/Makefile.wasm                      |   8 +
+ libsa/conf/files.wasm                         |   1 +
+ makedefs/MakeInc.def                          |   8 +-
+ makedefs/MakeInc.kernel                       |  13 +-
+ makedefs/MakeInc.wasm                         |  69 ++++
+ makedefs/wasm-seghack                         |  15 +
+ osfmk/Makefile                                |   3 +-
+ osfmk/arm/cpu_data.h                          |  12 +-
+ osfmk/arm/locks.h                             |  11 +
+ osfmk/arm/pmap.h                              |   4 +-
+ osfmk/arm/trap.h                              |  11 +-
+ osfmk/arm64/proc_reg.h                        |   5 +
+ osfmk/conf/Makefile.wasm                      |   8 +
+ osfmk/conf/files.wasm                         |  15 +
+ osfmk/kern/bits.h                             |   4 +-
+ osfmk/kern/debug.c                            |   8 +-
+ osfmk/kern/kalloc.h                           |  12 +-
+ osfmk/kern/machine.c                          |   5 +-
+ osfmk/kern/percpu.h                           |   2 +-
+ osfmk/kern/startup.h                          |   2 +-
+ osfmk/kern/trap_telemetry.h                   |   2 +-
+ osfmk/kern/waitq.h                            |   5 +
+ osfmk/kern/zalloc.c                           |  23 ++
+ osfmk/mach/arm/vm_param.h                     |  19 +-
+ osfmk/machine/static_if.h                     |  10 +-
+ osfmk/machine/trap.h                          |   6 +
+ osfmk/vm/vm_far.h                             |   4 +-
+ osfmk/wasm/Makefile                           |  15 +
+ osfmk/wasm/kw_wasm_prefix.h                   |  62 ++++
+ osfmk/wasm/pmap.h                             | 295 ++++++++++++++++++
+ osfmk/wasm/static_if.h                        |  23 ++
+ pexpert/conf/Makefile.wasm                    |   8 +
+ pexpert/conf/files.wasm                       |   1 +
+ pexpert/pexpert/arm64/Makefile                |   3 +-
+ pexpert/pexpert/arm64/WASM.h                  |  24 ++
+ pexpert/pexpert/arm64/board_config.h          |  11 +
+ san/conf/Makefile.wasm                        |   8 +
+ san/conf/files.wasm                           |   1 +
+ security/conf/Makefile.wasm                   |   8 +
+ security/conf/files.wasm                      |   1 +
+ 60 files changed, 1178 insertions(+), 44 deletions(-)
+ create mode 100644 EXTERNAL_HEADERS/CodeSignature/Entitlements.h
+ create mode 100644 EXTERNAL_HEADERS/TrustCache/API.h
+ create mode 100644 EXTERNAL_HEADERS/os/firehose_buffer_private.h
+ create mode 100644 bsd/conf/Makefile.wasm
+ create mode 100644 bsd/conf/files.wasm
+ create mode 100644 config/MASTER.arm64.wasm.MacOSX
+ create mode 100644 iokit/conf/Makefile.wasm
+ create mode 100644 iokit/conf/files.wasm
+ create mode 100644 libkern/conf/Makefile.wasm
+ create mode 100644 libkern/conf/files.wasm
+ create mode 100644 libsa/conf/Makefile.wasm
+ create mode 100644 libsa/conf/files.wasm
+ create mode 100644 makedefs/MakeInc.wasm
+ create mode 100755 makedefs/wasm-seghack
+ create mode 100644 osfmk/conf/Makefile.wasm
+ create mode 100644 osfmk/conf/files.wasm
+ create mode 100644 osfmk/wasm/Makefile
+ create mode 100644 osfmk/wasm/kw_wasm_prefix.h
+ create mode 100644 osfmk/wasm/pmap.h
+ create mode 100644 osfmk/wasm/static_if.h
+ create mode 100644 pexpert/conf/Makefile.wasm
+ create mode 100644 pexpert/conf/files.wasm
+ create mode 100644 pexpert/pexpert/arm64/WASM.h
+ create mode 100644 san/conf/Makefile.wasm
+ create mode 100644 san/conf/files.wasm
+ create mode 100644 security/conf/Makefile.wasm
+ create mode 100644 security/conf/files.wasm
+
+diff --git a/EXTERNAL_HEADERS/CodeSignature/Entitlements.h b/EXTERNAL_HEADERS/CodeSignature/Entitlements.h
+new file mode 100644
+index 0000000..761fedb
+--- /dev/null
++++ b/EXTERNAL_HEADERS/CodeSignature/Entitlements.h
+@@ -0,0 +1,17 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * libCodeSignature's header is not open source; the wasm machine
++ * (unkernel) has no code signing monitor and needs none of it.
++ */
++#ifndef _CODESIGNATURE_ENTITLEMENTS_H_
++#define _CODESIGNATURE_ENTITLEMENTS_H_
++
++/* The entitlements kern_exec.c and NECP look for (xnu's own tests name them). */
++#define kCSWebBrowserHostEntitlement            "com.apple.developer.web-browser-engine.host"
++#define kCSWebBrowserGPUEntitlement             "com.apple.developer.web-browser-engine.gpu"
++#define kCSWebBrowserNetworkEntitlement         "com.apple.developer.web-browser-engine.networking"
++#define kCSWebBrowserWebContentEntitlement      "com.apple.developer.web-browser-engine.webcontent"
++
++#endif
+diff --git a/EXTERNAL_HEADERS/TrustCache/API.h b/EXTERNAL_HEADERS/TrustCache/API.h
+new file mode 100644
+index 0000000..d8474dd
+--- /dev/null
++++ b/EXTERNAL_HEADERS/TrustCache/API.h
+@@ -0,0 +1,109 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * libTrustCache is not open source. The types the kernel uses, for the
++ * wasm machine (unkernel), which loads no trust caches: AMFI is absent and
++ * every query finds nothing.
++ */
++#ifndef _TRUSTCACHE_API_H_
++#define _TRUSTCACHE_API_H_
++
++#include <stdint.h>
++#include <stddef.h>
++#include <stdbool.h>
++
++#define kUUIDSize               16
++#define kTCEntryHashSize        20
++
++typedef uint8_t TCType_t;
++enum {
++	kTCTypeLTRS = 0x00,
++	kTCTypeStatic = 0x00,
++	kTCTypeEngineering = 0x01,
++	kTCTypeLegacy = 0x02,
++	kTCTypeDTRS = 0x03,
++	kTCTypeCryptex1BootOS = 0x04,
++	kTCTypeCryptex1BootApp = 0x05,
++	kTCTypeTotal,
++	kTCTypeInvalid = 0xff,
++};
++
++typedef uint8_t TCQueryType_t;
++enum {
++	kTCQueryTypeStatic = 0,
++	kTCQueryTypeLoadable = 1,
++	kTCQueryTypeAll = 2,
++	kTCQueryTypeTotal,
++};
++
++typedef uint64_t TCCapabilities_t;
++#define kTCCapabilityNone       ((TCCapabilities_t)0)
++
++typedef enum {
++	kTCReturnSuccess = 0,
++	kTCReturnError = 1,
++	kTCReturnNotFound = 2,
++	kTCReturnDuplicate = 3,
++} TCReturnError_t;
++
++typedef struct _TCReturn {
++	union {
++		struct {
++			uint8_t component;
++			uint8_t error;
++			uint16_t uniqueError;
++		};
++		uint32_t rawValue;
++	};
++} TCReturn_t;
++
++typedef struct _TrustCache {
++	struct _TrustCache *next;
++	struct _TrustCache *prev;
++	TCType_t type;
++	const uint8_t *module;
++	size_t moduleSize;
++} TrustCache_t;
++
++typedef struct _TrustCacheRuntime {
++	bool allowSecondStaticTC;
++	bool allowEngineeringTC;
++	bool allowLegacyTC;
++	const TrustCache_t *staticTCList;
++	const TrustCache_t *engineeringTCList;
++	const TrustCache_t *loadableTCList;
++} TrustCacheRuntime_t;
++
++typedef struct _TrustCacheMutableRuntime {
++	TrustCache_t *dynamicTCList;
++} TrustCacheMutableRuntime_t;
++
++typedef struct _TrustCacheQueryToken {
++	const TrustCache_t *trustCache;
++	const void *trustCacheEntry;
++} TrustCacheQueryToken_t;
++
++typedef struct _TCTypeConfig {
++	const char *entitlementValue;
++} TCTypeConfig_t;
++extern const TCTypeConfig_t TCTypeConfig[kTCTypeTotal];
++
++static inline void
++trustCacheInitializeRuntime(TrustCacheRuntime_t *runtime, TrustCacheMutableRuntime_t *mutableRT,
++    bool allowSecondStaticTC, bool allowEngineeringTC, bool allowLegacyTC,
++    const void *img4Runtime)
++{
++	(void)img4Runtime;
++	runtime->allowSecondStaticTC = allowSecondStaticTC;
++	runtime->allowEngineeringTC = allowEngineeringTC;
++	runtime->allowLegacyTC = allowLegacyTC;
++	runtime->staticTCList = NULL;
++	runtime->engineeringTCList = NULL;
++	runtime->loadableTCList = NULL;
++	if (mutableRT) {
++		mutableRT->dynamicTCList = NULL;
++	}
++}
++
++#endif /* _TRUSTCACHE_API_H_ */
+diff --git a/EXTERNAL_HEADERS/os/firehose_buffer_private.h b/EXTERNAL_HEADERS/os/firehose_buffer_private.h
+new file mode 100644
+index 0000000..c8e7a79
+--- /dev/null
++++ b/EXTERNAL_HEADERS/os/firehose_buffer_private.h
+@@ -0,0 +1,168 @@
++/*
++ * Copyright (c) 2015 Apple Inc. All rights reserved.
++ *
++ * @APPLE_APACHE_LICENSE_HEADER_START@
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ *
++ * @APPLE_APACHE_LICENSE_HEADER_END@
++ */
++
++#ifndef __FIREHOSE_BUFFER_PRIVATE__
++#define __FIREHOSE_BUFFER_PRIVATE__
++
++/* From libdispatch-1521.140.2 (Apache-2.0), as the SDK installs it. */
++#ifndef OS_FIREHOSE_SPI
++#define OS_FIREHOSE_SPI 1
++#endif
++
++#if OS_FIREHOSE_SPI
++#ifdef KERNEL
++#include <stdint.h>
++#else
++#include <os/base.h>
++#include <os/availability.h>
++#include <os/base_private.h>
++#include <dispatch/dispatch.h>
++#endif
++
++#define OS_FIREHOSE_SPI_VERSION 20180226
++
++/*!
++ * @group Firehose SPI
++ * SPI intended for logd only
++ * Layout of structs is subject to change without notice
++ */
++
++#define FIREHOSE_BUFFER_LIBTRACE_HEADER_SIZE	2048ul
++#define FIREHOSE_BUFFER_KERNEL_MIN_CHUNK_COUNT	16
++#define FIREHOSE_BUFFER_KERNEL_MAX_CHUNK_COUNT	64
++
++typedef struct firehose_buffer_range_s {
++	uint16_t fbr_offset; // offset from the start of the buffer
++	uint16_t fbr_length;
++} *firehose_buffer_range_t;
++
++#ifdef KERNEL
++
++typedef struct firehose_chunk_s *firehose_chunk_t;
++
++// implemented by the kernel
++extern void __firehose_buffer_push_to_logd(firehose_buffer_t fb, bool for_io);
++extern void __firehose_critical_region_enter(void);
++extern void __firehose_critical_region_leave(void);
++extern void __firehose_allocate(vm_offset_t *addr, vm_size_t size);
++extern uint8_t __firehose_buffer_kernel_chunk_count;
++extern uint8_t __firehose_num_kernel_io_pages;
++
++#define FIREHOSE_BUFFER_KERNEL_DEFAULT_CHUNK_COUNT FIREHOSE_BUFFER_KERNEL_MIN_CHUNK_COUNT
++#define FIREHOSE_BUFFER_KERNEL_DEFAULT_IO_PAGES    8
++
++#define FIREHOSE_BUFFER_KERNEL_CHUNK_COUNT __firehose_buffer_kernel_chunk_count
++#define FIREHOSE_BUFFER_CHUNK_PREALLOCATED_COUNT (__firehose_buffer_kernel_chunk_count - 1) // the first chunk is the header
++
++// exported for the kernel
++firehose_tracepoint_t
++__firehose_buffer_tracepoint_reserve(uint64_t stamp, firehose_stream_t stream,
++		uint16_t pubsize, uint16_t privsize, uint8_t **privptr);
++
++void
++__firehose_buffer_tracepoint_flush(firehose_tracepoint_t vat,
++		firehose_tracepoint_id_u vatid);
++
++firehose_buffer_t
++__firehose_buffer_create(size_t *size);
++
++bool
++__firehose_merge_updates(firehose_push_reply_t update);
++
++int
++__firehose_kernel_configuration_valid(uint8_t chunk_count, uint8_t io_pages);
++
++#else
++
++#define __firehose_critical_region_enter()
++#define __firehose_critical_region_leave()
++
++OS_EXPORT
++const uint32_t _firehose_spi_version;
++
++OS_ALWAYS_INLINE
++static inline const uint8_t *
++_firehose_tracepoint_reader_init(firehose_chunk_t fc, const uint8_t **endptr)
++{
++	const uint8_t *start = fc->fc_data;
++	const uint8_t *end;
++
++	if (fc->fc_pos.fcp_next_entry_offs <= FIREHOSE_CHUNK_SIZE) {
++		end = fc->fc_start + fc->fc_pos.fcp_next_entry_offs;
++	} else {
++		end = start;
++	}
++	*endptr = end;
++	return start;
++}
++
++OS_ALWAYS_INLINE
++static inline firehose_tracepoint_t
++_firehose_tracepoint_reader_next(const uint8_t **ptr, const uint8_t *end)
++{
++	const uint16_t ft_size = offsetof(struct firehose_tracepoint_s, ft_data);
++	struct ft_unaligned_s {
++		struct firehose_tracepoint_s ft;
++	} __attribute__((packed, aligned(1))) *uft;
++
++	do {
++		uft = (struct ft_unaligned_s *)*ptr;
++		if (uft->ft.ft_data >= end) {
++			// reached the end
++			return NULL;
++		}
++		if (!uft->ft.ft_length) {
++			// tracepoint write didn't even start
++			return NULL;
++		}
++		if (uft->ft.ft_length > end - uft->ft.ft_data) {
++			// invalid length
++			return NULL;
++		}
++		*ptr += roundup(ft_size + uft->ft.ft_length, 8);
++		// test whether write of the tracepoint was finished
++	} while (os_unlikely(uft->ft.ft_id.ftid_value == 0));
++
++	return (firehose_tracepoint_t)uft;
++}
++
++#define firehose_tracepoint_foreach(ft, fbc) \
++		for (const uint8_t *end, *p = _firehose_tracepoint_reader_init(fbc, &end); \
++				((ft) = _firehose_tracepoint_reader_next(&p, end)); )
++
++OS_ALWAYS_INLINE
++static inline bool
++firehose_buffer_range_validate(firehose_chunk_t fc, firehose_tracepoint_t ft,
++		firehose_buffer_range_t range)
++{
++	if (range->fbr_offset + range->fbr_length > FIREHOSE_CHUNK_SIZE) {
++		return false;
++	}
++	if (fc->fc_start + range->fbr_offset < ft->ft_data + ft->ft_length) {
++		return false;
++	}
++	return true;
++}
++
++#endif // !KERNEL
++
++#endif // OS_FIREHOSE_SPI
++
++#endif // __FIREHOSE_BUFFER_PRIVATE__
+diff --git a/bsd/conf/Makefile.wasm b/bsd/conf/Makefile.wasm
+new file mode 100644
+index 0000000..768caac
+--- /dev/null
++++ b/bsd/conf/Makefile.wasm
+@@ -0,0 +1,10 @@
++######################################################################
++#BEGIN	Machine dependent Makefile fragment for wasm (unkernel)
++######################################################################
++
++kern_csr.o_INCFLAGS += -I$(SRCROOT)/osfmk
++kern_debug.o_INCFLAGS += -I$(SRCROOT)/osfmk
++
++######################################################################
++#END	Machine dependent Makefile fragment for wasm
++######################################################################
+diff --git a/bsd/conf/files.wasm b/bsd/conf/files.wasm
+new file mode 100644
+index 0000000..0f5c919
+--- /dev/null
++++ b/bsd/conf/files.wasm
+@@ -0,0 +1,4 @@
++# The wasm machine (unkernel): arm64's user ABI code from bsd/dev/arm and
++# bsd/dev/arm64, the rest from bsd/dev/wasm.
++
++bsd/kern/bsd_stubs.c		standard
+diff --git a/bsd/kern/kern_codesigning.c b/bsd/kern/kern_codesigning.c
+index d662c10..ba45f2f 100644
+--- a/bsd/kern/kern_codesigning.c
++++ b/bsd/kern/kern_codesigning.c
+@@ -459,10 +459,12 @@ disable_code_signing_feature(
+ 	}
+ 
+ 	/* Ensure all readers can observe the latest data */
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ 	__asm__ volatile ("dmb ish" ::: "memory");
+ #elif defined(__x86_64__)
+ 	__asm__ volatile ("mfence" ::: "memory");
++#elif defined(__wasm__)
++	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+ #else
+ #error "Unknown platform -- fence instruction unavailable"
+ #endif
+diff --git a/bsd/net/flowhash.c b/bsd/net/flowhash.c
+index f990da2..9d1663c 100644
+--- a/bsd/net/flowhash.c
++++ b/bsd/net/flowhash.c
+@@ -259,7 +259,7 @@ net_flowhash_mh3_x64_128(const void *__sized_by(len) key, u_int32_t len, const u
+ 		k1 *= MH3_X64_128_C1;
+ #if defined(__x86_64__)
+ 		__asm__ ( "rol   $31, %[k1]\n\t" :[k1] "+r" (k1) : :);
+-#elif defined(__arm64__)
++#elif defined(__arm64__) && !defined(__wasm__)
+ 		__asm__ ( "ror   %[k1], %[k1], #(64-31)\n\t" :[k1] "+r" (k1) : :);
+ #else /* !__x86_64__ && !__arm64__ */
+ 		k1 = ROTL64(k1, 31);
+@@ -269,7 +269,7 @@ net_flowhash_mh3_x64_128(const void *__sized_by(len) key, u_int32_t len, const u
+ 
+ #if defined(__x86_64__)
+ 		__asm__ ( "rol   $27, %[h1]\n\t" :[h1] "+r" (h1) : :);
+-#elif defined(__arm64__)
++#elif defined(__arm64__) && !defined(__wasm__)
+ 		__asm__ ( "ror   %[h1], %[h1], #(64-27)\n\t" :[h1] "+r" (h1) : :);
+ #else /* !__x86_64__ && !__arm64__ */
+ 		h1 = ROTL64(h1, 27);
+@@ -280,7 +280,7 @@ net_flowhash_mh3_x64_128(const void *__sized_by(len) key, u_int32_t len, const u
+ 		k2 *= MH3_X64_128_C2;
+ #if defined(__x86_64__)
+ 		__asm__ ( "rol   $33, %[k2]\n\t" :[k2] "+r" (k2) : :);
+-#elif defined(__arm64__)
++#elif defined(__arm64__) && !defined(__wasm__)
+ 		__asm__ ( "ror   %[k2], %[k2], #(64-33)\n\t" :[k2] "+r" (k2) : :);
+ #else /* !__x86_64__ && !__arm64__ */
+ 		k2 = ROTL64(k2, 33);
+@@ -290,7 +290,7 @@ net_flowhash_mh3_x64_128(const void *__sized_by(len) key, u_int32_t len, const u
+ 
+ #if defined(__x86_64__)
+ 		__asm__ ( "rol   $31, %[h2]\n\t" :[h2] "+r" (h2) : :);
+-#elif defined(__arm64__)
++#elif defined(__arm64__) && !defined(__wasm__)
+ 		__asm__ ( "ror   %[h2], %[h2], #(64-31)\n\t" :[h2] "+r" (h2) : :);
+ #else /* !__x86_64__ && !__arm64__ */
+ 		h2 = ROTL64(h2, 31);
+@@ -328,7 +328,7 @@ net_flowhash_mh3_x64_128(const void *__sized_by(len) key, u_int32_t len, const u
+ 		k2 *= MH3_X64_128_C2;
+ #if defined(__x86_64__)
+ 		__asm__ ( "rol   $33, %[k2]\n\t" :[k2] "+r" (k2) : :);
+-#elif defined(__arm64__)
++#elif defined(__arm64__) && !defined(__wasm__)
+ 		__asm__ ( "ror   %[k2], %[k2], #(64-33)\n\t" :[k2] "+r" (k2) : :);
+ #else /* !__x86_64__ && !__arm64__ */
+ 		k2 = ROTL64(k2, 33);
+@@ -362,7 +362,7 @@ net_flowhash_mh3_x64_128(const void *__sized_by(len) key, u_int32_t len, const u
+ 		k1 *= MH3_X64_128_C1;
+ #if defined(__x86_64__)
+ 		__asm__ ( "rol   $31, %[k1]\n\t" :[k1] "+r" (k1) : :);
+-#elif defined(__arm64__)
++#elif defined(__arm64__) && !defined(__wasm__)
+ 		__asm__ ( "ror   %[k1], %[k1], #(64-31)\n\t" :[k1] "+r" (k1) : :);
+ #else /* !__x86_64__ && !__arm64__ */
+ 		k1 = ROTL64(k1, 31);
+diff --git a/bsd/skywalk/core/skywalk_common.h b/bsd/skywalk/core/skywalk_common.h
+index b8dde86..766a835 100644
+--- a/bsd/skywalk/core/skywalk_common.h
++++ b/bsd/skywalk/core/skywalk_common.h
+@@ -228,7 +228,7 @@ __sk_copy64_40(uint64_t *__sized_by(40) src, uint64_t *__sized_by(40) dst)
+ 	dst[4] = src[4]; /* [#4*8] */
+ }
+ 
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ /*
+  * Copy 16-bytes total, 64-bit aligned, SIMD (if available).
+  */
+@@ -464,6 +464,16 @@ __sk_zero_128(void *p)
+ 	/* END CSTYLED */
+ }
+ #else /* !__arm64__ */
++#if defined(__wasm__)
++/* No SIMD registers: arm64's callers get the scalar copies. */
++#define __sk_vcopy64_16(_s, _d) __sk_copy64_16(_s, _d)
++#define __sk_vcopy32_16(_s, _d) __sk_copy32_16(_s, _d)
++#define __sk_vcopy64_20(_s, _d) __sk_copy64_20(_s, _d)
++#define __sk_vcopy64_24(_s, _d) __sk_copy64_24(_s, _d)
++#define __sk_vcopy64_32(_s, _d) __sk_copy64_32(_s, _d)
++#define __sk_vcopy32_32(_s, _d) __sk_copy32_32(_s, _d)
++#define __sk_vcopy64_40(_s, _d) __sk_copy64_40(_s, _d)
++#endif /* __wasm__ */
+ /*
+  * Just use bzero() for simplicity.  On x86_64, "rep stosb" microcoded
+  * implementation already uses wider stores and can go much faster than
+diff --git a/bsd/sys/make_symbol_aliasing.sh b/bsd/sys/make_symbol_aliasing.sh
+index 24fb244..18d498f 100755
+--- a/bsd/sys/make_symbol_aliasing.sh
++++ b/bsd/sys/make_symbol_aliasing.sh
+@@ -34,7 +34,7 @@ fi
+ SDKROOT="$1"
+ OUTPUT="$2"
+ 
+-AVAILABILITY_PL="${SDKROOT}/${DRIVERKITROOT}/usr/local/libexec/availability.pl"
++AVAILABILITY_PL="${AVAILABILITY_PL:-${SDKROOT}/${DRIVERKITROOT}/usr/local/libexec/availability.pl}"
+ 
+ if [ ! -x "${AVAILABILITY_PL}" ] ; then
+     echo "Unable to locate ${AVAILABILITY_PL} (or not executable)" >&2
+diff --git a/config/MASTER.arm64.wasm.MacOSX b/config/MASTER.arm64.wasm.MacOSX
+new file mode 100644
+index 0000000..9d71ddd
+--- /dev/null
++++ b/config/MASTER.arm64.wasm.MacOSX
+@@ -0,0 +1,79 @@
++#
++# Mach Operating System
++# Copyright (c) 1986 Carnegie-Mellon University
++# Copyright 2001-2024 Apple Inc.
++# Copyright (C) 2026 Tsiry Sandratraina
++#
++# All rights reserved.  The CMU software License Agreement
++# specifies the terms and conditions for use and redistribution.
++######################################################################
++#
++#  The wasm machine (unkernel): arm64's user ABI, the kernel compiled
++#  to wasm64 with the machine layer in osfmk/wasm, pexpert/wasm and
++#  bsd/dev/wasm (files.wasm and Makefile.wasm in each component). A
++#  console multi-user system: no PPL or SPTM, no debuggers, dtrace,
++#  audit or NFS; MACF without policies. The network options are macOS's
++#  (the stack does not build without NECP, MPTCP and Skywalk).
++#
++######################################################################
++#
++#  KERNEL_BASE =    [ wasm medium msgb_large config_requires_u32_munging config_delay_idle_sleep config_proc_udata_storage config_uexc ]
++#  KERNEL_RELEASE = [ KERNEL_BASE ]
++#  KERNEL_DEV =     [ KERNEL_BASE development mach_assert ]
++#  KERNEL_DEBUG =   [ KERNEL_BASE debug mach_assert ]
++#  BSD_BASE =       [ mach_bsd sysv_sem sysv_msg sysv_shm psynch config_proc_uuid_policy config_coredump config_personas ]
++#  BSD_RELEASE =    [ BSD_BASE ]
++#  BSD_DEV =        [ BSD_BASE ]
++#  BSD_DEBUG =      [ BSD_BASE ]
++#  FILESYS_BASE =   [ devfs fdesc fifo fs_compression config_fse quota namedstreams config_appledouble config_volfs config_triggers config_ext_resolver config_searchfs nullfs config_mnt_suid config_union_mounts config_file_leases ]
++#  FILESYS_RELEASE= [ FILESYS_BASE ]
++#  FILESYS_DEV =    [ FILESYS_BASE ]
++#  FILESYS_DEBUG =  [ FILESYS_BASE ]
++#  NETWORKING =     [ inet bpfilter dummynet traffic_mgt sendfile ah_all_crypto bond vlan gif stf ifnet_input_chk config_mbuf_jumbo if_bridge MULTIPATH if_fake if_redirect remote_vif ]
++#  VPN =            [ ipsec flow_divert necp content_filter ]
++#  MULTIPATH =      [ multipath mptcp ]
++#  SKYWALK =        [ skywalk config_nexus_user_pipe config_nexus_kernel_pipe config_nexus_monitor config_nexus_flowswitch config_nexus_netif ]
++#  NETWORKING_RELEASE = [ NETWORKING ]
++#  NETWORKING_DEV = [ NETWORKING_RELEASE ]
++#  NETWORKING_DEBUG = [ NETWORKING_DEV ]
++#  IOKIT_BASE =     [ iokit iokitcpp no_kernel_hid ]
++#  IOKIT_RELEASE =  [ IOKIT_BASE ]
++#  IOKIT_DEV =      [ IOKIT_BASE ]
++#  IOKIT_DEBUG =    [ IOKIT_BASE ]
++#  LIBKERN_BASE =   [ libkerncpp config_blocks crypto_sha2 zlib ]
++#  LIBKERN_RELEASE =[ LIBKERN_BASE ]
++#  LIBKERN_DEV =    [ LIBKERN_BASE ]
++#  LIBKERN_DEBUG =  [ LIBKERN_BASE ]
++#  PERF_DBG_BASE =  [ kperf ist_kdebug ]
++#  PERF_DBG_RELEASE=[ PERF_DBG_BASE ]
++#  PERF_DBG_DEV =   [ PERF_DBG_BASE ]
++#  PERF_DBG_DEBUG = [ PERF_DBG_BASE ]
++#  MACH_BASE =      [ mach importance_inheritance config_atm config_coalitions config_iosched config_sysdiagnose config_telemetry config_quiesce_counter config_user_notification phys_write_acct config_service_port_info config_voucher_deprecated config_ledger_interval_max ]
++#  MACH_RELEASE =   [ MACH_BASE ]
++#  MACH_DEV =       [ MACH_BASE ]
++#  MACH_DEBUG =     [ MACH_BASE ]
++#  SCHED_BASE =     [ config_sched_timeshare_core config_clutch config_sched_deferred_ast ]
++#  SCHED_RELEASE =  [ SCHED_BASE ]
++#  SCHED_DEV =      [ SCHED_BASE ]
++#  SCHED_DEBUG =    [ SCHED_BASE ]
++#  VM_BASE =        [ vm_pressure_events memorystatus config_code_decryption config_deferred_reclaim ]
++#  VM_RELEASE =     [ VM_BASE ]
++#  VM_DEV =         [ VM_BASE ]
++#  VM_DEBUG =       [ VM_BASE ]
++#  SECURITY_BASE  =   [ config_macf config_csr config_csr_from_dt config_setuid ]
++#  SECURITY_RELEASE = [ SECURITY_BASE ]
++#  SECURITY_DEV   =   [ SECURITY_BASE ]
++#  SECURITY_DEBUG =   [ SECURITY_BASE ]
++#  PF =             [ pf pflog ]
++#  BASE =           [ PF VPN SKYWALK ]
++#  RELEASE =        [ BASE KERNEL_RELEASE BSD_RELEASE FILESYS_RELEASE NETWORKING_RELEASE IOKIT_RELEASE LIBKERN_RELEASE PERF_DBG_RELEASE MACH_RELEASE SCHED_RELEASE VM_RELEASE SECURITY_RELEASE ]
++#  DEVELOPMENT =    [ BASE KERNEL_DEV     BSD_DEV     FILESYS_DEV     NETWORKING_DEV     IOKIT_DEV     LIBKERN_DEV     PERF_DBG_DEV     MACH_DEV     SCHED_DEV     VM_DEV     SECURITY_DEV     ]
++#  DEBUG =          [ BASE KERNEL_DEBUG   BSD_DEBUG   FILESYS_DEBUG   NETWORKING_DEBUG   IOKIT_DEBUG   LIBKERN_DEBUG   PERF_DBG_DEBUG   MACH_DEBUG   SCHED_DEBUG   VM_DEBUG   SECURITY_DEBUG   ]
++#
++######################################################################
++#
++machine		"wasm"						# <wasm>
++
++makeoptions	OSFMK_MACHINE = "wasm"				# <mach>
++
++options	  CONFIG_MACH_APPROXIMATE_TIME
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index d0149a6..31ef88a 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -53,7 +53,7 @@
+ #include <libkern/crypto/sha1.h>
+ #include <libkern/OSAtomic.h>
+ 
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ #include <arm64/tlb.h>
+ #endif
+ 
+@@ -971,7 +971,7 @@ PEGetPlatformEpoch(void)
+ void
+ PEInitiatePanic(void)
+ {
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ 	/*
+ 	 * Trigger a TLB flush so any hard hangs exercise the SoC diagnostic
+ 	 * collection flow rather than hanging late in panic (see rdar://58062030)
+diff --git a/iokit/conf/Makefile.wasm b/iokit/conf/Makefile.wasm
+new file mode 100644
+index 0000000..a0c6f36
+--- /dev/null
++++ b/iokit/conf/Makefile.wasm
+@@ -0,0 +1,10 @@
++######################################################################
++#BEGIN	Machine dependent Makefile fragment for wasm (unkernel)
++######################################################################
++
++IOHibernateIO.cpo_INCFLAGS += -I$(SRCROOT)/osfmk
++IOUnifiedAddressTranslator.cpo_INCFLAGS += -I$(SRCROOT)/osfmk
++
++######################################################################
++#END	Machine dependent Makefile fragment for wasm
++######################################################################
+diff --git a/iokit/conf/files.wasm b/iokit/conf/files.wasm
+new file mode 100644
+index 0000000..5a17fa9
+--- /dev/null
++++ b/iokit/conf/files.wasm
+@@ -0,0 +1,3 @@
++# The wasm machine (unkernel).
++
++iokit/Kernel/IOPMrootDomain.cpp    					optional iokitcpp
+diff --git a/libkern/conf/Makefile.wasm b/libkern/conf/Makefile.wasm
+new file mode 100644
+index 0000000..3a2df88
+--- /dev/null
++++ b/libkern/conf/Makefile.wasm
+@@ -0,0 +1,9 @@
++######################################################################
++#BEGIN	Machine dependent Makefile fragment for wasm (unkernel)
++######################################################################
++
++OSSymbol.cpo_INCFLAGS += -I$(SRCROOT)/osfmk
++
++######################################################################
++#END	Machine dependent Makefile fragment for wasm
++######################################################################
+diff --git a/libkern/conf/files.wasm b/libkern/conf/files.wasm
+new file mode 100644
+index 0000000..c6ccfac
+--- /dev/null
++++ b/libkern/conf/files.wasm
+@@ -0,0 +1 @@
++# The wasm machine (unkernel): nothing machine dependent.
+diff --git a/libkern/gen/OSDebug.cpp b/libkern/gen/OSDebug.cpp
+index b90a601..cefaee1 100644
+--- a/libkern/gen/OSDebug.cpp
++++ b/libkern/gen/OSDebug.cpp
+@@ -219,9 +219,12 @@ pad:
+ #if defined(__arm__)
+ #define OSBacktraceFrameAlignOK(x) (((x) & 0x3) == 0)
+ 	__asm__ volatile ("mov %0,r7" : "=r" (fp));
+-#elif defined(__arm64__)
++#elif defined(__arm64__) && !defined(__wasm__)
+ #define OSBacktraceFrameAlignOK(x) (((x) & 0xf) == 0)
+ 	__asm__ volatile ("mov %0, fp" : "=r" (fp));
++#elif defined(__wasm__)
++#define OSBacktraceFrameAlignOK(x) (((x) & 0xf) == 0)
++	/* no frame pointers: an empty backtrace */
+ #else
+ #error Unknown architecture.
+ #endif
+diff --git a/libkern/libkern/OSAtomic.h b/libkern/libkern/OSAtomic.h
+index 910a110..c22a05d 100644
+--- a/libkern/libkern/OSAtomic.h
++++ b/libkern/libkern/OSAtomic.h
+@@ -694,7 +694,13 @@ OSSynchronizeIO(void)
+ 
+ #if     defined(KERNEL_PRIVATE)
+ 
+-#if     defined(__arm__) || defined(__arm64__)
++#if     defined(__wasm__)
++static inline void
++OSMemoryBarrier(void)
++{
++	__atomic_thread_fence(__ATOMIC_SEQ_CST);
++}
++#elif   defined(__arm__) || defined(__arm64__)
+ static inline void
+ OSMemoryBarrier(void)
+ {
+diff --git a/libkern/libkern/section_keywords.h b/libkern/libkern/section_keywords.h
+index cb3a9e7..e94eb3a 100644
+--- a/libkern/libkern/section_keywords.h
++++ b/libkern/libkern/section_keywords.h
+@@ -32,11 +32,27 @@
+ #define __PLACE_IN_SECTION(__segment__section) \
+ 	__attribute__((used, section(__segment__section)))
+ 
++#if defined(__wasm__)
++/*
++ * wasm-ld defines __start_ and __stop_ symbols only for sections named as
++ * C identifiers: a section of the wasm machine is its Mach-O section name
++ * alone. There are no segments to bound.
++ */
++#define __KW_SEGSECT(seg, sect)                 sect
++#define __KW_SEGSECT_ATTR(seg, sect, attr)      sect
++
++#define __SECTION_START_SYM(seg, sect) asm("__start_" sect)
++#define __SECTION_END_SYM(seg, sect)   asm("__stop_" sect)
++#else
++#define __KW_SEGSECT(seg, sect)                 seg "," sect
++#define __KW_SEGSECT_ATTR(seg, sect, attr)      seg "," sect "," attr
++
+ #define __SEGMENT_START_SYM(seg)       asm("segment$start$" seg)
+ #define __SEGMENT_END_SYM(seg)         asm("segment$end$" seg)
+ 
+ #define __SECTION_START_SYM(seg, sect) asm("section$start$" seg "$" sect)
+ #define __SECTION_END_SYM(seg, sect)   asm("section$end$" seg "$" sect)
++#endif
+ 
+ #if defined(__arm64__) || defined (__x86_64__)
+ 
+diff --git a/libkern/os/atomic_private.h b/libkern/os/atomic_private.h
+index c3a1536..3a42fd8 100644
+--- a/libkern/os/atomic_private.h
++++ b/libkern/os/atomic_private.h
+@@ -131,7 +131,7 @@
+  * @discussion
+  * When set, the os_atomic_*_exclusive() macros are defined.
+  */
+-#if defined(__i386__) || defined(__x86_64__)
++#if defined(__i386__) || defined(__x86_64__) || defined(__wasm__)
+ #define OS_ATOMIC_HAS_LLSC  0
+ #elif defined(__arm__) || defined(__arm64__)
+ #define OS_ATOMIC_HAS_LLSC  1
+diff --git a/libkern/os/atomic_private_arch.h b/libkern/os/atomic_private_arch.h
+index f615137..ca04a4b 100644
+--- a/libkern/os/atomic_private_arch.h
++++ b/libkern/os/atomic_private_arch.h
+@@ -117,7 +117,7 @@
+ 
+ #pragma mark - arm64
+ 
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ 
+ #if OS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY
+ /*
+diff --git a/libsa/conf/Makefile.wasm b/libsa/conf/Makefile.wasm
+new file mode 100644
+index 0000000..e334a3d
+--- /dev/null
++++ b/libsa/conf/Makefile.wasm
+@@ -0,0 +1,8 @@
++######################################################################
++#BEGIN	Machine dependent Makefile fragment for wasm (unkernel)
++######################################################################
++
++
++######################################################################
++#END	Machine dependent Makefile fragment for wasm
++######################################################################
+diff --git a/libsa/conf/files.wasm b/libsa/conf/files.wasm
+new file mode 100644
+index 0000000..c6ccfac
+--- /dev/null
++++ b/libsa/conf/files.wasm
+@@ -0,0 +1 @@
++# The wasm machine (unkernel): nothing machine dependent.
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+index 8830671..3abbb7c 100644
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -29,7 +29,7 @@ SUPPORTED_ARM64_MACHINE_CONFIGS = NONE
+ else ifneq ($(findstring _host,$(RC_ProjectName)),)
+ SUPPORTED_ARM64_MACHINE_CONFIGS = NONE
+ else
+-SUPPORTED_ARM64_MACHINE_CONFIGS = T6000 T6020 T6030 T6031 T6041 T8101 T8103 T8112 T8122 T8132 VMAPPLE
++SUPPORTED_ARM64_MACHINE_CONFIGS = T6000 T6020 T6030 T6031 T6041 T8101 T8103 T8112 T8122 T8132 VMAPPLE WASM
+ 
+ SPTM_ENABLED_SOCS_MacOSX = t6041 t8132
+ 
+@@ -81,6 +81,7 @@ MACHINE_FLAGS_ARM64_T6041 = -DARM64_BOARD_CONFIG_T6041			-mcpu=apple-m4
+ MACHINE_FLAGS_ARM64_T8122 = -DARM64_BOARD_CONFIG_T8122_T8130		-mcpu=apple-m3
+ MACHINE_FLAGS_ARM64_T8132 = -DARM64_BOARD_CONFIG_T8132			-mcpu=apple-m4
+ MACHINE_FLAGS_ARM64_VMAPPLE = -DARM64_BOARD_CONFIG_VMAPPLE              -march=armv8.5a+sme2
++MACHINE_FLAGS_ARM64_WASM = -DARM64_BOARD_CONFIG_WASM
+ 
+ 
+ #
+@@ -1466,3 +1467,8 @@ INSTALL_KASAN_ONLY = 1
+ endif
+ 
+ # vim: set ft=make:
++
++# unkernel: the kernel as a wasm64 module (makedefs/MakeInc.wasm)
++ifeq ($(CURRENT_MACHINE_CONFIG),WASM)
++include $(SRCROOT)/makedefs/MakeInc.wasm
++endif
+diff --git a/makedefs/MakeInc.kernel b/makedefs/MakeInc.kernel
+index 3939409..e3ae783 100644
+--- a/makedefs/MakeInc.kernel
++++ b/makedefs/MakeInc.kernel
+@@ -80,7 +80,18 @@ do_build_all:: do_build_kernel
+ 
+ .PHONY: do_build_kernel
+ 
+-ifeq ($(BUILD_XNU_LIBRARY),1)
++ifeq ($(CURRENT_MACHINE_CONFIG),WASM)
++# The wasm machine (makedefs/MakeInc.wasm): wasm-ld links the components'
++# objects, version.o and kwemu into one module.
++do_build_kernel: $(TARGET)/kernel.wasm
++	@:
++
++$(TARGET)/kernel.wasm: $(addprefix $(TARGET)/,$(foreach component,$(COMPONENT_LIST),$(component)/$(CURRENT_KERNEL_CONFIG)/$(component).filelist)) version.o
++	@$(LOG_LD) "$(@F)"
++	$(_v)$(CAT) $(filter %.filelist,$+) < /dev/null > link.filelist
++	$(_v)$(WASM_LD) $(LDFLAGS_KERNEL_WASM) @link.filelist version.o $(LD_KERNEL_LIBS_WASM) -o $@
++
++else ifeq ($(BUILD_XNU_LIBRARY),1)
+ do_build_kernel: $(KERNEL_STATIC_LINK_TARGETS)
+ 
+ else
+diff --git a/makedefs/MakeInc.wasm b/makedefs/MakeInc.wasm
+new file mode 100644
+index 0000000..783e43b
+--- /dev/null
++++ b/makedefs/MakeInc.wasm
+@@ -0,0 +1,69 @@
++# -*- mode: makefile;-*-
++# SPDX-License-Identifier: APSL-2.0
++# Copyright (C) 2026 Tsiry Sandratraina
++#
++# The WASM machine config of ARM64 (unkernel): the kernel compiled to a
++# wasm64 module that runs user space, unmodified arm64 Mach-O, on kwemu.
++# The arch stays ARM64, so every user ABI path (Mach-O, thread states,
++# signal frames, commpage, 16 KiB pages) is arm64's; the machine layer
++# (osfmk/wasm, pexpert/wasm, bsd/dev/wasm) replaces the hardware.
++#
++# CC and CXX are LLVM's clang with the WebAssembly backend (kernel/xnu.sh
++# passes them); MIG preprocesses with the same flags.
++
++ARCH_FLAGS_ARM64 = --target=wasm64-unknown-unknown
++
++# What arm64 clang predefines and the kernel tests for.
++CFLAGS_ARM64 = -D__arm64__=1 -D__arm64=1 -D__AARCH64EL__=1 -D__ARM_64BIT_STATE=1 \
++	-D__APPLE__=1 -D__MACH__=1 -D__DYNAMIC__=1 \
++	-Darm64 -DARM64 -D__ARM64__ -DLP64 -DPAGE_SIZE_FIXED \
++	-DVM_KERNEL_LINK_ADDRESS=0 -DARM_LARGE_MEMORY=1 \
++	-fno-strict-aliasing -D__API__=v4 -DKW_WASM=1 \
++	-D__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__=150600 \
++	-D__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__=150600
++CXXFLAGS_ARM64 =
++SFLAGS_ARM64 = $(CFLAGS_ARM64)
++
++DEPLOYMENT_TARGET_FLAGS = -DXNU_TARGET_OS_OSX
++DEPLOYMENT_LINKER_FLAGS =
++
++# Apple clang's own extensions (xnu builtins, typed allocator checks) are
++# shimmed in kw_wasm_prefix.h; warnings that matter for wasm (calls through
++# a pointer of another type trap) stay errors.
++CFLAGS_GEN := $(filter-out -fno-c++-static-destructors -flto -DBUILT_LTO=1,$(CFLAGS_GEN)) \
++	-mbulk-memory -mnontrapping-fptoint -msign-ext -mmutable-globals \
++	-fblocks -fno-stack-protector -ffunction-sections -fdata-sections \
++	-include $(SRCROOT)/osfmk/wasm/kw_wasm_prefix.h
++CXXFLAGS_GEN = -std=gnu++2b -fsized-deallocation -fno-exceptions -fno-rtti \
++	-fno-c++-static-destructors $(OTHER_CXXFLAGS)
++
++CWARNFLAGS = -w -Werror=implicit-function-declaration -Werror=int-conversion \
++	-Werror=incompatible-function-pointer-types -Werror=return-type
++CXXWARNFLAGS = -w -Werror=return-type
++CWARNFLAGS_STD = $(CWARNFLAGS)
++CXXWARNFLAGS_STD = $(CXXWARNFLAGS)
++
++INCFLAGS_SDK =
++INCFLAGS_PLATFORM =
++
++BUILD_LTO = 0
++DO_CTFMERGE = 0
++BUILD_DSYM = 0
++
++# mig runs its preprocessor with -arch: Apple's clang for arm64 (MIGCC,
++# kernel/xnu.sh), whose output is the same ABI.
++MIGFLAGS = $(DEFINES) $(INCFLAGS) -novouchers $(CFLAGS_ARM64) $(DEPLOYMENT_TARGET_FLAGS)
++
++# Mach-O object tools that have nothing to do on wasm objects.
++SEG_HACK = $(SRCROOT)/makedefs/wasm-seghack
++
++# The link (makedefs/MakeInc.kernel): no entry (the host calls _start), the
++# memory imported from the host, the exports the host reads
++# (js/core/kernel.ts), a function table for kwemu's JIT. KWEMU is kwemu's
++# static library (kernel/xnu.sh passes it).
++WASM_LD ?= /opt/homebrew/bin/wasm-ld
++LDFLAGS_KERNEL_WASM = -mwasm64 --no-entry --import-memory --export-table \
++	--growable-table --stack-first -z stack-size=65536 \
++	--export=_start --export=ret_from_fork --export=wasm_host_irqs \
++	--export=__heap_base --error-limit=0 $(KW_LDFLAGS)
++LD_KERNEL_LIBS_WASM = $(KWEMU)
+diff --git a/makedefs/wasm-seghack b/makedefs/wasm-seghack
+new file mode 100755
+index 0000000..83911ce
+--- /dev/null
++++ b/makedefs/wasm-seghack
+@@ -0,0 +1,15 @@
++#!/bin/sh
++# SPDX-License-Identifier: APSL-2.0
++# Copyright (C) 2026 Tsiry Sandratraina
++#
++# setsegname for the wasm machine (makedefs/MakeInc.wasm): wasm objects
++# have no Mach-O segments to rename, so the object is copied unchanged.
++out= in=
++while [ $# -gt 0 ]; do
++	case "$1" in
++	-o) out=$2; shift 2 ;;
++	-s|-n|-i) shift 2 ;;
++	*) in=$1; shift ;;
++	esac
++done
++exec cp "$in" "$out"
+diff --git a/osfmk/Makefile b/osfmk/Makefile
+index 803bf26..e147202 100644
+--- a/osfmk/Makefile
++++ b/osfmk/Makefile
+@@ -80,7 +80,8 @@ EXPINC_SUBDIRS_X86_64H = \
+ EXPINC_SUBDIRS_ARM64 = \
+ 	mach	\
+ 	arm	\
+-	arm64
++	arm64	\
++	wasm
+ 
+ COMP_SUBDIRS =	\
+ 	conf
+diff --git a/osfmk/arm/cpu_data.h b/osfmk/arm/cpu_data.h
+index 60c931a..455ff22 100644
+--- a/osfmk/arm/cpu_data.h
++++ b/osfmk/arm/cpu_data.h
+@@ -51,7 +51,10 @@ __ASSUME_PTR_ABI_SINGLE_BEGIN
+ static inline __attribute__((const)) thread_t
+ current_thread_fast(void)
+ {
+-#if defined(__arm64__)
++#if defined(__wasm__)
++	extern thread_t kw_current_thread;
++	return kw_current_thread;
++#elif defined(__arm64__)
+ 	/*
+ 	 * rdar://73762648 clang nowadays insists that this is not constant
+ 	 *
+@@ -93,7 +96,10 @@ current_thread_volatile(void)
+ 	 *
+ 	 * The mrc used for arm32 should be treated as volatile however.
+ 	 */
+-#if defined(__arm64__)
++#if defined(__wasm__)
++	extern thread_t kw_current_thread;
++	return *(thread_t volatile *)&kw_current_thread;
++#elif defined(__arm64__)
+ 	unsigned long result;
+ 	__asm__ volatile ("mrs %0, TPIDR_EL1" : "=r" (result));
+ 	return __unsafe_forge_single(thread_t, result);
+@@ -103,7 +109,7 @@ current_thread_volatile(void)
+ #endif
+ }
+ 
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ 
+ static inline vm_offset_t
+ exception_stack_pointer(void)
+diff --git a/osfmk/arm/locks.h b/osfmk/arm/locks.h
+index 32f5584..d830a7b 100644
+--- a/osfmk/arm/locks.h
++++ b/osfmk/arm/locks.h
+@@ -104,7 +104,11 @@ extern bool                has_lock_pv;
+ #define LOCK_SNOOP_SPINS        100
+ #define LOCK_PRETEST            0
+ 
++#if defined(__wasm__)
++#define wait_for_event()        do {} while (0)
++#else
+ #define wait_for_event()        __builtin_arm_wfe()
++#endif
+ 
+ #if SCHED_HYGIENE_DEBUG
+ #define lock_disable_preemption_for_thread(t) ({                                \
+@@ -133,6 +137,12 @@ extern bool                has_lock_pv;
+ #define lock_preemption_disabled_for_thread(t)  (get_preemption_level_for_thread(t) != 0)
+ #define current_thread()                        current_thread_fast()
+ 
++#if defined(__wasm__)
++#define __hw_spin_wait_load(ptr, load_var, cond_result, cond_expr) ({ \
++	load_var = os_atomic_load(ptr, relaxed);                                \
++	cond_result = (cond_expr);                                              \
++})
++#else
+ #define __hw_spin_wait_load(ptr, load_var, cond_result, cond_expr) ({ \
+ 	load_var = os_atomic_load_exclusive(ptr, relaxed);                      \
+ 	cond_result = (cond_expr);                                              \
+@@ -142,6 +152,7 @@ extern bool                has_lock_pv;
+ 	        wait_for_event();                                               \
+ 	}                                                                       \
+ })
++#endif /* __wasm__ */
+ 
+ #endif /* LOCK_PRIVATE */
+ #endif /* MACH_KERNEL_PRIVATE */
+diff --git a/osfmk/arm/pmap.h b/osfmk/arm/pmap.h
+index 223d5b1..edc8b18 100644
+--- a/osfmk/arm/pmap.h
++++ b/osfmk/arm/pmap.h
+@@ -40,7 +40,9 @@
+ 
+ #pragma once
+ 
+-#if CONFIG_SPTM
++#if defined(__wasm__)
++#include <wasm/pmap.h>
++#elif CONFIG_SPTM
+ #include <arm64/sptm/pmap/pmap.h>
+ #else
+ #include <arm/pmap/pmap.h>
+diff --git a/osfmk/arm/trap.h b/osfmk/arm/trap.h
+index 90673c5..067e323 100644
+--- a/osfmk/arm/trap.h
++++ b/osfmk/arm/trap.h
+@@ -96,10 +96,19 @@
+ #define ML_TRAP_REGISTER_3      "r1"
+ #endif
+ 
++#if defined(__wasm__)
++/* No brk: the code goes to the machine layer (osfmk/wasm/trap.c). */
++extern void kw_recoverable_trap(unsigned int code);
++extern void kw_fatal_trap(unsigned int code) __attribute__((noreturn, cold));
++#define ml_recoverable_trap(code)       kw_recoverable_trap(code)
++#define ml_fatal_trap(code)             kw_fatal_trap(code)
++#else
+ #define ml_recoverable_trap(code) \
+ 	__asm__ volatile ("brk #%0" : : "i"(code))
++#endif
+ 
+-#if __has_builtin(__builtin_arm_trap)
++#if defined(__wasm__)
++#elif __has_builtin(__builtin_arm_trap)
+ #define ml_fatal_trap(code) ({ \
+ 	__builtin_arm_trap(code); \
+ 	__builtin_unreachable(); \
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+index d4e10cd..2e23bd5 100644
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -227,6 +227,11 @@
+ /* D-Cache, 128KB for AppleH16 PCore, 8-way. 64KB for ECore, 8-way. */
+ #define MMU_CLINE   6                      /* cache line size is 1<<MMU_CLINE (64) */
+ 
++#elif defined (__wasm__)
++
++#define MMU_I_CLINE 6
++#define MMU_CLINE   6
++
+ #elif defined (VMAPPLE)
+ 
+ /* I-Cache. */
+diff --git a/osfmk/conf/Makefile.wasm b/osfmk/conf/Makefile.wasm
+new file mode 100644
+index 0000000..e334a3d
+--- /dev/null
++++ b/osfmk/conf/Makefile.wasm
+@@ -0,0 +1,8 @@
++######################################################################
++#BEGIN	Machine dependent Makefile fragment for wasm (unkernel)
++######################################################################
++
++
++######################################################################
++#END	Machine dependent Makefile fragment for wasm
++######################################################################
+diff --git a/osfmk/conf/files.wasm b/osfmk/conf/files.wasm
+new file mode 100644
+index 0000000..67284a3
+--- /dev/null
++++ b/osfmk/conf/files.wasm
+@@ -0,0 +1,15 @@
++# The wasm machine (unkernel): arm64's user ABI code from osfmk/arm and
++# osfmk/arm64, the hardware layer from osfmk/wasm.
++
++OPTIONS/fb			optional fb
++OPTIONS/debug			optional debug
++
++# DUMMIES TO FORCE GENERATION OF .h FILES
++osfmk/OPTIONS/ln		optional ln
++osfmk/OPTIONS/eisa		optional eisa
++osfmk/OPTIONS/himem		optional himem
++osfmk/OPTIONS/ec		optional ec
++osfmk/OPTIONS/hi_res_clock	optional hi_res_clock
++
++osfmk/vm/vm_apple_protect.c	standard
++osfmk/arm/counter.c		standard
+diff --git a/osfmk/kern/bits.h b/osfmk/kern/bits.h
+index eb36b60..1ad599c 100644
+--- a/osfmk/kern/bits.h
++++ b/osfmk/kern/bits.h
+@@ -63,7 +63,7 @@ typedef unsigned int                    uint;
+ inline static uint64_t
+ bit_ror64(uint64_t bitmap, uint n)
+ {
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ 	uint64_t result;
+ 	uint64_t _n = (uint64_t)n;
+ 	asm volatile ("ror %0, %1, %2" : "=r" (result) : "r" (bitmap), "r" (_n));
+@@ -109,7 +109,7 @@ bit_rol64(uint64_t bitmap, uint n)
+ inline static int
+ bit_first(uint64_t bitmap)
+ {
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ 	int64_t result;
+ 	asm volatile ("clz %0, %1" : "=r" (result) : "r" (bitmap));
+ 	return 63 - (int)result;
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index 331291b..c556abc 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -169,13 +169,17 @@ unsigned int    panic_test_case = PANIC_TEST_CASE_DISABLED;
+ struct additional_panic_data_buffer *panic_data_buffers = NULL;
+ #endif
+ 
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ /*
+  * Magic number; this should be identical to the armv7 encoding for trap.
+  */
+ #define TRAP_DEBUGGER __asm__ volatile(".long 0xe7ffdeff")
+ #elif defined (__x86_64__)
+ #define TRAP_DEBUGGER __asm__("int3")
++#elif defined (__wasm__)
++/* No exception to take: the machine layer calls the debugger trap itself. */
++extern void kw_trap_debugger(void);
++#define TRAP_DEBUGGER kw_trap_debugger()
+ #else
+ #error No TRAP_DEBUGGER for this architecture
+ #endif
+@@ -1300,7 +1304,7 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ 		handle_debugger_trap(reason, 0, 0, ctx);
+ 	}
+ 
+-#if defined(__arm64__) && !APPLEVIRTUALPLATFORM
++#if defined(__arm64__) && !defined(__wasm__) && !APPLEVIRTUALPLATFORM
+ 	/*
+ 	 *  Signal to fastsim that it should open debug ports (nop on hardware)
+ 	 */
+diff --git a/osfmk/kern/kalloc.h b/osfmk/kern/kalloc.h
+index 3c69f19..60f8de5 100644
+--- a/osfmk/kern/kalloc.h
++++ b/osfmk/kern/kalloc.h
+@@ -1569,8 +1569,8 @@ kt_size(vm_size_t s1, vm_size_t s2, vm_size_t c2)
+ 
+ #define _KALLOC_TYPE_DEFINE(var, type, flags)                       \
+ 	__kalloc_no_kasan                                               \
+-	__PLACE_IN_SECTION(KALLOC_TYPE_SEGMENT ", __kalloc_type, "      \
+-	    "regular, live_support")                                    \
++	__PLACE_IN_SECTION(__KW_SEGSECT_ATTR(KALLOC_TYPE_SEGMENT,       \
++	    "__kalloc_type", "regular, live_support"))                                    \
+ 	struct kalloc_type_view var[1] = { {                            \
+ 	    .kt_zv.zv_name = "site." #type,                             \
+ 	    .kt_flags = KALLOC_TYPE_ADJUST_FLAGS(flags, type),          \
+@@ -1581,8 +1581,8 @@ kt_size(vm_size_t s1, vm_size_t s2, vm_size_t c2)
+ 
+ #define KALLOC_TYPE_VAR_DEFINE_3(var, type, flags)                  \
+ 	__kalloc_no_kasan                                               \
+-	__PLACE_IN_SECTION(KALLOC_TYPE_SEGMENT ", __kalloc_var, "       \
+-	    "regular, live_support")                                    \
++	__PLACE_IN_SECTION(__KW_SEGSECT_ATTR(KALLOC_TYPE_SEGMENT,       \
++	    "__kalloc_var", "regular, live_support"))                                    \
+ 	struct kalloc_type_var_view var[1] = { {                        \
+ 	    .kt_version = KT_V1,                                        \
+ 	    .kt_name = "site." #type,                                   \
+@@ -1594,8 +1594,8 @@ kt_size(vm_size_t s1, vm_size_t s2, vm_size_t c2)
+ 
+ #define KALLOC_TYPE_VAR_DEFINE_4(var, hdr, type, flags)             \
+ 	__kalloc_no_kasan                                               \
+-	__PLACE_IN_SECTION(KALLOC_TYPE_SEGMENT ", __kalloc_var, "       \
+-	    "regular, live_support")                                    \
++	__PLACE_IN_SECTION(__KW_SEGSECT_ATTR(KALLOC_TYPE_SEGMENT,       \
++	    "__kalloc_var", "regular, live_support"))                                    \
+ 	struct kalloc_type_var_view var[1] = { {                        \
+ 	    .kt_version = KT_V1,                                        \
+ 	    .kt_name = "site." #hdr "." #type,                          \
+diff --git a/osfmk/kern/machine.c b/osfmk/kern/machine.c
+index 504983f..244b813 100644
+--- a/osfmk/kern/machine.c
++++ b/osfmk/kern/machine.c
+@@ -111,7 +111,8 @@ extern void (*dtrace_cpu_state_changed_hook)(int, boolean_t);
+ 
+ #if defined(__arm64__)
+ extern void wait_while_mp_kdp_trap(bool check_SIGPdebug);
+-#if CONFIG_SPTM
++#if defined(__wasm__)
++#elif CONFIG_SPTM
+ #include <arm64/sptm/pmap/pmap_data.h>
+ #else
+ #include <arm/pmap/pmap_data.h>
+@@ -856,7 +857,7 @@ io_override_timeout(struct io_timeout_override *root, uintptr_t addr,
+ static bool
+ io_override_timeout_ss(uint64_t paddr, uint64_t *read_timeout, uint64_t *write_timeout)
+ {
+-#if defined(__arm64__)
++#if defined(__arm64__) && !defined(__wasm__)
+ 
+ 	/*
+ 	 * PCIe regions are marked with PMAP_IO_RANGE_STRONG_SYNC. Apply a
+diff --git a/osfmk/kern/percpu.h b/osfmk/kern/percpu.h
+index 345f98c..51db719 100644
+--- a/osfmk/kern/percpu.h
++++ b/osfmk/kern/percpu.h
+@@ -253,7 +253,7 @@ extern vm_offset_t other_percpu_base(int cpu_number);
+  * except by the macros above, or architecture specific code.
+  */
+ 
+-#define __percpu                        __attribute__((section("__DATA, __percpu")))
++#define __percpu                        __attribute__((section(__KW_SEGSECT("__DATA", "__percpu"))))
+ #define __PERCPU_NAME(name)             percpu_slot_ ## name
+ #define __PERCPU_ADDR(name)             ((vm_address_t)&__PERCPU_NAME(name))
+ #define __PERCPU_TYPE(name)             typeof(&__PERCPU_NAME(name))
+diff --git a/osfmk/kern/startup.h b/osfmk/kern/startup.h
+index c1c5db2..dd039f9 100644
+--- a/osfmk/kern/startup.h
++++ b/osfmk/kern/startup.h
+@@ -827,7 +827,7 @@ __BEGIN_DECLS
+ 
+ 
+ #define __STARTUP1(name, line, subsystem, rank, func, a, b) \
+-	__PLACE_IN_SECTION(STARTUP_HOOK_SEGMENT "," STARTUP_HOOK_SECTION) \
++	__PLACE_IN_SECTION(__KW_SEGSECT(STARTUP_HOOK_SEGMENT, STARTUP_HOOK_SECTION)) \
+ 	static const struct startup_entry \
+ 	__startup_ ## subsystem ## _entry_ ## name ## _ ## line = { \
+ 	    STARTUP_SUB_ ## subsystem, \
+diff --git a/osfmk/kern/trap_telemetry.h b/osfmk/kern/trap_telemetry.h
+index b1eec9a..fed05ab 100644
+--- a/osfmk/kern/trap_telemetry.h
++++ b/osfmk/kern/trap_telemetry.h
+@@ -223,7 +223,7 @@ extern struct kernel_brk_descriptor kernel_brk_descriptors_end[]
+ __SECTION_END_SYM("__DATA_CONST", "__kern_brk_desc");
+ 
+ #define KERNEL_BRK_DESCRIPTOR_DEFINE(name, ...) \
+-__PLACE_IN_SECTION("__DATA_CONST,__kern_brk_desc") \
++__PLACE_IN_SECTION(__KW_SEGSECT("__DATA_CONST", "__kern_brk_desc")) \
+ static const struct kernel_brk_descriptor name = { __VA_ARGS__ };
+ 
+ const static inline struct kernel_brk_descriptor *
+diff --git a/osfmk/kern/waitq.h b/osfmk/kern/waitq.h
+index 3614753..363b819 100644
+--- a/osfmk/kern/waitq.h
++++ b/osfmk/kern/waitq.h
+@@ -100,7 +100,12 @@ __options_decl(waitq_wakeup_flags_t, uint32_t, {
+ 
+ /* Opaque sizes and alignment used for struct verification */
+ #if __arm__ || __arm64__
++	#if defined(__wasm__)
++	/* Darwin arm64's __BIGGEST_ALIGNMENT__ (wasm's is 16) */
++	#define WQ_OPAQUE_ALIGN   8
++	#else
+ 	#define WQ_OPAQUE_ALIGN   __BIGGEST_ALIGNMENT__
++	#endif
+ 	#if __arm__
+ 		#define WQ_OPAQUE_SIZE   32
+ 	#else
+diff --git a/osfmk/kern/zalloc.c b/osfmk/kern/zalloc.c
+index cf4d1ab..fef06a0 100644
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -902,6 +902,15 @@ zone_pva_is_queue(zone_pva_t page)
+ 	return (int32_t)page.packed_address > 0;
+ }
+ 
++#if defined(__wasm__)
++/*
++ * Kernel addresses of the wasm machine are below 4 GiB, so their top bit
++ * is clear: page addresses get it set here, and queue heads are indexed
++ * from address 0.
++ */
++#define ZONE_PVA_WASM_PAGE_BIT 0x80000000u
++#endif
++
+ __header_always_inline bool
+ zone_pva_is_equal(zone_pva_t pva1, zone_pva_t pva2)
+ {
+@@ -911,6 +920,9 @@ zone_pva_is_equal(zone_pva_t pva1, zone_pva_t pva2)
+ __header_always_inline zone_pva_t *
+ zone_pageq_base(void)
+ {
++#if defined(__wasm__)
++	return (zone_pva_t *)(uintptr_t)0 - 1;
++#else
+ 	extern zone_pva_t data_seg_start[] __SEGMENT_START_SYM("__DATA");
+ 
+ 	/*
+@@ -918,6 +930,7 @@ zone_pageq_base(void)
+ 	 * it gets a non 0 index
+ 	 */
+ 	return data_seg_start - 1;
++#endif
+ }
+ 
+ __header_always_inline void
+@@ -941,15 +954,23 @@ zone_queue_encode(zone_pva_t *headp)
+ __header_always_inline zone_pva_t
+ zone_pva_from_addr(vm_address_t addr)
+ {
++#if defined(__wasm__)
++	return (zone_pva_t){ (uint32_t)(addr >> PAGE_SHIFT) | ZONE_PVA_WASM_PAGE_BIT };
++#else
+ 	// cannot use atop() because we want to maintain the sign bit
+ 	return (zone_pva_t){ (uint32_t)((intptr_t)addr >> PAGE_SHIFT) };
++#endif
+ }
+ 
+ __header_always_inline vm_address_t
+ zone_pva_to_addr(zone_pva_t page)
+ {
++#if defined(__wasm__)
++	return (vm_offset_t)(page.packed_address & ~ZONE_PVA_WASM_PAGE_BIT) << PAGE_SHIFT;
++#else
+ 	// cause sign extension so that we end up with the right address
+ 	return (vm_offset_t)(int32_t)page.packed_address << PAGE_SHIFT;
++#endif
+ }
+ 
+ __header_always_inline struct zone_page_metadata *
+@@ -10008,7 +10029,9 @@ zone_bootstrap(void)
+ #endif /* DEBUG || DEVELOPMENT */
+ 
+ 	/* Validate struct zone_packed_virtual_address expectations */
++#if !defined(__wasm__)
+ 	static_assert((intptr_t)VM_MIN_KERNEL_ADDRESS < 0, "the top bit must be 1");
++#endif
+ 	if (VM_KERNEL_POINTER_SIGNIFICANT_BITS - PAGE_SHIFT > 31) {
+ 		panic("zone_pva_t can't pack a kernel page address in 31 bits");
+ 	}
+diff --git a/osfmk/mach/arm/vm_param.h b/osfmk/mach/arm/vm_param.h
+index 1815816..b122cb8 100644
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -201,7 +201,16 @@ extern int PAGE_SHIFT_CONST;
+  */
+ 
+ #if XNU_KERNEL_PRIVATE
+-#if defined(ARM_LARGE_MEMORY)
++#if defined(__wasm__)
++/*
++ * The wasm machine: kernel addresses are linear-memory addresses, below
++ * 4 GiB (the lowered module), and kernel virtual = physical. kernel_map
++ * uses the kernel arena inside this range (osfmk/wasm/pmap.h).
++ */
++#define VM_KERNEL_POINTER_SIGNIFICANT_BITS  32
++#define VM_MIN_KERNEL_ADDRESS   ((vm_address_t) 0x0000000000000000ULL)
++#define VM_MAX_KERNEL_ADDRESS   ((vm_address_t) 0x00000000FFFFFFFFULL)
++#elif defined(ARM_LARGE_MEMORY)
+ /*
+  * +-----------------------+--------+--------+------------------------+
+  * | 0xffff_fed0_0000_0000 |-1216GB |  832GB | KASAN_SHADOW_MIN       |
+@@ -280,7 +289,9 @@ extern int PAGE_SHIFT_CONST;
+ #endif /* __arm64__ */
+ 
+ 
+-#if __arm64__
++#if defined(__wasm__)
++#define _VM_KERNEL_STRIP_PTR(_v)        (_v)
++#elif __arm64__
+ 
+ #if XNU_KERNEL_PRIVATE
+ #define VM_KERNEL_STRIP_MASK            (-1ULL << (64 - T1SZ_BOOT))
+@@ -370,6 +381,10 @@ extern uint64_t                 gDramBase, gDramSize;
+  * kernel stack size. For example, adding "-DKERNEL_STACK_MULTIPLIER=2"
+  * helps avoid kernel stack overflows when compiling with "-O0".
+  */
++#if defined(__wasm__) && !defined(KERNEL_STACK_MULTIPLIER)
++/* Every address-taken local of a wasm frame lives on this stack. */
++#define KERNEL_STACK_MULTIPLIER (4)
++#endif
+ #ifndef KERNEL_STACK_MULTIPLIER
+ #define KERNEL_STACK_MULTIPLIER (1)
+ #endif /* KERNEL_STACK_MULTIPLIER */
+diff --git a/osfmk/machine/static_if.h b/osfmk/machine/static_if.h
+index e2e9ec5..6f405e5 100644
+--- a/osfmk/machine/static_if.h
++++ b/osfmk/machine/static_if.h
+@@ -46,6 +46,8 @@ typedef struct static_if_key {
+ 
+ #if defined (__x86_64__)
+ #include "x86_64/static_if.h"
++#elif defined (__wasm__)
++#include "wasm/static_if.h"
+ #elif defined (__arm__)
+ #include "arm/static_if.h"
+ #elif defined (__arm64__)
+@@ -119,6 +121,11 @@ __BEGIN_DECLS
+  * static if domains that will toggle enablement based
+  * on boot-args or various configurations.
+  */
++#if defined(__wasm__)
++#define static_if(n)                    KW_STATIC_IF(n)
++#define probable_static_if(n)           __probable(KW_STATIC_IF(n))
++#define improbable_static_if(n)         __improbable(KW_STATIC_IF(n))
++#else
+ #define static_if(n)  ({                                        \
+ 	__label__ __l;                                          \
+ 	int __result = !__static_if_key_init_value(n);          \
+@@ -153,6 +160,7 @@ __l:                                                            \
+ __l:                                                            \
+ 	__result;                                               \
+ }))
++#endif /* __wasm__ */
+ 
+ 
+ /*!
+@@ -202,7 +210,7 @@ __l:                                                            \
+  * Code running during this call must be marked with __static_if_init_func.
+  */
+ #define STATIC_IF_INIT(func) \
+-	__PLACE_IN_SECTION(STATIC_IF_SEGMENT "," STATIC_IFINIT_SECTION) \
++	__PLACE_IN_SECTION(__KW_SEGSECT(STATIC_IF_SEGMENT, STATIC_IFINIT_SECTION)) \
+ 	static static_if_initializer __static_if__ ## func = func
+ 
+ /*!
+diff --git a/osfmk/machine/trap.h b/osfmk/machine/trap.h
+index a9c1b29..7e0c139 100644
+--- a/osfmk/machine/trap.h
++++ b/osfmk/machine/trap.h
+@@ -36,6 +36,11 @@
+ #error architecture not supported
+ #endif
+ 
++#if defined(__wasm__)
++#define ml_trap_pin_value_1(a)          ((void)(a))
++#define ml_trap_pin_value_2(a, b)       ((void)(a), (void)(b))
++#define ml_trap_pin_value_3(a, b, c)    ((void)(a), (void)(b), (void)(c))
++#else
+ #define ml_trap_pin_value_1(a) ({ \
+ 	register long _a __asm__(ML_TRAP_REGISTER_1) = (long)(a);               \
+                                                                                 \
+@@ -54,6 +59,7 @@
+                                                                                 \
+ 	__asm__ __volatile__ ("" : "+r"(_a), "+r"(_b), "+r"(_c));               \
+ })
++#endif /* __wasm__ */
+ 
+ #define ml_fatal_trap_with_value(code, a)  ({ \
+ 	ml_trap_pin_value_1(a); \
+diff --git a/osfmk/vm/vm_far.h b/osfmk/vm/vm_far.h
+index cee3d55..b0ddb4b 100644
+--- a/osfmk/vm/vm_far.h
++++ b/osfmk/vm/vm_far.h
+@@ -78,7 +78,7 @@ vm_far_add_ptr_bounded_fatal_unsigned_internal(void *ptr, uint64_t idx,
+ 
+ 	bool guarded_ptr_valid;
+ 	void *__single guarded_ptr;
+-#if __arm64__
++#if __arm64__ && !__wasm__
+ 	/* Guard passes if idx < count */
+ 	SPECULATION_GUARD_ZEROING_XXX(
+ 		/* out */ guarded_ptr, /* out_valid */ guarded_ptr_valid,
+@@ -125,7 +125,7 @@ vm_far_add_ptr_bounded_poison_unsigned_internal(void *ptr, uint64_t idx,
+ 	poisoned_ptr_i &= ~VM_FAR_POISON_MASK;
+ 	poisoned_ptr_i |= VM_FAR_POISON_BITS;
+ 
+-#if __arm64__
++#if __arm64__ && !__wasm__
+ 	SPECULATION_GUARD_SELECT_XXX(
+ 		/* out  */ guarded_ptr,
+ 		/* cmp1 */ idx, /* cmp2 */ count,
+diff --git a/osfmk/wasm/Makefile b/osfmk/wasm/Makefile
+new file mode 100644
+index 0000000..0f62286
+--- /dev/null
++++ b/osfmk/wasm/Makefile
+@@ -0,0 +1,15 @@
++# The wasm machine (unkernel): headers used to compile xnu, as <wasm/...>.
++export MakeInc_cmd=$(SRCROOT)/makedefs/MakeInc.cmd
++export MakeInc_def=$(SRCROOT)/makedefs/MakeInc.def
++export MakeInc_rule=$(SRCROOT)/makedefs/MakeInc.rule
++export MakeInc_dir=$(SRCROOT)/makedefs/MakeInc.dir
++
++include $(MakeInc_cmd)
++include $(MakeInc_def)
++
++EXPORT_MD_LIST = $(notdir $(wildcard $(SOURCE)*.h))
++
++EXPORT_MD_DIR = wasm
++
++include $(MakeInc_rule)
++include $(MakeInc_dir)
+diff --git a/osfmk/wasm/kw_wasm_prefix.h b/osfmk/wasm/kw_wasm_prefix.h
+new file mode 100644
+index 0000000..98783a0
+--- /dev/null
++++ b/osfmk/wasm/kw_wasm_prefix.h
+@@ -0,0 +1,62 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * Included first in every kernel source of the wasm machine
++ * (makedefs/MakeInc.wasm): what Apple's clang provides and LLVM's does not.
++ */
++#ifndef _WASM_KW_WASM_PREFIX_H_
++#define _WASM_KW_WASM_PREFIX_H_
++
++/*
++ * The xnu type signature builtins (kalloc_type): no signature, an empty
++ * summary, types compatible when C says so.
++ */
++#ifndef __has_builtin
++#define __has_builtin(x) 0
++#endif
++#if !__has_builtin(__builtin_xnu_type_signature)
++#define __builtin_xnu_type_signature(...)       ""
++#define __builtin_xnu_type_summary(...)         0u
++#ifdef __cplusplus
++#define __builtin_xnu_types_compatible(a, b)    1
++#else
++#define __builtin_xnu_types_compatible(a, b)    __builtin_types_compatible_p(a, b)
++#endif
++#endif
++
++/*
++ * arm64's barrier and system register builtins: barriers are fences (one
++ * CPU sees its own accesses in order; SMP uses wasm atomics), system
++ * registers are what the machine layer emulates (osfmk/wasm/machdep.c).
++ */
++#ifndef __ASSEMBLER__
++#define __builtin_arm_dmb(x)    __atomic_thread_fence(__ATOMIC_SEQ_CST)
++#define __builtin_arm_dsb(x)    __atomic_thread_fence(__ATOMIC_SEQ_CST)
++#define __builtin_arm_isb(x)    __atomic_signal_fence(__ATOMIC_SEQ_CST)
++#define __builtin_arm_wfe()     do {} while (0)
++#define __builtin_arm_sev()     do {} while (0)
++#define __builtin_arm_sevl()    do {} while (0)
++#define __builtin_arm_wfi()     do {} while (0)
++#define __builtin_arm_clrex()   do {} while (0)
++#ifdef __cplusplus
++extern "C" {
++#endif
++extern unsigned long long kw_rsr64(const char *reg);
++extern void kw_wsr64(const char *reg, unsigned long long value);
++#ifdef __cplusplus
++}
++#endif
++#define __builtin_arm_rsr64(r)          kw_rsr64(r)
++#define __builtin_arm_rsr(r)            ((unsigned int)kw_rsr64(r))
++#define __builtin_arm_rsrp(r)           ((void *)kw_rsr64(r))
++#define __builtin_arm_wsr64(r, v)       kw_wsr64(r, (unsigned long long)(v))
++#define __builtin_arm_wsr(r, v)         kw_wsr64(r, (unsigned long long)(v))
++#define __builtin_arm_wsrp(r, v)        kw_wsr64(r, (unsigned long long)(v))
++#endif /* !__ASSEMBLER__ */
++
++/* No return addresses on wasm (backtraces come from the host). */
++#define __builtin_return_address(n)     ((void *)0)
++#define __builtin_frame_address(n)      ((void *)0)
++
++#endif /* _WASM_KW_WASM_PREFIX_H_ */
+diff --git a/osfmk/wasm/pmap.h b/osfmk/wasm/pmap.h
+new file mode 100644
+index 0000000..a050595
+--- /dev/null
++++ b/osfmk/wasm/pmap.h
+@@ -0,0 +1,295 @@
++/*
++ * Copyright (c) 2007-2021 Apple Inc. All rights reserved.
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
++ *
++ * This file contains Original Code and/or Modifications of Original Code
++ * as defined in and that are subject to the Apple Public Source License
++ * Version 2.0 (the 'License'). You may not use this file except in
++ * compliance with the License. The rights granted to you under the License
++ * may not be used to create, or enable the creation or redistribution of,
++ * unlawful or unlicensed copies of an Apple operating system, or to
++ * circumvent, violate, or enable the circumvention or violation of, any
++ * terms of an Apple operating system software license agreement.
++ *
++ * Please obtain a copy of the License at
++ * http://www.opensource.apple.com/apsl/ and read it before using this file.
++ *
++ * The Original Code and all software distributed under the License are
++ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
++ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
++ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
++ * Please see the License for the specific language governing rights and
++ * limitations under the License.
++ *
++ * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
++ */
++/*
++ * The wasm machine's pmap (osfmk/wasm/pmap.c), in place of arm's: the
++ * interface of osfmk/arm/pmap/pmap.h without the hardware.
++ *
++ * Kernel memory is the wasm linear memory itself: kernel virtual =
++ * physical = linear address. kernel_map spans the kernel arena, a range
++ * of physical memory that never goes on the free list; populating a
++ * kernel page takes the page at the same address (vm_kern.c).
++ *
++ * User address spaces are page tables in kwemu's format (include/kw_emu.h:
++ * the RISC-V Sv48 layout, 4 KiB leaves, 4 levels). A VM page (16 KiB, as
++ * on Apple silicon) is four consecutive leaf PTEs.
++ */
++
++#ifndef _ARM_PMAP_H_
++#define _ARM_PMAP_H_    1
++#define _WASM_PMAP_H_   1
++
++#include <mach_assert.h>
++#include <arm64/proc_reg.h>
++
++#ifndef ASSEMBLER
++
++#include <stdatomic.h>
++#include <stdbool.h>
++#include <libkern/section_keywords.h>
++#include <mach/kern_return.h>
++#include <mach/machine/vm_types.h>
++#include <arm/pmap_public.h>
++#include <kern/ast.h>
++#include <mach/arm/thread_status.h>
++
++/* kwemu's page tables (Sv48). */
++#define KW_PGSHIFT      12
++#define KW_PGBYTES      (1ULL << KW_PGSHIFT)
++#define KW_PGMASK       (KW_PGBYTES - 1)
++#define KW_PTRS         512
++#define KW_LEVELS       4
++#define KW_VA_BITS      48
++
++#define KW_PTE_V        (1ULL << 0)
++#define KW_PTE_R        (1ULL << 1)
++#define KW_PTE_W        (1ULL << 2)
++#define KW_PTE_X        (1ULL << 3)
++#define KW_PTE_U        (1ULL << 4)
++#define KW_PTE_G        (1ULL << 5)
++#define KW_PTE_A        (1ULL << 6)
++#define KW_PTE_D        (1ULL << 7)
++#define KW_PTE_WIRED    (1ULL << 8)     /* software */
++#define KW_PTE_SW1      (1ULL << 9)     /* software */
++#define KW_PTE_PPN_SHIFT 10
++#define KW_PTE_PPN_MASK (((1ULL << 44) - 1) << KW_PTE_PPN_SHIFT)
++
++#define kw_pte_pa(pte)  ((((pte) & KW_PTE_PPN_MASK) >> KW_PTE_PPN_SHIFT) << KW_PGSHIFT)
++#define kw_pa_pte(pa)   ((((uint64_t)(pa)) >> KW_PGSHIFT) << KW_PTE_PPN_SHIFT)
++
++/* Leaf PTEs per VM page (16 KiB pages on 4 KiB leaves). */
++#define PAGE_RATIO        ((1 << PAGE_SHIFT) >> KW_PGSHIFT)
++#define TEST_PAGE_RATIO_4 (PAGE_RATIO == 4)
++#define SUPERPAGE_NBASEPAGES 1
++
++typedef uint64_t tt_entry_t;
++typedef uint64_t pt_entry_t;
++
++#define PT_ENTRY_NULL ((pt_entry_t *) 0)
++#define TT_ENTRY_NULL ((tt_entry_t *) 0)
++
++#define NBBY (8)
++#define PMAP_VASID(pmap) ((uint32_t)0)
++#define KERNEL_PMAP_HEAP_RANGE_START VM_MIN_KERNEL_AND_KEXT_ADDRESS
++#define CPUWINDOWS_MAX 4
++#define MAX_ASIDS (1 << 11)
++
++struct pmap_cpu_data {
++	pmap_t cpu_nested_pmap;
++	vm_map_address_t cpu_nested_region_addr;
++	vm_map_offset_t cpu_nested_region_size;
++	pmap_t cpu_user_pmap;
++	unsigned int cpu_number;
++};
++typedef struct pmap_cpu_data pmap_cpu_data_t;
++
++#include <mach/vm_prot.h>
++#include <mach/vm_statistics.h>
++#include <mach/machine/vm_param.h>
++#include <kern/kern_types.h>
++#include <kern/thread.h>
++#include <kern/queue.h>
++
++#include <sys/cdefs.h>
++
++#define arm_atop(x) (((vm_map_address_t)(x)) >> ARM_PGSHIFT)
++#define arm_ptoa(x) (((vm_map_address_t)(x)) << ARM_PGSHIFT)
++#define arm_round_page(x) ((((vm_map_address_t)(x)) + ARM_PGMASK) & ~ARM_PGMASK)
++#define arm_trunc_page(x) (((vm_map_address_t)(x)) & ~ARM_PGMASK)
++
++struct pmap {
++	/* Root table (kwemu's pgd): its linear address and physical address. */
++	tt_entry_t *tte;
++	pmap_paddr_t ttep;
++
++	vm_map_address_t min;
++	vm_map_address_t max;
++
++	ledger_t ledger;
++	decl_lck_rw_data(, rwlock);
++	queue_chain_t pmaps;
++
++	/* The nested (shared) region: its table entries are this pmap's own. */
++	struct pmap      *nested_pmap;
++	vm_map_address_t nested_region_addr;
++	vm_map_offset_t  nested_region_size;
++	vm_map_offset_t  nested_region_true_start;
++	vm_map_offset_t  nested_region_true_end;
++	bool             nested_bounds_set;
++
++	_Atomic int32_t ref_count;
++	/* Resident and wired leaf counts, in VM pages. */
++	_Atomic int64_t resident_count;
++	_Atomic int64_t wired_count;
++
++	/* Bumped on each change that requires other CPUs to flush. */
++	_Atomic uint64_t generation;
++
++#if MACH_ASSERT
++	int pmap_pid;
++	char pmap_procname[17];
++#endif /* MACH_ASSERT */
++	bool pmap_vm_map_cs_enforced;
++	bool nx_enabled;
++	bool is_64bit;
++	bool disable_jop;
++	bool footprint_suspended;
++	bool footprint_was_suspended;
++
++#define PMAP_TYPE_USER 0
++#define PMAP_TYPE_KERNEL 1
++#define PMAP_TYPE_COMMPAGE 2
++#define PMAP_TYPE_NESTED 3
++	uint8_t type;
++};
++
++#define pmap_list_resident_pages(pmap, listp, space) (0)
++
++extern int copysafe(vm_map_address_t from, vm_map_address_t to, uint32_t cnt, int type, uint32_t *bytes_copied);
++
++#define PMAP_CONTEXT(pmap, thread)
++
++extern void pmap_clear_user_ttb(void);
++extern void pmap_bootstrap(vm_offset_t);
++extern vm_map_address_t pmap_ptov(pmap_t, ppnum_t);
++extern pmap_paddr_t pmap_find_pa(pmap_t map, addr64_t va);
++extern pmap_paddr_t pmap_find_pa_nofault(pmap_t map, addr64_t va);
++extern ppnum_t pmap_find_phys(pmap_t map, addr64_t va);
++extern ppnum_t pmap_find_phys_nofault(pmap_t map, addr64_t va);
++extern void pmap_switch_user(thread_t th, vm_map_t map);
++extern void pmap_set_pmap(pmap_t pmap, thread_t thread);
++extern  void pmap_gc(void);
++
++#define PMAP_SWITCH_USER(th, new_map, my_cpu) pmap_switch_user((th), (new_map))
++
++#define pmap_kernel() (kernel_pmap)
++#define pmap_kernel_va(VA) \
++	(((VA) >= VM_MIN_KERNEL_ADDRESS) && ((VA) <= VM_MAX_KERNEL_ADDRESS))
++#define pmap_attribute(pmap, addr, size, attr, value) (KERN_INVALID_ADDRESS)
++
++#define copyinmsg(from, to, cnt) copyin(from, to, cnt)
++#define copyoutmsg(from, to, cnt) copyout(from, to, cnt)
++
++#define MACRO_NOOP
++
++#define pmap_copy(dst_pmap, src_pmap, dst_addr, len, src_addr) MACRO_NOOP
++#define pmap_pageable(pmap, start, end, pageable) MACRO_NOOP
++
++extern pmap_paddr_t kvtophys(vm_offset_t va);
++extern pmap_paddr_t kvtophys_nofail(vm_offset_t va);
++extern vm_map_address_t phystokv(pmap_paddr_t pa);
++extern vm_map_address_t phystokv_range(pmap_paddr_t pa, vm_size_t *max_len);
++
++extern vm_map_address_t pmap_map(vm_map_address_t va, vm_offset_t sa, vm_offset_t ea, vm_prot_t prot, unsigned int flags);
++extern kern_return_t pmap_map_block(pmap_t pmap, addr64_t va, ppnum_t pa, uint32_t size, vm_prot_t prot, int attr, unsigned int flags);
++extern kern_return_t pmap_map_block_addr(pmap_t pmap, addr64_t va, pmap_paddr_t pa, uint32_t size, vm_prot_t prot, int attr, unsigned int flags);
++
++#define PMAP_MAP_BD_DEVICE                    0x0
++#define PMAP_MAP_BD_WCOMB                     0x1
++#define PMAP_MAP_BD_POSTED                    0x2
++#define PMAP_MAP_BD_POSTED_REORDERED          0x3
++#define PMAP_MAP_BD_POSTED_COMBINED_REORDERED 0x4
++#define PMAP_MAP_BD_MASK                      0x7
++
++extern vm_map_address_t pmap_map_bd_with_options(vm_map_address_t va, vm_offset_t sa, vm_offset_t ea, vm_prot_t prot, int32_t options);
++extern vm_map_address_t pmap_map_bd(vm_map_address_t va, vm_offset_t sa, vm_offset_t ea, vm_prot_t prot);
++
++extern boolean_t pmap_valid_address(pmap_paddr_t addr);
++extern void pmap_disable_NX(pmap_t pmap);
++extern void pmap_set_nested(pmap_t pmap);
++extern void pmap_create_commpages(vm_map_address_t *kernel_data_addr, vm_map_address_t *kernel_text_addr,
++    vm_map_address_t *kernel_ro_data_addr, vm_map_address_t *user_text_addr);
++extern void pmap_insert_commpage(pmap_t pmap);
++
++extern vm_offset_t pmap_cpu_windows_copy_addr(int cpu_num, unsigned int index);
++extern unsigned int pmap_map_cpu_windows_copy(ppnum_t pn, vm_prot_t prot, unsigned int wimg_bits);
++extern void pmap_unmap_cpu_windows_copy(unsigned int index);
++
++static inline vm_offset_t
++pmap_ro_zone_align(vm_offset_t value)
++{
++	return value;
++}
++
++extern void pmap_ro_zone_memcpy(zone_id_t zid, vm_offset_t va, vm_offset_t offset,
++    vm_offset_t new_data, vm_size_t new_data_size);
++extern uint64_t pmap_ro_zone_atomic_op(zone_id_t zid, vm_offset_t va, vm_offset_t offset,
++    uint32_t op, uint64_t value);
++extern void pmap_ro_zone_bzero(zone_id_t zid, vm_offset_t va, vm_offset_t offset, vm_size_t size);
++
++extern boolean_t pmap_valid_page(ppnum_t pn);
++extern boolean_t pmap_bootloader_page(ppnum_t pn);
++extern boolean_t pmap_is_empty(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end);
++
++#define ARM_PMAP_MAX_OFFSET_DEFAULT 0x01
++#define ARM_PMAP_MAX_OFFSET_MIN     0x02
++#define ARM_PMAP_MAX_OFFSET_MAX     0x04
++#define ARM_PMAP_MAX_OFFSET_DEVICE  0x08
++#define ARM_PMAP_MAX_OFFSET_JUMBO   0x10
++
++extern vm_map_offset_t pmap_max_offset(boolean_t is64, unsigned int option);
++extern vm_map_offset_t pmap_max_64bit_offset(unsigned int option);
++extern vm_map_offset_t pmap_max_32bit_offset(unsigned int option);
++
++boolean_t pmap_virtual_region(unsigned int region_select, vm_map_offset_t *startp, vm_map_size_t *size);
++boolean_t pmap_enforces_execute_only(pmap_t pmap);
++void pmap_pin_kernel_pages(vm_offset_t kva, size_t nbytes);
++void pmap_unpin_kernel_pages(vm_offset_t kva, size_t nbytes);
++void pmap_abandon_measurement(void);
++
++#define PMAP_INVALID_CPU_NUM (~0U)
++
++extern void pmap_cpu_data_init(void);
++extern pmap_cpu_data_t *pmap_get_cpu_data(void);
++extern pmap_cpu_data_t *pmap_get_remote_cpu_data(unsigned int cpu);
++
++#define pmap_pending_preemption() \
++	(!!(*((volatile ast_t*)ast_pending()) & AST_URGENT))
++
++#define MARK_AS_PMAP_TEXT
++#define MARK_AS_PMAP_DATA
++#define MARK_AS_PMAP_RODATA
++
++extern void pmap_nop(pmap_t);
++extern lck_grp_t pmap_lck_grp;
++
++#define pmap_force_dcache_clean(va, sz) ((void)(va), (void)(sz))
++#define pmap_simple_lock(l)             simple_lock(l, &pmap_lck_grp)
++#define pmap_simple_unlock(l)           simple_unlock(l)
++#define pmap_simple_lock_try(l)         simple_lock_try(l, &pmap_lck_grp)
++#define pmap_simple_lock_assert(l, t)   simple_lock_assert(l, t)
++#define pmap_lock_bit(l, i)             hw_lock_bit(l, i, &pmap_lck_grp)
++#define pmap_unlock_bit(l, i)           hw_unlock_bit(l, i)
++
++/* The kernel arena: what kernel_map spans (vm_kern.c, pmap.c). */
++extern vm_offset_t kw_arena_start, kw_arena_end;
++#define kw_in_arena(a) ((vm_offset_t)(a) >= kw_arena_start && (vm_offset_t)(a) < kw_arena_end)
++
++#endif /* #ifndef ASSEMBLER */
++
++#endif /* #ifndef _ARM_PMAP_H_ */
+diff --git a/osfmk/wasm/static_if.h b/osfmk/wasm/static_if.h
+new file mode 100644
+index 0000000..0986364
+--- /dev/null
++++ b/osfmk/wasm/static_if.h
+@@ -0,0 +1,23 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * static_if() for the wasm machine: code cannot be patched, so a static
++ * if is a test of its key (enabled when the enable count is not negative).
++ */
++#ifndef _MACHINE_STATIC_IF_H
++#error "do not include this file directly, use <machine/static_if.h>"
++#else
++
++#define STATIC_IF_RELATIVE      0
++#define STATIC_IF_INSN_SIZE     4
++
++struct static_if_entry {
++	unsigned long           sie_base;
++	unsigned long           sie_target;
++	unsigned long           sie_link;
++};
++
++#define KW_STATIC_IF(n)         ((n##_jump_key).key.sik_enable_count >= 0)
++
++#endif /* _MACHINE_STATIC_IF_H */
+diff --git a/pexpert/conf/Makefile.wasm b/pexpert/conf/Makefile.wasm
+new file mode 100644
+index 0000000..e334a3d
+--- /dev/null
++++ b/pexpert/conf/Makefile.wasm
+@@ -0,0 +1,8 @@
++######################################################################
++#BEGIN	Machine dependent Makefile fragment for wasm (unkernel)
++######################################################################
++
++
++######################################################################
++#END	Machine dependent Makefile fragment for wasm
++######################################################################
+diff --git a/pexpert/conf/files.wasm b/pexpert/conf/files.wasm
+new file mode 100644
+index 0000000..c3b6033
+--- /dev/null
++++ b/pexpert/conf/files.wasm
+@@ -0,0 +1 @@
++# The wasm machine (unkernel): pexpert/wasm.
+diff --git a/pexpert/pexpert/arm64/Makefile b/pexpert/pexpert/arm64/Makefile
+index 5afac02..5d64126 100644
+--- a/pexpert/pexpert/arm64/Makefile
++++ b/pexpert/pexpert/arm64/Makefile
+@@ -32,7 +32,8 @@ PRIVATE_KERNELFILES = \
+ 	H14.h \
+ 	H15.h \
+ 	H16.h \
+-	VMAPPLE.h
++	VMAPPLE.h \
++	WASM.h
+ 
+ 
+ # Headers installed into System.framework/PrivateHeaders (userspace internal SDK only).
+diff --git a/pexpert/pexpert/arm64/WASM.h b/pexpert/pexpert/arm64/WASM.h
+new file mode 100644
+index 0000000..88a33a6
+--- /dev/null
++++ b/pexpert/pexpert/arm64/WASM.h
+@@ -0,0 +1,24 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * The wasm machine (unkernel): no hardware. User space sees an arm64 CPU
++ * (kwemu) with 16 KiB pages; the kernel is a wasm64 module.
++ */
++#ifndef _PEXPERT_ARM64_WASM_H
++#define _PEXPERT_ARM64_WASM_H
++
++#define NO_MONITOR                1
++#define NO_ECORE                  1
++
++#define __ARM_ARCH__              8
++#define __ARM_VMSA__              8
++#define __ARM_VFP__               4
++#define __ARM_COHERENT_CACHE__    1
++#define __ARM_COHERENT_IO__       1
++#define __ARM_IC_NOALIAS_ICACHE__ 1
++#define __ARM_16K_PG__            1
++
++#define CPU_VERSION_UNKNOWN       0xff
++
++#endif /* ! _PEXPERT_ARM64_WASM_H */
+diff --git a/pexpert/pexpert/arm64/board_config.h b/pexpert/pexpert/arm64/board_config.h
+index ba15ae4..6d5e93a 100644
+--- a/pexpert/pexpert/arm64/board_config.h
++++ b/pexpert/pexpert/arm64/board_config.h
+@@ -273,6 +273,17 @@
+ 
+ 
+ 
++#ifdef ARM64_BOARD_CONFIG_WASM
++#include <pexpert/arm64/WASM.h>
++
++#define MAX_L2_CLINE                   6
++#define MAX_CPUS                       32
++#define MAX_CPU_CLUSTERS               1
++#define CORE_NCTRS                     2
++#define NO_XNU_PLATFORM_ERROR_HANDLER  1
++
++#endif  /* ARM64_BOARD_CONFIG_WASM */
++
+ #ifdef ARM64_BOARD_CONFIG_VMAPPLE
+ #include <pexpert/arm64/VMAPPLE.h>
+ 
+diff --git a/san/conf/Makefile.wasm b/san/conf/Makefile.wasm
+new file mode 100644
+index 0000000..e334a3d
+--- /dev/null
++++ b/san/conf/Makefile.wasm
+@@ -0,0 +1,8 @@
++######################################################################
++#BEGIN	Machine dependent Makefile fragment for wasm (unkernel)
++######################################################################
++
++
++######################################################################
++#END	Machine dependent Makefile fragment for wasm
++######################################################################
+diff --git a/san/conf/files.wasm b/san/conf/files.wasm
+new file mode 100644
+index 0000000..c6ccfac
+--- /dev/null
++++ b/san/conf/files.wasm
+@@ -0,0 +1 @@
++# The wasm machine (unkernel): nothing machine dependent.
+diff --git a/security/conf/Makefile.wasm b/security/conf/Makefile.wasm
+new file mode 100644
+index 0000000..e334a3d
+--- /dev/null
++++ b/security/conf/Makefile.wasm
+@@ -0,0 +1,8 @@
++######################################################################
++#BEGIN	Machine dependent Makefile fragment for wasm (unkernel)
++######################################################################
++
++
++######################################################################
++#END	Machine dependent Makefile fragment for wasm
++######################################################################
+diff --git a/security/conf/files.wasm b/security/conf/files.wasm
+new file mode 100644
+index 0000000..c6ccfac
+--- /dev/null
++++ b/security/conf/files.wasm
+@@ -0,0 +1 @@
++# The wasm machine (unkernel): nothing machine dependent.
+-- 
+2.53.0
+

@@ -1,0 +1,416 @@
+From 2070fc733cc411a791bb3afe8c36155e793bb2c4 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 00:20:00 +0300
+Subject: [PATCH] vm: keep kernel memory flat on wasm
+
+Wire pageable kmem, bounce kernel mappings of pages outside the arena,
+fault kernel-map mappings in as they are made, and decode zone and SMR
+addresses without sign extension.
+---
+ iokit/Kernel/IOLib.cpp   |  6 ++-
+ osfmk/kern/kalloc.c      | 11 ++++++
+ osfmk/kern/smr_hash.h    |  5 +++
+ osfmk/kern/zalloc.c      | 36 ++++++++++++++++-
+ osfmk/vm/vm_compressor.c | 15 +++++++
+ osfmk/vm/vm_kern.c       | 57 ++++++++++++++++++++++++++-
+ osfmk/vm/vm_map.c        | 84 ++++++++++++++++++++++++++++++++++++++++
+ 7 files changed, 210 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/IOLib.cpp b/iokit/Kernel/IOLib.cpp
+index aeb7673..5bfc21f 100644
+--- a/iokit/Kernel/IOLib.cpp
++++ b/iokit/Kernel/IOLib.cpp
+@@ -126,7 +126,11 @@ iopa_t gIOBMDPageAllocator;
+ static queue_head_t gIOMallocContiguousEntries;
+ static lck_mtx_t *  gIOMallocContiguousEntriesLock;
+ 
+-#if __x86_64__
++#if defined(__wasm__)
++/* The kernel arena is a part of the module's memory (osfmk/wasm/pmap.h). */
++enum { kIOPageableMaxAllocSize = 16ULL * 1024 * 1024 };
++enum { kIOPageableMapSize      = 2ULL * kIOPageableMaxAllocSize  };
++#elif __x86_64__
+ enum { kIOPageableMaxAllocSize = 512ULL * 1024 * 1024 };
+ enum { kIOPageableMapSize      = 8ULL * kIOPageableMaxAllocSize  };
+ #else
+diff --git a/osfmk/kern/kalloc.c b/osfmk/kern/kalloc.c
+index 6e17b34..5e916ef 100644
+--- a/osfmk/kern/kalloc.c
++++ b/osfmk/kern/kalloc.c
+@@ -1355,6 +1355,13 @@ kalloc_type_distribute_budget(
+ 	remaining_zones -= min_sig;
+ 	total_sig -= min_sig;
+ 	assigned_zones += min_sig;
++	if (total_sig == 0) {
++		/*
++		 * Every size has at most min_zones_per_size signatures (always, when
++		 * the compiler has no type signatures: kw_wasm_prefix.h).
++		 */
++		return remaining_zones + min_sig - assigned_zones;
++	}
+ 
+ 	for (uint16_t i = 0; i < MAX_K_ZONE(kt_zone_cfg); i++) {
+ 		uint16_t freq = freq_list[i];
+@@ -1435,6 +1442,10 @@ kalloc_type_redistribute_budget(
+ 	for (uint16_t i = 0; i < 3; i++) {
+ 		top_zone_total += sorted_zones[i].nzones;
+ 	}
++	if (count == 0 || top_zone_total == 0) {
++		/* Nothing to give, or none to borrow from (no type signatures). */
++		return;
++	}
+ 
+ 	/*
+ 	 * Borrow zones from the top 3 sizeclasses and redistribute to those
+diff --git a/osfmk/kern/smr_hash.h b/osfmk/kern/smr_hash.h
+index 1992890..b3c62ed 100644
+--- a/osfmk/kern/smr_hash.h
++++ b/osfmk/kern/smr_hash.h
+@@ -501,7 +501,12 @@ smr_hash_array_decode(const struct smr_hash *smrh)
+ 	uintptr_t ptr = os_atomic_load(&smrh->smrh_array, relaxed);
+ 
+ 	array.smrh_order = (uint8_t)(ptr >> SMRH_ARRAY_ORDER_SHIFT);
++#if defined(__wasm__)
++	/* Kernel pointers have their top bits clear (osfmk/wasm/pmap.h). */
++	ptr &= ~SMRH_ARRAY_ORDER_MASK;
++#else
+ 	ptr |= SMRH_ARRAY_ORDER_MASK;
++#endif
+ 	array.smrh_array = (struct smrq_slist_head *)ptr;
+ 
+ 	return array;
+diff --git a/osfmk/kern/zalloc.c b/osfmk/kern/zalloc.c
+index fef06a0..88c6a90 100644
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -161,7 +161,16 @@ ZONE_DEFINE_TYPE(percpu_u64_zone, "percpu.64", uint64_t,
+ #define ZONE_MAX_CHUNK_ALLOC_NUM        (10)
+ #endif /* ZSECURITY_CONFIG(SAD_FENG_SHUI) */
+ 
+-#if   XNU_PLATFORM_MacOSX
++#if defined(__wasm__)
++/*
++ * The wasm machine's kernel map is its arena (osfmk/wasm/pmap.h), a part
++ * of the module's memory: the zone map takes 3/8 of it.
++ */
++extern vm_offset_t kw_arena_start, kw_arena_end;
++#define ZONE_MAP_MAX            (32ULL << 30)
++#define ZONE_MAP_VA_SIZE \
++	((vm_map_size_t)(((kw_arena_end - kw_arena_start) * 3 / 8) & ~((32ULL << 20) - 1)))
++#elif   XNU_PLATFORM_MacOSX
+ #define ZONE_MAP_MAX            (32ULL << 30)
+ #define ZONE_MAP_VA_SIZE        (128ULL << 30)
+ #else
+@@ -937,7 +946,13 @@ __header_always_inline void
+ zone_queue_set_head(zone_t z, zone_pva_t queue, zone_pva_t oldv,
+     struct zone_page_metadata *meta)
+ {
++#if defined(__wasm__)
++	/* Integer math: indexing from a null-based pointer is undefined. */
++	zone_pva_t *queue_head = (zone_pva_t *)(uintptr_t)
++	    (((uintptr_t)queue.packed_address - 1) * sizeof(zone_pva_t));
++#else
+ 	zone_pva_t *queue_head = &zone_pageq_base()[queue.packed_address];
++#endif
+ 
+ 	if (!zone_pva_is_equal(*queue_head, oldv)) {
+ 		zone_page_metadata_list_corruption(z, meta);
+@@ -948,7 +963,11 @@ zone_queue_set_head(zone_t z, zone_pva_t queue, zone_pva_t oldv,
+ __header_always_inline zone_pva_t
+ zone_queue_encode(zone_pva_t *headp)
+ {
++#if defined(__wasm__)
++	return (zone_pva_t){ (uint32_t)((uintptr_t)headp / sizeof(zone_pva_t) + 1) };
++#else
+ 	return (zone_pva_t){ (uint32_t)(headp - zone_pageq_base()) };
++#endif
+ }
+ 
+ __header_always_inline zone_pva_t
+@@ -1001,7 +1020,11 @@ zone_index_from_ptr(const void *ptr)
+ __header_always_inline vm_offset_t
+ zone_meta_to_addr(struct zone_page_metadata *meta)
+ {
++#if defined(__wasm__)
++	return ptoa((uint32_t)(meta - zone_info.zi_meta_base) & ~ZONE_PVA_WASM_PAGE_BIT);
++#else
+ 	return ptoa((int32_t)(meta - zone_info.zi_meta_base));
++#endif
+ }
+ 
+ __attribute__((overloadable))
+@@ -10544,10 +10567,15 @@ zone_set_map_sizes(void)
+ #if CONFIG_PROB_GZALLOC
+ 	vm_submap_size += pgz_get_size();
+ #endif /* CONFIG_PROB_GZALLOC */
++#if defined(__wasm__)
++	/* Every kernel address of the wasm machine is packable. */
++	zone_map_range.min_address = 0;
++#else
+ 	if (os_sub_overflow(zone_restricted_va_max(), vm_submap_size,
+ 	    &zone_map_range.min_address)) {
+ 		zone_map_range.min_address = 0;
+ 	}
++#endif
+ 
+ #if MACH_ASSERT
+ 	vm_submap_restriction_size_debug = vm_submap_size;
+@@ -10585,7 +10613,13 @@ STARTUP(KMEM, STARTUP_RANK_FIRST, zone_set_map_sizes);
+  * store the range of early pmap memory that was stolen to bootstrap the
+  * necessary VM zones.
+  */
++#if defined(__wasm__)
++KMEM_RANGE_REGISTER_DYNAMIC(zones, &zone_map_range, ^{
++	return ZONE_MAP_VA_SIZE;
++});
++#else
+ KMEM_RANGE_REGISTER_STATIC(zones, &zone_map_range, ZONE_MAP_VA_SIZE);
++#endif
+ KMEM_RANGE_REGISTER_DYNAMIC(zone_meta, &zone_info.zi_meta_range, ^{
+ 	return zone_meta_size + zone_bits_size + zone_xtra_size;
+ });
+diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
+index 4cfd11b..113d50e 100644
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -865,6 +865,21 @@ vm_compressor_set_size(void)
+ 
+ #endif
+ 
++#if defined(__wasm__)
++	/*
++	 * No swap, and the pool lives in the kernel arena (osfmk/wasm/pmap.h):
++	 * an eighth of it.
++	 */
++	{
++		extern vm_offset_t kw_arena_start, kw_arena_end;
++
++		if (vm_compression_limit == 0) {
++			compressor_pool_size = (kw_arena_end - kw_arena_start) / 8;
++		}
++		compressor_pool_multiplier = 1;
++	}
++#endif /* __wasm__ */
++
+ 	PE_parse_boot_argn("kern.compressor_pool_multiplier", &compressor_pool_multiplier, sizeof(compressor_pool_multiplier));
+ 	if (compressor_pool_multiplier < 1) {
+ 		compressor_pool_multiplier = 1;
+diff --git a/osfmk/vm/vm_kern.c b/osfmk/vm/vm_kern.c
+index 6f4b1e0..8532bb7 100644
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -762,6 +762,15 @@ kmem_alloc_guard_internal(
+ 
+ 	assert(kernel_map && map->pmap == kernel_pmap);
+ 
++#if defined(__wasm__)
++	/*
++	 * The kernel reads and writes its memory without a fault
++	 * (osfmk/wasm/pmap.h), so a pageable allocation would never get its
++	 * pages: it is wired.
++	 */
++	flags &= ~KMA_PAGEABLE;
++#endif /* __wasm__ */
++
+ #if DEBUG || DEVELOPMENT
+ 	VM_DEBUG_CONSTANT_EVENT(vm_kern_request, DBG_VM_KERN_REQUEST, DBG_FUNC_START,
+ 	    size, 0, 0, 0);
+@@ -1407,6 +1416,9 @@ kernel_memory_populate_object_and_unlock(
+ 	vm_page_t       mem;
+ 	int             pe_flags;
+ 	bool            gobbled_list = page_list && page_list->vmp_gobbled;
++#if defined(__wasm__)
++	vm_page_t       kw_freeq = NULL;
++#endif
+ 
+ 	assert(((flags & KMA_KOBJECT) != 0) == (is_kernel_object(object) != 0));
+ 	assert3u((bool)(flags & KMA_COMPRESSOR), ==, object == compressor_object);
+@@ -1441,6 +1453,33 @@ kernel_memory_populate_object_and_unlock(
+ 		page_list = mem->vmp_snext;
+ 		mem->vmp_snext = NULL;
+ 
++#if defined(__wasm__)
++		/*
++		 * Kernel virtual = physical (osfmk/wasm/pmap.h): kernel memory
++		 * takes the arena's own page at this address, and the page
++		 * allocated for it goes back to the free list.
++		 */
++		if (kw_in_arena(addr + pg_offset)) {
++			vm_page_t am = vm_page_find_canonical((ppnum_t)atop(addr + pg_offset));
++
++			if (am == VM_PAGE_NULL || am->vmp_q_state != VM_PAGE_NOT_ON_Q ||
++			    am->vmp_tabled || am->vmp_wire_count != 0) {
++				panic("kernel_memory_populate: arena page %p for %#lx is in use "
++				    "(q %d tabled %d wired %d object %p offset %#llx)",
++				    am, (unsigned long)(addr + pg_offset),
++				    am ? am->vmp_q_state : -1, am ? am->vmp_tabled : -1,
++				    am ? am->vmp_wire_count : -1,
++				    am ? VM_PAGE_OBJECT(am) : NULL,
++				    am ? (unsigned long long)am->vmp_offset : 0ULL);
++			}
++			am->vmp_snext = NULL;
++			mem->vmp_gobbled = false;
++			mem->vmp_snext = kw_freeq;
++			kw_freeq = mem;
++			mem = am;
++		}
++#endif /* __wasm__ */
++
+ 		assert(mem->vmp_wire_count == 0);
+ 		assert(mem->vmp_q_state == VM_PAGE_NOT_ON_Q);
+ 		assert(vm_page_is_canonical(mem));
+@@ -1490,6 +1529,11 @@ kernel_memory_populate_object_and_unlock(
+ 	if ((flags & (KMA_KOBJECT | KMA_COMPRESSOR)) == 0) {
+ 		vm_object_deallocate(object);
+ 	}
++#if defined(__wasm__)
++	if (kw_freeq != NULL) {
++		vm_page_free_list(kw_freeq, FALSE);
++	}
++#endif /* __wasm__ */
+ 
+ 	/*
+ 	 * Update the accounting:
+@@ -2720,8 +2764,17 @@ kmem_init_meta_front(
+ 	kmem_range_id_t         range_id,
+ 	bool                    from_right)
+ {
+-	kernel_memory_populate(trunc_page((vm_map_offset_t) meta), PAGE_SIZE,
+-	    KMA_KOBJECT | KMA_ZERO | KMA_NOFAIL, VM_KERN_MEMORY_OSFMK);
++	vm_map_offset_t page = trunc_page((vm_map_offset_t) meta);
++	bool present;
++
++	/* A small range's two fronts can share their metadata page. */
++	vm_object_lock(kernel_object_default);
++	present = vm_page_lookup(kernel_object_default, page) != VM_PAGE_NULL;
++	vm_object_unlock(kernel_object_default);
++	if (!present) {
++		kernel_memory_populate(page, PAGE_SIZE,
++		    KMA_KOBJECT | KMA_ZERO | KMA_NOFAIL, VM_KERN_MEMORY_OSFMK);
++	}
+ 	meta->km_page_marker = KMEM_META_START;
+ 	if (!from_right) {
+ 		meta++;
+diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
+index 4b5d60a..f297733 100644
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -2846,6 +2846,9 @@ uint64_t vm_map_enter_RLIMIT_DATA_count = 0;
+ static unsigned int vm_map_enter_restore_successes = 0;
+ static unsigned int vm_map_enter_restore_failures = 0;
+ kern_return_t
++#if defined(__wasm__)
++#define vm_map_enter kw_vm_map_enter_unfaulted
++#endif
+ vm_map_enter(
+ 	vm_map_t                map,
+ 	vm_map_offset_t         *address,       /* IN/OUT */
+@@ -3908,6 +3911,9 @@ BailOut:
+ 
+ #undef  RETURN
+ }
++#if defined(__wasm__)
++#undef vm_map_enter
++#endif
+ 
+ /*
+  * Counters for the prefault optimization.
+@@ -11563,6 +11569,9 @@ vm_map_copy_validate_size(
+ }
+ 
+ static kern_return_t
++#if defined(__wasm__)
++#define vm_map_copyout_internal kw_vm_map_copyout_unfaulted
++#endif
+ vm_map_copyout_internal(
+ 	vm_map_t                dst_map,
+ 	vm_map_address_t       *dst_addr,      /* OUT */
+@@ -11930,6 +11939,34 @@ after_adjustments:
+ 
+ 	return KERN_SUCCESS;
+ }
++#if defined(__wasm__)
++#undef vm_map_copyout_internal
++#endif
++#if defined(__wasm__)
++static void kw_kernel_prefault(vm_map_t map, vm_map_offset_t start, vm_map_size_t size, vm_prot_t prot);
++
++/* Copied-out data in a kernel map: kw_kernel_prefault (end of file). */
++static kern_return_t
++vm_map_copyout_internal(
++	vm_map_t                dst_map,
++	vm_map_address_t       *dst_addr,      /* OUT */
++	vm_map_copy_t           copy,
++	vm_map_size_ut          copy_size_u,
++	boolean_t               consume_on_success,
++	vm_prot_t               cur_protection,
++	vm_prot_t               max_protection,
++	vm_inherit_t            inheritance)
++{
++	kern_return_t kr = kw_vm_map_copyout_unfaulted(dst_map, dst_addr, copy, copy_size_u,
++	    consume_on_success, cur_protection, max_protection, inheritance);
++
++	if (kr == KERN_SUCCESS && copy != VM_MAP_COPY_NULL) {
++		kw_kernel_prefault(dst_map, *dst_addr, VM_SANITIZE_UNSAFE_UNWRAP(copy_size_u),
++		    cur_protection);
++	}
++	return kr;
++}
++#endif /* __wasm__ */
+ 
+ /*
+  *	Routine:	vm_map_copyout_size
+@@ -24788,3 +24825,50 @@ vm_map_maybe_serial_id(vm_map_t maybe_vm_map)
+ {
+ 	return maybe_vm_map != NULL ? maybe_vm_map->serial_id : VM_MAP_SERIAL_NONE;
+ }
++
++#if defined(__wasm__)
++/*
++ * The kernel reads and writes its mappings without faulting (osfmk/wasm/
++ * pmap.h): an object entered or copied out into a kernel map would never
++ * get its pages, and what the kernel writes there would stay in the
++ * arena. Such mappings are wired (a user wiring: vm_map_delete() drops it)
++ * so that their pages are there; the pmap copies them in and out (bounce).
++ */
++static void
++kw_kernel_prefault(vm_map_t map, vm_map_offset_t start, vm_map_size_t size, vm_prot_t prot)
++{
++	vm_map_offset_t s = vm_map_trunc_page(start, PAGE_MASK);
++	vm_map_offset_t e = vm_map_round_page(start + size, PAGE_MASK);
++
++	if (map->pmap != kernel_pmap || size == 0) {
++		return;
++	}
++	prot &= VM_PROT_READ | VM_PROT_WRITE;
++	(void)vm_map_wire_nested(map, s, e, prot ? prot : VM_PROT_READ,
++	    VM_KERN_MEMORY_OSFMK, TRUE, PMAP_NULL, 0, NULL);
++}
++
++kern_return_t
++vm_map_enter(
++	vm_map_t                map,
++	vm_map_offset_t         *address,
++	vm_map_size_t           size,
++	vm_map_offset_t         mask,
++	vm_map_kernel_flags_t   vmk_flags,
++	vm_object_t             object,
++	vm_object_offset_t      offset,
++	boolean_t               needs_copy,
++	vm_prot_t               cur_protection,
++	vm_prot_t               max_protection,
++	vm_inherit_t            inheritance)
++{
++	kern_return_t kr = kw_vm_map_enter_unfaulted(map, address, size, mask, vmk_flags,
++	    object, offset, needs_copy, cur_protection, max_protection, inheritance);
++
++	if (kr == KERN_SUCCESS && object != VM_OBJECT_NULL && !vmk_flags.vmkf_submap &&
++	    !is_kernel_object(object) && object != compressor_object) {
++		kw_kernel_prefault(map, *address, size, cur_protection);
++	}
++	return kr;
++}
++#endif /* __wasm__ */
+-- 
+2.53.0
+

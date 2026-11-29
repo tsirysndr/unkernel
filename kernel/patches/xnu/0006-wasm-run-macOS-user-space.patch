@@ -1,0 +1,599 @@
+From 7b24995a365acb1d10afc5eb5abbd35541689678 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 02:40:00 +0300
+Subject: [PATCH] wasm: run macOS user space
+
+Built-in pthread and HFS kexts, an AMFI stand-in, platform binaries from
+the code directory, keyless arm64e fixups in the dyld pager, and the
+guards launchd's boot needs.
+---
+ bsd/conf/files.wasm         |  15 ++
+ bsd/dev/wasm/kw_amfi.c      | 266 ++++++++++++++++++++++++++++++++++++
+ bsd/dev/wasm/kw_kexts.c     |  45 ++++++
+ bsd/kern/bsd_init.c         |  22 +++
+ bsd/kern/kern_trustcache.c  |  42 ++++++
+ bsd/kern/mach_loader.c      |   3 +-
+ bsd/kern/ubc_subr.c         |  12 ++
+ osfmk/kern/sched_clutch.c   |   4 +-
+ osfmk/vm/vm_dyld_pager.c    |  15 ++
+ osfmk/vm/vm_shared_region.c |   8 ++
+ 10 files changed, 430 insertions(+), 2 deletions(-)
+ create mode 100644 bsd/dev/wasm/kw_amfi.c
+ create mode 100644 bsd/dev/wasm/kw_kexts.c
+
+diff --git a/bsd/conf/files.wasm b/bsd/conf/files.wasm
+index 0f5c919..7baa846 100644
+--- a/bsd/conf/files.wasm
++++ b/bsd/conf/files.wasm
+@@ -2,3 +2,18 @@
+ # bsd/dev/arm64, the rest from bsd/dev/wasm.
+ 
+ bsd/kern/bsd_stubs.c		standard
++
++# arm64's user ABI, as on arm64.
++bsd/dev/arm64/conf.c		standard
++bsd/dev/arm/cons.c		standard
++bsd/dev/arm/km.c		standard
++bsd/dev/arm/kern_machdep.c	standard
++bsd/dev/arm/stubs.c		standard
++bsd/dev/arm/systemcalls.c       standard
++bsd/dev/arm64/sysctl.c          standard
++bsd/dev/arm/unix_signal.c	standard
++
++# Kexts built in (bsd/dev/wasm/kw_kexts.c).
++bsd/dev/wasm/kw_kexts.c		standard
++bsd/dev/wasm/kwblk.c		standard
++bsd/dev/wasm/kw_amfi.c		standard
+diff --git a/bsd/dev/wasm/kw_amfi.c b/bsd/dev/wasm/kw_amfi.c
+new file mode 100644
+index 0000000..e0dbb9a
+--- /dev/null
++++ b/bsd/dev/wasm/kw_amfi.c
+@@ -0,0 +1,266 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * The AMFI interface (libkern/amfi/amfi.h) on the wasm machine, in place of
++ * AppleMobileFileIntegrity (a closed kext): entitlement queries answered
++ * from the process's own code signature (its entitlements XML, as signed),
++ * no trust caches, and no CoreEntitlements contexts. Nothing is enforced.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/codesign.h>
++#include <sys/ubc_internal.h>
++#include <libkern/amfi/amfi.h>
++#include <libkern/libkern.h>
++
++extern struct cs_blob *csproc_get_blob(struct proc *p);
++
++void kw_amfi_init(void);
++
++static const char *
++kw_memmem(const char *hay, size_t hlen, const char *needle, size_t nlen)
++{
++	for (size_t i = 0; i + nlen <= hlen; i++) {
++		if (memcmp(hay + i, needle, nlen) == 0) {
++			return hay + i;
++		}
++	}
++	return NULL;
++}
++
++/*
++ * The value after <key>name</key> in a property list's top dictionary
++ * (well enough for entitlements, which are flat): its start, or NULL.
++ */
++static const char *
++kw_ent_value(const char *xml, size_t len, const char *name)
++{
++	size_t nlen = strlen(name);
++	const char *p = xml, *end = xml + len;
++
++	while (p + 5 + nlen + 6 <= end) {
++		const char *k = kw_memmem(p, (size_t)(end - p), "<key>", 5);
++
++		if (k == NULL) {
++			return NULL;
++		}
++		k += 5;
++		if ((size_t)(end - k) >= nlen + 6 && memcmp(k, name, nlen) == 0 &&
++		    memcmp(k + nlen, "</key>", 6) == 0) {
++			const char *v = k + nlen + 6;
++
++			while (v < end && (*v == ' ' || *v == '\t' || *v == '\n' || *v == '\r')) {
++				v++;
++			}
++			return v;
++		}
++		p = k;
++	}
++	return NULL;
++}
++
++/* proc's entitlements XML (CSSLOT_ENTITLEMENTS), or false. */
++static bool
++kw_proc_ents(const proc_t proc, const char **xml, size_t *len)
++{
++	struct cs_blob *blob = csproc_get_blob(proc);
++	void *start = NULL;
++	size_t length = 0;
++
++	if (blob == NULL || csblob_get_entitlements(blob, &start, &length) != 0 ||
++	    start == NULL || length <= sizeof(CS_GenericBlob)) {
++		return false;
++	}
++	*xml = (const char *)start + sizeof(CS_GenericBlob);
++	*len = length - sizeof(CS_GenericBlob);
++	return true;
++}
++
++static kern_return_t
++kw_query_bool_proc(const proc_t proc, const char *name)
++{
++	const char *xml, *v;
++	size_t len;
++
++	if (!kw_proc_ents(proc, &xml, &len)) {
++		return KERN_DENIED;
++	}
++	v = kw_ent_value(xml, len, name);
++	return (v != NULL && (size_t)(xml + len - v) >= 7 && memcmp(v, "<true/>", 7) == 0) ?
++	       KERN_SUCCESS : KERN_DENIED;
++}
++
++/* A <string> equal to value, alone or in an <array>. */
++static kern_return_t
++kw_query_string_proc(const proc_t proc, const char *name, const char *value)
++{
++	const char *xml, *v, *end;
++	size_t len, vlen = strlen(value);
++
++	if (!kw_proc_ents(proc, &xml, &len) || (v = kw_ent_value(xml, len, name)) == NULL) {
++		return KERN_DENIED;
++	}
++	end = xml + len;
++	if ((size_t)(end - v) >= 7 && memcmp(v, "<array>", 7) == 0) {
++		const char *a_end = kw_memmem(v, (size_t)(end - v), "</array>", 8);
++
++		end = a_end != NULL ? a_end : end;
++	} else {
++		const char *s_end = kw_memmem(v, (size_t)(end - v), "</string>", 9);
++
++		end = s_end != NULL ? s_end + 9 : end;
++	}
++	for (const char *p = v; p < end;) {
++		const char *s = kw_memmem(p, (size_t)(end - p), "<string>", 8);
++
++		if (s == NULL) {
++			break;
++		}
++		s += 8;
++		if ((size_t)(end - s) >= vlen + 9 && memcmp(s, value, vlen) == 0 &&
++		    memcmp(s + vlen, "</string>", 9) == 0) {
++			return KERN_SUCCESS;
++		}
++		p = s;
++	}
++	return KERN_DENIED;
++}
++
++static kern_return_t
++kw_query_bool(const void *os_entitlements __unused, const char *name __unused)
++{
++	return KERN_DENIED;
++}
++
++static kern_return_t
++kw_query_string(const void *os_entitlements __unused, const char *name __unused,
++    const char *value __unused)
++{
++	return KERN_DENIED;
++}
++
++static kern_return_t
++kw_copy_object(const void *os_entitlements __unused, const char *name __unused, void **obj)
++{
++	*obj = NULL;
++	return KERN_DENIED;
++}
++
++static kern_return_t
++kw_copy_object_proc(const proc_t proc __unused, const char *name __unused, void **obj)
++{
++	*obj = NULL;
++	return KERN_DENIED;
++}
++
++static kern_return_t
++kw_adjust_with_monitor(void *os_entitlements __unused, const CEQueryContext_t ce_ctx __unused,
++    const void *monitor_sig_obj __unused, const char *identity __unused,
++    const uint32_t code_signing_flags __unused)
++{
++	return KERN_SUCCESS;
++}
++
++static kern_return_t
++kw_adjust_without_monitor(void *os_entitlements __unused, struct cs_blob *blob __unused)
++{
++	return KERN_SUCCESS;
++}
++
++static void
++kw_invalidate(void *os_entitlements __unused)
++{
++}
++
++static void *
++kw_as_dict(void *os_entitlements __unused)
++{
++	return NULL;
++}
++
++static CEError_t
++kw_ent_query(void *os_entitlements __unused, uint8_t cdhash[CS_CDHASH_LEN] __unused,
++    CEQuery_t query __unused, size_t query_length __unused)
++{
++	return NULL;
++}
++
++static bool
++kw_get_transmuted(void *os_entitlements __unused, const CS_GenericBlob **blob)
++{
++	*blob = NULL;
++	return false;
++}
++
++static bool
++kw_get_xml(void *os_entitlements __unused, CS_GenericBlob **blob)
++{
++	*blob = NULL;
++	return false;
++}
++
++static bool
++kw_legacy_profile_exemptions(const uint8_t **profile, size_t *len)
++{
++	*profile = NULL;
++	*len = 0;
++	return false;
++}
++
++static bool
++kw_get_udid(const uint8_t **udid, size_t *len)
++{
++	*udid = NULL;
++	*len = 0;
++	return false;
++}
++
++static void *
++kw_query_context_to_object(CEQueryContext_t ctx __unused)
++{
++	return NULL;
++}
++
++static TCReturn_t
++kw_tc_query(const TrustCacheRuntime_t *runtime __unused, TCQueryType_t type __unused,
++    const uint8_t cdhash[kTCEntryHashSize] __unused, TrustCacheQueryToken_t *token __unused)
++{
++	TCReturn_t r = { .error = kTCReturnNotFound };
++
++	return r;
++}
++
++static const amfi_t kw_amfi = {
++	.OSEntitlements_invalidate = kw_invalidate,
++	.OSEntitlements_asdict = kw_as_dict,
++	.OSEntitlements_query = kw_ent_query,
++	.OSEntitlements_get_transmuted = kw_get_transmuted,
++	.OSEntitlements_get_xml = kw_get_xml,
++	.get_legacy_profile_exemptions = kw_legacy_profile_exemptions,
++	.get_udid = kw_get_udid,
++	.query_context_to_object = kw_query_context_to_object,
++	.TrustCache = {
++		.version = TRUST_CACHE_INTERFACE_VERSION,
++		.query = kw_tc_query,
++	},
++	.OSEntitlements = {
++		.version = OSENTITLEMENTS_INTERFACE_VERSION,
++		.adjustContextWithMonitor = kw_adjust_with_monitor,
++		.adjustContextWithoutMonitor = kw_adjust_without_monitor,
++		.queryEntitlementBoolean = kw_query_bool,
++		.queryEntitlementBooleanWithProc = kw_query_bool_proc,
++		.queryEntitlementString = kw_query_string,
++		.queryEntitlementStringWithProc = kw_query_string_proc,
++		.copyEntitlementAsOSObject = kw_copy_object,
++		.copyEntitlementAsOSObjectWithProc = kw_copy_object_proc,
++	},
++};
++
++void
++kw_amfi_init(void)
++{
++	amfi_interface_register(&kw_amfi);
++}
+diff --git a/bsd/dev/wasm/kw_kexts.c b/bsd/dev/wasm/kw_kexts.c
+new file mode 100644
+index 0000000..05ddd99
+--- /dev/null
++++ b/bsd/dev/wasm/kw_kexts.c
+@@ -0,0 +1,45 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * The kexts built into the wasm kernel (there is no kernelcache to load
++ * them from): their start routines, run from bsd_init() before anything
++ * calls them (the file systems' after vfsinit()).
++ */
++
++#include <mach/mach_types.h>
++#include <mach/kmod.h>
++
++extern kern_return_t pthread_start(kmod_info_t *ki, void *d);
++extern int kw_hfs_start(void);
++extern void kw_amfi_init(void);
++void kw_kexts_start(void);
++void kw_kexts_start_vfs(void);
++
++/*
++ * The kernel's functions that kexts declare differently (kernel/xnu.sh
++ * renames them in the kexts to these).
++ */
++extern thread_t port_name_to_thread(mach_port_name_t name, int options);
++thread_t kw_kext_port_name_to_thread(mach_port_name_t name);
++
++/* libpthread's kern_internal.h: no options (PORT_INTRANS_OPTIONS_NONE). */
++thread_t
++kw_kext_port_name_to_thread(mach_port_name_t name)
++{
++	return port_name_to_thread(name, 0);
++}
++
++void
++kw_kexts_start(void)
++{
++	kw_amfi_init();         /* AMFI's interface (kw_amfi.c) */
++	(void)pthread_start(NULL, NULL);
++}
++
++/* The file systems, once the VFS is (vfsinit, before the root's mount). */
++void
++kw_kexts_start_vfs(void)
++{
++	(void)kw_hfs_start();
++}
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index fc185bb..9514165 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -491,6 +491,14 @@ bsd_init(void)
+ 	boolean_t       netboot = FALSE;
+ #endif
+ 
++#if defined(__wasm__)
++	{
++		extern void kw_kexts_start(void);
++
++		kw_kexts_start();       /* bsd/dev/wasm/kw_kexts.c */
++	}
++#endif /* __wasm__ */
++
+ #if (DEVELOPMENT || DEBUG)
+ 	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
+ #endif
+@@ -697,6 +705,13 @@ bsd_init(void)
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
++#if defined(__wasm__)
++	{
++		extern void kw_kexts_start_vfs(void);
++
++		kw_kexts_start_vfs();   /* bsd/dev/wasm/kw_kexts.c */
++	}
++#endif /* __wasm__ */
+ 
+ #if CONFIG_PROC_UUID_POLICY
+ 	/* Initial proc_uuid_policy subsystem */
+@@ -1113,7 +1128,14 @@ bsd_autoconf(void)
+ 		struct pseudo_init *pi;
+ 
+ 		for (pi = pseudo_inits; pi->ps_func; pi++) {
++#if defined(__wasm__)
++			/* ioconf.c declares them all int (*)(int): they are not. */
++			extern void kw_call_fn1(void *fn, void *arg);
++
++			kw_call_fn1((void *)pi->ps_func, (void *)(uintptr_t)pi->ps_count);
++#else
+ 			(*pi->ps_func)(pi->ps_count);
++#endif
+ 		}
+ 	}
+ 
+diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
+index e10a7fe..c694d39 100644
+--- a/bsd/kern/kern_trustcache.c
++++ b/bsd/kern/kern_trustcache.c
+@@ -124,6 +124,18 @@ get_trust_cache_info(void)
+ void
+ trust_cache_runtime_init(void)
+ {
++#if defined(__wasm__)
++	/*
++	 * No AppleImage4 and AMFI (closed kexts): no trust caches, every
++	 * query misses (osfmk/wasm/stubs.c).
++	 */
++	(void)allow_second_static_cache;
++	(void)allow_engineering_caches;
++	(void)allow_legacy_caches;
++	lck_rw_init(&trust_cache_rt_lock, &trust_cache_lck_grp, 0);
++	return;
++#endif /* __wasm__ */
++
+ 	/* Image4 interface needs to be available */
+ 	if (img4if == NULL) {
+ 		panic("image4 interface not available");
+@@ -402,6 +414,18 @@ trust_cache_runtime_init(void)
+ 		allow_engineering_caches = true;
+ 	}
+ 
++#if defined(__wasm__)
++	/*
++	 * No AppleImage4 and AMFI (closed kexts): no trust caches, every
++	 * query misses (osfmk/wasm/stubs.c).
++	 */
++	(void)allow_second_static_cache;
++	(void)allow_engineering_caches;
++	(void)allow_legacy_caches;
++	lck_rw_init(&trust_cache_rt_lock, &trust_cache_lck_grp, 0);
++	return;
++#endif /* __wasm__ */
++
+ 	/* Image4 interface needs to be available */
+ 	if (img4if == NULL) {
+ 		panic("image4 interface not available");
+@@ -579,6 +603,18 @@ trust_cache_runtime_init(void)
+ 	allow_legacy_caches = true;
+ #endif
+ 
++#if defined(__wasm__)
++	/*
++	 * No AppleImage4 and AMFI (closed kexts): no trust caches, every
++	 * query misses (osfmk/wasm/stubs.c).
++	 */
++	(void)allow_second_static_cache;
++	(void)allow_engineering_caches;
++	(void)allow_legacy_caches;
++	lck_rw_init(&trust_cache_rt_lock, &trust_cache_lck_grp, 0);
++	return;
++#endif /* __wasm__ */
++
+ 	/* Image4 interface needs to be available */
+ 	if (img4if == NULL) {
+ 		panic("image4 interface not available");
+@@ -742,6 +778,12 @@ xnu_query_trust_cache(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++#if defined(__wasm__)
++	if (amfi == NULL) {
++		return KERN_NOT_FOUND;  /* no trust caches (trust_cache_runtime_init) */
++	}
++#endif /* __wasm__ */
++
+ 	/* Lock the runtime as shared */
+ 	lck_rw_lock_shared(&trust_cache_rt_lock);
+ 
+diff --git a/bsd/kern/mach_loader.c b/bsd/kern/mach_loader.c
+index 6450d5c..7de7c0f 100644
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -876,7 +876,8 @@ parse_machfile(
+ #endif /* CONFIG_X86_64_COMPAT */
+ 		} else {
+ 			/* Check properties of static executables (disallowed except for development) */
+-#if !(DEVELOPMENT || DEBUG)
++#if !(DEVELOPMENT || DEBUG) && !defined(__wasm__)
++			/* (the wasm machine allows them: test programs) */
+ 			return LOAD_FAILURE;
+ #endif
+ 		}
+diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
+index 69b9d1f..b303a87 100644
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -4861,6 +4861,18 @@ ubc_cs_blob_add(
+ 		OS_PTRAUTH_DISCRIMINATOR("cs_blob.csb_entitlements")));
+ #endif
+ 
++#if defined(__wasm__)
++	/*
++	 * No AMFI (bsd/dev/wasm/kw_amfi.c) and no trust caches: a code
++	 * directory with a platform identifier (Apple's system binaries,
++	 * "Platform identifier=16") is a platform binary.
++	 */
++	if (tmp_blob.csb_cd != NULL && tmp_blob.csb_cd->platform != 0) {
++		cs_flags |= CS_PLATFORM_BINARY;
++		signer_type = CS_SIGNER_TYPE_UNKNOWN;
++	}
++#endif /* __wasm__ */
++
+ 	tmp_blob.csb_flags = cs_flags;
+ 	tmp_blob.csb_signer_type = signer_type;
+ 
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 3ea3171..d8eef6e 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1901,7 +1901,9 @@ sched_clutch_bucket_group_cpu_pending_adjust(
+ 	uint64_t cpu_used_adjusted = 0;
+ 	if (cpu_blocked < cpu_used) {
+ 		cpu_used_adjusted = (sched_clutch_bucket_group_interactive_pri * cpu_blocked * cpu_used);
+-		cpu_used_adjusted = cpu_used_adjusted / ((sched_clutch_bucket_group_interactive_pri * cpu_blocked) + (cpu_used * pending_intervals));
++		uint64_t divisor = (sched_clutch_bucket_group_interactive_pri * cpu_blocked) + (cpu_used * pending_intervals);
++		/* arm64's udiv gives 0 for a 0 divisor (no blocked time nor pending intervals); wasm traps. */
++		cpu_used_adjusted = divisor ? cpu_used_adjusted / divisor : 0;
+ 	} else {
+ 		uint64_t adjust_factor = (cpu_blocked * pending_intervals) / sched_clutch_bucket_group_interactive_pri;
+ 		cpu_used_adjusted = (adjust_factor > cpu_used) ? 0 : (cpu_used - adjust_factor);
+diff --git a/osfmk/vm/vm_dyld_pager.c b/osfmk/vm/vm_dyld_pager.c
+index 856fcbf..c023391 100644
+--- a/osfmk/vm/vm_dyld_pager.c
++++ b/osfmk/vm/vm_dyld_pager.c
+@@ -62,6 +62,17 @@
+ 
+ #include <sys/kdebug_triage.h>
+ #include <mach-o/fixup-chains.h>
++#if defined(__wasm__)
++/*
++ * kwemu's pointer authentication has no key (KW_ISA_PAUTH): arm64e's
++ * authenticated fixups are their plain values, which the PAC paths below
++ * give with no key (dyld_a_key 0).
++ */
++#define HAS_APPLE_PAC 1
++#define __builtin_ptrauth_blend_discriminator(p, d) ((uint64_t)(d))
++#define pmap_sign_user_ptr(p, k, d, a) (p)
++#define arm_user_jop_disabled() true
++#endif /* __wasm__ */
+ #if defined(HAS_APPLE_PAC)
+ #include <ptrauth.h>
+ #include <arm/misc_protos.h>
+@@ -1413,7 +1424,11 @@ dyld_pager_create(
+ 	pager->dyld_link_info = link_info; /* pager takes ownership of this pointer here */
+ 	pager->dyld_link_info_size = link_info_size;
+ #if defined(HAS_APPLE_PAC)
++#if defined(__wasm__)
++	pager->dyld_a_key = 0;
++#else
+ 	pager->dyld_a_key = (task->map && task->map->pmap && !task->map->pmap->disable_jop) ? task->jop_pid : 0;
++#endif
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
+ 	/*
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+index 39fe08a..574fc33 100644
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -1538,6 +1538,14 @@ vm_shared_region_map_file_setup(
+ 		 */
+ 		if (shared_region->sr_slide == 0 && srfmp->slide != 0) {
+ 			shared_region->sr_slide = srfmp->slide;
++#if defined(__wasm__)
++			/* for debugging (kw_trace, atos -l): the shared cache's slide */
++			uint32_t kw_trace = 0;
++
++			if (PE_parse_boot_argn("kw_trace", &kw_trace, sizeof(kw_trace)) && kw_trace) {
++				printf("shared_region: slide %#x\n", (unsigned)srfmp->slide);
++			}
++#endif
+ 		} else if (shared_region->sr_slide != 0 &&
+ 		    srfmp->slide != 0 &&
+ 		    shared_region->sr_slide != srfmp->slide) {
+-- 
+2.53.0
+

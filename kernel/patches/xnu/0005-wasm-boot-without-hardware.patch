@@ -1,0 +1,732 @@
+From 3acccb5aa8f5f8a323e99c8825eb58779fac0a2f Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 01:50:00 +0300
+Subject: [PATCH] wasm: boot without hardware
+
+A platform expert for the machine, the RTC, a kwblk disk driver as the
+root device, and no NVRAM or boot progress.
+---
+ bsd/dev/wasm/kwblk.c              | 450 ++++++++++++++++++++++++++++++
+ iokit/Kernel/KWPlatformExpert.cpp | 114 ++++++++
+ iokit/KernelConfigTables.cpp      |   8 +
+ iokit/bsddev/IOKitBSDInit.cpp     |  11 +
+ iokit/conf/files.wasm             |   1 +
+ libkern/c++/OSRuntime.cpp         |  19 ++
+ pexpert/arm/pe_init.c             |   6 +
+ pexpert/arm/pe_kprintf.c          |   5 +
+ 8 files changed, 614 insertions(+)
+ create mode 100644 bsd/dev/wasm/kwblk.c
+ create mode 100644 iokit/Kernel/KWPlatformExpert.cpp
+
+diff --git a/bsd/dev/wasm/kwblk.c b/bsd/dev/wasm/kwblk.c
+new file mode 100644
+index 0000000..e6b3575
+--- /dev/null
++++ b/bsd/dev/wasm/kwblk.c
+@@ -0,0 +1,450 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * kwblk: the host's disks (unkernel's kwblk protocol, js/core/block.ts) as
++ * BSD disks /dev/diskN and /dev/rdiskN, in the manner of memdev.c. A
++ * request names the disk, the op, the 512-byte sector and the memory
++ * segments by linear address (= kernel address: buf_map()'s mapping is the
++ * data, osfmk/wasm/pmap.c); the host completes it at once (submit returns
++ * <= 0, the status) or later (returns 1, writes the status into the
++ * request and raises IRQ 3, and reap gives the finished requests back).
++ * Later completions finish on a kernel thread, not in the interrupt.
++ *
++ * Disk 0 is the root device when there is one (IOFindBSDRoot).
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/buf.h>
++#include <sys/conf.h>
++#include <sys/disk.h>
++#include <sys/errno.h>
++#include <sys/fcntl.h>
++#include <sys/ioccom.h>
++#include <sys/uio_internal.h>
++#include <os/atomic_private.h>
++#include <sys/vnode.h>
++#include <miscfs/devfs/devfs.h>
++#include <kern/locks.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <libkern/libkern.h>
++
++#define KWBLK_MAX_DISKS         8
++#define KWBLK_MAX_SEGS          128
++#define KWBLK_QUEUE_DEPTH       16
++#define KWBLK_SECTOR            512
++
++#define KWBLK_OP_READ           0
++#define KWBLK_OP_WRITE          1
++#define KWBLK_OP_FLUSH          2
++
++#define KWBLK_F_RO              (1U << 0)
++#define KWBLK_F_FLUSH           (1U << 1)
++
++#define KW_IRQ_BLOCK            3
++
++struct kwblk_info {
++	uint64_t size;
++	uint32_t flags;
++	uint32_t block_size;
++} __attribute__((packed));
++
++struct kwblk_seg {
++	uint64_t addr;
++	uint64_t len;
++} __attribute__((packed));
++
++struct kwblk_req {
++	uint32_t dev;
++	uint32_t op;
++	uint64_t sector;
++	uint64_t bytes;
++	uint32_t nr_segs;
++	int32_t status;                 /* written by the host: 0 or -errno */
++	struct kwblk_seg segs[KWBLK_MAX_SEGS];
++} __attribute__((packed));
++_Static_assert(__builtin_offsetof(struct kwblk_req, segs) == 32, "kwblk_req layout");
++
++#define KWBLK_IMPORT(name) \
++	__attribute__((import_module("unkernel"), import_name(#name)))
++int wasm_driver_block_info(uint32_t dev, struct kwblk_info *info)
++KWBLK_IMPORT(wasm_driver_block_info);
++int wasm_driver_block_submit(struct kwblk_req *req)
++KWBLK_IMPORT(wasm_driver_block_submit);
++struct kwblk_req *wasm_driver_block_reap(void)
++KWBLK_IMPORT(wasm_driver_block_reap);
++
++extern void kw_irq_establish(int irq, void (*fn)(void *), void *arg);
++
++struct kwblk_slot {
++	struct kwblk_req s_req;         /* first: reap returns its address */
++	buf_t s_bp;
++	bool s_busy;
++	bool s_done;
++};
++
++struct kwblk_disk {
++	struct kwblk_info info;
++	bool present;
++	void *bnode, *cnode;
++};
++
++static struct kwblk_disk kwblk_disks[KWBLK_MAX_DISKS];
++static struct kwblk_slot kwblk_slots[KWBLK_QUEUE_DEPTH];
++static int kwblk_bmajor = -1, kwblk_cmajor = -1;
++static int kwblk_ndisks;
++static LCK_GRP_DECLARE(kwblk_grp, "kwblk");
++static LCK_MTX_DECLARE(kwblk_mtx, &kwblk_grp);
++static int kwblk_pending;       /* finished asynchronous requests not yet done */
++
++static int
++kwblk_unit(dev_t dev)
++{
++	int unit = minor(dev);
++
++	if (unit < 0 || unit >= KWBLK_MAX_DISKS || !kwblk_disks[unit].present) {
++		return -1;
++	}
++	return unit;
++}
++
++static int
++kwblk_open(dev_t dev, int flags, __unused int devtype, __unused struct proc *p)
++{
++	int unit = kwblk_unit(dev);
++
++	if (unit < 0) {
++		return ENXIO;
++	}
++	if ((flags & FWRITE) && (kwblk_disks[unit].info.flags & KWBLK_F_RO)) {
++		return EROFS;
++	}
++	return 0;
++}
++
++static int
++kwblk_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
++{
++	return 0;
++}
++
++static int
++kwblk_size(dev_t dev)
++{
++	int unit = kwblk_unit(dev);
++
++	return unit < 0 ? 0 : (int)(kwblk_disks[unit].info.size / KWBLK_SECTOR);
++}
++
++/* A request is over: the buffer's mapping, status and completion. */
++static void
++kwblk_finish(struct kwblk_slot *s)
++{
++	buf_t bp = s->s_bp;
++	int status = s->s_req.status;
++
++	if (s->s_req.op != KWBLK_OP_FLUSH) {
++		buf_unmap(bp);
++	}
++	if (status != 0) {
++		buf_seterror(bp, -status);
++		buf_setresid(bp, buf_count(bp));
++	} else {
++		buf_setresid(bp, 0);
++	}
++	lck_mtx_lock(&kwblk_mtx);
++	s->s_bp = NULL;
++	s->s_busy = false;
++	s->s_done = false;
++	thread_wakeup(&kwblk_slots);
++	lck_mtx_unlock(&kwblk_mtx);
++	buf_biodone(bp);
++}
++
++/* IRQ 3: mark what the host finished, and wake the thread that ends them. */
++static void
++kwblk_intr(__unused void *arg)
++{
++	struct kwblk_req *req;
++	bool any = false;
++
++	while ((req = wasm_driver_block_reap()) != NULL) {
++		((struct kwblk_slot *)req)->s_done = true;
++		any = true;
++	}
++	if (any) {
++		os_atomic_inc(&kwblk_pending, relaxed);
++		thread_wakeup(&kwblk_pending);
++	}
++}
++
++static void
++kwblk_done_thread(__unused void *param, __unused wait_result_t wr)
++{
++	for (;;) {
++		bool found;
++
++		do {
++			found = false;
++			for (int i = 0; i < KWBLK_QUEUE_DEPTH; i++) {
++				struct kwblk_slot *s = &kwblk_slots[i];
++
++				if (s->s_busy && s->s_done) {
++					kwblk_finish(s);
++					found = true;
++				}
++			}
++		} while (found);
++		lck_mtx_lock(&kwblk_mtx);
++		if (os_atomic_xchg(&kwblk_pending, 0, relaxed) == 0) {
++			lck_mtx_sleep(&kwblk_mtx, LCK_SLEEP_UNLOCK, &kwblk_pending, THREAD_UNINT);
++		} else {
++			lck_mtx_unlock(&kwblk_mtx);
++		}
++	}
++}
++
++static void
++kwblk_strategy(buf_t bp)
++{
++	int unit = kwblk_unit(buf_device(bp));
++	struct kwblk_disk *d;
++	struct kwblk_slot *s = NULL;
++	struct kwblk_req *req;
++	caddr_t va;
++	int ret;
++
++	if (unit < 0) {
++		buf_seterror(bp, ENXIO);
++		buf_biodone(bp);
++		return;
++	}
++	d = &kwblk_disks[unit];
++	if (!(buf_flags(bp) & B_READ) && (d->info.flags & KWBLK_F_RO)) {
++		buf_seterror(bp, EROFS);
++		buf_biodone(bp);
++		return;
++	}
++	if ((uint64_t)buf_blkno(bp) * KWBLK_SECTOR + buf_count(bp) > d->info.size) {
++		buf_seterror(bp, EINVAL);
++		buf_biodone(bp);
++		return;
++	}
++	if (buf_count(bp) == 0) {
++		buf_setresid(bp, 0);
++		buf_biodone(bp);
++		return;
++	}
++
++	lck_mtx_lock(&kwblk_mtx);
++	for (;;) {
++		for (int i = 0; i < KWBLK_QUEUE_DEPTH; i++) {
++			if (!kwblk_slots[i].s_busy) {
++				s = &kwblk_slots[i];
++				break;
++			}
++		}
++		if (s != NULL) {
++			break;
++		}
++		lck_mtx_sleep(&kwblk_mtx, LCK_SLEEP_DEFAULT, &kwblk_slots, THREAD_UNINT);
++	}
++	s->s_busy = true;
++	s->s_done = false;
++	s->s_bp = bp;
++	lck_mtx_unlock(&kwblk_mtx);
++
++	if (buf_map(bp, &va) != 0) {
++		panic("kwblk: buf_map failed");
++	}
++	req = &s->s_req;
++	bzero(req, __builtin_offsetof(struct kwblk_req, segs));
++	req->dev = (uint32_t)unit;
++	req->op = (buf_flags(bp) & B_READ) ? KWBLK_OP_READ : KWBLK_OP_WRITE;
++	req->sector = (uint64_t)buf_blkno(bp);
++	req->bytes = buf_count(bp);
++	req->nr_segs = 1;
++	req->segs[0].addr = (uint64_t)(uintptr_t)va;
++	req->segs[0].len = buf_count(bp);
++	ret = wasm_driver_block_submit(req);
++	if (ret <= 0) {
++		req->status = ret;
++		kwblk_finish(s);
++	}
++	/* else IRQ 3 and kwblk_done_thread */
++}
++
++static int
++kwblk_flush(int unit)
++{
++	struct kwblk_req req;
++	int ret;
++
++	if (!(kwblk_disks[unit].info.flags & KWBLK_F_FLUSH)) {
++		return 0;
++	}
++	bzero(&req, __builtin_offsetof(struct kwblk_req, segs));
++	req.dev = (uint32_t)unit;
++	req.op = KWBLK_OP_FLUSH;
++	ret = wasm_driver_block_submit(&req);
++	if (ret == 1) {
++		/* Rare (a persistent disk's flush): wait for the host. */
++		while (os_atomic_load(&req.status, relaxed) == 0 && wasm_driver_block_reap() != &req) {
++			delay(1000);
++		}
++		ret = req.status;
++	}
++	return ret < 0 ? -ret : 0;
++}
++
++static int
++kwblk_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unused struct proc *p)
++{
++	int unit = kwblk_unit(dev);
++	struct kwblk_disk *d;
++
++	if (unit < 0) {
++		return ENXIO;
++	}
++	d = &kwblk_disks[unit];
++	switch (cmd) {
++	case DKIOCGETBLOCKSIZE:
++	case DKIOCGETPHYSICALBLOCKSIZE:
++		*(uint32_t *)data = KWBLK_SECTOR;
++		return 0;
++	case DKIOCSETBLOCKSIZE:
++		return *(uint32_t *)data == KWBLK_SECTOR ? 0 : EINVAL;
++	case DKIOCGETBLOCKCOUNT:
++		*(uint64_t *)data = d->info.size / KWBLK_SECTOR;
++		return 0;
++	case DKIOCGETMAXBLOCKCOUNTREAD:
++	case DKIOCGETMAXBLOCKCOUNTWRITE:
++		*(uint64_t *)data = (1024 * 1024) / KWBLK_SECTOR;
++		return 0;
++	case DKIOCGETMAXSEGMENTCOUNTREAD:
++	case DKIOCGETMAXSEGMENTCOUNTWRITE:
++		*(uint64_t *)data = 1;
++		return 0;
++	case DKIOCGETMAXSEGMENTBYTECOUNTREAD:
++	case DKIOCGETMAXSEGMENTBYTECOUNTWRITE:
++		*(uint64_t *)data = 1024 * 1024;
++		return 0;
++	case DKIOCISWRITABLE:
++		*(uint32_t *)data = !(d->info.flags & KWBLK_F_RO);
++		return 0;
++	case DKIOCISVIRTUAL:
++		*(uint32_t *)data = 1;
++		return 0;
++	case DKIOCISSOLIDSTATE:
++		*(uint32_t *)data = 1;
++		return 0;
++	case DKIOCGETFEATURES:
++		*(uint32_t *)data = (d->info.flags & KWBLK_F_FLUSH) ? DK_FEATURE_FORCE_UNIT_ACCESS : 0;
++		return 0;
++	case DKIOCSYNCHRONIZE:
++	case DKIOCSYNCHRONIZECACHE:
++		return kwblk_flush(unit);
++	case DKIOCEJECT:
++	case DKIOCUNMAP:
++		return 0;
++	default:
++		return ENOTTY;
++	}
++}
++
++static int
++kwblk_rw(dev_t dev, struct uio *uio, int ioflag)
++{
++	return physio(kwblk_strategy, NULL, dev,
++	           (uio->uio_rw == UIO_READ) ? B_READ : B_WRITE, minphys, uio, KWBLK_SECTOR);
++	(void)ioflag;
++}
++
++static const struct bdevsw kwblk_bdevsw = {
++	.d_open     = kwblk_open,
++	.d_close    = kwblk_close,
++	.d_strategy = kwblk_strategy,
++	.d_ioctl    = kwblk_ioctl,
++	.d_dump     = eno_dump,
++	.d_psize    = kwblk_size,
++	.d_type     = D_DISK,
++};
++
++static const struct cdevsw kwblk_cdevsw = {
++	.d_open       = kwblk_open,
++	.d_close      = kwblk_close,
++	.d_read       = kwblk_rw,
++	.d_write      = kwblk_rw,
++	.d_ioctl      = kwblk_ioctl,
++	.d_stop       = eno_stop,
++	.d_reset      = eno_reset,
++	.d_ttys       = NULL,
++	.d_select     = eno_select,
++	.d_mmap       = eno_mmap,
++	.d_strategy   = eno_strat,
++	.d_reserved_1 = eno_getc,
++	.d_reserved_2 = eno_putc,
++	.d_type       = D_DISK,
++};
++
++/* Find the host's disks and make their nodes (once). */
++static void
++kwblk_init(void)
++{
++	static bool done;
++	thread_t th;
++
++	if (done) {
++		return;
++	}
++	done = true;
++	for (int unit = 0; unit < KWBLK_MAX_DISKS; unit++) {
++		if (wasm_driver_block_info((uint32_t)unit, &kwblk_disks[unit].info) != 0) {
++			break;
++		}
++		kwblk_disks[unit].present = true;
++		kwblk_ndisks++;
++	}
++	if (kwblk_ndisks == 0) {
++		return;
++	}
++	kwblk_bmajor = bdevsw_add(-1, &kwblk_bdevsw);
++	kwblk_cmajor = cdevsw_add_with_bdev(-1, &kwblk_cdevsw, kwblk_bmajor);
++	if (kwblk_bmajor < 0 || kwblk_cmajor < 0) {
++		panic("kwblk: no device numbers (%d, %d)", kwblk_bmajor, kwblk_cmajor);
++	}
++	for (int unit = 0; unit < kwblk_ndisks; unit++) {
++		struct kwblk_disk *d = &kwblk_disks[unit];
++
++		d->bnode = devfs_make_node(makedev(kwblk_bmajor, unit), DEVFS_BLOCK,
++		    UID_ROOT, GID_OPERATOR, 0640, "disk%d", unit);
++		d->cnode = devfs_make_node(makedev(kwblk_cmajor, unit), DEVFS_CHAR,
++		    UID_ROOT, GID_OPERATOR, 0640, "rdisk%d", unit);
++		printf("kwblk: disk%d: %llu MB%s\n", unit,
++		    (unsigned long long)(d->info.size >> 20),
++		    (d->info.flags & KWBLK_F_RO) ? ", read-only" : "");
++	}
++	kw_irq_establish(KW_IRQ_BLOCK, kwblk_intr, NULL);
++	if (kernel_thread_start(kwblk_done_thread, NULL, &th) == KERN_SUCCESS) {
++		thread_set_thread_name(th, "kwblk");
++		thread_deallocate(th);
++	}
++}
++
++int kwblk_root(char *name, unsigned int size, dev_t *root, uint32_t *flags);
++
++/* IOFindBSDRoot: disk 0 when the host has a disk (ENXIO when not). */
++int
++kwblk_root(char *name, unsigned int size, dev_t *root, uint32_t *flags)
++{
++	kwblk_init();
++	if (kwblk_ndisks == 0) {
++		return ENXIO;
++	}
++	snprintf(name, size, "disk0");
++	*root = makedev(kwblk_bmajor, 0);
++	*flags = 0;
++	return 0;
++}
+diff --git a/iokit/Kernel/KWPlatformExpert.cpp b/iokit/Kernel/KWPlatformExpert.cpp
+new file mode 100644
+index 0000000..cc47da8
+--- /dev/null
++++ b/iokit/Kernel/KWPlatformExpert.cpp
+@@ -0,0 +1,114 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * The platform expert of the wasm machine (unkernel), in place of Apple's
++ * AppleARMPlatform kext: it matches the device tree's root
++ * ("unkernel,wasm", osfmk/wasm/devicetree.c), publishes the platform and
++ * turns halt and restart into the host's exit.
++ */
++
++#include <IOKit/IOPlatformExpert.h>
++#include <IOKit/IOLib.h>
++#include <IOKit/pwr_mgt/RootDomain.h>
++#include <libkern/c++/OSString.h>
++
++extern "C" void wasi_exit(int code) __attribute__((noreturn));
++extern "C" void kw_cons_flush(void);
++extern "C" int64_t wasi_clock_realtime_ns(void);
++extern "C" void ml_set_max_cpus(unsigned int max_cpus);
++extern "C" void ml_cpu_up(void);
++
++class KWPlatformExpert : public IODTPlatformExpert
++{
++	OSDeclareDefaultStructors(KWPlatformExpert);
++
++public:
++	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	virtual const char *deleteList(void) APPLE_KEXT_OVERRIDE;
++	virtual const char *excludeList(void) APPLE_KEXT_OVERRIDE;
++	virtual bool getMachineName(char *name, int maxLength) APPLE_KEXT_OVERRIDE;
++	virtual bool getModelName(char *name, int maxLength) APPLE_KEXT_OVERRIDE;
++	virtual int haltRestart(unsigned int type) APPLE_KEXT_OVERRIDE;
++	virtual void getUTCTimeOfDay(clock_sec_t *secs, clock_nsec_t *nsecs) APPLE_KEXT_OVERRIDE;
++	virtual void setUTCTimeOfDay(clock_sec_t secs, clock_nsec_t nsecs) APPLE_KEXT_OVERRIDE;
++};
++
++#define super IODTPlatformExpert
++OSDefineMetaClassAndStructors(KWPlatformExpert, IODTPlatformExpert);
++
++bool
++KWPlatformExpert::start(IOService *provider)
++{
++	if (!super::start(provider)) {
++		return false;
++	}
++	/*
++	 * The CPUs are known and the boot one is up (AppleARMCPU's and
++	 * AppleARMSMP's part; one CPU: osfmk/wasm/cpu.c). host_info()'s CPU
++	 * counts, and so the workqueues' parallelism, come from here.
++	 */
++	ml_set_max_cpus(1);
++	ml_cpu_up();
++	registerService();
++	/* The real-time clock is the host's (getUTCTimeOfDay). */
++	publishResource("IORTC", this);
++	return true;
++}
++
++void
++KWPlatformExpert::getUTCTimeOfDay(clock_sec_t *secs, clock_nsec_t *nsecs)
++{
++	int64_t ns = wasi_clock_realtime_ns();
++
++	*secs = (clock_sec_t)(ns / 1000000000LL);
++	*nsecs = (clock_nsec_t)(ns % 1000000000LL);
++}
++
++/* The host's clock is not ours to set. */
++void
++KWPlatformExpert::setUTCTimeOfDay(clock_sec_t secs __unused, clock_nsec_t nsecs __unused)
++{
++}
++
++/* The device tree nodes not to make nubs of: none are devices. */
++const char *
++KWPlatformExpert::deleteList(void)
++{
++	return "('cpus', 'chosen', 'memory-map', 'defaults', 'product')";
++}
++
++const char *
++KWPlatformExpert::excludeList(void)
++{
++	return "('chosen', 'options', 'memory-map', 'defaults', 'product')";
++}
++
++bool
++KWPlatformExpert::getMachineName(char *name, int maxLength)
++{
++	strlcpy(name, "unkernel", maxLength);
++	return true;
++}
++
++bool
++KWPlatformExpert::getModelName(char *name, int maxLength)
++{
++	strlcpy(name, "unkernel,wasm", maxLength);
++	return true;
++}
++
++int
++KWPlatformExpert::haltRestart(unsigned int type)
++{
++	kw_cons_flush();
++	switch (type) {
++	case kPERestartCPU:
++		wasi_exit(2);
++	case kPEHaltCPU:
++	case kPEUPSDelayHaltCPU:
++		wasi_exit(0);
++	default:
++		return super::haltRestart(type);
++	}
++}
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index 559a9db..01bd0a8 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -34,6 +34,14 @@
+ 
+ const char * gIOKernelConfigTables =
+     "("
++#if defined(__wasm__)
++    "   {"
++    "     'IOClass'         = KWPlatformExpert;"
++    "     'IOProviderClass' = IOPlatformExpertDevice;"
++    "     'IONameMatch'     = 'unkernel,wasm';"
++    "     'IOProbeScore'    = 1000:32;"
++    "   },"
++#endif /* __wasm__ */
+     "   {"
+     "     'IOClass'         = IOPanicPlatform;"
+     "     'IOProviderClass' = IOPlatformExpertDevice;"
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index 86e94c3..2643364 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -670,6 +670,10 @@ do_reboot:
+ 	return true;
+ }
+ 
++#if defined(__wasm__)
++extern "C" int kwblk_root(char *name, unsigned int size, dev_t *root, uint32_t *flags);
++#endif
++
+ kern_return_t
+ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+     dev_t * root, u_int32_t * oflags )
+@@ -698,6 +702,13 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 
+ 	int xchar, dchar;
+ 
++#if defined(__wasm__)
++	/* The host's first disk (bsd/dev/wasm/kwblk.c), there is no IOMedia. */
++	if (kwblk_root(rootName, rootNameSize, root, oflags) == 0) {
++		return kIOReturnSuccess;
++	}
++#endif /* __wasm__ */
++
+ 	// stall here for anyone matching on the IOBSD resource to finish (filesystems)
+ 	matching = IOService::serviceMatching(gIOResourcesKey);
+ 	assert(matching);
+diff --git a/iokit/conf/files.wasm b/iokit/conf/files.wasm
+index 5a17fa9..15a1149 100644
+--- a/iokit/conf/files.wasm
++++ b/iokit/conf/files.wasm
+@@ -1,3 +1,4 @@
+ # The wasm machine (unkernel).
+ 
+ iokit/Kernel/IOPMrootDomain.cpp    					optional iokitcpp
++iokit/Kernel/KWPlatformExpert.cpp					optional iokitcpp
+diff --git a/libkern/c++/OSRuntime.cpp b/libkern/c++/OSRuntime.cpp
+index d6b6c0f..c0ffc39 100644
+--- a/libkern/c++/OSRuntime.cpp
++++ b/libkern/c++/OSRuntime.cpp
+@@ -435,6 +435,11 @@ OSRuntimeSignStructorsInFileset(
+ 
+ /*********************************************************************
+ *********************************************************************/
++#if defined(__wasm__)
++extern "C" void __wasm_call_ctors(void);
++extern "C" void iokit_post_constructor_init(void);
++#endif
++
+ kern_return_t
+ OSRuntimeInitializeCPP(
+ 	OSKext                   * theKext)
+@@ -487,12 +492,26 @@ OSRuntimeInitializeCPP(
+ 
+ 	/* NO GOTO PAST HERE. */
+ 
++#if defined(__wasm__)
++	/*
++	 * The wasm machine: the linker collects every constructor of the
++	 * module (built-in drivers' too) behind __wasm_call_ctors; the kernel's
++	 * load runs them all, a builtin kext's has none left.
++	 */
++	if (theKext == NULL) {
++		__wasm_call_ctors();
++		/* libsa/lastkernelconstructor.c's, which the link leaves out */
++		iokit_post_constructor_init();
++	}
++	for (segment = NULL; false;) {
++#else
+ 	/* Scan the header for all constructor sections, in any
+ 	 * segment, and invoke the constructors within those sections.
+ 	 */
+ 	for (segment = firstsegfromheader(header);
+ 	    segment != NULL && load_success;
+ 	    segment = nextsegfromheader(header, segment)) {
++#endif
+ 		/* Record the current segment in the event of a failure.
+ 		 */
+ 		failure_segment = segment;
+diff --git a/pexpert/arm/pe_init.c b/pexpert/arm/pe_init.c
+index 666b87b..6b916bf 100644
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -303,6 +303,12 @@ PE_init_iokit(void)
+ 	show_progress = FALSE;
+ 	PE_parse_boot_argn("-progress", &show_progress, sizeof(show_progress));
+ #endif /* XNU_TARGET_OS_OSX */
++#if defined(__wasm__)
++	/* No display: the progress loop below would not end. */
++	if (PE_state.video.v_width == 0 || PE_state.video.v_height == 0) {
++		show_progress = FALSE;
++	}
++#endif /* __wasm__ */
+ 	if (show_progress) {
+ 		/* Rotation: 0:normal, 1:right 90, 2:left 180, 3:left 90 */
+ 		switch (PE_state.video.v_rotate) {
+diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
+index 6825f31..0c63acf 100644
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -44,6 +44,11 @@ PE_init_kprintf_config(void)
+ 
+ #if DEBUG
+ 	disable_kprintf_output = false;
++#elif defined(__wasm__)
++	/* debug=0x8 (DB_KPRT): kprintf to the host's console, as DEBUG. */
++	if (debug_boot_arg & DB_KPRT) {
++		disable_kprintf_output = false;
++	}
+ #elif DEVELOPMENT
+ 	bool enable_kprintf_spam = false;
+ 	if (PE_parse_boot_argn("-enable_kprintf_spam", &enable_kprintf_spam, sizeof(enable_kprintf_spam))) {
+-- 
+2.53.0
+

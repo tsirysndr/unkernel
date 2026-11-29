@@ -1,0 +1,396 @@
+From af49da51a153969ab1f47318f8be3baa17d8629a Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 01:05:00 +0300
+Subject: [PATCH] wasm: call indirect targets through their own types
+
+Thread calls, iodone callbacks and syscalls go through ref.test
+dispatchers; devsw stubs, vn_default_error and nullop get typed variants,
+and strategy routines return void.
+---
+ bsd/dev/arm/systemcalls.c      |  16 +++++
+ bsd/dev/arm64/conf.c           |  16 +++++
+ bsd/kern/subr_xxx.c            | 112 +++++++++++++++++++++++++++++++++
+ bsd/miscfs/specfs/spec_vnops.c |   6 ++
+ bsd/sys/conf.h                 |  30 +++++++++
+ bsd/sys/systm.h                |   5 ++
+ bsd/sys/vnode.h                |   5 ++
+ bsd/vfs/vfs_bio.c              |  11 +++-
+ bsd/vfs/vfs_init.c             |   5 ++
+ osfmk/kern/thread_call.c       |   9 +++
+ 10 files changed, 213 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 0906700..a92a830 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -178,7 +178,23 @@ unix_syscall(
+ #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+ 
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
++#if defined(__wasm__)
++	/* Some (exit) return void: a wasm call of another type traps. */
++	extern int kw_fntype_i_ppp(void *fn);
++	extern int kw_fntype_v_ppp(void *fn);
++
++	if (kw_fntype_i_ppp((void *)callp->sy_call)) {
++		error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
++	} else if (kw_fntype_v_ppp((void *)callp->sy_call)) {
++		((void (*)(struct proc *, void *, int *))(void *)callp->sy_call)(proc,
++		    &uthread->uu_arg[0], &(uthread->uu_rval[0]));
++		error = 0;
++	} else {
++		panic("unix_syscall: syscall %d's function is not a sy_call_t", code);
++	}
++#else
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
++#endif /* __wasm__ */
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
+ 
+ #if CONFIG_MACF
+diff --git a/bsd/dev/arm64/conf.c b/bsd/dev/arm64/conf.c
+index 9dece79..4022f98 100644
+--- a/bsd/dev/arm64/conf.c
++++ b/bsd/dev/arm64/conf.c
+@@ -126,7 +126,11 @@ extern d_ioctl_t ptyioctl;
+ #define ptsclose        eno_opcl
+ #define ptsread         eno_rdwrt
+ #define ptswrite        eno_rdwrt
++#if defined(__wasm__)
++#define ptsstop         (&nulldev_stop)
++#else
+ #define ptsstop         nulldev
++#endif
+ 
+ #define ptcopen         eno_opcl
+ #define ptcclose        eno_opcl
+@@ -156,6 +160,17 @@ extern d_select_t oslogselect;
+ 
+ #define nulldevfp        (void (*)(void))&nulldev
+ 
++#if defined(__wasm__)
++/* Typed (sys/conf.h): a wasm call of another type traps. */
++#define nullopen        (&nulldev_opcl)
++#define nullclose       (&nulldev_opcl)
++#define nullread        (&nulldev_rdwrt)
++#define nullwrite       (&nulldev_rdwrt)
++#define nullioctl       (&nulldev_ioctl)
++#define nullselect      (&nulldev_select)
++#define nullstop        (&nulldev_stop)
++#define nullreset       (&nulldev_reset)
++#else
+ #define nullopen        (d_open_t *)nulldevfp
+ #define nullclose       (d_close_t *)nulldevfp
+ #define nullread        (d_read_t *)nulldevfp
+@@ -164,6 +179,7 @@ extern d_select_t oslogselect;
+ #define nullselect      (d_select_t *)nulldevfp
+ #define nullstop        (d_stop_t *)nulldevfp
+ #define nullreset       (d_reset_t *)nulldevfp
++#endif
+ 
+ struct cdevsw cdevsw[] = {
+ 	/*
+diff --git a/bsd/kern/subr_xxx.c b/bsd/kern/subr_xxx.c
+index e62c6a4..331f2c0 100644
+--- a/bsd/kern/subr_xxx.c
++++ b/bsd/kern/subr_xxx.c
+@@ -141,7 +141,11 @@ eopnotsupp(void)
+  * Generic null operation, always returns success.
+  */
+ int
++#if defined(__wasm__)
++nullop(__unused void *ap)
++#else
+ nullop(void)
++#endif
+ {
+ 	return 0;
+ }
+@@ -185,3 +189,111 @@ nosys(__unused struct proc *p, __unused struct nosys_args *args, __unused int32_
+ 	}
+ 	return ENOSYS;
+ }
++
++#if defined(__wasm__)
++#include <sys/conf.h>
++
++/* enodev() and nulldev() of each device switch slot type (sys/conf.h). */
++int
++enodev_opcl(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
++{
++	return ENODEV;
++}
++
++int
++nulldev_opcl(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
++{
++	return 0;
++}
++
++void
++enodev_strategy(__unused struct buf *bp)
++{
++}
++
++int
++enodev_ioctl(__unused dev_t dev, __unused u_long cmd, __unused caddr_t data, __unused int fflag,
++    __unused struct proc *p)
++{
++	return ENODEV;
++}
++
++int
++nulldev_ioctl(__unused dev_t dev, __unused u_long cmd, __unused caddr_t data, __unused int fflag,
++    __unused struct proc *p)
++{
++	return 0;
++}
++
++int
++enodev_dump(void)
++{
++	return ENODEV;
++}
++
++int
++enodev_psize(__unused dev_t dev)
++{
++	return ENODEV;
++}
++
++int
++enodev_rdwrt(__unused dev_t dev, __unused struct uio *uio, __unused int ioflag)
++{
++	return ENODEV;
++}
++
++int
++nulldev_rdwrt(__unused dev_t dev, __unused struct uio *uio, __unused int ioflag)
++{
++	return 0;
++}
++
++int
++enodev_stop(__unused struct tty *tp, __unused int rw)
++{
++	return ENODEV;
++}
++
++int
++nulldev_stop(__unused struct tty *tp, __unused int rw)
++{
++	return 0;
++}
++
++int
++enodev_reset(__unused int uban)
++{
++	return ENODEV;
++}
++
++int
++nulldev_reset(__unused int uban)
++{
++	return 0;
++}
++
++int
++enodev_mmap(void)
++{
++	return ENODEV;
++}
++
++int
++enodev_select(__unused dev_t dev, __unused int which, __unused void *wql, __unused struct proc *p)
++{
++	return ENODEV;
++}
++
++int
++nulldev_select(__unused dev_t dev, __unused int which, __unused void *wql, __unused struct proc *p)
++{
++	return 0;
++}
++
++int
++enodev_rsvd(void)
++{
++	return ENODEV;
++}
++#endif /* __wasm__ */
+diff --git a/bsd/miscfs/specfs/spec_vnops.c b/bsd/miscfs/specfs/spec_vnops.c
+index 62c6709..4595ae1 100644
+--- a/bsd/miscfs/specfs/spec_vnops.c
++++ b/bsd/miscfs/specfs/spec_vnops.c
+@@ -2751,7 +2751,13 @@ spec_strategy(struct vnop_strategy_args *ap)
+ 
+ 	typedef int strategy_fcn_ret_t(struct buf *bp);
+ 
++#if defined(__wasm__)
++	/* A wasm call of the wrong type traps: strategy routines are void. */
++	(*bdevsw[major(bdev)].d_strategy)(bp);
++	strategy_ret = 0;
++#else
+ 	strategy_ret = (*(strategy_fcn_ret_t*)bdevsw[major(bdev)].d_strategy)(bp);
++#endif
+ 
+ #pragma clang diagnostic pop
+ 
+diff --git a/bsd/sys/conf.h b/bsd/sys/conf.h
+index 8d97260..d42fa0a 100644
+--- a/bsd/sys/conf.h
++++ b/bsd/sys/conf.h
+@@ -137,6 +137,35 @@ __END_DECLS
+  * Versions of enodev() pointer, cast to appropriate function type. For use
+  * in empty devsw slots.
+  */
++#if defined(__wasm__)
++/*
++ * A wasm indirect call of another type traps: each slot type has its own
++ * enodev() and nulldev() (bsd/kern/subr_xxx.c).
++ */
++extern open_close_fcn_t enodev_opcl, nulldev_opcl;
++extern strategy_fcn_t enodev_strategy;
++extern ioctl_fcn_t enodev_ioctl, nulldev_ioctl;
++extern dump_fcn_t enodev_dump;
++extern psize_fcn_t enodev_psize;
++extern read_write_fcn_t enodev_rdwrt, nulldev_rdwrt;
++extern stop_fcn_t enodev_stop, nulldev_stop;
++extern reset_fcn_t enodev_reset, nulldev_reset;
++extern mmap_fcn_t enodev_mmap;
++extern select_fcn_t enodev_select, nulldev_select;
++extern rsvd_fcn_t enodev_rsvd;
++#define eno_opcl                (&enodev_opcl)
++#define eno_strat               (&enodev_strategy)
++#define eno_ioctl               (&enodev_ioctl)
++#define eno_dump                (&enodev_dump)
++#define eno_psize               (&enodev_psize)
++#define eno_rdwrt               (&enodev_rdwrt)
++#define eno_stop                (&enodev_stop)
++#define eno_reset               (&enodev_reset)
++#define eno_mmap                (&enodev_mmap)
++#define eno_select              (&enodev_select)
++#define eno_getc                (&enodev_rsvd)
++#define eno_putc                (&enodev_rsvd)
++#else
+ #define eno_opcl                ((open_close_fcn_t *)(empty_fcn_t*)&enodev)
+ #define eno_strat               ((strategy_fcn_t *)(empty_fcn_t*)&enodev_strat)
+ #define eno_ioctl               ((ioctl_fcn_t *)(empty_fcn_t*)&enodev)
+@@ -151,6 +180,7 @@ __END_DECLS
+ /* For source backward compatibility only! */
+ #define eno_getc                ((rsvd_fcn_t *)&enodev)
+ #define eno_putc                ((rsvd_fcn_t *)&enodev)
++#endif /* __wasm__ */
+ 
+ /*
+  * Block device switch table
+diff --git a/bsd/sys/systm.h b/bsd/sys/systm.h
+index ae58ab3..3c287e8 100644
+--- a/bsd/sys/systm.h
++++ b/bsd/sys/systm.h
+@@ -193,7 +193,12 @@ int     vslock(user_addr_ut addr, user_size_ut len);
+ int     vsunlock(user_addr_ut addr, user_size_ut len, int dirtied);
+ #endif /* KERNEL_PRIVATE */
+ 
++#if defined(__wasm__)
++/* Called through vnode op vectors: a wasm call of another type traps. */
++int     nullop(void *ap);
++#else
+ int     nullop(void);
++#endif
+ int     nulldev(void);
+ int     enoioctl(void);
+ int     enosys(void);
+diff --git a/bsd/sys/vnode.h b/bsd/sys/vnode.h
+index ace0f85..83e8722 100644
+--- a/bsd/sys/vnode.h
++++ b/bsd/sys/vnode.h
+@@ -884,7 +884,12 @@ struct vnodeopv_desc {
+  *  @abstract Default vnode operation to fill unsupported slots in vnode operation vectors.
+  *  @return ENOTSUP
+  */
++#if defined(__wasm__)
++/* Its type must be a vnode operation's: a wasm call of another type traps. */
++int vn_default_error(void *ap);
++#else
+ int vn_default_error(void);
++#endif
+ 
+ /*
+  * A generic structure.
+diff --git a/bsd/vfs/vfs_bio.c b/bsd/vfs/vfs_bio.c
+index f4bba63..210dfe3 100644
+--- a/bsd/vfs/vfs_bio.c
++++ b/bsd/vfs/vfs_bio.c
+@@ -75,6 +75,13 @@
+  */
+ 
+ #include <sys/param.h>
++#if defined(__wasm__)
++/* iodone callbacks are of more than one type (cluster_iodone returns int). */
++extern void kw_call_fn2(void *fn, void *a, void *b);
++#define KW_IODONE(fn, bp, arg) kw_call_fn2((void *)(fn), (bp), (arg))
++#else
++#define KW_IODONE(fn, bp, arg) (*(fn))((bp), (arg))
++#endif
+ #include <sys/systm.h>
+ #include <sys/proc_internal.h>
+ #include <sys/buf_internal.h>
+@@ -2780,7 +2787,7 @@ buf_brelse(buf_t bp)
+ 			if (iodone_func == NULL) {
+ 				panic("brelse: bp @ %p has NULL b_iodone!", bp);
+ 			}
+-			(*iodone_func)(bp, arg);
++			KW_IODONE(iodone_func, bp, arg);
+ 		}
+ 	}
+ 	/*
+@@ -4303,7 +4310,7 @@ buf_biodone(buf_t bp)
+ 		if (callout) {
+ 			SET(bp->b_flags, B_DONE);       /* note that it's done */
+ 		}
+-		(*iodone_func)(bp, arg);
++		KW_IODONE(iodone_func, bp, arg);
+ 
+ 		if (callout) {
+ 			/*
+diff --git a/bsd/vfs/vfs_init.c b/bsd/vfs/vfs_init.c
+index 60abb99..8ead317 100644
+--- a/bsd/vfs/vfs_init.c
++++ b/bsd/vfs/vfs_init.c
+@@ -133,7 +133,12 @@ typedef int (*PFIvp)(void *);
+  * A generic "default" routine that just returns an error.
+  */
+ int
++#if defined(__wasm__)
++/* Called through vnode op vectors with the op's arguments (vnode.h). */
++vn_default_error(void *ap __unused)
++#else
+ vn_default_error(void)
++#endif
+ {
+ 	return ENOTSUP;
+ }
+diff --git a/osfmk/kern/thread_call.c b/osfmk/kern/thread_call.c
+index 589f6b0..c526eff 100644
+--- a/osfmk/kern/thread_call.c
++++ b/osfmk/kern/thread_call.c
+@@ -1690,7 +1690,16 @@ thread_call_invoke(thread_call_func_t func,
+ 	    (unsigned) (tc_ttd & 0xFFFFFFFF), is_delayed, call);
+ #endif
+ 
++#if defined(__wasm__)
++	/* Thread calls are often other functions cast to thread_call_func_t. */
++	{
++		extern void kw_call_fn2(void *fn, void *a, void *b);
++
++		kw_call_fn2((void *)func, param0, param1);
++	}
++#else
+ 	(*func)(param0, param1);
++#endif
+ 
+ #if CONFIG_DTRACE
+ 	DTRACE_TMR6(thread_callout__end, thread_call_func_t, func, int, 0, int, (tc_ttd >> 32),
+-- 
+2.53.0
+
