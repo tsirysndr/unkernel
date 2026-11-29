@@ -57,9 +57,9 @@ Apple's closed arm64e kexts run too, from this Mac's own kernel
 collection (the Preboot volume's `kernelcache` of the same XNU):
 corecrypto, IOStorageFamily, APFS, AppleImage4 and what they need.
 `kernel/xnu.sh kc` packs them (`KC_KEXTS` picks the set, in dependency
-order) into `vendor/build/xnu/kexts.kwkc`, which `KEXTS=1 kernel/xnu.sh
-boot` attaches as the second disk; `bsd/dev/wasm/kw_kc.c` loads it before
-the root is mounted. The parts:
+order) into `vendor/build/xnu/kexts.kwkc`, which `kernel/xnu.sh boot`
+attaches as the second disk (`KEXTS=0` leaves it out);
+`bsd/dev/wasm/kw_kc.c` loads it before the root is mounted. The parts:
 
 - **The pack** (`kernel/tools/xnu-kc.py`): the chosen kexts' segments,
   moved by whole pages (ADRPs that reach another segment of the kext are
@@ -123,14 +123,15 @@ the root is mounted. The parts:
   NVRAM behind it; the platform expert leaves every node in the
   IODeviceTree plane (`deleteList`).
 
-Not done: an APFS root. PID 1's ignition (libignition, in every process
-1) asks the root for its container's Preboot volume (`fsctl` 'J' on `/`)
-and stops when it is HFS; it carries on when the lookup is refused
-outright, but then re-execs into a path that expects the volume. The root
-needs the macOS layout (System, Data, Preboot with the cryptexes) with
-root-owned files, so building it is a `sudo` step (hdiutil as root), or
-an in-guest copy. Until then `kw_init=PATH` runs another program as
-process 1 (a shell, for a look around).
+Not done: an APFS root. PID 1's ignition (libignition, run by dyld in
+every process 1) asks the root for its container's Preboot volume
+(`fsctl` 'J' on `/`), fails on HFS with or without the kexts, and dyld
+goes on without it. The root needs the macOS layout (System, Data,
+Preboot with the cryptexes) with root-owned files, so building it is a
+`sudo` step (hdiutil as root), or an in-guest copy; the cryptex stage
+(an Image4-signed OS.dmg) is the open question after that.
+`kw_init=PATH` runs another program as process 1 (a shell, for a look
+around).
 
 ## What XNU needed
 
@@ -211,9 +212,10 @@ memory:
   arm64 and `sw_vers` macOS 15.6. `brew` and `port` are in
   /opt/homebrew/bin and /opt/local/bin.
 - corecrypto's FIPS self-tests pass in user space.
-- With `KEXTS=1` (2026-11-29): eight closed kexts start; the root comes
-  through IOStorageFamily's IOMedia with `rd=disk0`; `mount_apfs` mounts a
-  volume of an APFS image on the third disk, from a shell as process 1.
+- With the kexts (2026-11-29): eight closed kexts start, launchd boots
+  to the login prompt (about 8 minutes), the disks are IOMedia (`rd=disk0`
+  takes the root from one), and root mounts a volume of an APFS image on
+  the third disk with `mount_apfs /dev/disk3s1 /Volumes`.
 
 ## Running
 
@@ -247,8 +249,8 @@ Boot args (`osfmk/wasm/trap.c`, `intr.c`):
   readable by an ordinary user, so the image has its configuration but not
   the program.
 - One CPU (`ml_set_max_cpus(1)`); no network.
-- With the kexts, launchd does not reach the console login (the APFS root
-  above). The kext CPU runs without the JIT.
+- The kext CPU runs without the JIT (`kw_set_jit`): the host's slots
+  are one CPU's per instance.
 - `MEM` is 2048 by default: XNU sizes its kmem ranges from the memory
   (the data range was 25 MB at 1 GiB), and the loaded kexts need the
   room; at 1 GiB their mappings failed in launchd's exec.

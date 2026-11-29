@@ -21,10 +21,8 @@
 #                           needs) from this Mac's kernelcache of the same XNU, for the kext
 #                           bridge (kernel/tools/xnu-kc.py); boot attaches it as a disk
 #   kernel/xnu.sh all       src, kernel, image
-#   kernel/xnu.sh boot [ARGS]  boot multi-user from root.img (--disk) to a console login
-#   KEXTS=1 kernel/xnu.sh boot  with kexts.kwkc as the second disk (the bridge loads it); until the
-#                           root is APFS, launchd's ignition stops at its preboot stage, so
-#                           --append "kw_init=/bin/zsh ..." or a maintenance init is the way in
+#   kernel/xnu.sh boot [ARGS]  boot multi-user from root.img (--disk) to a console login, with
+#                           kexts.kwkc as the second disk when it exists (KEXTS=0 leaves it out)
 #   MEM=MiB kernel/xnu.sh boot  memory (default 2048: XNU sizes its kmem ranges from it, and the
 #                           closed kexts need the room)
 #   kernel/xnu.sh priv      print the one root command that copies sudo and visudo
@@ -201,13 +199,13 @@ do_image() {
 }
 
 # Multi-user from root.img: launchd, then getty and login on the console.
-# KEXTS=1: kexts.kwkc (kc) rides along as the second disk. fips_mode=64 is
-# corecrypto's own boot-arg to skip its integrity self-test: the packer
+# kexts.kwkc (kc) rides along as the second disk unless KEXTS=0. fips_mode=64
+# is corecrypto's own boot-arg to skip its integrity self-test: the packer
 # rewrites its code (xnu-kc.py), so the stored MAC cannot match.
 do_boot() {
 	cd "$root"
 	kexts=
-	if [ -n "${KEXTS:-}" ] && [ -f "$out/kexts.kwkc" ]; then
+	if [ "${KEXTS:-1}" != 0 ] && [ -f "$out/kexts.kwkc" ]; then
 		kexts="--disk $out/kexts.kwkc"
 		case " $* " in
 		*" --append "*) ;;
