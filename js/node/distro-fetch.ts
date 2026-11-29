@@ -15,9 +15,12 @@
 
 import { createHash } from "node:crypto";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { finished, pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { createGunzip } from "node:zlib";
 import type { DistroIndex, DistroIndexEntry } from "../core/distro.ts";
 
 /** The GitHub repository whose releases carry the distro images. */
@@ -38,6 +41,8 @@ export interface FetchDistroProgress {
 	total?: number;
 	/** "done": whether it came from the cache (true) or was downloaded now. */
 	cached?: boolean;
+	/** "done": false when nothing checked the file (fetchCachedUrl: no index to check against). */
+	verified?: boolean;
 }
 
 export interface FetchDistroOptions {
@@ -130,15 +135,7 @@ export async function fetchDistroFrom(root: string, name: string, opts: FetchDis
 		progress({ stage: "done", name, path: found, cached: true });
 		return found;
 	}
-	const envUrl = process.env.UNKERNEL_RELEASE_URL;
-	let base = opts.releaseUrl ?? envUrl, tag: string;
-	if (base) {
-		tag = `url-${createHash("sha256").update(base.replace(/\/*$/, "/")).digest("hex").slice(0, 12)}`;
-	} else {
-		tag = `v${packageVersion(root)}`;
-		base = `https://github.com/${RELEASE_REPO}/releases/download/${tag}/`;
-	}
-	base = base.replace(/\/*$/, "/");
+	const { base, tag } = releaseUrl(root, opts.releaseUrl);
 	const dir = path.join(opts.cacheDir ? path.resolve(opts.cacheDir) : defaultCacheDir(), tag);
 	const offlineHelp = `unkernel downloads distro images on first use from ${base} and keeps them in ${dir}; ` +
 		"connect to the network and try again, or use an image file you have";
@@ -213,6 +210,97 @@ export async function fetchDistroFrom(root: string, name: string, opts: FetchDis
 		rmSync(part, { force: true });
 	}
 	progress({ stage: "done", name, file: entry.file, url, path: file, cached: false });
+	return file;
+}
+
+/**
+ * The release directory the distro images (and the CLI's --os assets) come
+ * from, as a URL ending in "/", with the cache directory name for it:
+ * `releaseUrl` (an option), else $UNKERNEL_RELEASE_URL, else the GitHub
+ * release of the package's version (package.json at `root`).
+ */
+export function releaseUrl(root: string, releaseUrl?: string): { base: string; tag: string } {
+	let base = releaseUrl ?? process.env.UNKERNEL_RELEASE_URL, tag: string;
+	if (base) {
+		tag = `url-${createHash("sha256").update(base.replace(/\/*$/, "/")).digest("hex").slice(0, 12)}`;
+	} else {
+		tag = `v${packageVersion(root)}`;
+		base = `https://github.com/${RELEASE_REPO}/releases/download/${tag}/`;
+	}
+	return { base: base.replace(/\/*$/, "/"), tag };
+}
+
+/**
+ * A file at an http(s) URL (a kernel, an initrd, a disk image) as a local
+ * path: downloaded once into <cacheDir>/files/<hash of the URL>-<its file
+ * name> and reused from there since. A URL ending in .gz is gunzipped on
+ * the way (the cached file loses the suffix). A URL is taken to name one
+ * unchanging file, as a release asset does: delete the cached file to
+ * download it again. The progress sees "download" (the bytes received;
+ * total only when the server says the length) and "done" (verified:
+ * false), with the URL's file name as `name`.
+ */
+export async function fetchCachedUrl(url: string, opts: Pick<FetchDistroOptions, "cacheDir" | "onProgress" | "signal"> = {}): Promise<string> {
+	if (!/^https?:\/\//i.test(url)) throw new DistroFetchError(`not an http(s) URL: ${url}`);
+	const progress = opts.onProgress ?? (() => {});
+	let name = "file";
+	try {
+		name = decodeURIComponent(new URL(url).pathname.split("/").filter(Boolean).pop() ?? "").replace(/[^\w.+-]/g, "_") || "file";
+	} catch {}
+	const gz = /\.gz$/i.test(name) && name.length > 3;
+	const dir = path.join(opts.cacheDir ? path.resolve(opts.cacheDir) : defaultCacheDir(), "files");
+	const file = path.join(dir, `${createHash("sha256").update(url).digest("hex").slice(0, 12)}-${gz ? name.slice(0, -3) : name}`);
+	if (existsSync(file) && statSync(file).size > 0) {
+		progress({ stage: "done", name, file: name, url, path: file, cached: true, verified: false });
+		return file;
+	}
+	mkdirSync(dir, { recursive: true });
+	const part = `${file}.part-${process.pid}`;
+	const help = `unkernel downloads it once and keeps it in ${dir}; connect to the network and try again, or pass a file you have`;
+	try {
+		let r: Response;
+		try {
+			r = await fetch(url, { signal: opts.signal });
+		} catch (e) {
+			if (opts.signal?.aborted) throw e;
+			throw new DistroFetchError(`cannot download ${url}: ${(e as Error).message}; ${help}`, { offline: true, cause: e });
+		}
+		if (!r.ok || !r.body) throw new DistroFetchError(`GET ${url}: ${r.status} ${r.statusText}`.trim());
+		const len = Number(r.headers.get("content-length"));
+		const total = Number.isSafeInteger(len) && len > 0 ? len : undefined;
+		// The bytes go to the part file, through gunzip for a .gz URL; `done`
+		// settles when the file is complete (or gunzip or the file failed).
+		const out = createWriteStream(part);
+		const gunzip = gz ? createGunzip() : undefined;
+		const sink = gunzip ?? out;
+		const done = gunzip ? pipeline(gunzip, out) : finished(out);
+		done.catch(() => {});
+		let loaded = 0;
+		progress({ stage: "download", name, file: name, url, path: file, loaded, total });
+		try {
+			for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
+				loaded += chunk.length;
+				if (!sink.write(chunk)) await Promise.race([once(sink, "drain"), done]);
+				progress({ stage: "download", name, file: name, url, path: file, loaded, total });
+			}
+		} catch (e) {
+			if (opts.signal?.aborted) throw e;
+			throw new DistroFetchError(`download of ${url} broke off after ${mib(loaded)}: ${(e as Error).message}; ${help}`, { offline: true, cause: e });
+		} finally {
+			sink.end();
+		}
+		try {
+			await done;
+		} catch (e) {
+			throw new DistroFetchError(`${url}: ${gz ? "not a gzip file, or a broken one" : "cannot write the file"}: ${(e as Error).message}`, { cause: e });
+		}
+		if (!loaded) throw new DistroFetchError(`${url}: an empty file`);
+		if (total !== undefined && loaded !== total) throw new DistroFetchError(`${url}: got ${loaded} bytes, Content-Length said ${total}`);
+		renameSync(part, file);
+	} finally {
+		rmSync(part, { force: true });
+	}
+	progress({ stage: "done", name, file: name, url, path: file, cached: false, verified: false });
 	return file;
 }
 

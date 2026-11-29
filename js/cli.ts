@@ -32,8 +32,8 @@ import type { FetchDistroProgress } from "./node/distro-fetch.ts";
 nodeModule.enableCompileCache?.();
 const {
 	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KernelInstance, NetStack, bundledBoot, cliSound, createImageFromKwsparse, createKernelOn,
-	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, isCheckout,
-	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, wispBackend,
+	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, fetchCachedUrl, formatProfile, frameToPpm, isCheckout,
+	moduleIsMemory64, nodeFs, nodePlatform, openDisk, releaseUrl, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, wispBackend,
 } = await import("./node/cli-imports.ts");
 
 // Next to this file, like the Node entry's (this module is an entry too, so
@@ -42,8 +42,9 @@ const {
 const bundledKernelUrl = new URL("./unkernel.wasm", import.meta.url);
 const fetchDistro = distroFetcher(new URL("..", import.meta.url));
 
-const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro alpine|debian|none|FILE|URL]
-       [--initrd none|NAME|file.cpio[.gz]] [--append "cmdline"] [--user NAME]
+const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm|URL] [--distro alpine|debian|none|FILE|URL]
+       [--os linux|netbsd|freebsd|openbsd|xnu]
+       [--initrd none|NAME|file.cpio[.gz]|URL] [--append "cmdline"] [--user NAME]
        [--mem MiB] [--timeout seconds] [--input "text"] [--input-delay seconds]
        [--size COLSxROWS] [--stats] [--profile FILE [--profile-hz N] [--profile-insns N] [--profile-root DIR]]
        [--disk image.ext4[:ro]|URL[:ro]]... [--snapshot]
@@ -89,7 +90,23 @@ bundle's command line is then not used ("console=hvc0 rdinit=/init" unless
 --append is given). The kernel tests (kwtest, abitest, kwbench) are in a source
 checkout's bundle, and always in base-test.cpio:
 --initrd base-test --append "console=hvc0 rdinit=/usr/bin/kwtest" (exit 0, or 1
-on a failure).
+on a failure). An http(s) URL for --kernel or --initrd (a release asset, say)
+is downloaded once into the cache directory (~/.cache/unkernel/files;
+UNKERNEL_CACHE_DIR, as for distro images) and used from there since: delete
+the cached file to download it again.
+
+--os NAME boots another system multi-user, to a login on the console (root,
+no password), from the release's assets: its kernel NAME.wasm (NAME-mp.wasm
+with --cpus N) and its disk image NAME.img.gz, downloaded once into the cache
+as --kernel URL is (in a source checkout: vendor/build/NAME/, as kernel/NAME.sh
+boot uses). The image is yours from then on: the system writes it in place
+(--snapshot keeps the writes in memory; delete the cached file to start over).
+The kernel command line and the memory are kernel/NAME.sh boot's (--append
+and --mem replace them); --disk adds disks after the image. linux is the
+default (the bundled kernel and --distro); xnu needs --disk root.img, the HFS+
+root kernel/xnu.sh image builds from a Mac's own macOS (not redistributable,
+so not in any release), and an engine with memory64 (its kernel is wasm64).
+The release is UNKERNEL_RELEASE_URL, else the package's (as for --distro).
 
 --disk attaches a kwblk disk (/dev/wda, then wdb, ...; repeatable): a disk image
 file (read and written in place), or an http(s) URL served with Range support
@@ -257,7 +274,6 @@ const flag = (name: string) => args.includes(`--${name}`);
 const positional = args[0] && !args[0].startsWith("--") ? args[0] : undefined;
 const diskSpecs = args.flatMap((a, i) => (a === "--disk" ? [args[i + 1]!] : []));
 const initrdArg = opt("initrd");
-const appendArg = opt("append");
 const restorePath = opt("restore");
 let restore: KernelSnapshot | undefined;
 if (restorePath) {
@@ -268,6 +284,72 @@ if (restorePath) {
 		process.exit(1);
 	}
 }
+const rel = (p: string) => path.relative(process.cwd(), p) || p;
+let progressOpen = false;
+const isUrl = (s: string) => /^https?:\/\//i.test(s);
+/** --kernel URL, --initrd URL, --os: the file, downloaded once into the cache (fetchCachedUrl), or exit 1. */
+async function cachedUrl(what: string, url: string): Promise<string> {
+	try {
+		return await fetchCachedUrl(url, { onProgress: downloadProgress() });
+	} catch (e) {
+		process.stderr.write(`${progressOpen ? "\n" : ""}[host] ${what} ${url}: ${(e as Error).message}\n`);
+		process.exit(1);
+	}
+}
+
+// --os NAME: the system's kernel and disk image, and kernel/NAME.sh boot's
+// command line and memory, unless given. The image goes first among the
+// disks (the root), so the boot is a disk boot: no distro, no initramfs.
+const OSES: Record<string, { append?: string; mem: number; image: boolean }> = {
+	netbsd: { append: "root=ld0a", mem: 256, image: true },
+	freebsd: { append: "vfs.root.mountfrom=ufs:/dev/kwblk0", mem: 256, image: true },
+	openbsd: { mem: 1024, image: true },
+	xnu: { mem: 1024, image: false },
+};
+const osArg = opt("os");
+let kernelOpt = positional ?? opt("kernel");
+let appendArg = opt("append");
+let memArg = opt("mem");
+if (osArg !== undefined && osArg !== "linux") {
+	const os = OSES[osArg];
+	if (!os) {
+		process.stderr.write(`[host] --os ${osArg}: not a system (linux, ${Object.keys(OSES).join(", ")})\n`);
+		process.exit(1);
+	}
+	const mp = Number(opt("cpus", "1")) > 1;
+	const checkout = isCheckout(root);
+	if (!os.image && !diskSpecs.length) {
+		process.stderr.write(`[host] --os ${osArg}: pass --disk root.img, its root disk (kernel/xnu.sh image builds it from a Mac's own macOS)\n`);
+		process.exit(1);
+	}
+	if (!kernelOpt) {
+		if (checkout) {
+			kernelOpt = osArg === "xnu" ? path.join(root, "vendor/build/xnu/obj/RELEASE_ARM64_WASM/kernel.wasm")
+				: path.join(root, "vendor/build", osArg, `${osArg}${mp ? "-mp" : ""}32.wasm`);
+		} else {
+			let base: string;
+			try {
+				base = releaseUrl(root).base;
+			} catch (e) {
+				process.stderr.write(`[host] --os ${osArg}: no release to take ${osArg}.wasm from: ${(e as Error).message} (set UNKERNEL_RELEASE_URL)\n`);
+				process.exit(1);
+			}
+			kernelOpt = await cachedUrl("--os", new URL(`${osArg}${mp ? "-mp" : ""}.wasm`, base).href);
+		}
+	}
+	if (os.image) {
+		const image = checkout ? path.join(root, "vendor/build", osArg, `${osArg}.img`)
+			: await cachedUrl("--os", new URL(`${osArg}.img.gz`, releaseUrl(root).base).href);
+		if (!existsSync(image)) {
+			process.stderr.write(`[host] --os ${osArg}: no disk image ${rel(image)}${checkout ? ` (kernel/${osArg}.sh image builds it)` : ""}\n`);
+			process.exit(1);
+		}
+		diskSpecs.unshift(image);
+	}
+	appendArg ??= os.append;
+	memArg ??= String(os.mem);
+}
+
 // --distro NAME|FILE|URL|none; by default alpine, unless the boot is a custom
 // one (--initrd, --append, --disk). A restore defaults to the distro image the
 // snapshot names (its path or URL), if it had one.
@@ -278,12 +360,10 @@ const distroOpt = distroArg === "none" ? undefined : distroArg ?? (restore ? sna
 // --disk without --distro boots root=/dev/wda without an initramfs (unless --initrd says otherwise).
 const diskBoot = diskSpecs.length > 0 && !distroOpt;
 const initrdOpt = initrdArg ?? (diskBoot ? "none" : "bundled");
-const kernelOpt = positional ?? opt("kernel");
-const kernelPath = kernelOpt ?? fileURLToPath(bundledKernelUrl);
-const memoryMiB = Number(opt("mem", "2048"));
+let kernelPath = kernelOpt ?? fileURLToPath(bundledKernelUrl);
+const memoryMiB = Number(memArg ?? "2048");
 const timeout = Number(opt("timeout", "0"));
 const scripted = opt("input");
-const rel = (p: string) => path.relative(process.cwd(), p) || p;
 const workerArg = args.find((a) => a === "--worker" || a.startsWith("--worker="));
 const profileFile = opt("profile");
 const profileRoot = opt("profile-root");
@@ -315,6 +395,8 @@ if (workerTransport && workerTransport !== "shared" && workerTransport !== "mess
 	process.stderr.write("[host] --worker=shared|messages\n");
 	process.exit(1);
 }
+
+if (isUrl(kernelPath)) kernelPath = await cachedUrl("--kernel", kernelPath);
 
 const t0 = performance.now();
 let module: WebAssembly.Module;
@@ -349,8 +431,9 @@ if (initrdOpt === "bundled" && !useBundle && !existsSync(path.join(root, "vendor
 }
 // A bare name (no "/" or ".") is an image from vendor/build/initramfs/.
 const initrdName = initrdOpt === "bundled" ? "base" : initrdOpt;
-const initrdPath = useBundle ? "bundled" : initrdName === "none" || /[/.]/.test(initrdName) ? initrdName
+let initrdPath = useBundle ? "bundled" : initrdName === "none" || /[/.]/.test(initrdName) ? initrdName
 	: path.join(root, "vendor/build/initramfs", `${initrdName}.cpio`);
+if (isUrl(initrdPath)) initrdPath = await cachedUrl("--initrd", initrdPath);
 // --user NAME: the console's user (kw.user=, read by kwtty login on the distro images).
 const userArg = opt("user");
 const cmdline = (appendArg ?? (useBundle && bundled.cmdline ? bundled.cmdline
@@ -365,7 +448,6 @@ try {
 	process.stderr.write(`[host] cannot load the initrd ${rel(initrdPath)}: ${(e as Error).message}${hint}\n`);
 	process.exit(1);
 }
-let progressOpen = false;
 // --distro NAME|FILE|URL: a bare name is, in a source checkout,
 // vendor/build/distro/NAME.erofs (or NAME.ext4 when there is no .erofs or
 // the kernel cannot mount erofs), else fetchDistro() (a download once).
@@ -398,24 +480,30 @@ if (distroOpt) {
 	} else distro = distroOpt;
 }
 
-/** fetchDistro()'s progress as one line on stderr (updated in place on a terminal; progressOpen while it has no newline). */
+/**
+ * fetchDistro()'s and fetchCachedUrl()'s progress as one line on stderr
+ * (updated in place on a terminal; progressOpen while it has no newline).
+ * A percentage when the total is known, else the MiB so far.
+ */
 function downloadProgress(): (p: FetchDistroProgress) => void {
 	const tty = process.stderr.isTTY;
+	const mib = (n: number) => `${(n / 1048576).toFixed(1)} MiB`;
 	let shown = -1, started = false;
 	return (p) => {
-		if (p.stage === "download" && p.total) {
-			const pct = Math.floor((100 * (p.loaded ?? 0)) / p.total);
+		if (p.stage === "download") {
+			const loaded = p.loaded ?? 0;
+			const step = p.total ? Math.floor((100 * loaded) / p.total) : Math.floor(loaded / 1048576);
 			if (!started) {
 				started = true;
-				process.stderr.write(`[host] downloading ${p.file} (${(p.total / 1048576).toFixed(1)} MiB) from ${p.url} to ${p.path}\n`);
+				process.stderr.write(`[host] downloading ${p.file}${p.total ? ` (${mib(p.total)})` : ""} from ${p.url} to ${p.path}\n`);
 			}
-			if (tty && pct !== shown) {
-				shown = pct;
+			if (tty && step !== shown) {
+				shown = step;
 				progressOpen = true;
-				process.stderr.write(`\r\x1b[K[host] ${p.file}: ${pct}%`);
+				process.stderr.write(`\r\x1b[K[host] ${p.file}: ${p.total ? `${step}%` : mib(loaded)}`);
 			}
 		} else if (p.stage === "done" && started) {
-			process.stderr.write(`${tty ? "\r\x1b[K" : ""}[host] ${p.file}: downloaded and verified\n`);
+			process.stderr.write(`${tty ? "\r\x1b[K" : ""}[host] ${p.file}: downloaded${p.verified === false ? "" : " and verified"}\n`);
 			progressOpen = false;
 		}
 	};

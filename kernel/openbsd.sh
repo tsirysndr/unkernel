@@ -24,8 +24,8 @@
 #
 # Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
 # bmake, yacc and lex, Zig 0.16, Node 24 with JSPI (--experimental-wasm-jspi),
-# and for image macOS's hdiutil (the base set needs a case-sensitive file
-# system to stage).
+# for image on macOS hdiutil (the base set needs a case-sensitive file
+# system to stage; Linux file systems are, so a plain directory does there).
 
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -200,16 +200,23 @@ do_rootfs() {
 # machine: root on kwd0a, a getty on the console (kwcons, which has com's
 # major), no relinking at boot (it would take minutes emulated), and no
 # network services that need keys generated first. Staged on a
-# case-sensitive volume: the set has names that differ in case only.
+# case-sensitive volume: the set has names that differ in case only (on
+# macOS an APFS sparse image; elsewhere the file system is case-sensitive
+# already, so a directory of $out).
 do_image() {
 	fetch_base
-	vol=$out/stage.sparseimage
-	mnt=$out/stage
-	[ -f "$vol" ] || hdiutil create -size 4g -fs 'Case-sensitive APFS' \
-		-type SPARSE -volname obstage "$vol" >/dev/null
-	mkdir -p "$mnt"
-	mount | grep -q " on $mnt " || hdiutil attach -nobrowse -mountpoint "$mnt" "$vol" >/dev/null
-	stage=$mnt/image
+	if [ "$(uname)" = Darwin ]; then
+		vol=$out/stage.sparseimage
+		mnt=$out/stage
+		[ -f "$vol" ] || hdiutil create -size 4g -fs 'Case-sensitive APFS' \
+			-type SPARSE -volname obstage "$vol" >/dev/null
+		mkdir -p "$mnt"
+		mount | grep -q " on $mnt " || hdiutil attach -nobrowse -mountpoint "$mnt" "$vol" >/dev/null
+		stage=$mnt/image
+	else
+		mnt=
+		stage=$out/image
+	fi
 	[ ! -d "$stage" ] || chmod -R u+rwX "$stage"
 	rm -rf "$stage"
 	mkdir -p "$stage"
@@ -235,7 +242,7 @@ RC
 	python3 -I "$root/kernel/tools/openbsd-spec.py" "$stage" \
 		"$set" "$stage/var/sysmerge/etc.tgz" > "$out/image.spec"
 	make_ffs "$stage" "$out/image.spec" 2g "$out/openbsd.img"
-	hdiutil detach "$mnt" >/dev/null
+	[ -z "$mnt" ] || hdiutil detach "$mnt" >/dev/null
 }
 
 # Multi-user from openbsd.img: rc, then getty and login on the console.

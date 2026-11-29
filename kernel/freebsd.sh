@@ -201,7 +201,9 @@ RC
 /dev/kwblk0	/		ufs	rw	1	1
 tmpfs		/tmp		tmpfs	rw,mode=1777	0	0
 FSTAB
-	sed -i '' -e 's#^console	none				unknown	off secure#console	"/usr/libexec/getty 3wire"	vt100	on secure#' "$stage/etc/ttys"
+	# (sed -i differs between BSD and GNU sed: a new file instead.)
+	sed -e 's#^console	none				unknown	off secure#console	"/usr/libexec/getty 3wire"	vt100	on secure#' \
+		"$stage/etc/ttys" > "$stage/etc/ttys.new" && mv "$stage/etc/ttys.new" "$stage/etc/ttys"
 	python3 -I - "$out/base.txz" "$stage" > "$out/image.spec" <<'PY'
 import os, stat, sys, tarfile
 tar, stage = sys.argv[1], sys.argv[2]
