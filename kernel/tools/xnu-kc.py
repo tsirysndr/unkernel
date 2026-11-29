@@ -289,9 +289,12 @@ def main():
             imports[name] = len(imports)
         return imports[name]
 
-    # Code: branches out of the kext and ADRPs across its segments.
+    # Code: branches out of the kext and ADRPs across its segments, and the
+    # kexts' own packed pointers (a size in bits 48-55 of a kernel address,
+    # APFS): "orr x, x, #0xff<<48" makes the address canonical on arm64,
+    # "and x, x, #~(0xff<<48)" does here, where kernel addresses are small.
     code_patches = []   # (image offset, kext, target name) for branches to stubs
-    skipped = cross = 0
+    skipped = cross = packed = 0
     for k, s, new in placed:
         if s["name"] != "__TEXT_EXEC":
             continue
@@ -322,6 +325,9 @@ def main():
                     skipped += 1
                     continue
                 code_patches.append((new + i, insn, ourname(symat[t])))
+            elif insn & 0xFFFFFC00 == 0xB2501C00:        # ORR Xd, Xn, #0xff<<48
+                struct.pack_into("<I", image, new + i, 0x9248DC00 | (insn & 0x3FF))
+                packed += 1
             elif insn & 0x9F000000 == 0x90000000:        # ADRP
                 imm = ((insn >> 29) & 3) | (((insn >> 5) & 0x7FFFF) << 2)
                 if imm & 0x100000:
@@ -501,7 +507,8 @@ def main():
     open(outpath, "wb").write(out)
     print(f"{outpath}: {len(want)} kexts, image {image_size >> 10} KiB, {len(rebases)} rebases, "
           f"{len(binds)} binds, {len(imports)} imports, {len(exports)} exports, {len(code_patches)} calls out "
-          f"({cross} between them, {skipped} branch-like words left)")
+          f"({cross} between them, {skipped} branch-like words left, "
+          f"{packed} packed-pointer decodes)")
 
 
 main()

@@ -1,4 +1,4 @@
-From 55db51361c5c23fef8f347f1e53025b013aa0cbe Mon Sep 17 00:00:00 2001
+From 0949d786e9d9acc507771591919900c29016af02 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 16:20:00 +0300
 Subject: [PATCH] wasm: kw_init runs another program as process 1

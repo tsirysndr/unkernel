@@ -1,4 +1,4 @@
-From 93ca8f12c1478c3f2b4a6ee30722750ce9bf80d5 Mon Sep 17 00:00:00 2001
+From f7309c8d50327fd870460fa2221bcfb8edf77b6d Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 15:40:00 +0300
 Subject: [PATCH] wasm: the host's disks as IOBlockStorageDevices
@@ -10,11 +10,11 @@ size (its reads through the buffer cache came back displaced), it has a
 synchronous transfer for the nub, and rd=diskN picks the root among the
 IOMedia.
 ---
- bsd/dev/wasm/kwblk.c                  | 171 ++++++++++++---
- iokit/Kernel/KWBlockStorageDevice.cpp | 294 ++++++++++++++++++++++++++
+ bsd/dev/wasm/kwblk.c                  | 171 +++++++++++---
+ iokit/Kernel/KWBlockStorageDevice.cpp | 308 ++++++++++++++++++++++++++
  iokit/bsddev/IOKitBSDInit.cpp         |   9 +
  iokit/conf/files.wasm                 |   1 +
- 4 files changed, 441 insertions(+), 34 deletions(-)
+ 4 files changed, 455 insertions(+), 34 deletions(-)
  create mode 100644 iokit/Kernel/KWBlockStorageDevice.cpp
 
 diff --git a/bsd/dev/wasm/kwblk.c b/bsd/dev/wasm/kwblk.c
@@ -277,10 +277,10 @@ index e6b3575..5887f67 100644
  	return 0;
 diff --git a/iokit/Kernel/KWBlockStorageDevice.cpp b/iokit/Kernel/KWBlockStorageDevice.cpp
 new file mode 100644
-index 0000000..25fbab7
+index 0000000..50887f3
 --- /dev/null
 +++ b/iokit/Kernel/KWBlockStorageDevice.cpp
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,308 @@
 +/*
 + * SPDX-License-Identifier: APSL-2.0
 + * Copyright (C) 2026 Tsiry Sandratraina
@@ -458,7 +458,10 @@ index 0000000..25fbab7
 +
 +/*
 + * The transfer, synchronously (the host's reads and writes are), then the
-+ * driver's completion: a kext function, called through the bridge.
++ * driver's completion: a kext function, called through the bridge. The
++ * buffer goes by its physical segments, which are kernel addresses here
++ * (pmap.c): mapping it instead faults forever on a descriptor of another
++ * map's pages (a UPL, the root's first page-ins) through the device pager.
 + */
 +static IOReturn
 +kw_doAsyncReadWrite(IOService *self, IOMemoryDescriptor *buffer, UInt64 block, UInt64 nblks,
@@ -467,30 +470,41 @@ index 0000000..25fbab7
 +	struct kw_disk *d = kw_disk_of(self);
 +	bool write = (buffer->getDirection() & kIODirectionOut) != 0;
 +	uint64_t bytes = nblks * KW_SECTOR;
++	uint64_t done = 0;
 +	IOReturn status = kIOReturnSuccess;
-+	IOMemoryMap *map;
 +	int err;
 +
++	if (bytes > buffer->getLength()) {
++		bytes = buffer->getLength();
++	}
 +	if (write && d->ro) {
 +		status = kIOReturnNotWritable;
-+	} else if ((map = buffer->map()) == NULL) {
-+		status = kIOReturnVMError;
-+	} else {
-+		if (map->getLength() < bytes) {
-+			bytes = map->getLength();
++	}
++	while (status == kIOReturnSuccess && done < bytes) {
++		IOByteCount len = 0;
++		addr64_t pa = buffer->getPhysicalSegment(done, &len, kIOMemoryMapperNone);
++
++		if (pa == 0 || len == 0 || (len % KW_SECTOR) != 0) {
++			printf("kw_blk: kwblk%d: segment %#llx+%#llx at %llu of %llu bytes\n",
++			    d->unit, (uint64_t)pa, (uint64_t)len, done, bytes);
++			status = kIOReturnVMError;
++			break;
 +		}
-+		err = kwblk_io(d->unit, block, bytes, (uint64_t)map->getVirtualAddress(), write);
++		if (len > bytes - done) {
++			len = (IOByteCount)(bytes - done);
++		}
++		err = kwblk_io(d->unit, block + done / KW_SECTOR, len, (uint64_t)pa, write);
++		if (kw_blktrace) {
++			const uint32_t *w = (const uint32_t *)(uintptr_t)pa;
++
++			printf("kw_blk: kwblk%d %s block %llu x %llu (%llu bytes) at %#llx: %d, [0] %08x [8] %08x\n",
++			    d->unit, write ? "write" : "read", block + done / KW_SECTOR, (uint64_t)len / KW_SECTOR,
++			    (uint64_t)len, (uint64_t)pa, err, w[0], w[8]);
++		}
 +		if (err != 0) {
 +			status = kIOReturnIOError;
 +		}
-+		if (kw_blktrace) {
-+			const uint32_t *w = (const uint32_t *)(uintptr_t)map->getVirtualAddress();
-+
-+			printf("kw_blk: kwblk%d %s block %llu x %llu (%llu bytes) at %#llx: %d, [0] %08x [8] %08x\n",
-+			    d->unit, write ? "write" : "read", block, nblks, bytes,
-+			    (uint64_t)map->getVirtualAddress(), err, w[0], w[8]);
-+		}
-+		map->release();
++		done += len;
 +	}
 +	if (completion != NULL && completion->action != NULL) {
 +		completion->action(completion->target, completion->parameter, status,

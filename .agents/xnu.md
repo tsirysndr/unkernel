@@ -66,7 +66,10 @@ attaches as the second disk (`KEXTS=0` leaves it out);
 - **The pack** (`kernel/tools/xnu-kc.py`): the chosen kexts' segments,
   moved by whole pages (ADRPs that reach another segment of the kext are
   rewritten; a kext's own Mach-O header gets its new addresses, corecrypto
-  finds its segments through it), the chained fixups turned into rebases
+  finds its segments through it; APFS's packed pointers, a size in bits
+  48-55 of a kernel address, are made canonical with `and x, x,
+  #~(0xff<<48)` in place of arm64's `orr`, kernel addresses being small
+  here), the chained fixups turned into rebases
   and binds by name (Apple's `config/*.exports` aliases applied), a stub
   slot per imported function that branches out of a kext land on, each
   kext's info dictionary, kmod_info and static initialisers, and the
@@ -112,7 +115,10 @@ attaches as the second disk (`KEXTS=0` leaves it out);
   as IOBlockStorageDevices, from the kext's own abstract class (an
   instance made by hand with its constructor, a copy of its vtable with
   our functions in the fourteen pure virtual slots, numbered from the
-  collection's `__ZTV20IOBlockStorageDevice`). IOStorageFamily publishes
+  collection's `__ZTV20IOBlockStorageDevice`); a transfer goes by the
+  buffer's physical segments (kernel addresses here), as mapping a
+  descriptor of another map's pages, the root's first page-ins, faults
+  forever through the device pager. IOStorageFamily publishes
   the IOMedia, `diskN` names them (kwblk's own nodes are `kwblkN`), the
   APFS container scheme publishes a container's volumes (`disk3`,
   `disk3s1` for a whole-disk container on the third disk), and
