@@ -106,7 +106,17 @@ do_kernel() {
 	# and with atomics for the MULTIPROCESSOR kernel's shared memory.
 	(cd "$root" && zig build -Dkwemu-jit=true)
 	(cd "$root" && zig build -Dkwemu-jit=true -Dkwemu-atomics=true --prefix vendor/build/kwemu-smp)
-	cp "$root/include/kw_emu.h" "$src/sys/arch/wasm/include/kw_emu.h"
+	# The kernel build has no .depend (only a changed .c rebuilds its object),
+	# and machine/proc.h, pmap.h and trap.h include kw_emu.h (struct kw_cpu
+	# sits in the LWP's machine-dependent state), so a new kw_emu.h means a
+	# full rebuild: with the old objects the kernel kept the old ABI ("kwemu
+	# ABI 5, kernel expects 4") or its old struct lwp layout (an assertion
+	# "l->l_proc == p" at boot).
+	if ! cmp -s "$root/include/kw_emu.h" "$src/sys/arch/wasm/include/kw_emu.h"; then
+		echo "kw_emu.h changed: rebuilding the kernels from scratch"
+		rm -rf "$compile" "$compile_mp"
+		cp "$root/include/kw_emu.h" "$src/sys/arch/wasm/include/kw_emu.h"
+	fi
 	mkdir -p "$out"
 	build_kernel GENERIC "$compile" "$root/zig-out/lib/libkwemu.a" "$out/netbsd32.wasm"
 	build_kernel GENERIC_MP "$compile_mp" "$root/vendor/build/kwemu-smp/lib/libkwemu.a" "$out/netbsd-mp32.wasm"
