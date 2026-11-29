@@ -163,6 +163,7 @@ cp -Rp "$cfg/etc/." "$mnt/private/etc/"
 sed "s/@USER@/$user/g" "$cfg/passwd.in" > "$mnt/private/etc/passwd"
 sed "s/@USER@/$user/g" "$cfg/master.passwd.in" > "$mnt/private/etc/master.passwd"
 sed "s/@USER@/$user/g" "$cfg/group.in" > "$mnt/private/etc/group"
+mkdir -p "$mnt/private/etc/sudoers.d"
 sed "s/@USER@/$user/g" "$cfg/sudoers.d/unkernel.in" > "$mnt/private/etc/sudoers.d/unkernel"
 mkdir -p "$mnt/System/Library/xpc" "$mnt/System/Library/LaunchDaemons"
 # The jobs' plists on disk too, where the cache says they are (launchd
