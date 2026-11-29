@@ -16,7 +16,10 @@ without a password (and sees neofetch, from root's `.profile`), and
 `shutdown -p now` powers off (exit 0); writes persist across boots. The
 `image` step installs `IMAGE_PKGS` (default `neofetch`, which brings
 bash) with `pkg install` in one boot of the fresh image, which also
-bootstraps pkg. rc configures `kwnet0` by DHCP from the host's
+bootstraps pkg. The kernel has `COMPAT_FREEBSD11` to `15` for the base
+set's tools (neofetch's memory code reads `vm.stats.vm.v_cache_count`,
+a compatibility sysctl, and bash aborts the script on the empty value
+without it) and `hw.model` (what neofetch and top print as the CPU). rc configures `kwnet0` by DHCP from the host's
 stack (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3): `ping`, DNS
 (`host`) and HTTP and HTTPS (`fetch`) work through the CLI's default
 backend. `kernel/freebsd.sh run` boots single-user from the

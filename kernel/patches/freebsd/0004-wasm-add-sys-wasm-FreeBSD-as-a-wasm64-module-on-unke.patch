@@ -1,4 +1,4 @@
-From f356a098e16010df2b486d834f9f46a189b622e4 Mon Sep 17 00:00:00 2001
+From 64a52a22670d8bdc0dd7bb3ae4bf818847491519 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 16:35:00 +0300
 Subject: [PATCH] wasm: add sys/wasm, FreeBSD as a wasm64 module on unkernel
@@ -17,7 +17,7 @@ The root is the host's initrd as a preloaded md(4) image.
  sys/conf/files.wasm              |   34 +
  sys/conf/options.wasm            |    5 +
  sys/wasm/conf/DEFAULTS           |   16 +
- sys/wasm/conf/GENERIC            |   31 +
+ sys/wasm/conf/GENERIC            |   36 +
  sys/wasm/conf/cc-wasm            |   16 +
  sys/wasm/conf/genassym-nm        |   18 +
  sys/wasm/dev/clock.c             |  184 +++++
@@ -106,7 +106,7 @@ The root is the host's initrd as a preloaded md(4) image.
  sys/wasm/wasm/uio_machdep.c      |  110 +++
  sys/wasm/wasm/vm_machdep.c       |  219 ++++++
  sys/wasm/wasm/wasi.c             |  374 +++++++++
- 93 files changed, 9106 insertions(+)
+ 93 files changed, 9111 insertions(+)
  create mode 100644 sys/conf/Makefile.wasm
  create mode 100644 sys/conf/files.wasm
  create mode 100644 sys/conf/options.wasm
@@ -352,10 +352,10 @@ index 00000000..d6eeed01
 +options 	NETLINK			# netlink(4) support
 diff --git a/sys/wasm/conf/GENERIC b/sys/wasm/conf/GENERIC
 new file mode 100644
-index 00000000..33aad204
+index 00000000..640541be
 --- /dev/null
 +++ b/sys/wasm/conf/GENERIC
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,36 @@
 +#
 +# GENERIC -- FreeBSD as a wasm64 module on unkernel's host
 +# (.agents/freebsd.md in unkernel). User space is FreeBSD/arm64 binaries,
@@ -380,6 +380,11 @@ index 00000000..33aad204
 +options 	SYSVSHM			# SYSV-style shared memory
 +options 	SYSVMSG			# SYSV-style message queues
 +options 	SYSVSEM			# SYSV-style semaphores
++options 	COMPAT_FREEBSD11	# Compatible with FreeBSD11
++options 	COMPAT_FREEBSD12	# Compatible with FreeBSD12
++options 	COMPAT_FREEBSD13	# Compatible with FreeBSD13
++options 	COMPAT_FREEBSD14	# Compatible with FreeBSD14
++options 	COMPAT_FREEBSD15	# Compatible with FreeBSD15 (the base set's tools: vm.stats.vm.v_cache_count)
 +options 	KBD_INSTALL_CDEV	# install a CDEV entry in /dev
 +
 +# Pseudo devices.

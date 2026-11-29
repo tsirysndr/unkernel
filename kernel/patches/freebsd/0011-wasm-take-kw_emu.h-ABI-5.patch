@@ -1,4 +1,4 @@
-From d76c5dcf7903cf01e96dd3e6bc3133e16632295a Mon Sep 17 00:00:00 2001
+From 7dbaf4c157f947afd0a55c127ef320c8a8ac108e Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 08:10:00 +0300
 Subject: [PATCH] wasm: take kw_emu.h ABI 5

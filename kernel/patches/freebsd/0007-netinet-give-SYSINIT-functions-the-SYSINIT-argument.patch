@@ -1,4 +1,4 @@
-From 86a96e98679fece665a1de2bef4061b4ee15a15c Mon Sep 17 00:00:00 2001
+From ef324561d8cd03236be35fa3c3838e993158365c Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 17:30:00 +0300
 Subject: [PATCH] netinet: give SYSINIT functions the SYSINIT argument

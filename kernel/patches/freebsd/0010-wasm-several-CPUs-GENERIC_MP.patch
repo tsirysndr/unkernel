@@ -1,4 +1,4 @@
-From 6867afbf2050dfc4f4e1b66e3b94dd7e96ceab09 Mon Sep 17 00:00:00 2001
+From 2664a6d67d0b01c215e37e5de0433cf08658bb82 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 18:10:00 +0300
 Subject: [PATCH] wasm: several CPUs (GENERIC_MP)
@@ -489,10 +489,10 @@ index 8706063d..155c4d78 100644
  	local.get	0
  	call		wasm_secondary_start
 diff --git a/sys/wasm/wasm/machdep.c b/sys/wasm/wasm/machdep.c
-index c3a651e8..d563532a 100644
+index b08ae244..20e375b7 100644
 --- a/sys/wasm/wasm/machdep.c
 +++ b/sys/wasm/wasm/machdep.c
-@@ -86,6 +86,10 @@ static char static_kenv[PAGE_SIZE];
+@@ -94,6 +94,10 @@ static char static_kenv[PAGE_SIZE];
  static char wasm_cmdline[1024];
  
  void wasm_kwemu_init(struct pcpu *);
@@ -503,7 +503,7 @@ index c3a651e8..d563532a 100644
  void mi_startup(void);
  
  /* Boot memory: a bump allocator from __heap_base, before vm_page_startup. */
-@@ -216,6 +220,7 @@ init_proc0(void)
+@@ -224,6 +228,7 @@ init_proc0(void)
  	thread0.td_kstack_pages = (__stack_high - __stack_low) / PAGE_SIZE;
  	thread0.td_pcb = &pcb0;
  	thread0.td_frame = &proc0_tf;
@@ -511,7 +511,7 @@ index c3a651e8..d563532a 100644
  	pcpup->pc_curpcb = thread0.td_pcb;
  }
  
-@@ -233,6 +238,19 @@ _start(void)
+@@ -241,6 +246,19 @@ _start(void)
  
  	wasm_mem_end = (vm_paddr_t)__builtin_wasm_memory_size(0) * 65536;
  	boot_free = heap;
@@ -531,7 +531,7 @@ index c3a651e8..d563532a 100644
  
  	wasm_parse_args();
  	wasm_preload_init();
-@@ -297,8 +315,19 @@ cpu_idle(int busy)
+@@ -305,8 +323,19 @@ cpu_idle(int busy)
  	spinlock_enter();
  	if (!busy)
  		cpu_idleclock();
@@ -553,7 +553,7 @@ index c3a651e8..d563532a 100644
  	/* The idle thread runs with interrupts "on" for the poll. */
  	intr_enable();
  	wasm_poll_irqs();
-@@ -313,6 +342,14 @@ void
+@@ -321,6 +350,14 @@ void
  cpu_halt(void)
  {
  
@@ -568,7 +568,7 @@ index c3a651e8..d563532a 100644
  	wasi_exit(1);
  }
  
-@@ -361,7 +398,14 @@ cpu_est_clockrate(int cpu_id, uint64_t *rate)
+@@ -369,7 +406,14 @@ cpu_est_clockrate(int cpu_id, uint64_t *rate)
  void
  cpu_pcpu_init(struct pcpu *pcpu, int cpuid, size_t size)
  {
@@ -583,7 +583,7 @@ index c3a651e8..d563532a 100644
  	pcpu->pc_irq_word = &wasm_host_irqs[0];
  }
  
-@@ -396,12 +440,6 @@ spinlock_exit(void)
+@@ -404,12 +448,6 @@ spinlock_exit(void)
  	}
  }
  

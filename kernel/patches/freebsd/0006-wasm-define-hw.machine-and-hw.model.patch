@@ -1,0 +1,47 @@
+From d8e76b53f3966cfd9d1ead2769407b6459796845 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 28 Nov 2026 17:10:00 +0300
+Subject: [PATCH] wasm: define hw.machine and hw.model
+
+The machine-dependent code defines them on every architecture. Without
+hw.machine uname(3) fails, and with it rc's automount and gpart; hw.model
+is what neofetch and top print as the CPU: kwemu, the AArch64 in software
+that runs user space.
+---
+ sys/wasm/wasm/machdep.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/sys/wasm/wasm/machdep.c b/sys/wasm/wasm/machdep.c
+index c4747281..b08ae244 100644
+--- a/sys/wasm/wasm/machdep.c
++++ b/sys/wasm/wasm/machdep.c
+@@ -36,6 +36,7 @@
+ #include <sys/signalvar.h>
+ #include <sys/syscallsubr.h>
+ #include <sys/sysent.h>
++#include <sys/sysctl.h>
+ #include <sys/sysproto.h>
+ #include <sys/ucontext.h>
+ #include <sys/vmmeter.h>
+@@ -60,7 +61,17 @@
+ 
+ struct pcpu __pcpu[MAXCPU];
+ 
+-char machine[] = MACHINE;
++const char machine[] = MACHINE;
++SYSCTL_CONST_STRING(_hw, HW_MACHINE, machine, CTLFLAG_RD | CTLFLAG_CAPRD,
++    machine, "Machine class");
++
++/*
++ * The CPU as user space sees it: kwemu, an AArch64 in software (no digit
++ * with a dot: neofetch strips a CPU name from one, taking it for a speed).
++ */
++static const char cpu_model[] = "kwemu AArch64 (ARMv8-A, emulated)";
++SYSCTL_CONST_STRING(_hw, HW_MODEL, model, CTLFLAG_RD | CTLFLAG_CAPRD,
++    cpu_model, "Machine model");
+ 
+ static struct trapframe proc0_tf;
+ static struct pcb pcb0;
+-- 
+2.53.0
+
