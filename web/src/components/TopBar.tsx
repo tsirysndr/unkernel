@@ -31,7 +31,16 @@
 //   loaded, the GPU (#tb-gpu: a graphics card, the bar the share of the
 //   page's time the two renderers took together; its tooltip has each
 //   one's frame rate and share, and Vulkan's instances, errors and device
-//   losses; it marks both GPU rows in Resources). Last, at the far right,
+//   losses; it marks both GPU rows in Resources); Tailscale's item (#tb-ts:
+//   its mark, TailscaleItem: only the centre dot solid while connecting, a
+//   badge and amber when it needs the user (a login, an approval, a link's
+//   settings, or an exit node it cannot use, which blocks the guest's
+//   internet: tailscale.ts tailscaleKind()), struck through and red on an
+//   error, every dot faint and the item dim when off, not set up or without
+//   the network; from sm up only, but always while it needs the user), which
+//   opens its panel (TailscalePanel.tsx, #tb-ts-panel: the state, the facts
+//   with copy buttons, the exit node, the state's action, Log out…, Settings…).
+//   Last, at the far right,
 //   the Control Center (#tb-status: two
 //   switches in the state's colour, red on an error, dim once halted, green
 //   while suspended, style.css; #tb-status-label is the state's name), which
@@ -42,7 +51,7 @@
 //   closes it. The meters open their own popover, Resources
 //   (ControlCenter.tsx, #tb-res: every resource's sparkline and facts,
 //   System…), under the last meter: a click shows it with that row marked (a
-//   second click closes it, a click on another meter marks that one). One of the two is open at a time. The
+//   second click closes it, a click on another meter marks that one). One popover (these two, or Tailscale's panel) is open at a time. The
 //   figures are stats.ts's light samples (useStats("lite"): every
 //   LITE_INTERVAL ms while the machine runs and the page shows, faster while
 //   the Overview or Resources is open); before the first one, and while
@@ -64,12 +73,14 @@ import { useStats } from "../stats.ts";
 import { toggleSection, useFocusedSection } from "../sysapps.ts";
 import { keyFor, type CommandId } from "../keys.ts";
 import { useStore } from "../store.ts";
+import { tailscaleKind, tailscaleShort } from "../tailscale.ts";
 import { windowItems } from "../winmenu.tsx";
 import { dockHides, useWm, type WmWindow } from "../wm.ts";
 import { BootSlot } from "./BootIndicator.tsx";
 import { ControlCenter, ResourcesPopover, type CcClose } from "./ControlCenter.tsx";
+import { TailscalePanel } from "./TailscalePanel.tsx";
 import { GPU_STATE, VK_STATE, vkTrouble, type ResKey } from "./Glance.tsx";
-import { ControlIcon, CpuIcon, DiskIcon, ErrIcon, GpuIcon, Mark, MetaIcon, NetIcon, RamIcon } from "./icons.tsx";
+import { ControlIcon, CpuIcon, DiskIcon, ErrIcon, GpuIcon, Mark, MetaIcon, NetIcon, RamIcon, TailscaleMark } from "./icons.tsx";
 import { KeyHint, withKey } from "./KeyHint.tsx";
 import { Menu, type MenuClose, type MenuEntry } from "./Menu.tsx";
 
@@ -148,7 +159,8 @@ function BarMenu({ id, menuId, title, label, header, items, className = "", chil
 				onMouseDown={(e) => e.preventDefault()}
 				onKeyDown={(e) => { if (e.key === "ArrowDown" && !open) { e.preventDefault(); show(true); } }}
 				onClick={(e) => {
-					if (performance.now() - swallow.current < 1500) { swallow.current = 0; return; }
+					// Only after a press that closed the menu (0: none; performance.now() is small on a fresh page).
+					if (swallow.current && performance.now() - swallow.current < 1500) { swallow.current = 0; return; }
 					if (open) close("key");
 					else show(e.detail === 0);
 				}}>
@@ -203,6 +215,32 @@ function AppIcon({ meta }: { meta: WmWindow["meta"] }) {
 	);
 }
 
+/**
+ * Tailscale's status item (#tb-ts), always there: its mark's shape and tone
+ * follow tailscale.ts tailscaleKind() (faint while off, not set up or
+ * without the network); a click (or arrow-down) opens its panel
+ * (TailscalePanel.tsx, #tb-ts-panel), as a meter opens Resources. Nothing of
+ * the Tailscale client loads for it.
+ */
+function TailscaleItem({ open, onToggle }: { open: boolean; onToggle: (kb: boolean) => void }) {
+	const v = useStore((s) => s.tailscale);
+	const cfg = KW.config;
+	const unset = !cfg.tailscaleParam && v.state === "off";
+	const noNet = !cfg.net && v.state !== "ask";
+	const kind = noNet || unset ? "off" : tailscaleKind(v);
+	const title = `Tailscale: ${noNet ? "unavailable, the network is off" : unset ? "off" : tailscaleShort(v)}`;
+	return (
+		<button id="tb-ts" type="button" title={open ? undefined : title} aria-label={title} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? "tb-ts-panel" : undefined}
+			data-pop="" data-kind={kind} data-tone={kind === "attention" ? "warn" : kind === "error" ? "err" : undefined}
+			className={`tb-btn ${kind === "attention" ? "" : "tb-wide"} ${kind === "off" ? "tb-off" : ""}`}
+			onMouseDown={(e) => e.preventDefault()}
+			onKeyDown={(e) => { if (e.key === "ArrowDown" && !open) { e.preventDefault(); onToggle(true); } }}
+			onClick={(e) => onToggle(e.detail === 0)}>
+			<TailscaleMark kind={kind} size={14} />
+		</button>
+	);
+}
+
 /** The focused window's app, and its title when that says more. */
 const appOf = (w: WmWindow): { name: string; detail: string } => ({ name: w.meta.title, detail: windowDetail(w) });
 
@@ -247,15 +285,15 @@ export function TopBar() {
 
 	const bar = useRef<HTMLElement>(null);
 	/** In the bar, or in a menu or a popover (Menu.tsx and ControlCenter.tsx render them in <body>). */
-	const inBar = (n: EventTarget | null): boolean => !!n && (!!bar.current?.contains(n as Node) || !!(n as Element).closest?.('[role="menu"], #tb-cc, #tb-res'));
+	const inBar = (n: EventTarget | null): boolean => !!n && (!!bar.current?.contains(n as Node) || !!(n as Element).closest?.('[role="menu"], #tb-cc, #tb-res, #tb-ts-panel'));
 
-	// ---- the popovers (ControlCenter.tsx): the Control Center (#tb-cc) and Resources (#tb-res) ----
+	// ---- the popovers (ControlCenter.tsx): the Control Center (#tb-cc), Resources (#tb-res) and Tailscale's (TailscalePanel.tsx, #tb-ts-panel) ----
 	// One at a time. view: which; res: the meter whose row is marked (Resources); from: the control it opened from
 	// (Esc after a keyboard open goes back to it); pinned: opened by a click or a key, so it stays until closed. A
 	// hover (the mouse) on the Control Center's item opens it unpinned: it goes when the mouse leaves the bar's popover
 	// controls and the popover; a click then pins it. Over an open Resources it switches to the Control Center, pinned
 	// as the one it replaces, as a menu bar does.
-	const [pop, setPop] = useState<{ view: "cc" | "res"; res: ResKey | null; from: string; kb: boolean; pinned: boolean } | null>(null);
+	const [pop, setPop] = useState<{ view: "cc" | "res" | "ts"; res: ResKey | null; from: string; kb: boolean; pinned: boolean } | null>(null);
 	const popOpen = !!pop;
 	/** Where the focus was when it opened (not in the bar), for Esc after the user tabbed into a mouse-opened one. */
 	const popPrev = useRef<HTMLElement | null>(null);
@@ -267,6 +305,7 @@ export function TopBar() {
 	const toggleCc = (kb: boolean) => setPop((c) => (c?.view === "cc" && c.pinned ? null : { view: "cc", res: null, from: "tb-status", kb, pinned: true }));
 	const hoverCc = () => setPop((c) => (c?.view === "cc" ? c : { view: "cc", res: null, from: "tb-status", kb: false, pinned: !!c?.pinned }));
 	const toggleRes = (res: ResKey, kb: boolean) => setPop((c) => (c?.view === "res" && c.res === res && c.pinned ? null : { view: "res", res, from: `tb-${res}`, kb, pinned: true }));
+	const toggleTs = (kb: boolean) => setPop((c) => (c?.view === "ts" && c.pinned ? null : { view: "ts", res: null, from: "tb-ts", kb, pinned: true }));
 	const hovering = !!pop && !pop.pinned;
 	useEffect(() => {
 		if (!hovering) return;
@@ -274,7 +313,7 @@ export function TopBar() {
 		// goes. Over another control, that one's hover has switched to its own popover.
 		let t: ReturnType<typeof setTimeout> | undefined;
 		const move = (e: PointerEvent) => {
-			const over = !!(e.target as Element | null)?.closest?.("[data-pop], #tb-cc, #tb-res");
+			const over = !!(e.target as Element | null)?.closest?.("[data-pop], #tb-cc, #tb-res, #tb-ts-panel");
 			if (over) { clearTimeout(t); t = undefined; }
 			else t ??= setTimeout(() => setPop((c) => (c && !c.pinned ? null : c)), 300);
 		};
@@ -286,7 +325,7 @@ export function TopBar() {
 		setPop(null);
 		if (how !== "key" || !from) return;
 		// Esc: back to the control it opened from after a keyboard open, else (the user tabbed into it) to where the focus was.
-		const inPop = !!document.activeElement?.closest?.("#tb-cc, #tb-res");
+		const inPop = !!document.activeElement?.closest?.("#tb-cc, #tb-res, #tb-ts-panel");
 		const back = from.kb ? document.getElementById(from.from) : inPop ? popPrev.current : null;
 		if (back?.isConnected && back !== document.body) back.focus({ preventScroll: true });
 	};
@@ -341,6 +380,7 @@ export function TopBar() {
 				<ResButton res="net" open={pop?.view === "res" && pop.res === "net"} className={`tb-wide ${net ? "" : "tb-off"}`} title={netText} label={netText} onToggle={toggleRes}>
 					<NetIcon off={!net} size={14} />{net && <Bars values={[netLevel(rx), netLevel(tx)]} />}
 				</ResButton>
+				<TailscaleItem open={pop?.view === "ts"} onToggle={toggleTs} />
 				{(gpu || vk) && (
 					<ResButton res="gpu" open={pop?.view === "res" && pop.res === "gpu"} className="tb-wide" title={gpuText} label={gpuText} onToggle={toggleRes}>
 						<GpuIcon size={14} /><Bars values={[gpuBusy]} />
@@ -357,6 +397,7 @@ export function TopBar() {
 				</button>
 			</div>
 			{pop?.view === "cc" && <ControlCenter anchorId="tb-status" kb={pop.kb} inside={onPopControl} onClose={closePop} />}
+			{pop?.view === "ts" && <TailscalePanel anchorId="tb-ts" kb={pop.kb} inside={onPopControl} onClose={closePop} />}
 			{pop?.view === "res" && <ResourcesPopover anchorId={resAnchor} current={pop.res} kb={pop.kb} inside={onPopControl} onClose={closePop} />}
 		</header>
 	);

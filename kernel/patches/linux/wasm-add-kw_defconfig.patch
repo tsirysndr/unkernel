@@ -30,10 +30,10 @@ calls.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig  | 209 ++++++++++++++++++++++++++++++++
+ arch/wasm/configs/kw_defconfig  | 243 ++++++++++++++++++++++++++++++++
  arch/wasm/configs/kw_smp.config |   4 +
  arch/wasm/configs/kw_zfs.config |   3 +
- 3 files changed, 216 insertions(+)
+ 3 files changed, 250 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
  create mode 100644 arch/wasm/configs/kw_zfs.config
@@ -42,7 +42,7 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,243 @@
 +# unkernel: wasm64 kernel, emulated arm64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
@@ -132,6 +132,10 @@ new file mode 100644
 +CONFIG_VSOCKETS_DIAG=y
 +# CONFIG_VSOCKETS_LOOPBACK is not set
 +CONFIG_KWVSOCK=y
++# Bluetooth: hci0 while the host has a controller attached (kwbt); the
++# core with LE and BR/EDR, no RFCOMM, BNEP, HIDP or vendor drivers
++CONFIG_BT=y
++CONFIG_BT_KWBT=y
 +# CONFIG_IPV6 is not set
 +# CONFIG_WIRELESS is not set
 +# CONFIG_ETHTOOL_NETLINK is not set
@@ -146,6 +150,8 @@ new file mode 100644
 +CONFIG_NETDEVICES=y
 +# a throwaway interface (ip link add type dummy)
 +CONFIG_DUMMY=y
++# no dummy0 at boot: only the ones asked for (the host's tailscale0)
++CONFIG_DUMMY_NUMDUMMIES=0
 +# /dev/net/tun: openvpn, wireguard-go, tailscale
 +CONFIG_TUN=y
 +# a link into a network namespace (containers, ip netns)
@@ -166,6 +172,8 @@ new file mode 100644
 +CONFIG_UNIX98_PTYS=y
 +# CONFIG_LEGACY_PTYS is not set
 +CONFIG_HVC_WASM=y
++# kwserial: /dev/ttyACM* when the host has serial ports (serial_core, no 8250)
++CONFIG_SERIAL_KWSERIAL=y
 +# CONFIG_HW_RANDOM is not set
 +# CONFIG_HWMON is not set
 +# kwfb: /dev/fb0 when the host has a display, no fbcon (no VT)
@@ -186,7 +194,33 @@ new file mode 100644
 +# CONFIG_SND_PROC_FS is not set
 +# CONFIG_SND_CTL_FAST_LOOKUP is not set
 +CONFIG_SND_KWSND=y
-+# CONFIG_USB_SUPPORT is not set
++# kwcam: /dev/video0, V4L2 capture when the host has a camera. It selects
++# the V4L2 core and videobuf2-dma-contig; every media category of the
++# filter is off, so nothing else of the media tree is built: no media
++# controller, no TV, radio, SDR, platform or test drivers, no ancillary
++# (tuner, sensor) drivers, whose autoselection would bring in I2C
++CONFIG_MEDIA_SUPPORT=y
++CONFIG_MEDIA_SUPPORT_FILTER=y
++# CONFIG_MEDIA_SUBDRV_AUTOSELECT is not set
++# CONFIG_MEDIA_CAMERA_SUPPORT is not set
++# CONFIG_MEDIA_PLATFORM_SUPPORT is not set
++CONFIG_VIDEO_KWCAM=y
++# kwusb: the host's USB devices (WebUSB in a browser) on a virtual host
++# controller, for usbfs programs (libusb: adb, fastboot, dfu-util,
++# openocd, rtl-sdr) and USB serial adapters (/dev/ttyUSB*: FTDI, CP210x,
++# CH34x, PL2303). No class drivers for what WebUSB cannot claim (HID,
++# storage, audio, video), and no cdc_acm: kwserial's ports are ttyACM
++CONFIG_USB_SUPPORT=y
++CONFIG_USB=y
++CONFIG_USB_KWUSB_HCD=y
++CONFIG_USB_SERIAL=y
++CONFIG_USB_SERIAL_FTDI_SIO=y
++CONFIG_USB_SERIAL_CP210X=y
++CONFIG_USB_SERIAL_CH341=y
++CONFIG_USB_SERIAL_PL2303=y
++# menus with nothing on in them
++# CONFIG_USB_NET_DRIVERS is not set
++# CONFIG_SND_USB is not set
 +# kwvirtio: virtio devices of the host (only virtio-gpu so far), when it
 +# offers them; no other virtio transport or device driver
 +CONFIG_VIRTIO_MENU=y

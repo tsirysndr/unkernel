@@ -2985,6 +2985,23 @@ static void ninep_checks(void)
 	CHECK(strstr(buf, "\t9p\n") != NULL, "9p: file system type %s", strstr(buf, "\t9p\n") ? "registered" : "MISSING from /proc/filesystems");
 }
 
+/*
+ * kwcam (VIDEO_KWCAM in kw_defconfig, which selects VIDEO_DEV): the V4L2
+ * core registers its character major whether or not the host has a camera
+ * (kwcam's /dev/video0 is there only with one: the SDK's camera option).
+ */
+static void camera_checks(void)
+{
+	char buf[4096];
+	int fd = open("/proc/devices", O_RDONLY), n;
+
+	n = fd < 0 ? -1 : read(fd, buf, sizeof(buf) - 1);
+	if (fd >= 0)
+		close(fd);
+	buf[n > 0 ? n : 0] = 0;
+	CHECK(strstr(buf, " video4linux\n") != NULL, "camera: V4L2 %s", strstr(buf, " video4linux\n") ? "registered" : "MISSING from /proc/devices");
+}
+
 /* From the kernel's include/uapi/linux/kwshm.h. */
 struct kwshm_export {
 	int32_t fd;
@@ -4950,6 +4967,7 @@ int main(int argc, char **argv)
 	input_handler_checks();
 	vsock_checks();
 	ninep_checks();
+	camera_checks();
 	shm_checks();
 	fb_checks();
 	park_checks();

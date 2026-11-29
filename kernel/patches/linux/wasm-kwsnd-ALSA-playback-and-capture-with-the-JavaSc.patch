@@ -1,46 +1,65 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Pooya Parsa <pooya@pi0.io>
 Date: Sun, 15 Nov 2026 10:16:10 +0000
-Subject: [PATCH] wasm: kwsnd, ALSA playback to the JavaScript host
+Subject: [PATCH] wasm: kwsnd, ALSA playback and capture with the JavaScript
+ host
 
-A playback-only ALSA PCM for programs that play sound, registered only
+An ALSA PCM for programs that play and record sound, registered only
 when the host has audio (wasm_driver_sound_init() < 0 means none, so a
 normal boot only pays for the code). With audio it is card 0 with one
-PCM (hw:0,0: /dev/snd/pcmC0D0p and controlC0), no mixer and no capture:
-U8 and S16_LE, mono or stereo, 8000-48000 Hz (continuous), up to 64 KiB
-of buffer, periods of 2 ms or more in a buffer of 10 ms or more.
-alsa-lib's default device for an unknown card is plug:hw, so no PCM
-timer (dmix) is needed. The init import also returns the host's
-preferred rate, which the card's long name shows.
+PCM (hw:0,0: /dev/snd/pcmC0D0p and controlC0), no mixer: U8 and S16_LE,
+mono or stereo, 8000-48000 Hz (continuous), up to 64 KiB of buffer,
+periods of 2 ms or more in a buffer of 10 ms or more. The PCM has a
+capture substream too (/dev/snd/pcmC0D0c) with the same formats when
+the init import's value has KWSND_INIT_CAPTURE (bit 30) set: a host
+that does not know of capture never sets it, and the capture imports
+are then never called. alsa-lib's default device for an unknown card
+is plug:hw, so no PCM timer (dmix) is needed. The init import also
+returns the host's preferred rate, which the card's long name shows.
 
 Nothing runs and nothing beyond the card is allocated until a program
-opens the PCM: the per-open state is allocated at open, and the ring is
-ALSA's managed buffer (SNDRV_DMA_TYPE_CONTINUOUS, allocated at
-hw_params), which is direct-mapped, so the host reads it at a plain
-linear address and mmap works through remap_pfn_range.
+opens a substream: the per-open state is allocated at open, and the
+ring is ALSA's managed buffer (SNDRV_DMA_TYPE_CONTINUOUS, allocated at
+hw_params), which is direct-mapped, so the host reads and writes it at
+a plain linear address and mmap works through remap_pfn_range.
 
-An hrtimer on CLOCK_MONOTONIC (the host's monotonic clock) paces the
-stream every 2 to 10 ms (the period time, clamped). Each tick hands the
-frames the elapsed time is worth to wasm_driver_sound_write(), which
-copies them out during the call, and advances the hardware pointer by
-as much; the host's return value (frames it still has queued) becomes
-runtime->delay. Frames past appl_ptr are never sent unless the stream
-fills silence: the pointer still advances, so the core sees an underrun
-and stops the stream, and the host plays silence. A late tick (a long
-stay in the kernel) advances by three ticks' worth at most, or 15 ms'
-worth with ticks shorter than 5 ms, and skips the rest, so the queued
-frames play on at the normal pace rather than being rushed out, and the
-pointer never moves by a whole buffer.
+An hrtimer on CLOCK_MONOTONIC (the host's monotonic clock) paces each
+stream every 2 to 10 ms (the period time, clamped). For playback each
+tick hands the frames the elapsed time is worth to
+wasm_driver_sound_write(), which copies them out during the call, and
+advances the hardware pointer by as much; the host's return value
+(frames it still has queued) becomes runtime->delay. Frames past
+appl_ptr are never sent unless the stream fills silence: the pointer
+still advances, so the core sees an underrun and stops the stream, and
+the host plays silence. A late tick (a long stay in the kernel)
+advances by three ticks' worth at most, or 15 ms' worth with ticks
+shorter than 5 ms, and skips the rest, so the queued frames play on at
+the normal pace rather than being rushed out, and the pointer never
+moves by a whole buffer.
 
-wasm_driver_sound_event() reports open, prepare (rate, channels,
-format), start, stop (and whether it was the end of a drain) and close.
-No import suspends.
+For capture each tick asks wasm_driver_sound_read() for the frames the
+elapsed time is worth, written into the ring during the call, fills
+what the host did not have with silence, and advances the pointer by
+the whole amount, so a capture never waits for the host or spins (a
+host without data yet, such as a microphone not granted, gives
+silence); a program that does not read gets an overrun from the core.
+
+A blocking read or write has no timeout (substream->wait_time): ALSA's
+default, 1.1 buffers and 100 ms at least, is for a DMA engine that
+stopped, while this pointer moves whenever the kernel runs. A wait that
+long means a host that did not run the kernel (a busy thread, a frozen
+tab), and it would end in EIO although the next tick wakes it.
+
+wasm_driver_sound_event() (playback) and
+wasm_driver_sound_capture_event() (capture) report open, prepare (rate,
+channels, format), start, stop (and whether it was the end of a drain)
+and close. No import suspends.
 
 On the lowered kernel this adds 142 KiB (49 KiB with gzip -9), of which
 OSS PCM emulation (/dev/dsp, which static SDL 1.2 builds use) is 29 KiB
 (9 KiB).
 
-On SMP the playback timer is pinned to CPU 0, where the host's imports answer.
+On SMP the timers are pinned to CPU 0, where the host's imports answer.
 Open, prepare and close send their event through kw_host_call(). The
 trigger runs in atomic context on any CPU: on another CPU a start or
 stop leaves its event in the stream and queues a work item on CPU 0,
@@ -51,8 +70,8 @@ before its frames.
 ---
  sound/drivers/Kconfig  |   9 +
  sound/drivers/Makefile |   2 +
- sound/drivers/kwsnd.c  | 460 +++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 471 insertions(+)
+ sound/drivers/kwsnd.c  | 548 +++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 559 insertions(+)
  create mode 100644 sound/drivers/kwsnd.c
 
 diff --git a/sound/drivers/Kconfig b/sound/drivers/Kconfig
@@ -97,14 +116,18 @@ diff --git a/sound/drivers/kwsnd.c b/sound/drivers/kwsnd.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/drivers/kwsnd.c
-@@ -0,0 +1,460 @@
+@@ -0,0 +1,548 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * kwsnd: ALSA playback to the JavaScript host (unkernel).
++ * kwsnd: ALSA playback to, and capture from, the JavaScript host (unkernel).
 + *
-+ * One card with one playback PCM (hw:0,0; /dev/snd/pcmC0D0p and
-+ * controlC0), registered only when the host has audio
-+ * (wasm_driver_sound_init() < 0 means none). No mixer, no capture.
++ * One card with one PCM (hw:0,0; /dev/snd/pcmC0D0p and controlC0),
++ * registered only when the host has audio (wasm_driver_sound_init() < 0
++ * means none). The PCM has a playback substream, and a capture substream
++ * (/dev/snd/pcmC0D0c) when the host says it has a source
++ * (KWSND_INIT_CAPTURE in what init returns; a host that does not know of
++ * capture never sets it, and then the capture imports are never called).
++ * No mixer.
 + *
 + * Nothing runs and nothing beyond the card is allocated until a program
 + * opens the PCM: the ring buffer is ALSA's managed buffer (one physically
@@ -143,9 +166,21 @@ new file mode 100644
 + * pointer only when the program calls it, so a tick works from its own
 + * position, not the core's hw_ptr.
 + *
-+ * The host is told about every state change with wasm_driver_sound_event():
-+ * open, prepare (rate, channels, format), start, stop (drain or not) and
-+ * close. No import suspends.
++ * Capture runs on the same timer: each tick works out the frames the
++ * elapsed time is worth, asks the host for them with
++ * wasm_driver_sound_read() into the ring (the host writes them during the
++ * call and returns how many bytes it had), fills the rest with silence and
++ * advances the pointer by the whole amount. So a capture never waits for
++ * the host and never spins: a host that has nothing yet (a microphone not
++ * granted, a source that ran dry) gives silence, at the guest's pace. The
++ * host absorbs the drift between its source's clock and this one. A
++ * program that does not read gets an overrun from the core as with any
++ * device.
++ *
++ * The host is told about every state change with wasm_driver_sound_event()
++ * (playback) or wasm_driver_sound_capture_event() (capture): open, prepare
++ * (rate, channels, format), start, stop (drain or not) and close. No import
++ * suspends.
 + *
 + * SMP: the host's imports answer on CPU 0 alone. The timer runs there
 + * (pinned), open, prepare and close send their event through
@@ -179,9 +214,14 @@ new file mode 100644
 +#define KWSND_BUFFER_MIN_NS	(10 * NSEC_PER_MSEC)
 +/* A late tick hands over this much at least, however short the tick. */
 +#define KWSND_BURST_MIN_NS	(15 * NSEC_PER_MSEC)
++/* In what wasm_driver_sound_init() returns: the host has a capture source. */
++#define KWSND_INIT_CAPTURE	(1L << 30)
 +
 +/* Host imports, module "unkernel". None of them suspends. */
-+/* < 0: no audio. Else the host's preferred rate in Hz (0: no preference). */
++/*
++ * < 0: no audio. Else the host's preferred rate in Hz (0: no preference),
++ * with KWSND_INIT_CAPTURE set when it also has a capture source.
++ */
 +long wasm_driver_sound_init(void)
 +	__unkernel_import(wasm_driver_sound_init);
 +void wasm_driver_sound_event(u32 event, u32 rate, u32 channels, u32 format)
@@ -189,6 +229,12 @@ new file mode 100644
 +/* Copy @bytes of PCM at @buf; returns the frames the host now has queued. */
 +long wasm_driver_sound_write(const void *buf, long bytes)
 +	__unkernel_import(wasm_driver_sound_write);
++/* The capture stream's events, as wasm_driver_sound_event()'s. */
++void wasm_driver_sound_capture_event(u32 event, u32 rate, u32 channels, u32 format)
++	__unkernel_import(wasm_driver_sound_capture_event);
++/* Write up to @bytes of captured PCM at @buf; returns the bytes written. */
++long wasm_driver_sound_read(void *buf, long bytes)
++	__unkernel_import(wasm_driver_sound_read);
 +
 +struct kwsnd_stream {
 +	struct snd_pcm_substream *substream;
@@ -199,12 +245,22 @@ new file mode 100644
 +	u64 tick_ns;
 +	u32 burst;		/* most frames one tick hands over */
 +	bool running;
++	bool capture;		/* the capture substream: frames come from the host */
 +#ifdef CONFIG_SMP
 +	/* Left by the trigger on another CPU for CPU 0 (stream lock). */
 +	bool ev_start, ev_stop, ev_drained;
 +	struct work_struct kick;	/* sends them on CPU 0, starts the timer */
 +#endif
 +};
++
++/* Tell the host about a state change of the playback or capture stream. */
++static void kwsnd_send(bool capture, u32 event, u32 rate, u32 channels, u32 format)
++{
++	if (capture)
++		wasm_driver_sound_capture_event(event, rate, channels, format);
++	else
++		wasm_driver_sound_event(event, rate, channels, format);
++}
 +
 +#ifdef CONFIG_SMP
 +/* The timer stays on CPU 0, where the host's imports answer. */
@@ -215,11 +271,11 @@ new file mode 100644
 +{
 +	if (s->ev_start) {
 +		s->ev_start = false;
-+		wasm_driver_sound_event(KWSND_EV_START, 0, 0, 0);
++		kwsnd_send(s->capture, KWSND_EV_START, 0, 0, 0);
 +	}
 +	if (s->ev_stop) {
 +		s->ev_stop = false;
-+		wasm_driver_sound_event(KWSND_EV_STOP, s->ev_drained, 0, 0);
++		kwsnd_send(s->capture, KWSND_EV_STOP, s->ev_drained, 0, 0);
 +	}
 +}
 +
@@ -237,6 +293,7 @@ new file mode 100644
 +
 +struct kwsnd_call {
 +	struct kwsnd_stream *s;
++	bool capture;
 +	u32 event, rate, channels, format;
 +};
 +
@@ -250,22 +307,22 @@ new file mode 100644
 +		kwsnd_flush(c->s);
 +		snd_pcm_stream_unlock_irqrestore(c->s->substream, flags);
 +	}
-+	wasm_driver_sound_event(c->event, c->rate, c->channels, c->format);
++	kwsnd_send(c->capture, c->event, c->rate, c->channels, c->format);
 +	return 0;
 +}
 +
 +/* An event from process context (open, prepare, close), sent on CPU 0. */
-+static void kwsnd_event(struct kwsnd_stream *s, u32 event, u32 rate,
-+			u32 channels, u32 format)
++static void kwsnd_event(struct kwsnd_stream *s, bool capture, u32 event,
++			u32 rate, u32 channels, u32 format)
 +{
-+	struct kwsnd_call c = { s, event, rate, channels, format };
++	struct kwsnd_call c = { s, capture, event, rate, channels, format };
 +
 +	kw_host_call(kwsnd_event_fn, &c);
 +}
 +#else
 +#define KWSND_TIMER_MODE	HRTIMER_MODE_REL
-+#define kwsnd_event(s, event, rate, channels, format) \
-+	wasm_driver_sound_event(event, rate, channels, format)
++#define kwsnd_event(s, capture, event, rate, channels, format) \
++	kwsnd_send(capture, event, rate, channels, format)
 +#endif
 +
 +static const struct snd_pcm_hardware kwsnd_hw = {
@@ -303,6 +360,31 @@ new file mode 100644
 +		runtime->delay = queued;
 +}
 +
++/*
++ * Fill @frames frames from ring position @pos with what the host captured,
++ * and with silence where it had nothing.
++ */
++static void kwsnd_pull(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
++		       snd_pcm_uframes_t frames)
++{
++	u32 frame = frames_to_bytes(runtime, 1);
++
++	while (frames) {
++		snd_pcm_uframes_t n = min(frames, runtime->buffer_size - pos);
++		u8 *buf = runtime->dma_area + frames_to_bytes(runtime, pos);
++		long bytes = frames_to_bytes(runtime, n);
++		long got = wasm_driver_sound_read(buf, bytes);
++
++		got = clamp_t(long, got, 0, bytes);
++		got -= got % frame;
++		if (got < bytes)
++			snd_pcm_format_set_silence(runtime->format, buf + got,
++						   (bytes - got) / frame * runtime->channels);
++		frames -= n;
++		pos = 0;
++	}
++}
++
 +static enum hrtimer_restart kwsnd_tick(struct hrtimer *timer)
 +{
 +	struct kwsnd_stream *s = container_of(timer, struct kwsnd_stream, timer);
@@ -331,7 +413,18 @@ new file mode 100644
 +		s->base = ktime_sub_ns(now, div_u64((s->played + want) *
 +						    NSEC_PER_SEC, runtime->rate));
 +	}
-+	if (want) {
++	if (want && s->capture) {
++		u64 pos = s->pos0 + s->played;
++		u32 ring;
++
++		div_u64_rem(pos, runtime->buffer_size, &ring);
++		kwsnd_pull(runtime, ring, want);
++		s->played += want;
++		/* A period filled: may stop the stream (an overrun). */
++		if (div_u64(pos, runtime->period_size) !=
++		    div_u64(pos + want, runtime->period_size))
++			snd_pcm_period_elapsed_under_stream_lock(s->substream);
++	} else if (want) {
 +		u64 pos = s->pos0 + s->played;	/* period-aligned like hw_ptr */
 +		u32 ring, ahead;
 +		snd_pcm_sframes_t queued;
@@ -386,6 +479,7 @@ new file mode 100644
 +	if (!s)
 +		return -ENOMEM;
 +	s->substream = substream;
++	s->capture = substream->stream == SNDRV_PCM_STREAM_CAPTURE;
 +	hrtimer_setup(&s->timer, kwsnd_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +	runtime->hw = kwsnd_hw;
 +	/* These return 1 when they narrowed the range. */
@@ -406,26 +500,35 @@ new file mode 100644
 +		return err;
 +	}
 +	runtime->private_data = s;
++	/*
++	 * No timeout for a blocking read or write. ALSA's (1.1 buffers, 100
++	 * ms at least) is for a DMA engine that stopped; this pointer moves
++	 * whenever the kernel runs, so a wait that long means a host that did
++	 * not run the kernel (a busy thread, a frozen tab), after which the
++	 * wait would end in EIO even though the next tick wakes it.
++	 */
++	substream->wait_time = INT_MAX;
 +#ifdef CONFIG_SMP
 +	INIT_WORK(&s->kick, kwsnd_kick);
 +#endif
-+	kwsnd_event(NULL, KWSND_EV_OPEN, 0, 0, 0);
++	kwsnd_event(NULL, s->capture, KWSND_EV_OPEN, 0, 0, 0);
 +	return 0;
 +}
 +
 +static int kwsnd_close(struct snd_pcm_substream *substream)
 +{
 +	struct kwsnd_stream *s = substream->runtime->private_data;
++	bool capture = s->capture;
 +
 +#ifdef CONFIG_SMP
 +	cancel_work_sync(&s->kick);	/* its events go with the close */
 +	hrtimer_cancel(&s->timer);
-+	kwsnd_event(s, KWSND_EV_CLOSE, 0, 0, 0);
++	kwsnd_event(s, capture, KWSND_EV_CLOSE, 0, 0, 0);
 +	kfree(s);
 +#else
 +	hrtimer_cancel(&s->timer);
 +	kfree(s);
-+	wasm_driver_sound_event(KWSND_EV_CLOSE, 0, 0, 0);
++	kwsnd_send(capture, KWSND_EV_CLOSE, 0, 0, 0);
 +#endif
 +	return 0;
 +}
@@ -446,8 +549,8 @@ new file mode 100644
 +			 div_u64(max_t(u64, 3 * s->tick_ns, KWSND_BURST_MIN_NS) *
 +				 runtime->rate, NSEC_PER_SEC));
 +	runtime->delay = 0;
-+	kwsnd_event(s, KWSND_EV_PREPARE, runtime->rate, runtime->channels,
-+		    runtime->format);
++	kwsnd_event(s, s->capture, KWSND_EV_PREPARE, runtime->rate,
++		    runtime->channels, runtime->format);
 +	return 0;
 +}
 +
@@ -476,7 +579,7 @@ new file mode 100644
 +		kwsnd_flush(s);
 +#endif
 +		hrtimer_start(&s->timer, ns_to_ktime(s->tick_ns), KWSND_TIMER_MODE);
-+		wasm_driver_sound_event(KWSND_EV_START, 0, 0, 0);
++		kwsnd_send(s->capture, KWSND_EV_START, 0, 0, 0);
 +		return 0;
 +	case SNDRV_PCM_TRIGGER_STOP:
 +		s->running = false;
@@ -490,9 +593,8 @@ new file mode 100644
 +		}
 +		kwsnd_flush(s);
 +#endif
-+		wasm_driver_sound_event(KWSND_EV_STOP,
-+					runtime->state == SNDRV_PCM_STATE_DRAINING,
-+					0, 0);
++		kwsnd_send(s->capture, KWSND_EV_STOP,
++			   runtime->state == SNDRV_PCM_STATE_DRAINING, 0, 0);
 +		return 0;
 +	}
 +	return -EINVAL;
@@ -520,12 +622,15 @@ new file mode 100644
 +	struct snd_card *card;
 +	struct snd_pcm *pcm;
 +	long pref = wasm_driver_sound_init();
++	bool capture;
 +	int err;
 +
 +	if (pref < 0) {
 +		pr_info("kwsnd: no host audio\n");
 +		return 0;
 +	}
++	capture = pref & KWSND_INIT_CAPTURE;
++	pref &= ~KWSND_INIT_CAPTURE;
 +	err = snd_card_new(NULL, -1, "kwsnd", THIS_MODULE, 0, &card);
 +	if (err)
 +		return err;
@@ -538,11 +643,13 @@ new file mode 100644
 +	else
 +		strscpy(card->longname, "unkernel host audio");
 +
-+	err = snd_pcm_new(card, "kwsnd", 0, 1, 0, &pcm);
++	err = snd_pcm_new(card, "kwsnd", 0, 1, capture, &pcm);
 +	if (err)
 +		goto err_free;
 +	strscpy(pcm->name, "unkernel host audio");
 +	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &kwsnd_ops);
++	if (capture)
++		snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_CAPTURE, &kwsnd_ops);
 +	/* No preallocation: allocated at hw_params, up to the maximum. */
 +	snd_pcm_set_managed_buffer_all(pcm, SNDRV_DMA_TYPE_CONTINUOUS, NULL,
 +				       0, kwsnd_hw.buffer_bytes_max);
@@ -550,7 +657,7 @@ new file mode 100644
 +	err = snd_card_register(card);
 +	if (err)
 +		goto err_free;
-+	pr_info("kwsnd: %s\n", card->longname);
++	pr_info("kwsnd: %s%s\n", card->longname, capture ? ", with capture" : "");
 +	return 0;
 +
 +err_free:

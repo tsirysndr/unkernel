@@ -111,8 +111,8 @@ interface AppBase {
 	icon?: string | AppIcon;
 	/** The tile's gradient, top left to bottom right (CSS colours). */
 	colors?: [string, string];
-	/** wayland: the Wayland desktop (wayland.ts: a kernel with vsock and kwshm); vk: guest Vulkan (the Vulkan option). */
-	needs?: { display?: boolean; net?: boolean; sound?: boolean; wayland?: boolean; vk?: boolean };
+	/** wayland: the Wayland desktop (wayland.ts: a kernel with vsock and kwshm); vk: guest Vulkan (the Vulkan option); serial: Web Serial, for the guest's serial ports (serial.ts); bluetooth: Web Bluetooth, for the guest's adapter (bluetooth.ts). */
+	needs?: { display?: boolean; net?: boolean; sound?: boolean; wayland?: boolean; vk?: boolean; serial?: boolean; bluetooth?: boolean };
 }
 
 /** An app run in a new terminal tab named after it (launcher.ts). */

@@ -265,9 +265,12 @@ at run time, with output that matches the interpreter bit for bit.
 Devices are small paravirtual drivers that talk to the JavaScript host:
 [block](#add-disks) (kwblk), [network](#add-a-network) (kwnet, with a
 user-mode TCP/IP stack in JS), [display, input and
-sound](#display-input-and-sound) (kwfb, kwinput, kwsnd),
-[vsock](#talk-over-vsock) (kwvsock) and [shared memory](#share-memory)
-(kwshm).
+sound](#display-input-and-sound) (kwfb, kwinput, kwsnd), a
+[camera](#display-input-and-sound) (kwcam, V4L2),
+[vsock](#talk-over-vsock) (kwvsock), [shared memory](#share-memory)
+(kwshm), [serial ports](#serial-ports) (kwserial),
+[Bluetooth](#bluetooth) (kwbt, an HCI transport) and a [USB host
+controller](#usb-devices) (kwusb).
 
 ### 📊 Benchmarks
 
@@ -293,7 +296,9 @@ well behind native.
 - No IPv6, no ICMP beyond the gateway, no UDP on the page beyond DHCP and
   DNS (its Wisp server carries none), no inbound network connections
   ([`vm.connect()`, `vm.fetch()`](#talk-over-vsock) and `--forward` reach
-  guest servers over vsock instead).
+  guest servers over vsock instead), except with tailnet peers when the
+  network spec has `tailscale` (`--tailscale-authkey`), and through its
+  exit node when one is chosen (`exitNode`, `--tailscale-exit-node`).
 - Over `wispBackend()`, a guest's half-close (`shutdown(SHUT_WR)`) does
   not reach the server, so a client that waits for the server to see
   end of file before it answers hangs (`echo hi | nc HOST PORT` against
@@ -367,6 +372,50 @@ method its UDP), so you can write your own backend. Wisp carries no DNS and
 no half-close ([Known limits](#-known-limits)); `wispBackend(servers, {
 lookup })` takes a resolver of your own, such as DNS over HTTPS, for real
 addresses.
+
+### Join a tailnet
+
+```js
+let state = load();                                     // the node's keys from an earlier run, if any
+const vm = await createKernel({
+  net: {
+    kind: "net",
+    backend: { kind: "direct" },                        // or { kind: "wisp", servers: "wss://wisp.example/" }
+    tailscale: { authKey: "tskey-auth-...", state, hostname: "box", exitNode: "my-server" },
+  },
+  onTailscale(e) {
+    if (e.type === "state") save(e.state);              // keep it secret: it is the node's identity
+    if (e.type === "authurl") console.log("log in at", e.url);   // no auth key: interactive login
+    if (e.type === "status") console.log(e.status.state, e.status.addresses);
+  },
+});
+vm.tailscale.setExitNode(null);                         // back to the backend; a name picks another
+```
+
+With `tailscale` in the network spec the guest joins your
+[Tailscale](https://tailscale.com) network (or a
+[headscale](https://github.com/juanfont/headscale) one: `controlURL`) from
+Node or a browser. The client is JavaScript inside the SDK, loaded only
+when the option is used: it speaks to the coordination server over a
+WebSocket and carries WireGuard over Tailscale's DERP relays, so it needs
+no UDP and no helper on the host, and every packet is relayed. The guest
+gets its 100.x address on a `tailscale0` interface, reaches the tailnet's
+devices by address or MagicDNS name, and they reach servers in the guest.
+Everything else keeps going through `backend`.
+
+`exitNode` (a device's name or 100.x address) sends all the guest's other
+IPv4 traffic and its DNS through that device instead of the backend. The
+device has to advertise itself as an exit node, be approved, and the
+tailnet's policy has to let this node use it; `status.exitNodes` lists
+the devices that qualify and `status.exitNode` says whether the chosen
+one is usable. While it is not (offline, not found, not approved) that
+traffic is refused, never sent through the backend. `acceptRoutes` adds
+the peers' subnet routes. There is no IPv6 and the tunnel's MTU is 1280.
+
+From the terminal, `npx unkernel --tailscale-authkey KEY
+--tailscale-state ts.json --tailscale-exit-node my-server` does the same
+(`--help` lists the `--tailscale-*` options); on the page it is in
+Settings, Network, Tailscale.
 
 ### Add disks
 
@@ -522,6 +571,65 @@ memfd that a guest program exported through `/dev/kwshm`. `views()` and
 with several CPUs and shared memory (cross-origin isolated pages, Node);
 elsewhere `read()` crosses to the kernel's worker.
 
+### Serial ports
+
+```js
+const vm = await createKernel({ serial: true });          // /dev/ttyACM0..3
+const port = await navigator.serial.requestPort();        // Web Serial, in a click handler
+vm.serial.attach(webSerialBackend(port));                 // the first free port: /dev/ttyACM0
+// in the guest: picocom -b 115200 /dev/ttyACM0, esptool, arduino-cli
+```
+
+The guest's tty settings, DTR, RTS and break go to the real port, in order
+with its writes; a speed change while it is open reopens it (Web Serial
+cannot change an open port). Unplugging or `vm.serial.detach(slot)` hangs
+up the program using it. Web Serial is in Chromium-based desktop browsers;
+`FakeSerialBackend` is a loopback for tests (the CLI's `--serial`). The page
+has Connect… in Settings > Serial ports, and a Thonny app (Tools) for
+MicroPython boards (ESP32, Raspberry Pi Pico) on those ports.
+
+### Bluetooth
+
+```js
+import { createKernel, VirtualLeController, WebBluetoothCentral } from "unkernel";
+
+const vm = await createKernel({ bluetooth: true });       // kwbt: hci0 while a controller is attached
+const central = new WebBluetoothCentral();
+await vm.bluetooth.attach(new VirtualLeController({ central })); // an emulated LE controller
+button.onclick = () => central.requestDevice();          // Web Bluetooth's chooser, from a click
+// in the guest: apt install bluez; bluetoothctl, then scan on, connect, menu gatt
+```
+
+The guest gets a real Linux Bluetooth adapter, so unmodified BlueZ
+(`bluetoothctl`, `btmgmt`, D-Bus GATT clients such as bleak) scans for,
+connects to and talks GATT with the BLE devices the page was allowed to use.
+Web Bluetooth has no HCI, so `VirtualLeController` emulates an LE controller
+and proxies each device's GATT database; pairing is left to the host's OS,
+and there is no BR/EDR, advertising or L2CAP channel beyond ATT. The kernel
+side is a plain HCI transport: `H4StreamController` passes a real
+controller's H4 through instead, and attaching another controller replaces
+hci0, as replugging a dongle does. Web Bluetooth is in Chromium-based
+browsers; `FakeGattCentral` is a scriptable central for tests (the CLI's
+`--bluetooth`). The page has Bluetooth in Settings, and a Bluetooth app (Tools) that walks a device with bluetoothctl.
+### USB devices
+
+```js
+const vm = await createKernel({ usb: true });             // a USB root hub with 4 ports
+const device = await navigator.usb.requestDevice({ filters: [] }); // WebUSB, in a click handler
+await vm.usb.attach(webUsbBackend(device));               // the guest enumerates it
+// in the guest: lsusb, adb, fastboot, dfu-util, openocd, /dev/ttyUSB0 (FTDI, CP210x, CH34x, PL2303)
+```
+
+The guest's kernel enumerates and configures the device itself; each URB
+goes to WebUSB whole (control, bulk, interrupt and isochronous transfers),
+so libusb programs work through usbfs. Interfaces WebUSB keeps from pages
+(HID, mass storage, audio, video, smart cards) are hidden from the guest.
+Unplugging or `vm.usb.detach(slot)` disconnects it. In worker mode the
+kernel's worker opens the device itself where WebUSB works in workers, so
+transfers stay off your thread.
+`FakeUsbBackend` is a test device (the CLI's `--usb`). The page has no USB
+controls yet.
+
 ### Display, input and sound
 
 ```js
@@ -565,6 +673,32 @@ Until then the latest `holdSeconds` (10) of what the guest plays are held:
 a clip that has ended by then plays whole, a stream joins live.
 `audio.muted = true` silences it. One sink serves one kernel at a time, and
 outlives it: pass it to the next kernel, or `close()` it.
+
+`soundIn` gives the card a capture substream (what `arecord` or a read of
+`/dev/dsp` records): `createAudioIn()` from `unkernel/web` is the user's
+microphone, asked for only when a guest program starts recording and let
+go when it closes the device (silence until then); anywhere else, a
+source's `read(out, rate)` fills `out` with mono samples in [-1, 1]:
+
+```js
+const vm = await createKernel({ sound: audio, soundIn: createAudioIn() });
+```
+
+`camera` gives the guest `/dev/video0` (V4L2: I420, NV12 and YUYV up to 1280x720
+at 30 frames a second, for `v4l2-ctl`, ffmpeg, GStreamer or a browser in
+the guest): `createCamera()` from `unkernel/web` is the user's camera,
+asked for only when a guest program starts streaming and let go when it
+stops (black frames until then); anywhere else, a source's `read(out,
+format)` writes the current frame in the stream's format, and `true` gives
+black frames. Where the browser's `VideoEncoder` makes H.264, the camera
+offers it too, encoded on the host, so the guest copies the stream instead
+of encoding it (`ffmpeg -f v4l2 -input_format h264 -i /dev/video0 -c:v
+copy out.mkv`), as with a webcam that encodes. The CLI's `--camera` shows
+a test pattern, `--camera=h264` also as H.264.
+
+```js
+const vm = await createKernel({ camera: createCamera() });
+```
 
 ### GL in the guest (browsers)
 

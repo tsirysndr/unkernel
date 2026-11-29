@@ -94,10 +94,41 @@ export const NetIcon = ({ off, size = 15, ...p }: P & { off?: boolean }) => (
 		{off && <path d="M4 4l16 16" />}
 	</Icon>
 );
+/**
+ * Tailscale's mark, a 3x3 grid of dots (the middle row and the centre of the bottom row
+ * solid, the others faint), filled in currentColor at the bar's icon size: the top bar's
+ * Tailscale item (TopBar.tsx). `kind` (tailscale.ts tailscaleKind()) changes its shape, not
+ * only its colour: "pending" only the centre dot solid; "attention" a badge cut into the top
+ * right corner; "error" struck through; "off" every dot faint.
+ */
+export function TailscaleMark({ kind = "ok", size = 14, className }: P & { kind?: "ok" | "pending" | "attention" | "error" | "off" }) {
+	const solid = (x: number, y: number) => kind === "off" ? false : kind === "pending" ? x === 12 && y === 12 : y === 12 || (x === 12 && y === 19);
+	const cut = kind === "attention" ? "kw-ts-cut-badge" : kind === "error" ? "kw-ts-cut-strike" : undefined;
+	return (
+		<svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className={className}>
+			{cut && (
+				<mask id={cut}>
+					<rect width="24" height="24" fill="#fff" />
+					{kind === "attention" ? <circle cx="20" cy="4" r="5.5" fill="#000" /> : <path d="M2.5 2.5l19 19" stroke="#000" strokeWidth="5" strokeLinecap="round" />}
+				</mask>
+			)}
+			<g fill="currentColor" mask={cut ? `url(#${cut})` : undefined}>
+				{[5, 12, 19].flatMap((y) => [5, 12, 19].map((x) => <circle key={`${x},${y}`} cx={x} cy={y} r="2.7" fillOpacity={solid(x, y) ? 1 : 0.35} />))}
+			</g>
+			{kind === "attention" && <circle cx="20" cy="4" r="3.6" fill="currentColor" />}
+			{kind === "error" && <path d="M2.5 2.5l19 19" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />}
+		</svg>
+	);
+}
 /** Three stacked sheets: the distro (Settings). */
 export const LayersIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z" /><path d="m2.5 12 9.5 5 9.5-5M2.5 16l9.5 5 9.5-5" /></Icon>;
 /** A compact keyboard, one row of keys and a space bar: the shortcuts (Settings' Keyboard). */
 export const KeysIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8" /></Icon>;
+/** A plug with its two pins and cable: the serial ports (Settings). */
+export const PlugIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0V8ZM12 17v4" /></Icon>;
+/** The Bluetooth rune (Settings). */
+export const UsbIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><path d="M12 21V5M12 5 9.5 8M12 5l2.5 3M12 17l-5-3v-3M12 14l5-3V9" /><circle cx="7" cy="10" r="1.2" /><path d="M16 7h2v2h-2z" /></Icon>;
+export const BluetoothIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><path d="m7 7.5 10 9-5 4.5V3l5 4.5-10 9" /></Icon>;
 /** Crossing arrows: another wallpaper (DesktopSettings). */
 export const ShuffleIcon = ({ size = 16, ...p }: P) => <Icon size={size} {...p}><path d="M3 7h3.5c2 0 3.2 1 4.3 2.6l2.4 4.8C14.3 16 15.5 17 17.5 17H21M3 17h3.5c1.4 0 2.4-.5 3.2-1.4M14.3 8.4C15.1 7.5 16.1 7 17.5 7H21M18 4l3 3-3 3M18 14l3 3-3 3" /></Icon>;
 /** A push pin: keep this wallpaper (DesktopSettings). */

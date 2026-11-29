@@ -31,7 +31,8 @@ their top):
   `hooks.ts`, `format.ts`.
 - The machine: `boot.ts` (terminal and boot, a separate chunk loaded only
   after the preflight passes), `sdk.ts`, `net.ts` (Wisp, and the
-  plain-HTTP hosts answered with `fetch()`), `apk.ts` (apk index
+  plain-HTTP hosts answered with `fetch()`), `tailscale.ts` (the Tailscale
+  option: its saved keys, login link and status), `apk.ts` (apk index
   prefetch), `download.ts` (files the page fetches for the guest),
   `drop.ts` and `upload.ts` (host files dropped on the page, into the guest),
   `sudo.ts` (root in the guest: `SUDO_SH`, `execAsRoot()`), `data.ts` (the
@@ -42,7 +43,9 @@ their top):
   `preview.ts` and `preview-ws.ts` (the guest preview's page side),
   `open.ts` (the guest's `open` and `xdg-open`, host commands: a URL on the
   guest's own address in the preview, any other http(s) URL in a new tab,
-  each only after the user confirms), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
+  each only after the user confirms), `serial.ts` (Web Serial devices on the
+  guest's `/dev/ttyACM0..3`), `bluetooth.ts` (the adapter behind the guest's
+  hci0: Web Bluetooth's devices through an emulated LE controller), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
   on vsock and kwshm), `sw.ts` (the service worker's registration and the
   update check), `profile.ts` (`/profile.html`).
 - The desktop: `wm.ts` (the window manager), `wmsnap.ts` (the tiles'
@@ -217,9 +220,9 @@ deploying the page needs no kernel toolchain.
     `cache: "no-cache"` (the one request that revalidates), then reads the
     prefetch the image's distro header names (Alpine: the whole image, one
     plain GET; Debian: one streamed Range request of its first 4 MiB), the
-    background tier it names once the guest has read the image and the
-    boot is quiet (Debian: the warm set, apt's files, from 4 to 27 MiB, in
-    4 MiB Range requests one at a time),
+    background tier it names once the guest first reads in it (Debian: the
+    warm set, apt's files, from 4 MiB, in 4 MiB Range requests one at a
+    time),
     and lazy and read-ahead ranges (256 KiB-aligned; read-ahead up to 4 MiB),
     all `cache: "force-cache"`, comparing each response's
     ETag with the opening one's and fetching a mismatch again with
@@ -276,7 +279,7 @@ deploying the page needs no kernel toolchain.
 
 - Settings live in localStorage `kw.settings` (config.ts `SETTINGS_KEY`:
   the parameter names and values, only those that differ from the
-  defaults). Reboot saves the options there and loads the bare URL; a URL
+  defaults; secrets are no settings: Tailscale's, below). Reboot saves the options there and loads the bare URL; a URL
   parameter of the same name overrides the saved one for that load (the
   browser tests use that), and the page never writes the URL (where
   localStorage refuses, Reboot puts them in the URL instead). Every saved
@@ -404,7 +407,14 @@ deploying the page needs no kernel toolchain.
   off; `?worker=0` / `?worker=1` pick; implied by several CPUs) boots through the SDK's worker mode (js.md):
   the page compiles the kernel and passes the `WebAssembly.Module`; disks
   and the network are specs built in the worker. The data disk in worker
-  mode follows data-disk.md (Persistence in the browser). `KW.kernel` and
+  mode follows data-disk.md (Persistence in the browser): in OPFS by
+  default where OPFS works (`?datastore=idb|opfs` for one load, config.ts
+  `datastoreFor()`), with the migration prompt for a saved IndexedDB disk
+  before the boot, one way (a required question: Migrate, with its
+  progress on the boot line and in toasts, or Start fresh; then the
+  IndexedDB blocks are removed in the background, the fenced meta kept),
+  and no data disk in a tab that starts without it (the next item); the jobs outside the kernel worker (a
+  migration, an import, the removal) run in `data-worker.ts`. `KW.kernel` and
   `globalThis.kernel` stay unset, so the browser tests (whose
   `page.type()` uses `kernel.sendInput()`) run inline only: lib.mjs
   `goto()` adds `?worker=0&cpus=1` unless the URL has them. A default
@@ -412,10 +422,160 @@ deploying the page needs no kernel toolchain.
   no report within 20 s) reloads once on the page's thread
   (`bootUpOnce(..., inline)`, sessionStorage `kw-inline-once`); every
   other way an asked worker can fail ends in `ui.fail`.
+- The data disk open in another tab (boot.ts claimDisk(), first in the
+  boot; data-disk.md, Persistence in the browser): a required question
+  (`#confirm`: "Open in another tab", Start without the disk or Close this
+  tab; only its buttons answer). Without the disk the tab boots with no
+  `/data` in either mode, and Settings' Storage says "No data disk: open in
+  another tab" in amber, with Disk size disabled. Close this tab calls
+  `window.close()`; where the browser refuses, `#other-tab-card`
+  (Overlays.tsx OtherTabCard, over the desktop like the Resume card) says
+  the system runs in the other tab and has Try again (`#other-tab-retry`),
+  and nothing boots behind it. The question and the card go, and the boot
+  goes on with the disk, once the other tab let go of it (Web Locks only).
+  No question with `?data=0` or in the tab that has the disk (a reload or
+  Reboot there takes it back). The browser tests open a second tab only in
+  `data.mjs`, which answers Start without the disk; `lib.mjs` `waitFor()`
+  names an open dialog when it times out.
+- Serial ports (`serial.ts`, described at its top; js.md, Serial ports):
+  every boot offers the guest `/dev/ttyACM0..3` (`serial: true`, nothing
+  until a program opens one; not one of the session's devices, since a
+  restore does not check it). Settings > Serial ports, a section of its own
+  (`#serial-status`, `#serial-connect`, `#serial-ports` with
+  `#serial-port-N`): Connect… calls `navigator.serial.requestPort()` from
+  the click and attaches the port to the first free ttyACM (a toast names
+  it); a guest program that opens a port with no device (`vm.serial.onWanted()`)
+  gets a toast with a Connect… button for the same chooser (once in 20 s,
+  not while a device is attached); each attached port shows its ttyACM, `USB vvvv:pppp` from
+  `getInfo()` and its use (the guest's speed and framing while open), with
+  Disconnect (detach, a hangup for a program using it, and
+  `SerialPort.forget()`). Once the machine runs, the ports `getPorts()`
+  gives that are plugged in are attached, and navigator.serial's `connect`
+  attaches one plugged in later; unplugging is the SDK's hangup and frees
+  the slot. Without Web Serial (not Chromium-based, an insecure context, a
+  permissions policy without `serial`; `webSerialBlocker()`) the section
+  says why and has no button. The page sends no Permissions-Policy, so
+  `serial` keeps its default allowlist (`self`); COOP/COEP do not affect
+  it. Checked 2026-11-28 on the built server and the dev server with
+  headless Chromium (a scratch script, not in `web/test/`; inline,
+  `?worker=1`, `?cpus=2`): the section, a SerialBackend object of the
+  page's attached through `KW.vm.serial`, bytes through the guest's
+  `/dev/ttyACM0`, detach. `requestPort()` with a real device: by hand only.
+  A port's Terminal button runs the Serial Monitor app on it
+  (`apps/tools/serialmon.ts`, Tools folder; `serialTerminal()`): picocom in
+  a terminal (Debian and Alpine, where picocom is in community), escape key
+  Ctrl-B; its serial.sh takes a port and a speed, else the first ttyACM
+  with a device. Checked 2026-11-29 under Node on a loopback port (Debian);
+  the button not in a browser.
+  The GTKTerm app (`apps/tools/gtkterm.ts`, Tools folder) is a serial
+  terminal started on the first ttyACM with a device; not run yet
+  (2026-11-29).
+  The Thonny app (`apps/tools/thonny.ts`, Tools folder, described at its
+  top; Debian, X through xwayland-satellite; `needs.serial`) is for
+  MicroPython boards on these ports (ESP32, Raspberry Pi Pico): its
+  thonny.sh waits until a port has a device (Connect… in Settings), and its
+  kwthonny.py points Thonny's interpreter at one (Thonny lists the four
+  ttyACM ports itself, through pyserial, attached or not); esptool and
+  picocom come with it. Checked 2026-11-29 with a loopback for a board (no REPL, so
+  Thonny gave its connection advice): on the CLI (a fresh data disk, Xvfb
+  in place of the page's X, `--serial`) its packages (137, 88 MB to
+  download) installed in 5.6 min; in the page (headless Chromium, the dev
+  server, a fresh profile, a SerialBackend object attached through
+  `KW.vm.serial` while thonny.sh waited) the tile's install took 8 min,
+  and Thonny's window mapped 8 s after the port was attached, its ESP32
+  interpreter on `/dev/ttyACM0` (open at 115200, DTR and RTS up). The tile
+  is dimmed, with why, on an insecure page. With a board: by hand only.
+- Bluetooth (`bluetooth.ts`, described at its top; js.md): every boot
+  offers kwbt (`bluetooth: true`; no hci0 until a controller is attached,
+  not one of the session's devices), and once the machine runs (each new
+  one, a resumed session's too) the chosen adapter is attached to
+  `vm.bluetooth`. The choice is a page preference (`kw.bt-adapter`, not a
+  setting: it applies at once, a detach and an attach) from `ADAPTERS`,
+  a table of controller kinds (each a label, a blocker and a factory), or
+  Off; the one kind is Browser Bluetooth (BLE devices), a
+  `VirtualLeController` over `WebBluetoothCentral` (js/web/bluetooth.ts)
+  at a BD_ADDR made once per browser profile (`kw.bt-address`). Settings >
+  Bluetooth, a section of its own (`#bt-status`, `#bt-adapter`, `#bt-add`,
+  `#bt-devices` with `#bt-device-N`, `#bt-uuids`): the state (attached,
+  powered, scanning, links), Add device… (`requestDevice()` from the click,
+  `acceptAllDevices` with the built-in services plus the custom service
+  UUIDs, `kw.bt-uuids`, which apply to the next Add device), the devices
+  (connected or in range, Forget: `device.forget()`). The devices allowed
+  before come back where the browser has `getDevices()`, and their
+  advertisements are watched while the guest scans where it has
+  `watchAdvertisements()` (both behind flags in Chrome in places). A guest
+  scan with no device added gets a toast with an Add Bluetooth device
+  button for the same chooser (once in 20 s). Without Web Bluetooth (not
+  Chromium-based, an insecure context, a permissions policy without
+  `bluetooth`; `webBluetoothBlocker()`) nothing is attached and the
+  section says why; `getAvailability()` false is a warning under the
+  state. Not run against a real device yet (2026-11-29).
+  The Bluetooth app (`apps/tools/bluetooth.ts`, Tools folder, described at
+  its top; Debian and Alpine; `needs.bluetooth`) installs BlueZ and runs
+  bt.sh, a walk with bluetoothctl: it starts dbus and bluetoothd where
+  nothing has, waits for hci0, scans (which brings up the toast when no
+  device is added), connects to the device picked, prints its services and
+  characteristics with their flags, the readable values, and one
+  characteristic's notifications; `./bt.sh shell` is bluetoothctl and
+  `./bt.sh mon` btmon. Checked 2026-11-29 under Node on a fake peripheral
+  (Debian and Alpine, without a terminal); not run in a browser.
+  The section's Terminal buttons (`#bt-terminal`, and one per device) run
+  the app as `./bt.sh shell [ADDR]` (`bluetoothShell()`): bluetoothctl,
+  after a scan and a connect to the device's guest address
+  (`deviceAddress(id)`) when it is a device's button. An app runs once at a
+  time, so with the app's terminal open a button shows that terminal.
 - Sound is the SDK's `createAudioOut()` (js.md): an AudioWorklet fed by
   postMessage, because the kernel calls the import from a busy main thread
   (inline); scheduled buffers are the fallback where there is no secure
   context. On the page itself it is checked by hand only.
+- The microphone (Settings, Display and sound: Microphone, `#opt-mic`;
+  `?mic=0` turns it off, saved only then; it needs Sound, and `?sound=0`
+  turns it off too) is the SDK's `createAudioIn()` (js.md) as the sound
+  card's capture source: the guest has `/dev/snd/pcmC0D0c` from boot, but
+  the browser asks for the microphone only when a program starts
+  recording, and lets it go when the program closes the device (or the
+  machine stops: Suspend, Reboot); the
+  guest records silence until it is granted, and after a refusal (asked
+  again at the next open). Its worklet writes the capture ring (the page
+  is cross-origin isolated). `node test/mic-check.mjs` (the dev server on
+  port 8093, headless Chromium with a fake microphone playing a 440 Hz
+  tone) records it with kwrec and `/dev/dsp` in worker mode, worker mode
+  with `?shared=0` and inline.
+- The camera (Settings, Display and sound: Camera, `#opt-cam`; `?cam=0`
+  turns it off, saved only then) is the SDK's `createCamera()` (js.md) as
+  the kernel's camera source: the guest has `/dev/video0` (kwcam) from
+  boot, but the browser asks for the camera only when a program starts
+  streaming, and lets it go (the tracks stop, its indicator goes off) at
+  STREAMOFF, when the program closes the device or when the machine
+  stops; the guest gets black
+  frames until it is granted, and after a refusal (asked again at the next
+  start). A resumed session keeps the camera it was saved with (as kwshm;
+  Suspend and resume; one saved with H.264 offered resumes only where the
+  browser's encoder makes it again). In worker mode its frames reach the kernel through
+  the frame mailbox (the page is cross-origin isolated), with `?shared=0`
+  as messages. Where the browser's `VideoEncoder` makes H.264 at kwcam's
+  three sizes (probed before the boot), the guest is offered H.264 too:
+  the browser encodes the camera, the guest copies the stream (`ffmpeg -f
+  v4l2 -input_format h264 -i /dev/video0 -c:v copy out.mkv`), black frames
+  through the same encoder until the camera is granted, tagged with the
+  camera's colour space as the page last saw it (localStorage
+  `kw.camera-colour`, from createCamera's `onColorSpace`), so the stream's
+  SPS stays the same when the camera starts; its chunks go
+  through the chunk ring (js.md, Compressed camera streams). Headless
+  Chromium 151 here has OpenH264 (software only, no-preference;
+  2026-11-29). `node test/camera-check.mjs` (the dev server on port 8094,
+  headless Chromium's fake camera) streams it with kwcap in YUYV, NV12 and
+  I420 in worker mode, worker mode with `?shared=0`, inline, inline without
+  MediaStreamTrackProcessor (a `<video>` element's frames as VideoFrames)
+  and inline without MediaStreamTrackProcessor and VideoFrame (the `<video>`
+  and canvas path of other browsers), and, but in the last, H.264: 45
+  chunks copied in the guest, then decoded by the page's VideoDecoder
+  (Chromium's fake camera gives 20 fps for 30 asked; the raw formats and
+  the H.264 stream repeat frames), every SPS of that stream with the same
+  colour description through the switch from black to the camera. Both checks start Chromium with
+  `--disable-dev-shm-usage`: a container's 64 MiB `/dev/shm` runs out by
+  the second page load, and the kernel worker's script then fails with
+  `net::ERR_INSUFFICIENT_RESOURCES` (2026-11-29).
 - Every response carries COOP/COEP. A secure context is therefore
   cross-origin isolated, which worker mode's shared transport needs (the
   kernel's own memory is not shared). Anything cross-origin that the page
@@ -443,6 +603,56 @@ deploying the page needs no kernel toolchain.
   `Access-Control-Allow-Origin: *` (2026-11-28), so apt needs no build
   setting of its own. A `ws://`
   server is blocked as mixed content on an `https://` page.
+- Tailscale (`?tailscale=1`, off by default; Settings, Network;
+  `tailscale.ts`, described at its top): the network becomes a spec with
+  the SDK's `tailscale` in both modes (js.md, Network), the node on the
+  page's thread. Its client is a chunk of its own, which only a load with
+  the option fetches (`tailscaleSpec()`, before the boot): web/src imports
+  only its types and `loadTailscale()`. `?tsserver=`, `?tsserverkey=` and
+  `?tshost=` are settings; the auth key, the node's keys
+  (`onTailscale`'s state) and the exit node are not: localStorage `kw.tailscale` only, never
+  the URL, a log (the login link is replaced there too) or a session, each
+  kept for the login server (origin) it belongs to and given only to that
+  one (a node per server; one auth key, saved by Reboot only with Tailscale
+  on and dropped when it is turned off, the server changes or a login
+  succeeds). Unlike the other settings, a URL parameter alone does not turn
+  Tailscale on or change its server or key (config.ts `tailscaleAsk`): that
+  load starts no node, and the status line and a toast offer "Enable and
+  reboot", which names the server and asks first. The login link is linked
+  and opened only when it is http(s). A login server the page cannot reach
+  (config.ts `tailscaleBlocker()`: plain http from an https page, loopback
+  excepted) or a client that does not load boots with Wisp only and says
+  why. Settings' section (`TailscaleSettings.tsx`, described at its top)
+  is a setup form (the box, then the login server, its key only for a
+  custom server, an optional auth key, and Reboot and join) until
+  Tailscale was on this boot or a device is saved, then the node's status,
+  the box, the exit node and the server and keys under a disclosure; a
+  change that takes a reboot is named there with Reboot now. The exit node
+  (Settings' select, `#opt-tsexit-select`: None, the peers that offer
+  themselves once this load's node knows them, the other devices shown but
+  disabled, an unlisted choice as the value with its problem, and without
+  a list a name typed instead; the panel's list, below) is kept per login server and given
+  to its node at boot (the SDK's `exitNode`), applied at once to a running
+  node of the server chosen (`setExitNode()`, which saves it), else saved
+  by Reboot; Log out keeps it. While it cannot be used the guest's internet
+  traffic is refused rather than sent through Wisp: the item needs
+  attention, the panel's pill says "Internet blocked" and a toast says why.
+  Checked 2026-11-29 with headless Chromium (a scratch script) on a built
+  page over http on 127.0.0.1, inline and worker mode, against the SDK
+  tests' headscale with a real tailscaled offering itself as an exit node: a
+  name typed before the first boot, then the list, switching and clearing
+  in the panel (HTTP through the exit node or Wisp, by the guest's net
+  stats and the target's log), an unknown name and an offline exit node
+  (refused at once), the saved choice after a reload.
+  Checked 2026-11-28 with headless Chromium (scratch scripts, not in
+  `web/test/`) on a built page over http on 127.0.0.1: off (the chunk not
+  fetched), a login server with nothing behind it (inline and worker mode:
+  the guest boots with Wisp), a blocked server, `?net=0`; and against the
+  SDK tests' headscale (`test/tailscale-fixture.ts`, embedded DERP) with
+  saved settings: the interactive login, the same node after a reload, a
+  URL naming another server (no request reached it until the prompt was
+  accepted), Log out, and an auth key typed in Settings through Reboot. Not
+  against Tailscale's own server, nor on an https page.
 - The distro (above): `?distro=<name>` (default `debian`, else the first
   image; an unknown name boots the default, with a warning line, a toast,
   the Distro row in System's Environment and the option's note; `none` attaches
@@ -627,8 +837,12 @@ deploying the page needs no kernel toolchain.
   and `#tb-gpu` while guest GL's or guest Vulkan's renderer is loaded: its
   bar the share of the page's time the two renderers took together, its
   tooltip each one's figures), which open
-  Resources, and the Control Center's item (`#tb-status`,
-  `#tb-status-label`). The bar always shows.
+  Resources, Tailscale's item (`#tb-ts`, always; from sm up, but always
+  while it needs the user: Tailscale's mark, whose shape says the state
+  (`data-kind`), faint while it is off or not set up; a click opens its
+  panel, below; nothing of the client loads for it), and the Control
+  Center's item
+  (`#tb-status`, `#tb-status-label`). The bar always shows.
 - Control Center (`ControlCenter.tsx`, `#tb-cc`), opened by hovering or
   clicking `#tb-status`:
   the state and the uptime, quick buttons for what applies at once (full
@@ -642,7 +856,22 @@ deploying the page needs no kernel toolchain.
   a meter (that resource's row marked), under the last meter:
   every resource's sparkline and facts (`Glance.tsx`; `#tb-gpu` marks both
   GPU rows, GPU for guest GL and Vulkan), then System…
-  (`#tb-res-system`). One of the two popovers is open at a time.
+  (`#tb-res-system`).
+- Tailscale's panel (`TailscalePanel.tsx`, `#tb-ts-panel`, on the same
+  popover), opened by clicking `#tb-ts`: its mark, "Tailscale" and the
+  state as a pill (`#tb-ts-state`); what the state means, or once connected
+  a label/value grid (IPv4, IPv6, Name, Tailnet, Home relay, Peers, Login
+  server; a waiting login's link), values selectable and truncated, each
+  address, the name, the tailnet and the link with a copy button
+  (`#tb-ts-copy-<key>`: the panel stays, a check for a moment, announced);
+  while a node runs and there is a choice or a peer that offers itself,
+  the exit node (`#tb-ts-exit`: its state, `#tb-ts-exit-state`, then
+  None, the listed exit nodes and an unlisted choice as rows with a check,
+  `#tb-ts-exit-none`, `#tb-ts-exit-<node id>`, `#tb-ts-exit-chosen`; a row
+  switches at once and the panel stays); the footer: Settings… (`#tb-ts-settings`), Log out… (`#tb-ts-logout`,
+  quiet red, asks first) while logged in, and the state's action as the
+  primary button (`#tb-ts-login`, `#tb-ts-ignore` and `#tb-ts-accept`, or
+  Set up Tailscale…). One of the three popovers is open at a time.
 - Resource widget (`Widget.tsx`, `#desk-res`), on the wallpaper in the
   workspace's top right corner, under the windows: a sparkline and a value
   per resource, hidden until its button (`#desk-res-toggle`) shows it (kept
@@ -689,8 +918,12 @@ deploying the page needs no kernel toolchain.
   the page's life through a portal, into the window's body while it is
   open and the hidden `#apps-parked` while not, so their ids (`#opt-*`,
   `#data-status`, `#copy-area`, `#reboot`...) are always in the document.
-  Settings: Machine, Distro, Storage (the data disk and its actions),
-  Network (Wisp, the preview), Display and sound (and the font size),
+  Settings: Machine, Distro, Storage (the data disk, its size in whole GiB
+  up to what the site's storage can hold, one block with the disk's state
+  and the site's storage quota as a bar with the disk's share, the size and
+  why the size is limited (StorageQuota.tsx), and the disk's actions),
+  Network (Wisp, the preview), Display and sound (the microphone, the camera, the serial ports,
+  Bluetooth and the font size),
   Desktop (DesktopSettings.tsx), Session, Keyboard, About; its footer
   says what changed and has Suspend (`#suspend`, Resume once suspended)
   and Reboot (`#reboot`). System: Overview (a resource monitor: the
@@ -1793,8 +2026,9 @@ deletes it: the fresh boot changes the disk; autosuspend.ts
   kernel URL (a hashed asset: another release cannot
   resume), the distro image's URL (`meta.distro`; a build's names its
   content, so another build of the same distro cannot resume) and the device
-  options (Display, Sound, Network, Data disk) are
-  as saved, and inline when `snapshotDiskMismatch()` passes on the opened
+  options (Display, Sound, Microphone, Network, Data disk) are
+  as saved (the camera and kwshm follow the session's instead:
+  `sessionDevicesFor()`), and inline when `snapshotDiskMismatch()` passes on the opened
   data disk. A disk that changed makes the session useless, so it is
   deleted then. In worker mode the worker checks the disk; a tab without
   the disk lock is not offered it. Any refusal (a disk, a device, another
@@ -2163,7 +2397,8 @@ page app's open window) has a dot under its tile, and picking it shows
 that window: an app runs once at a time. One being installed has a bar,
 and picking it shows its installer. One the page cannot run
 (`unavailable()`: its `needs`, display, net, sound or wayland, ruled out
-by the page's options, or `packages` that leave out this boot's distro)
+by the page's options, serial by a browser without Web Serial
+(`webSerialBlocker()`), or `packages` that leave out this boot's distro)
 is dimmed, with why. An app with `hidden` set is left out (Browser, which
 opens by itself, among them).
 

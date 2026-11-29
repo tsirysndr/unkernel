@@ -18,6 +18,7 @@ import type { VkPlatform } from "../core/vk.ts";
 import { DEFAULT_MEMORY_FALLBACK_MIB, autoMemoryMiB } from "./memory.ts";
 import { spawnWebCpu, webCpuBlocker } from "./cpu.ts";
 import { webDevices } from "./devices.ts";
+import { loadTailscale } from "../core/tailscale-load.ts";
 import { spawnWebWorker } from "./worker.ts";
 
 export function webPlatform(defaultKernel: URL, glModule?: URL, vk?: VkPlatform): Platform {
@@ -36,5 +37,7 @@ export function webPlatform(defaultKernel: URL, glModule?: URL, vk?: VkPlatform)
 		devices: webDevices,
 		// A distro URL (relative to the page) as a read-only "http" spec: read lazily with Range requests, no IndexedDB.
 		distroSpec: (src) => ({ kind: "http", url: new URL(src, location.href).href, readOnly: true }),
+		// net.tailscale: the client is a chunk of its own, imported only then.
+		tailscale: loadTailscale,
 	};
 }

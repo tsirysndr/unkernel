@@ -139,7 +139,15 @@ kernel (SMP, below).
   on TRANSPORT_RESET after a live migration) except the established ones
   the host keeps (`wasm_driver_vsock_keep(guest_port, host_port)` > 0: the
   9p sessions of host file systems, whose state the host saved, js.md);
-  listeners stay. The other devices need no kernel help: their host side
+  listeners stay. kwserial hangs up every port that was open (the host
+  keeps no port state), so its users see EOF and EIO and open it again.
+  kwbt makes its hci_dev stale and leaves it to its work item to
+  unregister and to register what the new machine attached (a detach and
+  an attach: connected sockets fail).
+  kwusb gives every URB back with -ESHUTDOWN and disconnects every port
+  that had a device; a work item on CPU 0 reads the ports from the new
+  host.
+  The other devices need no kernel help: their host side
   restores what the kernel told it (js.md, Devices in snapshots).
 
 ## Cost

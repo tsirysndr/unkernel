@@ -22,6 +22,7 @@
 //     ui.confirmReboot()), and while in safe mode with a distro, Leave safe
 //     mode (asks first). The items keep the old power menu's ids
 //     (#tb-suspend, #tb-resume, #tb-reboot).
+// - Tailscale's panel (#tb-ts-panel) is TailscalePanel.tsx, on BarPopover.
 // - Resources (#tb-res), opened by clicking a resource meter
 //   (#tb-cpu…#tb-gpu: that resource's row is marked): every resource's
 //   sparkline and facts (Glance.tsx Resources; the sampler runs at the full
@@ -92,10 +93,10 @@ function Item({ it, onPick }: { it: MenuItem; onPick: (it: MenuItem) => void }) 
 	);
 }
 
-const Sep = () => <div role="separator" className="my-1 border-t border-ink/10" />;
+export const Sep = () => <div role="separator" className="my-1 border-t border-ink/10" />;
 
 /** What the opener passes to either popover. */
-interface PopoverProps {
+export interface PopoverProps {
 	/** The bar's control under which it opens (its rect is read on each render: it moves with the bar). */
 	anchorId: string;
 	/** Opened from the keyboard: its first button takes the focus. */
@@ -105,8 +106,11 @@ interface PopoverProps {
 	onClose: (how: CcClose) => void;
 }
 
-/** The popover itself: placement, closing, the keys; `children` gets pick(), which closes it and runs the item. */
-function BarPopover({ id, label, width, anchorId, kb, inside, onClose, children }: PopoverProps & {
+/**
+ * The popover itself: placement, closing, the keys; `children` gets pick(), which closes it and runs the item.
+ * Opened from the keyboard, its `[data-autofocus]` button (else its first) takes the focus. Also Tailscale's (TailscalePanel.tsx).
+ */
+export function BarPopover({ id, label, width, anchorId, kb, inside, onClose, children }: PopoverProps & {
 	id: string; label: string; width: number; children: (pick: (it: MenuItem) => void) => ReactNode;
 }) {
 	const box = useRef<HTMLDivElement>(null);
@@ -116,7 +120,7 @@ function BarPopover({ id, label, width, anchorId, kb, inside, onClose, children 
 	useOutsidePress((t) => !!box.current?.contains(t as Node) || inside(t), () => close.current("away"));
 	const buttons = () => [...(box.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
 	// Opened (or kept, after a hover opened it) from the keyboard: its first button takes the focus.
-	useEffect(() => { if (kb) buttons()[0]?.focus({ preventScroll: true }); }, [kb]);
+	useEffect(() => { if (kb) (box.current?.querySelector<HTMLButtonElement>("button[data-autofocus]:not(:disabled)") ?? buttons()[0])?.focus({ preventScroll: true }); }, [kb]);
 	useEffect(() => {
 		// Esc closes it wherever the focus is (opened with the mouse, the terminal keeps it); the guest does not get that Esc.
 		const key = (e: globalThis.KeyboardEvent) => {
