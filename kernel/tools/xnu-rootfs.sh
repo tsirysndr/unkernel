@@ -173,8 +173,9 @@ cp -p "$cfg/sbin/fsck" "$mnt/usr/sbin/BootCacheControl"
 # installer lays it out, and MacPorts' base.
 if [ -d /opt/homebrew/.git ]; then
 	mkdir -p "$mnt/opt"
-	git clone -q --depth 1 "file:///opt/homebrew" "$mnt/opt/homebrew"
-	git -C "$mnt/opt/homebrew" remote set-url origin https://github.com/Homebrew/brew
+	# (safe.directory: under sudo, git distrusts a directory root owns.)
+	git -c safe.directory='*' clone -q --depth 1 "file:///opt/homebrew" "$mnt/opt/homebrew"
+	git -c safe.directory='*' -C "$mnt/opt/homebrew" remote set-url origin https://github.com/Homebrew/brew
 fi
 # Homebrew stays the default user's (brew refuses to run as root).
 python3 -I - "$mnt" "$man" <<'PY'
