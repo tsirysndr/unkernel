@@ -18,6 +18,8 @@
 #   kernel/freebsd.sh run [ARGS]  boot single-user from root.fs on the SDK host
 #   kernel/freebsd.sh boot [ARGS] boot multi-user from freebsd.img (--disk) to a login prompt
 #   CPUS=N kernel/freebsd.sh boot|run  the same on N CPUs (GENERIC_MP, --cpus N)
+#   MEM=N kernel/freebsd.sh boot       memory in MiB (default 1024: pkg's catalogue
+#                                      processing is killed at 256; run keeps 256)
 #   kernel/freebsd.sh export    re-export kernel/patches/freebsd from branch kw-wasm
 #
 # Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
@@ -199,7 +201,6 @@ ifconfig_kwnet0="SYNCDHCP"	# the host's stack: 10.0.2.15, gateway 10.0.2.2
 RC
 	cat > "$stage/etc/fstab" <<'FSTAB'
 /dev/kwblk0	/		ufs	rw	1	1
-tmpfs		/tmp		tmpfs	rw,mode=1777	0	0
 FSTAB
 	# (sed -i differs between BSD and GNU sed: a new file instead.)
 	sed -e 's#^console	none				unknown	off secure#console	"/usr/libexec/getty 3wire"	vt100	on secure#' \
@@ -231,7 +232,7 @@ for dp, dns, fns in os.walk(stage):
 PY
 	rm -f "$out/freebsd.img"
 	"$MAKEFS" -t ffs -B le -o version=1,bsize=4096,fsize=4096,density=16384 \
-		-s 1g -F "$out/image.spec" "$out/freebsd.img" "$stage"
+		-s 2g -F "$out/image.spec" "$out/freebsd.img" "$stage"
 	ls -l "$out/freebsd.img"
 }
 
@@ -242,7 +243,7 @@ do_boot() {
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		$(kernel_args) --initrd none --disk "$out/freebsd.img" \
 		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" \
-		--distro none --mem 256 "$@"
+		--distro none --mem "${MEM:-1024}" "$@"
 }
 
 # Single user (-s): init asks for a shell; RETURN takes /rescue/sh.

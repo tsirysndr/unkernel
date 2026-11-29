@@ -9,7 +9,7 @@ applied: machine-independent patches and the new `sys/wasm` machine.
 root file systems, and boots them.
 
 State (2026-11-28): `kernel/freebsd.sh boot` boots GENERIC (the lowered
-32-bit module) on the SDK host multi-user from a 1 GiB UFS1 disk of
+32-bit module) on the SDK host multi-user from a 2 GiB UFS1 disk (room for pkg: it caps a catalogue entry at half the free space) of
 FreeBSD 15.1/arm64's base set (`kwblk0`): `/etc/rc` runs (fsck, devd,
 syslogd, motd), getty prints `login:` on the console, root logs in
 without a password, and `shutdown -p now` powers off (exit 0); writes
@@ -32,6 +32,7 @@ kernel/freebsd.sh all           # src, tools (config), kernel, rootfs, image
 kernel/freebsd.sh boot          # multi-user from freebsd.img; root, no password
 kernel/freebsd.sh run           # single user; RETURN at init's prompt
 CPUS=4 kernel/freebsd.sh boot   # the same on 4 CPUs (GENERIC_MP)
+MEM=512 kernel/freebsd.sh boot  # memory in MiB (default 1024; pkg needs more than 256)
 kernel/freebsd.sh export        # after committing on kw-wasm
 ```
 

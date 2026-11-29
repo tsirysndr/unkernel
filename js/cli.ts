@@ -355,7 +355,7 @@ async function cachedUrl(what: string, url: string): Promise<string> {
 // disks (the root), so the boot is a disk boot: no distro, no initramfs.
 const OSES: Record<string, { append?: string; mem: number; image: boolean }> = {
 	netbsd: { append: "root=ld0a", mem: 256, image: true },
-	freebsd: { append: "vfs.root.mountfrom=ufs:/dev/kwblk0", mem: 256, image: true },
+	freebsd: { append: "vfs.root.mountfrom=ufs:/dev/kwblk0", mem: 1024, image: true },
 	openbsd: { mem: 1024, image: true },
 	xnu: { mem: 1024, image: false },
 };
