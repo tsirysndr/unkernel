@@ -11,22 +11,66 @@
 # (hdiutil); the result is for this machine only: Apple's binaries are not
 # redistributable.
 #
-# usage: xnu-rootfs.sh OUT.img [SIZE]   (SIZE for hdiutil, default 10g)
+# usage: xnu-rootfs.sh OUT.img [SIZE] [hfs|apfs]   (SIZE for hdiutil, default 10g)
+#
+# hfs (the default) is a run of this user's: owners and set-id bits go in
+# afterwards with hfs-chown.py. apfs must run as root (sudo): APFS has no
+# offline editing, and only root can make files root's. The container holds
+# the system volume Macintosh and a Preboot volume with a copy of the
+# cryptex path (PID 1's ignition mounts it over /System/Volumes/Preboot);
+# OUT.img.uuid gets the system volume's UUID, for rd=uuid boot-uuid=.
 set -eu
 
 out=$1
 size=${2:-10g}
+fs=${3:-hfs}
 user=${XNU_USER:-mac}
 here=$(cd "$(dirname "$0")" && pwd)
 cfg=$here/xnu-root
 mnt=$(mktemp -d)
+pmnt=$(mktemp -d)
 man=$(mktemp)
-trap 'hdiutil detach -quiet "$mnt" 2>/dev/null || true; rmdir "$mnt" 2>/dev/null || true; rm -f "$man"' EXIT
+cdev=
+cleanup() {
+	if [ -n "$cdev" ]; then
+		diskutil unmount force "$pmnt" >/dev/null 2>&1 || true
+		diskutil unmount force "$mnt" >/dev/null 2>&1 || true
+		hdiutil detach -quiet "$cdev" 2>/dev/null || true
+	else
+		hdiutil detach -quiet "$mnt" 2>/dev/null || true
+	fi
+	rmdir "$mnt" "$pmnt" 2>/dev/null || true
+	rm -f "$man"
+}
+trap cleanup EXIT
 
-rm -f "$out" "$out.dmg"
-hdiutil create -quiet -size "$size" -fs HFS+ -volname Macintosh -layout NONE "$out.dmg"
-mv "$out.dmg" "$out"
-hdiutil attach -quiet -nobrowse -noverify -mountpoint "$mnt" "$out"
+rm -f "$out" "$out.dmg" "$out.uuid"
+case $fs in
+hfs)
+	hdiutil create -quiet -size "$size" -fs HFS+ -volname Macintosh -layout NONE "$out.dmg"
+	mv "$out.dmg" "$out"
+	hdiutil attach -quiet -nobrowse -noverify -mountpoint "$mnt" "$out"
+	;;
+apfs)
+	if [ "$(id -u)" != 0 ]; then
+		echo "xnu-rootfs: apfs needs root (sudo): the files must be root's" >&2
+		exit 2
+	fi
+	hdiutil create -quiet -size "$size" -fs APFS -volname Macintosh -layout NONE "$out.dmg"
+	mv "$out.dmg" "$out"
+	# The container (diskN) and its first volume (diskNs1), nothing mounted.
+	cdev=$(hdiutil attach -nobrowse -noverify -nomount "$out" | awk '/EF57347C/{print $1}')
+	[ -n "$cdev" ] || { echo "xnu-rootfs: no APFS container in $out" >&2; exit 1; }
+	diskutil quiet apfs addVolume "$cdev" APFS Preboot -role B -nomount
+	diskutil quiet mount -mountPoint "$mnt" "${cdev}s1"
+	diskutil quiet mount -mountPoint "$pmnt" "${cdev}s2"
+	diskutil info "${cdev}s1" | awk '/Volume UUID/{print $3}' > "$out.uuid"
+	;;
+*)
+	echo "usage: $0 OUT.img [SIZE] [hfs|apfs]" >&2
+	exit 2
+	;;
+esac
 
 dsc=/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld
 mkdir -p "$mnt$dsc" "$mnt/usr" "$mnt/dev" "$mnt/private/tmp" "$mnt/private/etc" \
@@ -43,6 +87,15 @@ ln -s "$dsc" "$mnt/System/Library/dyld"
 for f in "$dsc"/dyld_shared_cache_arm64e*; do
 	cp "$f" "$mnt$dsc/"
 done
+# On APFS the Preboot volume, mounted over /System/Volumes/Preboot by PID
+# 1's ignition when it gets that far, carries the cryptex path too.
+if [ "$fs" = apfs ]; then
+	pdsc=$pmnt${dsc#/System/Volumes/Preboot}
+	mkdir -p "$pdsc"
+	for f in "$dsc"/dyld_shared_cache_arm64e*; do
+		cp "$f" "$pdsc/"
+	done
+fi
 
 # The programs, as they are on this Mac. cp keeps no owner and drops the
 # setuid bits: the manifest (hfs-chown.py) puts back what is not root's or
@@ -154,6 +207,26 @@ cat >> "$man" <<EOF
 /private/etc/sudoers 0 0 440
 /private/var/db/sudo 0 0 700
 EOF
+
+if [ "$fs" = apfs ]; then
+	# Copied by root: owners and set-id bits are the host's already; the
+	# manifest's lines that are not root's, and the modes, by hand.
+	chown -R 0:0 "$mnt/private/etc" "$mnt/System" "$mnt/Library" "$mnt/Applications" "$mnt/Volumes" "$mnt/sbin" 2>/dev/null || true
+	while read -r path uid gid mode; do
+		case $path in ""|\#*) continue ;; esac
+		[ -e "$mnt$path" ] || continue
+		chown -h "$uid:$gid" "$mnt$path"
+		[ -L "$mnt$path" ] || chmod "$mode" "$mnt$path"
+	done < "$man"
+	chown -R 0:0 "$pmnt" 2>/dev/null || true
+	sync
+	diskutil quiet unmount "$pmnt"
+	diskutil quiet unmount "$mnt"
+	hdiutil detach -quiet "$cdev"
+	cdev=
+	echo "$out: $(du -h "$out" | cut -f1), system volume $(cat "$out.uuid")"
+	exit 0
+fi
 
 sync
 hdiutil detach -quiet "$mnt"

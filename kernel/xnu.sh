@@ -17,6 +17,9 @@
 #                           lowered: Binaryen's lowering fails on locore.s's table.get)
 #   kernel/xnu.sh image     vendor/build/xnu/root.img: HFS+ root of this Mac's macOS
 #                           (kernel/tools/xnu-rootfs.sh)
+#   sudo kernel/xnu.sh image-apfs  vendor/build/xnu/root-apfs.img: the same on APFS (a container
+#                           with the system and a Preboot volume), which boot prefers when it
+#                           exists (ROOT=hfs for root.img); needs root and the kexts (kc)
 #   kernel/xnu.sh kc        vendor/build/xnu/kexts.kwkc: closed kexts (APFS and what it
 #                           needs) from this Mac's kernelcache of the same XNU, for the kext
 #                           bridge (kernel/tools/xnu-kc.py); boot attaches it as a disk
@@ -198,6 +201,11 @@ do_image() {
 	"$tools/xnu-rootfs.sh" "$out/root.img" "${SIZE:-10g}"
 }
 
+do_image_apfs() {
+	"$tools/xnu-rootfs.sh" "$out/root-apfs.img" "${SIZE:-10g}" apfs
+	chown "$(stat -f %u "$0"):$(stat -f %g "$0")" "$out/root-apfs.img" "$out/root-apfs.img.uuid"
+}
+
 # Multi-user from root.img: launchd, then getty and login on the console.
 # kexts.kwkc (kc) rides along as the second disk unless KEXTS=0. fips_mode=64
 # is corecrypto's own boot-arg to skip its integrity self-test: the packer
@@ -205,16 +213,24 @@ do_image() {
 do_boot() {
 	cd "$root"
 	kexts=
+	rootimg=$out/root.img
+	bootargs="fips_mode=64"
+	if [ "${ROOT:-apfs}" = apfs ] && [ -f "$out/root-apfs.img.uuid" ]; then
+		# The APFS root, by its volume's UUID (IOFindBSDRoot): the kexts find it.
+		rootimg=$out/root-apfs.img
+		bootargs="$bootargs rd=uuid boot-uuid=$(cat "$out/root-apfs.img.uuid")"
+		KEXTS=1
+	fi
 	if [ "${KEXTS:-1}" != 0 ] && [ -f "$out/kexts.kwkc" ]; then
 		kexts="--disk $out/kexts.kwkc"
-		case " $* " in
-		*" --append "*) ;;
-		*) set -- --append "fips_mode=64" "$@" ;;
-		esac
 	fi
+	case " $* " in
+	*" --append "*) ;;
+	*) set -- --append "$bootargs" "$@" ;;
+	esac
 	# shellcheck disable=SC2086
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
-		--kernel "$out/obj/RELEASE_ARM64_WASM/kernel.wasm" --initrd none --disk "$out/root.img" \
+		--kernel "$out/obj/RELEASE_ARM64_WASM/kernel.wasm" --initrd none --disk "$rootimg" \
 		$kexts --distro none --no-net --mem "$MEM" "$@"
 }
 
@@ -234,10 +250,11 @@ case "${1:-all}" in
 src) do_src ;;
 kernel) do_kernel ;;
 image) do_image ;;
+image-apfs) do_image_apfs ;;
 kc) do_kc ;;
 all) do_src; do_kernel; do_image ;;
 boot) shift; do_boot "$@" ;;
 priv) do_priv ;;
 export) do_export ;;
-*) echo "usage: $0 src|kernel|kc|image|all|boot [ARGS]|priv|export" >&2; exit 2 ;;
+*) echo "usage: $0 src|kernel|kc|image|image-apfs|all|boot [ARGS]|priv|export" >&2; exit 2 ;;
 esac
