@@ -2199,8 +2199,10 @@ parts that are easy to get wrong.
   request to another host (not one a tunnel routes: that goes to the
   tunnel, net-tunnel.ts) goes to the backend's optional `ping` (3 s, at
   most 64 in flight, more are dropped), and the reply carries the guest's
-  id, sequence and data. Neither built-in backend has `ping` (it is a hook
-  for other backends; `fetchRoutes` forwards it), and without it the
+  id, sequence and data. `directBackend()` has one (the host's `ping -n
+  -c 1 -W` per request: Node has no ICMP sockets; the round-trip time the
+  guest prints includes spawning it), `wispBackend()` has none
+  (`fetchRoutes` forwards the inner backend's), and without one the
   gateway answers ICMP administratively prohibited.
 - A UDP flow is a guest port and one remote address and port (replies
   from anywhere else are not delivered); it closes after `UDP_IDLE_MS`
@@ -2210,7 +2212,7 @@ parts that are easy to get wrong.
   exceed the MTU (kwnet takes any frame); the guest's may not (no IP
   fragments, except to a tunnel).
 - `directBackend()` (Node only, the CLI's default) uses host sockets (a
-  connected `dgram` socket per UDP flow) and `dns.lookup`. With
+  connected `dgram` socket per UDP flow), `dns.lookup` and `ping(8)`. With
   `hostLoopback`, 10.0.2.2 goes to the host's 127.0.0.1.
 - `wispBackend()` multiplexes connections and UDP flows (stream type 2,
   one DATA packet per datagram, no credit; dropped while the WebSocket

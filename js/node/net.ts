@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// NetStack backend for Node: real TCP and UDP sockets and the host resolver.
+// NetStack backend for Node: real TCP and UDP sockets, the host resolver and
+// the host's ping(8) for the guest's echo requests.
 //
 // The guest reaches whatever this machine can reach, as this process. Use
 // it with `new NetStack({ backend: directBackend(), hostLoopback: true })`
@@ -8,6 +9,7 @@
 import net from "node:net";
 import dgram from "node:dgram";
 import dns from "node:dns";
+import { execFile } from "node:child_process";
 import { UDP_QUEUE, type NetBackend } from "../core/net.ts";
 
 const CONNECT_TIMEOUT_MS = 20000;
@@ -89,6 +91,18 @@ export function directBackend(): NetBackend {
 					if (err) reject(err);
 					else resolve(addrs.map((a) => a.address));
 				});
+			});
+		},
+		// Node has no ICMP sockets: one request through the host's ping(8),
+		// which needs no privilege. `host` is a dotted quad from the stack
+		// (never guest text). -n: no reverse lookup; -c 1: one request; the
+		// wait for its reply is -W, in milliseconds on macOS and in seconds
+		// on Linux (iputils and BusyBox alike). Exit 0 means it answered;
+		// anything else (no reply, no ping on PATH) is no reply.
+		ping(host, timeoutMs) {
+			const wait = process.platform === "darwin" ? String(timeoutMs) : String(Math.max(1, Math.ceil(timeoutMs / 1000)));
+			return new Promise((resolve) => {
+				execFile("ping", ["-n", "-c", "1", "-W", wait, host], { timeout: timeoutMs + 1000 }, (err) => resolve(!err));
 			});
 		},
 		/** Destroy every open socket. */
