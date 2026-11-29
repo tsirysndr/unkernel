@@ -10,11 +10,18 @@ NetBSD's `sys/arch/usermode` (the kernel as a hosted process) with its
 three host mechanisms replaced.
 
 State (2026-11-28): `kernel/netbsd.sh boot` boots the GENERIC kernel
-(the lowered 32-bit module) on the SDK host multi-user from a 512 MiB
+(the lowered 32-bit module) on the SDK host multi-user from a 1 GiB
 FFSv2 disk of NetBSD 11.1's evbarm64 base and etc sets: `/etc/rc` runs
 (syslogd, securelevel 1), getty prints `login:` on the console, root
-logs in without a password, and `shutdown -p now` powers off (exit 0);
-writes persist across boots. About 26 s from rc's start to the login
+logs in without a password (and sees neofetch, from root's `.profile`),
+and `shutdown -p now` powers off (exit 0); writes persist across boots.
+The `image` step sets up pkgin and installs `IMAGE_PKGS` (default
+`neofetch`, which brings bash) in one boot of the fresh image: `pkg_add
+pkgin` from 11.1's binary packages over FTP (`/etc/pkg_install.conf`:
+`PKG_PATH`, which libfetch can list, unlike HTTP, and `CHECK_OSABI=no`
+for the 11.99 kernel), then `pkgin -y install` from the same packages over
+HTTP (`/usr/pkg/etc/pkgin/repositories.conf`), so `pkgin install NAME`
+works in the guest too. About 26 s from rc's start to the login
 prompt (Node 24, M-series Mac). dhcpcd configures `kwnet0` from the
 host's stack (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3): `ping`,
 DNS and HTTP (`ftp -o - http://example.com/`) work through the CLI's

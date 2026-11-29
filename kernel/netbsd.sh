@@ -42,6 +42,13 @@ RESCUE_URL=${RESCUE_URL:-https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/evbarm-aa
 RESCUE_SHA512=6480a08c405c69db275e52f8f3a49362c05e7b4dafaede34b3d0350d86b0b9205c31a7702b274f915f710cb6ef62c3ddc3fc70b03e79c3681d4629bdf2eed6c0
 # The disk image: the same release's base and etc sets.
 SETS_URL=${SETS_URL:-https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/evbarm-aarch64/binary/sets}
+# 11.1's binary packages: for pkg_add (which bootstraps pkgin in the image)
+# over FTP, which libfetch can list (pkg_add resolves names and dependencies
+# from the directory listing; over HTTP it cannot); for pkgin over HTTP (it
+# needs only pkg_summary.gz; cdn.netbsd.org redirects the release name to
+# the quarterly branch, which a file fetch follows).
+PKGS_URL=${PKGS_URL:-ftp://ftp.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.1/All}
+PKGIN_URL=${PKGIN_URL:-http://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.1/All}
 BASE_SHA512=e39dd71119b207c8dedd03875ec2eac6b11674acfba1ba33312ac98ed0aa77726a24b16e19db1bd1013dad64c399f6a68aaccedc8c3a2aa1d5ac2e2bcac391fe
 ETC_SHA512=d2254b0d1e7f9cbf643959afb03e7145228af57eab355888c2c0328bc2f2edecf8dcdf47ced8594bf43d111f625dbf79da2994b79409d8c75c871c65939de194
 
@@ -231,11 +238,48 @@ kernfs		/kern		kernfs	rw		0 0
 procfs		/proc		procfs	rw		0 0
 tmpfs		/tmp		tmpfs	rw,-m1777	0 0
 FSTAB
+	# pkg_add's repository ($PKGS_URL), CHECK_OSABI=no for the 11.99 kernel
+	# on 11.1's packages; pkgin's repository (the package keeps an existing
+	# repositories.conf); then neofetch at login.
+	cat > "$stage/etc/pkg_install.conf" <<CONF
+PKG_PATH=$PKGS_URL
+CHECK_OSABI=no
+CONF
+	mkdir -p "$stage/usr/pkg/etc/pkgin"
+	echo "$PKGIN_URL" > "$stage/usr/pkg/etc/pkgin/repositories.conf"
+	cat >> "$stage/root/.profile" <<'PROFILE'
+
+# unkernel (kernel/netbsd.sh image): neofetch at login
+[ -x /usr/pkg/bin/neofetch ] && neofetch
+PROFILE
 	python3 -I "$root/kernel/tools/netbsd-image-spec.py" "$stage" > "$out/image.spec"
 	rm -f "$out/netbsd.img"
-	"$tools/bin/nbmakefs" -t ffs -B le -o version=2 -s 512m -N "$stage/etc" \
+	# density: an inode per 8 KiB (makefs otherwise makes just enough inodes
+	# for the staged files, and pkgin's installs then fail with "no inodes
+	# free").
+	"$tools/bin/nbmakefs" -t ffs -B le -o version=2,density=8192 -s 1g -N "$stage/etc" \
 		-F "$out/image.spec" "$out/netbsd.img" "$stage"
 	ls -l "$out/netbsd.img"
+	install_pkgs
+}
+
+# The packages the image ships (IMAGE_PKGS; empty: none), installed in one
+# boot of the fresh image, which writes the disk in place (a network is
+# needed): pkg_add bootstraps pkgin, which installs them. Root's .profile
+# runs neofetch at login.
+IMAGE_PKGS=${IMAGE_PKGS-neofetch}
+install_pkgs() {
+	[ -n "$IMAGE_PKGS" ] || return 0
+	local log=$out/pkgs.log
+	echo "image: installing pkgin with pkg_add, then $IMAGE_PKGS with pkgin, in a boot of netbsd.img ($log)"
+	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+		$(kernel_args) --initrd none --disk "$out/netbsd.img" \
+		--append "root=ld0a" --distro none --mem 512 \
+		--timeout 1500 --input "root
+pkg_add pkgin && pkgin -y update && pkgin -y install $IMAGE_PKGS && echo KW-PKGS-\"OK\"; shutdown -p now
+" --input-delay 90 < /dev/null > "$log" 2>&1) || true
+	# The marker is quoted in the typed (echoed) command, whole in the output.
+	grep -q '^KW-PKGS-OK' "$log" || { echo "image: installing $IMAGE_PKGS failed (see $log)" >&2; exit 1; }
 }
 
 # Multi-user from netbsd.img: rc, then getty and login on the console.
