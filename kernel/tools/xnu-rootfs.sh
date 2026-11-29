@@ -50,6 +50,18 @@ done
 for d in bin sbin usr/bin usr/sbin usr/libexec usr/lib usr/share; do
 	cp -RPp "/$d" "$mnt/usr/../$d" 2>/dev/null || true
 done
+# The few programs only root can read (sudo, visudo): from a copy root
+# made readable (XNU_PRIV, `kernel/xnu.sh priv` says how); the manifest
+# below gives them their modes back.
+priv=${XNU_PRIV:-$here/../../vendor/build/xnu/priv}
+for f in usr/bin/sudo usr/sbin/visudo; do
+	if [ -r "$priv/$f" ]; then
+		cp "$priv/$f" "$mnt/$f"
+	else
+		echo "xnu-rootfs: no /$f (kernel/xnu.sh priv)" >&2
+	fi
+done
+mkdir -p "$mnt/private/var/db/sudo"
 cp /System/Library/CoreServices/SystemVersion.plist "$mnt/System/Library/CoreServices/"
 # The time zone database (tzinit's boot task), UTC by default.
 mkdir -p "$mnt/private/var/db"
@@ -140,6 +152,7 @@ cat >> "$man" <<EOF
 /private/etc/master.passwd 0 0 600
 /private/etc/sudoers.d/unkernel 0 0 440
 /private/etc/sudoers 0 0 440
+/private/var/db/sudo 0 0 700
 EOF
 
 sync
