@@ -12,24 +12,25 @@
 #   kernel/xnu.sh src       clone XNU, libpthread, HFS and AvailabilityVersions into
 #                           vendor/src, apply the patches (branch kw-wasm)
 #   kernel/xnu.sh kernel    zig build (kwemu), the Kernel.framework headers, the kexts
-#                           (vendor/build/xnu/libkwkexts.a), the kernel; lowered to
-#                           vendor/build/xnu/xnu32.wasm
+#                           (vendor/build/xnu/libkwkexts.a), the kernel: a wasm64 module,
+#                           vendor/build/xnu/obj/RELEASE_ARM64_WASM/kernel.wasm (not
+#                           lowered: Binaryen's lowering fails on locore.s's table.get)
 #   kernel/xnu.sh image     vendor/build/xnu/root.img: HFS+ root of this Mac's macOS
 #                           (kernel/tools/xnu-rootfs.sh)
 #   kernel/xnu.sh all       src, kernel, image
 #   kernel/xnu.sh boot [ARGS]  boot multi-user from root.img (--disk) to a console login
-#   MEM=MiB kernel/xnu.sh boot  memory (default 2048)
+#   MEM=MiB kernel/xnu.sh boot  memory (default 1024)
 #   kernel/xnu.sh export    re-export kernel/patches/xnu from branch kw-wasm
 #
 # Needs clang and lld 22 from Homebrew (LLVM_BIN, WASM_LD override them),
-# Xcode's clang (MIG), Zig 0.16, Binaryen, Node 24 with JSPI.
+# Xcode's clang (MIG), Zig 0.16, Node 24 with JSPI and memory64.
 
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 vsrc=$root/vendor/src
 src=$vsrc/xnu
 out=$root/vendor/build/xnu
-MEM=${MEM:-2048}
+MEM=${MEM:-1024}
 XNU_TAG=${XNU_TAG:-xnu-11417.140.69}			# macOS 15.6
 XNU_BASE=43a90889846e00bfb5cf1d255cdc0a701a1e05a4	# $XNU_TAG
 PTHREAD_TAG=${PTHREAD_TAG:-libpthread-536}
@@ -38,7 +39,6 @@ AV_TAG=${AV_TAG:-AvailabilityVersions-157.2}
 OSS=https://github.com/apple-oss-distributions
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
 WASM_LD=${WASM_LD:-/opt/homebrew/bin/wasm-ld}
-WASM_OPT=${WASM_OPT:-wasm-opt}
 tools=$root/kernel/tools
 
 clone() {	# repo tag dir
@@ -147,11 +147,7 @@ do_kernel() {
 	do_kexts
 	rm -f "$out/obj/RELEASE_ARM64_WASM/kernel.wasm"
 	xnu_make > "$out/build.log" 2>&1 || { grep -m20 "error:" "$out/build.log"; exit 1; }
-	"$WASM_OPT" -g --memory64-lowering --table64-lowering -O2 --enable-bulk-memory \
-		--enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals \
-		--enable-exception-handling --enable-gc --enable-reference-types \
-		"$out/obj/RELEASE_ARM64_WASM/kernel.wasm" -o "$out/xnu32.wasm"
-	ls -l "$out/obj/RELEASE_ARM64_WASM/kernel.wasm" "$out/xnu32.wasm"
+	ls -l "$out/obj/RELEASE_ARM64_WASM/kernel.wasm"
 }
 
 do_image() {
@@ -162,7 +158,7 @@ do_image() {
 do_boot() {
 	cd "$root"
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
-		--kernel "$out/xnu32.wasm" --initrd none --disk "$out/root.img" \
+		--kernel "$out/obj/RELEASE_ARM64_WASM/kernel.wasm" --initrd none --disk "$out/root.img" \
 		--distro none --no-net --mem "$MEM" "$@"
 }
 
