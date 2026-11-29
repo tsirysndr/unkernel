@@ -1,0 +1,36 @@
+From 2b6bbe06a0c56709466c1d9cc80779b1db0e4bcb Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 08:30:00 +0300
+Subject: [PATCH] wasm: do not ask taskgated about exec images
+
+Without AMFI no signature is CS_SIGNED, so every exec after launchd
+set the task access port waited on taskgated, taskgated's own exec
+included: launchd's jobs never started.
+---
+ bsd/kern/kern_exec.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 240bbf6..7d2694f 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7876,6 +7876,16 @@ process_signature(proc_t p, struct image_params *imgp)
+ 	 * attached (likely, but not necessarily by a previous run through the taskgated
+ 	 * path), or that will now be attached by taskgated. */
+ 
++#if defined(__wasm__)
++	/*
++	 * No AMFI (bsd/dev/wasm/kw_amfi.c) marks validated signatures
++	 * CS_SIGNED, so every exec would ask taskgated, taskgated's own
++	 * included, and deadlock. Nothing enforces signatures here: skip it.
++	 */
++	error = 0;
++	goto done;
++#endif /* __wasm__ */
++
+ 	kr = task_get_task_access_port(proc_task(p), &port);
+ 	if (KERN_SUCCESS != kr || !IPC_PORT_VALID(port)) {
+ 		error = 0;
+-- 
+2.53.0
+
