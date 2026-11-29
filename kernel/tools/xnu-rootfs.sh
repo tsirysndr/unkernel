@@ -17,8 +17,10 @@
 # afterwards with hfs-chown.py. apfs must run as root (sudo): APFS has no
 # offline editing, and only root can make files root's. The container holds
 # the system volume Macintosh and a Preboot volume with a copy of the
-# cryptex path (PID 1's ignition mounts it over /System/Volumes/Preboot);
-# OUT.img.uuid gets the system volume's UUID, for rd=uuid boot-uuid=.
+# cryptex path's directories (PID 1's ignition would mount it over
+# /System/Volumes/Preboot);
+# OUT.img.uuid gets the system volume's UUID, for rd=uuid boot-uuid=. The
+# default size holds this Mac's user space with about 2 GB to spare.
 set -eu
 
 out=$1
@@ -87,14 +89,11 @@ ln -s "$dsc" "$mnt/System/Library/dyld"
 for f in "$dsc"/dyld_shared_cache_arm64e*; do
 	cp "$f" "$mnt$dsc/"
 done
-# On APFS the Preboot volume, mounted over /System/Volumes/Preboot by PID
-# 1's ignition when it gets that far, carries the cryptex path too.
+# On APFS the Preboot volume gets the cryptex path's directories only: PID
+# 1's ignition would mount it over /System/Volumes/Preboot, and does not
+# get that far; the cache is 1.6 GB.
 if [ "$fs" = apfs ]; then
-	pdsc=$pmnt${dsc#/System/Volumes/Preboot}
-	mkdir -p "$pdsc"
-	for f in "$dsc"/dyld_shared_cache_arm64e*; do
-		cp "$f" "$pdsc/"
-	done
+	mkdir -p "$pmnt${dsc#/System/Volumes/Preboot}"
 fi
 
 # The programs, as they are on this Mac. cp keeps no owner and drops the
