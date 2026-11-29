@@ -18,8 +18,8 @@
 #   kernel/xnu.sh image     vendor/build/xnu/root.img: HFS+ root of this Mac's macOS
 #                           (kernel/tools/xnu-rootfs.sh)
 #   sudo kernel/xnu.sh image-apfs  vendor/build/xnu/root-apfs.img: the same on APFS (a container
-#                           with the system and a Preboot volume), which boot prefers when it
-#                           exists (ROOT=hfs for root.img); needs root and the kexts (kc)
+#                           with the system and a Preboot volume), which ROOT=apfs boot
+#                           uses; needs root and the kexts (kc); does not boot yet
 #   kernel/xnu.sh kc        vendor/build/xnu/kexts.kwkc: closed kexts (APFS and what it
 #                           needs) from this Mac's kernelcache of the same XNU, for the kext
 #                           bridge (kernel/tools/xnu-kc.py); boot attaches it as a disk
@@ -215,8 +215,9 @@ do_boot() {
 	kexts=
 	rootimg=$out/root.img
 	bootargs="fips_mode=64"
-	if [ "${ROOT:-apfs}" = apfs ] && [ -f "$out/root-apfs.img.uuid" ]; then
-		# The APFS root, by its volume's UUID (IOFindBSDRoot): the kexts find it.
+	if [ "${ROOT:-hfs}" = apfs ] && [ -f "$out/root-apfs.img.uuid" ]; then
+		# The APFS root, by its volume's UUID (IOFindBSDRoot): the kexts find
+		# it, and do not publish it yet (the authenticated-root check).
 		rootimg=$out/root-apfs.img
 		bootargs="$bootargs rd=uuid boot-uuid=$(cat "$out/root-apfs.img.uuid")"
 		KEXTS=1
