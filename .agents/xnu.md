@@ -144,12 +144,19 @@ the files root's as on macOS, the system volume's UUID in
 `root-apfs.img.uuid`), and `ROOT=apfs kernel/xnu.sh boot` roots on it
 through the kexts (`rd=uuid boot-uuid=`): the container mounts, the root
 hash iBoot would forward is missing ("Need authenticator", the volume is
-not sealed, so the live file system is mounted), and launchd is loaded
-from it. PID 1's ignition (libignition, run by dyld in every process 1)
-asks the root for its container's Preboot volume (`fsctl` 'J' on `/`);
-on HFS it fails and dyld goes on without it. The cryptex stage (an
-Image4-signed OS.dmg) is the open question after that. `kw_init=PATH`
-runs another program as process 1 (a shell, for a look around).
+not sealed, so the live file system is mounted), launchd boots from it to
+the login prompt, and writes reach the image (the nub answers the
+driver's flushes, `doSynchronize` and `doSynchronizeCache`, with kwblk's).
+The root is one flat volume, not macOS's System, Data and VM volume
+group: the apfs_boot_util boot tasks (the mount phases) are stubbed, and
+the image's volumes have ownership enabled while they are filled (an
+image's default records every file as uid 99, and XNU maps a dyld cache
+only when root owns it). PID 1's ignition (libignition, run by dyld in
+every process 1) asks the root for its container's Preboot volume
+(`fsctl` 'J' on `/`), fails on both roots, and dyld goes on without it;
+the cryptex stage (an Image4-signed OS.dmg) is the open question after
+that. `kw_init=PATH` runs another program as process 1 (a shell, for a
+look around).
 
 ## What XNU needed
 
@@ -231,10 +238,14 @@ memory:
   arm64 and `sw_vers` macOS 15.6. `brew` and `port` are in
   /opt/homebrew/bin and /opt/local/bin.
 - corecrypto's FIPS self-tests pass in user space.
-- With the kexts (2026-11-29): eight closed kexts start, launchd boots
+- With the kexts (2026-11-29): nine closed kexts start, launchd boots
   to the login prompt (about 8 minutes), the disks are IOMedia (`rd=disk0`
   takes the root from one), and root mounts a volume of an APFS image on
   the third disk with `mount_apfs /dev/disk3s1 /Volumes`.
+- On the APFS root (2026-11-29, `ROOT=apfs`, 2 GiB): the container
+  mounts about 2 minutes in, launchd boots to the login prompt in about
+  6 minutes, `mount` shows `/dev/disk1s1 on / (apfs, local, journaled)`,
+  a file written and synced reads back, `sudo -n id` is root.
 
 ## Running
 

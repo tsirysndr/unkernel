@@ -1,4 +1,4 @@
-From 79fba44f2af6a3b621084abfc9f31c60fb332c63 Mon Sep 17 00:00:00 2001
+From af1ead356d74b4336c65b3288dc056823d593d56 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 16:05:00 +0300
 Subject: [PATCH] wasm: what AppleImage4 reads from the device tree
