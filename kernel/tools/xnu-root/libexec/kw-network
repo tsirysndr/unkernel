@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+#
+# The XNU guest's network (kernel/tools/xnu-rootfs.sh, launchd's
+# com.unkernel.network): the host's stack is at fixed addresses (js.md,
+# Network), so en0 is configured by hand, with no configd or DHCP client.
+if /sbin/ifconfig en0 >/dev/null 2>&1; then
+	/sbin/ifconfig en0 inet 10.0.2.15 netmask 255.255.255.0 up
+	/sbin/route -n add default 10.0.2.2 >/dev/null
+	printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
+fi
+exit 0

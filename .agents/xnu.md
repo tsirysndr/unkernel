@@ -227,6 +227,23 @@ set setuid bits. `kernel/tools/hfs-chown.py` rewrites owners and modes in
 the catalog offline: everything goes to root, except what the manifest
 (collected from the source files) says.
 
+## The network
+
+`bsd/dev/wasm/kwnet.c` is en0: the host's network through the four
+imports the BSD ports' kwnet uses (`wasm_driver_net_init/send/rx_len/
+recv`, frames for us on IRQ 2, drained by a thread into `ifnet_input`),
+a legacy-model Ethernet ifnet on the kernel's own Ethernet family
+functions, as `if_fake.c` builds one. The host's stack has fixed
+addresses (js.md, Network), so launchd's `com.unkernel.network` job runs
+`/usr/libexec/kw-network` (`kernel/tools/xnu-root/libexec`): en0 is
+10.0.2.15/24, the default route 10.0.2.2, `/etc/resolv.conf` names
+10.0.2.3; there is no configd or DHCP client. `ping 10.0.2.2`, `dig` and
+`nslookup` work; `getaddrinfo` (so `ping example.com`) goes through
+libinfo to mDNSResponder, which is not running (open). Device switch
+entries kexts register are retyped (`cdevsw_add`, `bdevsw_add`): the
+SDK's macros put `enodev()` in every slot, and `mmread`/`mmwrite` take
+the three arguments the switch passes.
+
 ## Milestones
 
 As of 2026-11-29 on one CPU, an M-series Mac host with 1 GiB of guest
@@ -242,6 +259,9 @@ memory:
   to the login prompt (about 8 minutes), the disks are IOMedia (`rd=disk0`
   takes the root from one), and root mounts a volume of an APFS image on
   the third disk with `mount_apfs /dev/disk3s1 /Volumes`.
+- Network (2026-11-29): en0 comes up on the host's stack; `ping
+  10.0.2.2` answers in 0.3 ms, `dig example.com @10.0.2.3` and
+  `nslookup example.com` resolve.
 - On the APFS root (2026-11-29, `ROOT=apfs`, 2 GiB): the container
   mounts about 2 minutes in, launchd boots to the login prompt in about
   6 minutes, `mount` shows `/dev/disk1s1 on / (apfs, local, journaled)`,
@@ -278,7 +298,9 @@ Boot args (`osfmk/wasm/trap.c`, `intr.c`):
 - sudo is not in macOS's /usr/bin as copied. It is setuid root and not
   readable by an ordinary user, so the image has its configuration but not
   the program.
-- One CPU (`ml_set_max_cpus(1)`); no network.
+- One CPU (`ml_set_max_cpus(1)`).
+- Names resolve with `dig` and `nslookup`, not through libinfo (no
+  mDNSResponder).
 - The kext CPU runs without the JIT (`kw_set_jit`): the host's slots
   are one CPU's per instance.
 - `MEM` is 2048 by default: XNU sizes its kmem ranges from the memory

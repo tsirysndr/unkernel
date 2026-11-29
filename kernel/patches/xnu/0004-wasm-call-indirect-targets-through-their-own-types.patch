@@ -1,4 +1,4 @@
-From 9b4cbe3edee859c8b58bb2172308ee8a557e2848 Mon Sep 17 00:00:00 2001
+From 0429124cec5e81a65b383aa288ab2de1b2761df8 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 01:05:00 +0300
 Subject: [PATCH] wasm: call indirect targets through their own types
@@ -9,6 +9,8 @@ and strategy routines return void.
 ---
  bsd/dev/arm/systemcalls.c      |  16 +++++
  bsd/dev/arm64/conf.c           |  16 +++++
+ bsd/dev/mem.c                  |   9 +--
+ bsd/kern/bsd_stubs.c           |  67 ++++++++++++++++++++
  bsd/kern/subr_xxx.c            | 112 +++++++++++++++++++++++++++++++++
  bsd/miscfs/specfs/spec_vnops.c |   6 ++
  bsd/sys/conf.h                 |  30 +++++++++
@@ -19,7 +21,7 @@ and strategy routines return void.
  iokit/IOKit/IOService.h        |  15 ++---
  iokit/Kernel/IOService.cpp     |  54 +++++++++++-----
  osfmk/kern/thread_call.c       |   9 +++
- 12 files changed, 258 insertions(+), 26 deletions(-)
+ 14 files changed, 330 insertions(+), 30 deletions(-)
 
 diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
 index 0906700..a92a830 100644
@@ -91,6 +93,148 @@ index 9dece79..4022f98 100644
  
  struct cdevsw cdevsw[] = {
  	/*
+diff --git a/bsd/dev/mem.c b/bsd/dev/mem.c
+index c64e636..2034cce 100644
+--- a/bsd/dev/mem.c
++++ b/bsd/dev/mem.c
+@@ -107,19 +107,20 @@ extern boolean_t kernacc(off_t, size_t );
+ 
+ static SECURITY_READ_ONLY_LATE(caddr_t) devzerobuf;
+ 
+-int mmread(dev_t dev, struct uio *uio);
+-int mmwrite(dev_t dev, struct uio *uio);
++/* The switch calls them as d_read_t and d_write_t: their types exactly (wasm). */
++int mmread(dev_t dev, struct uio *uio, int flag);
++int mmwrite(dev_t dev, struct uio *uio, int flag);
+ int mmioctl(dev_t dev, u_long cmd, caddr_t data, int flag, struct proc *p);
+ int mmrw(dev_t dev, struct uio *uio, enum uio_rw rw);
+ 
+ int
+-mmread(dev_t dev, struct uio *uio)
++mmread(dev_t dev, struct uio *uio, __unused int flag)
+ {
+ 	return mmrw(dev, uio, UIO_READ);
+ }
+ 
+ int
+-mmwrite(dev_t dev, struct uio *uio)
++mmwrite(dev_t dev, struct uio *uio, __unused int flag)
+ {
+ 	return mmrw(dev, uio, UIO_WRITE);
+ }
+diff --git a/bsd/kern/bsd_stubs.c b/bsd/kern/bsd_stubs.c
+index fb05d21..0bad104 100644
+--- a/bsd/kern/bsd_stubs.c
++++ b/bsd/kern/bsd_stubs.c
+@@ -135,6 +135,11 @@ bdevsw_isfree(int index)
+  *	looking for a free slot at the absolute value of index,
+  *	instead of starting at 0
+  */
++#if defined(__wasm__)
++static void kw_cdevsw_retype(struct cdevsw *sw);
++static void kw_bdevsw_retype(struct bdevsw *sw);
++#endif
++
+ int
+ bdevsw_add(int index, const struct bdevsw * bsw)
+ {
+@@ -144,6 +149,9 @@ bdevsw_add(int index, const struct bdevsw * bsw)
+ 		index = -1;
+ 	} else {
+ 		bdevsw[index] = *bsw;
++#if defined(__wasm__)
++		kw_bdevsw_retype(&bdevsw[index]);
++#endif
+ 	}
+ 	lck_mtx_unlock(&devsw_lock_list_mtx);
+ 	return index;
+@@ -162,6 +170,12 @@ bdevsw_remove(int index, const struct bdevsw * bsw)
+ 	}
+ 
+ 	devsw = &bdevsw[index];
++#if defined(__wasm__)
++	struct bdevsw retyped = *bsw;
++
++	kw_bdevsw_retype(&retyped);
++	bsw = &retyped;
++#endif
+ 	lck_mtx_lock_spin(&devsw_lock_list_mtx);
+ 	if ((memcmp((const char *)devsw, (const char *)bsw, sizeof(struct bdevsw)) != 0)) {
+ 		index = -1;
+@@ -225,6 +239,50 @@ cdevsw_isfree(int index)
+  *		which will stomp on free-slot based assignments that happen
+  *		before them.  -24 is currently a safe starting point.
+  */
++#if defined(__wasm__)
++/*
++ * Kexts fill their switches with enodev() and nulldev() cast to each
++ * slot's type, as the SDK's eno_* macros do; a wasm indirect call of
++ * another type traps, so each slot gets its own (conf.h, subr_xxx.c).
++ */
++#define KW_RETYPE(field, eno, nul) do {                                 \
++	void *fp_ = (void *)(uintptr_t)(sw->field);                     \
++	if (fp_ == (void *)(uintptr_t)&enodev) {                        \
++	        sw->field = (eno);                                      \
++	} else if (fp_ == (void *)(uintptr_t)&nulldev ||                \
++	    fp_ == (void *)(uintptr_t)&nullop) {                        \
++	        sw->field = (nul);                                      \
++	}                                                               \
++} while (0)
++
++static void
++kw_cdevsw_retype(struct cdevsw *sw)
++{
++	KW_RETYPE(d_open, &enodev_opcl, &nulldev_opcl);
++	KW_RETYPE(d_close, &enodev_opcl, &nulldev_opcl);
++	KW_RETYPE(d_read, &enodev_rdwrt, &nulldev_rdwrt);
++	KW_RETYPE(d_write, &enodev_rdwrt, &nulldev_rdwrt);
++	KW_RETYPE(d_ioctl, &enodev_ioctl, &nulldev_ioctl);
++	KW_RETYPE(d_stop, &enodev_stop, &nulldev_stop);
++	KW_RETYPE(d_reset, &enodev_reset, &nulldev_reset);
++	KW_RETYPE(d_select, &enodev_select, &nulldev_select);
++	KW_RETYPE(d_mmap, &enodev_mmap, &enodev_mmap);
++	KW_RETYPE(d_strategy, &enodev_strategy, &enodev_strategy);
++}
++
++static void
++kw_bdevsw_retype(struct bdevsw *sw)
++{
++	KW_RETYPE(d_open, &enodev_opcl, &nulldev_opcl);
++	KW_RETYPE(d_close, &enodev_opcl, &nulldev_opcl);
++	KW_RETYPE(d_strategy, &enodev_strategy, &enodev_strategy);
++	KW_RETYPE(d_ioctl, &enodev_ioctl, &nulldev_ioctl);
++	KW_RETYPE(d_dump, &enodev_dump, &enodev_dump);
++	KW_RETYPE(d_psize, &enodev_psize, &enodev_psize);
++}
++#undef KW_RETYPE
++#endif /* __wasm__ */
++
+ int
+ cdevsw_add(int index, const struct cdevsw * csw)
+ {
+@@ -234,6 +292,9 @@ cdevsw_add(int index, const struct cdevsw * csw)
+ 		index = -1;
+ 	} else {
+ 		cdevsw[index] = *csw;
++#if defined(__wasm__)
++		kw_cdevsw_retype(&cdevsw[index]);
++#endif
+ 	}
+ 	lck_mtx_unlock(&devsw_lock_list_mtx);
+ 	return index;
+@@ -252,6 +313,12 @@ cdevsw_remove(int index, const struct cdevsw * csw)
+ 	}
+ 
+ 	devsw = &cdevsw[index];
++#if defined(__wasm__)
++	struct cdevsw retyped = *csw;
++
++	kw_cdevsw_retype(&retyped);
++	csw = &retyped;
++#endif
+ 	lck_mtx_lock_spin(&devsw_lock_list_mtx);
+ 	if ((memcmp((const char *)devsw, (const char *)csw, sizeof(struct cdevsw)) != 0)) {
+ 		index = -1;
 diff --git a/bsd/kern/subr_xxx.c b/bsd/kern/subr_xxx.c
 index e62c6a4..331f2c0 100644
 --- a/bsd/kern/subr_xxx.c

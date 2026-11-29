@@ -1,4 +1,4 @@
-From 761131b70e13e04a435b3d9551ae0e3cf7bbb96d Mon Sep 17 00:00:00 2001
+From ea5c9dd6e6eec2188065c27518d2a698e9434084 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sun, 29 Nov 2026 15:40:00 +0300
 Subject: [PATCH] wasm: the host's disks as IOBlockStorageDevices

@@ -1,0 +1,283 @@
+From f6513eac2bdbe270c4036b10891edbf5432b823c Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 29 Nov 2026 22:18:52 +0300
+Subject: [PATCH] wasm: kwnet, the host's network as en0
+
+The same four imports the BSD ports' kwnet uses, on a legacy-model
+Ethernet ifnet with the kernel's own Ethernet family functions: frames
+the host has for us raise IRQ 2 and a thread drains them into the input
+path.
+---
+ bsd/conf/files.wasm  |   1 +
+ bsd/dev/wasm/kwnet.c | 222 +++++++++++++++++++++++++++++++++++++++++++
+ bsd/kern/bsd_init.c  |   7 ++
+ 3 files changed, 230 insertions(+)
+ create mode 100644 bsd/dev/wasm/kwnet.c
+
+diff --git a/bsd/conf/files.wasm b/bsd/conf/files.wasm
+index 44c0223..487cd3c 100644
+--- a/bsd/conf/files.wasm
++++ b/bsd/conf/files.wasm
+@@ -16,5 +16,6 @@ bsd/dev/arm/unix_signal.c	standard
+ # Kexts built in (bsd/dev/wasm/kw_kexts.c).
+ bsd/dev/wasm/kw_kexts.c		standard
+ bsd/dev/wasm/kwblk.c		standard
++bsd/dev/wasm/kwnet.c		standard
+ bsd/dev/wasm/kw_kc.c		standard
+ bsd/dev/wasm/kw_amfi.c		standard
+diff --git a/bsd/dev/wasm/kwnet.c b/bsd/dev/wasm/kwnet.c
+new file mode 100644
+index 0000000..d6c0ca1
+--- /dev/null
++++ b/bsd/dev/wasm/kwnet.c
+@@ -0,0 +1,222 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * kwnet: the host's network as en0. The host (js/core/kernel.ts, the
++ * same four imports the BSD ports' kwnet uses) takes whole Ethernet
++ * frames and gives the MAC at init; frames it has for us raise IRQ 2 and
++ * a thread drains them (rx_len, then recv) into the input path. The
++ * interface is a legacy-model Ethernet ifnet on the kernel's own
++ * Ethernet family functions (bsd/net/ether_if_module.c), like if_fake.c.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/socket.h>
++#include <sys/sockio.h>
++#include <sys/errno.h>
++#include <sys/kpi_mbuf.h>
++#include <net/ethernet.h>
++#include <net/if.h>
++#include <net/if_dl.h>
++#include <net/if_ether.h>
++#include <net/if_types.h>
++#include <net/kpi_interface.h>
++#include <kern/locks.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <os/atomic_private.h>
++#include <libkern/libkern.h>
++
++#define KWNET_IMPORT(name) \
++	__attribute__((import_module("unkernel"), import_name(#name)))
++long wasm_driver_net_init(uint8_t *mac) KWNET_IMPORT(wasm_driver_net_init);
++long wasm_driver_net_send(const void *buf, size_t len) KWNET_IMPORT(wasm_driver_net_send);
++long wasm_driver_net_rx_len(void) KWNET_IMPORT(wasm_driver_net_rx_len);
++long wasm_driver_net_recv(void *buf, size_t max) KWNET_IMPORT(wasm_driver_net_recv);
++
++#define KW_IRQ_NET              2
++extern void kw_irq_establish(int irq, void (*fn)(void *), void *arg);
++
++#define KWNET_MAX_FRAME         2048    /* an Ethernet frame, with room */
++
++void kwnet_init(void);
++
++static ifnet_t kwnet_ifp;
++static uint8_t kwnet_mac[ETHER_ADDR_LEN];
++static uint8_t kwnet_txbuf[KWNET_MAX_FRAME];
++static uint8_t kwnet_rxbuf[KWNET_MAX_FRAME];
++static LCK_GRP_DECLARE(kwnet_grp, "kwnet");
++static LCK_MTX_DECLARE(kwnet_txmtx, &kwnet_grp);
++static LCK_MTX_DECLARE(kwnet_rxmtx, &kwnet_grp);
++static uint32_t kwnet_pending;          /* IRQs since the thread last looked */
++
++static errno_t
++kwnet_output(ifnet_t ifp, mbuf_t m)
++{
++	size_t len = mbuf_pkthdr_len(m);
++
++	if (len > sizeof(kwnet_txbuf)) {
++		mbuf_freem(m);
++		ifnet_stat_increment_out(ifp, 0, 0, 1);
++		return EMSGSIZE;
++	}
++	lck_mtx_lock(&kwnet_txmtx);
++	mbuf_copydata(m, 0, len, kwnet_txbuf);
++	(void)wasm_driver_net_send(kwnet_txbuf, len);
++	lck_mtx_unlock(&kwnet_txmtx);
++	ifnet_stat_increment_out(ifp, 1, (uint32_t)len, 0);
++	mbuf_freem(m);
++	return 0;
++}
++
++static errno_t
++kwnet_ioctl(ifnet_t ifp, unsigned long cmd, void *data)
++{
++	struct ifreq *ifr = data;
++
++	switch (cmd) {
++	case SIOCSIFADDR:
++		return ifnet_set_flags(ifp, IFF_UP | IFF_RUNNING, IFF_UP | IFF_RUNNING);
++	case SIOCSIFFLAGS:
++		return ifnet_set_flags(ifp, (ifnet_flags(ifp) & IFF_UP) ? IFF_RUNNING : 0, IFF_RUNNING);
++	case SIOCADDMULTI:
++	case SIOCDELMULTI:
++		return 0;
++	case SIOCSIFMTU:
++		if (ifr->ifr_mtu < ETHERMIN || ifr->ifr_mtu > KWNET_MAX_FRAME - ETHER_HDR_LEN) {
++			return EINVAL;
++		}
++		return ifnet_set_mtu(ifp, (u_int32_t)ifr->ifr_mtu);
++	default:
++		return EOPNOTSUPP;
++	}
++}
++
++/* The frames the host has for us, into the input path. */
++static void
++kwnet_rx(void)
++{
++	long len;
++
++	while ((len = wasm_driver_net_rx_len()) > 0) {
++		struct ifnet_stat_increment_param stats = {};
++		mbuf_t m;
++
++		if (len > (long)sizeof(kwnet_rxbuf) || len < ETHER_HDR_LEN) {
++			(void)wasm_driver_net_recv(NULL, 0);    /* drop it */
++			ifnet_stat_increment_in(kwnet_ifp, 0, 0, 1);
++			continue;
++		}
++		(void)wasm_driver_net_recv(kwnet_rxbuf, (size_t)len);
++		if (mbuf_allocpacket(MBUF_WAITOK, (size_t)len, NULL, &m) != 0 ||
++		    mbuf_copyback(m, 0, (size_t)len, kwnet_rxbuf, MBUF_WAITOK) != 0) {
++			if (m != NULL) {
++				mbuf_freem(m);
++			}
++			ifnet_stat_increment_in(kwnet_ifp, 0, 0, 1);
++			continue;
++		}
++		mbuf_pkthdr_setrcvif(m, kwnet_ifp);
++		/* The frame header stays in front of the data (dlil's convention). */
++		mbuf_pkthdr_setheader(m, mbuf_data(m));
++		mbuf_adj(m, ETHER_HDR_LEN);
++		stats.packets_in = 1;
++		stats.bytes_in = (uint32_t)len;
++		ifnet_input(kwnet_ifp, m, &stats);
++	}
++}
++
++/* IRQ 2: the host has frames for us. */
++static void
++kwnet_intr(__unused void *arg)
++{
++	os_atomic_inc(&kwnet_pending, relaxed);
++	thread_wakeup(&kwnet_pending);
++}
++
++static void
++kwnet_rx_thread(__unused void *param, __unused wait_result_t wr)
++{
++	for (;;) {
++		kwnet_rx();
++		lck_mtx_lock(&kwnet_rxmtx);
++		if (os_atomic_xchg(&kwnet_pending, 0, relaxed) == 0) {
++			lck_mtx_sleep(&kwnet_rxmtx, LCK_SLEEP_UNLOCK, &kwnet_pending, THREAD_UNINT);
++		} else {
++			lck_mtx_unlock(&kwnet_rxmtx);
++		}
++	}
++}
++
++void
++kwnet_init(void)
++{
++	static const uint8_t zero[ETHER_ADDR_LEN];
++	struct ifnet_init_eparams init;
++	struct sockaddr_dl sdl;
++	thread_t th;
++	errno_t err;
++
++	if (wasm_driver_net_init(kwnet_mac) < 0) {
++		return;         /* no network (--no-net) */
++	}
++	if (memcmp(kwnet_mac, zero, ETHER_ADDR_LEN) == 0) {
++		/* A locally administered address of our own. */
++		const uint8_t own[ETHER_ADDR_LEN] = { 0x02, 0x4b, 0x57, 0x00, 0x00, 0x01 };
++
++		memcpy(kwnet_mac, own, ETHER_ADDR_LEN);
++	}
++
++	bzero(&init, sizeof(init));
++	init.ver = IFNET_INIT_CURRENT_VERSION;
++	init.len = sizeof(init);
++	init.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO;
++	init.uniqueid = "kwnet0";
++	init.uniqueid_len = 6;
++	init.name = "en";
++	init.unit = 0;
++	init.family = IFNET_FAMILY_ETHERNET;
++	init.type = IFT_ETHER;
++	init.output = kwnet_output;
++	init.demux = ether_demux;
++	init.add_proto = ether_add_proto;
++	init.del_proto = ether_del_proto;
++	init.check_multi = ether_check_multi;
++	init.framer_extended = ether_frameout_extended;
++	init.ioctl = kwnet_ioctl;
++	init.broadcast_addr = etherbroadcastaddr;
++	init.broadcast_len = ETHER_ADDR_LEN;
++	err = ifnet_allocate_extended(&init, &kwnet_ifp);
++	if (err != 0) {
++		printf("kwnet: ifnet_allocate_extended: %d\n", err);
++		return;
++	}
++	ifnet_set_addrlen(kwnet_ifp, ETHER_ADDR_LEN);
++	ifnet_set_hdrlen(kwnet_ifp, sizeof(struct ether_header));
++	ifnet_set_mtu(kwnet_ifp, ETHERMTU);
++	ifnet_set_baudrate(kwnet_ifp, 1000000000ULL);
++	ifnet_set_flags(kwnet_ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST, 0xffff);
++
++	bzero(&sdl, sizeof(sdl));
++	sdl.sdl_len = sizeof(sdl);
++	sdl.sdl_family = AF_LINK;
++	sdl.sdl_type = IFT_ETHER;
++	sdl.sdl_alen = ETHER_ADDR_LEN;
++	memcpy(LLADDR(&sdl), kwnet_mac, ETHER_ADDR_LEN);
++	err = ifnet_attach(kwnet_ifp, &sdl);
++	if (err != 0) {
++		printf("kwnet: ifnet_attach: %d\n", err);
++		ifnet_release(kwnet_ifp);
++		kwnet_ifp = NULL;
++		return;
++	}
++
++	if (kernel_thread_start(kwnet_rx_thread, NULL, &th) != KERN_SUCCESS) {
++		panic("kwnet: no receive thread");
++	}
++	thread_deallocate(th);
++	kw_irq_establish(KW_IRQ_NET, kwnet_intr, NULL);
++	printf("kwnet: en0 %02x:%02x:%02x:%02x:%02x:%02x\n", kwnet_mac[0], kwnet_mac[1],
++	    kwnet_mac[2], kwnet_mac[3], kwnet_mac[4], kwnet_mac[5]);
++}
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 25be563..161f737 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -144,6 +144,9 @@
+ #include <sys/protosw.h>                /* for domaininit() */
+ #include <kern/sched_prim.h>            /* for thread_wakeup() */
+ #include <net/if_ether.h>               /* for ether_family_init() */
++#if __wasm__
++extern void kwnet_init(void);
++#endif
+ #include <net/if_gif.h>                 /* for gif_init() */
+ #include <miscfs/devfs/devfsdefs.h>     /* for devfs_kernel_mount() */
+ #include <vm/vm_kern.h>                 /* for kmem_suballoc() */
+@@ -845,6 +848,10 @@ bsd_init(void)
+ 	/* Register the built-in dlil ethernet interface family */
+ 	bsd_init_kprintf("calling ether_family_init\n");
+ 	ether_family_init();
++#if __wasm__
++	/* The host's network as en0 (bsd/dev/wasm/kwnet.c). */
++	kwnet_init();
++#endif
+ #endif /* ETHER */
+ 
+ #if NETWORKING
+-- 
+2.53.0
+

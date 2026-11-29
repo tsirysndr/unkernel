@@ -233,7 +233,7 @@ do_boot() {
 	# shellcheck disable=SC2086
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		--kernel "$out/obj/RELEASE_ARM64_WASM/kernel.wasm" --initrd none --disk "$rootimg" \
-		$kexts --distro none --no-net --mem "$MEM" "$@"
+		$kexts --distro none --mem "$MEM" "$@"
 }
 
 do_priv() {

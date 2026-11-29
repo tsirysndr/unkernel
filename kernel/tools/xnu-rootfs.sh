@@ -169,6 +169,8 @@ mkdir -p "$mnt/System/Library/xpc" "$mnt/System/Library/LaunchDaemons"
 # The jobs' plists on disk too, where the cache says they are (launchd
 # checks them).
 cp "$cfg/LaunchDaemons/"*.plist "$mnt/System/Library/LaunchDaemons/"
+# The network job's script (en0 at the host stack's fixed addresses).
+cp -p "$cfg/libexec/kw-network" "$mnt/usr/libexec/kw-network"
 for l in $(grep -v '^#' "$cfg/daemons"); do
 	cp "/System/Library/LaunchDaemons/$l.plist" "$mnt/System/Library/LaunchDaemons/" 2>/dev/null || true
 done
