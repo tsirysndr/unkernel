@@ -1,4 +1,4 @@
-From f9d3920818d07fdd0960299761c77ef96d0fd41d Mon Sep 17 00:00:00 2001
+From 6867afbf2050dfc4f4e1b66e3b94dd7e96ceab09 Mon Sep 17 00:00:00 2001
 From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
 Date: Sat, 28 Nov 2026 18:10:00 +0300
 Subject: [PATCH] wasm: several CPUs (GENERIC_MP)
@@ -21,8 +21,8 @@ atomics.
  sys/wasm/include/machdep.h |   9 ++
  sys/wasm/include/pcpu.h    |   5 +-
  sys/wasm/include/proc.h    |   8 ++
- sys/wasm/include/smp.h     |   2 +-
- sys/wasm/wasm/intr.c       | 156 ++++++++++++++++++++++++++++++--
+ sys/wasm/include/smp.h     |  10 ++-
+ sys/wasm/wasm/intr.c       | 168 +++++++++++++++++++++++++++++++++--
  sys/wasm/wasm/locore.S     |   7 +-
  sys/wasm/wasm/machdep.c    |  54 +++++++++--
  sys/wasm/wasm/mp_machdep.c | 177 +++++++++++++++++++++++++++++++++++++
@@ -30,7 +30,7 @@ atomics.
  sys/wasm/wasm/swtch.c      |  10 ++-
  sys/wasm/wasm/trap.c       |  19 ++++
  sys/wasm/wasm/vm_machdep.c |   5 ++
- 17 files changed, 500 insertions(+), 32 deletions(-)
+ 17 files changed, 518 insertions(+), 34 deletions(-)
  create mode 100644 sys/wasm/conf/GENERIC_MP
  create mode 100644 sys/wasm/wasm/mp_machdep.c
 
@@ -231,23 +231,34 @@ index 29bf0e2a..c2034e11 100644
  	int dummy;
  };
 diff --git a/sys/wasm/include/smp.h b/sys/wasm/include/smp.h
-index 7e8fe709..fbbd8d29 100644
+index 7e8fe709..43d2e7d1 100644
 --- a/sys/wasm/include/smp.h
 +++ b/sys/wasm/include/smp.h
-@@ -7,7 +7,7 @@
+@@ -5,12 +5,16 @@
  
- /* IPIs are bits 24 and up of a CPU's pending word (intr.c). */
+ #include <machine/pcb.h>
+ 
+-/* IPIs are bits 24 and up of a CPU's pending word (intr.c). */
++/*
++ * IPIs are bits 24 and up of a CPU's pending word (intr.c). IPI_STOP is
++ * bit 26, the host's KW_IPI_STOP: it stops CPU 0 with it when another
++ * CPU's instance exits or fails (js/core/cpu.ts).
++ */
  enum {
 -	IPI_AST,
 +	IPI_AST,		/* also: only end kw_run (a TLB shootdown) */
  	IPI_PREEMPT,
- 	IPI_RENDEZVOUS,
+-	IPI_RENDEZVOUS,
  	IPI_STOP,
++	IPI_RENDEZVOUS,
+ 	IPI_STOP_HARD,
+ 	IPI_HARDCLOCK,
+ 	INTR_IPI_COUNT
 diff --git a/sys/wasm/wasm/intr.c b/sys/wasm/wasm/intr.c
-index 8486ed22..83bfd704 100644
+index 8486ed22..d7171aef 100644
 --- a/sys/wasm/wasm/intr.c
 +++ b/sys/wasm/wasm/intr.c
-@@ -16,19 +16,35 @@
+@@ -16,19 +16,36 @@
  #include <sys/kernel.h>
  #include <sys/proc.h>
  #include <sys/pcpu.h>
@@ -260,6 +271,7 @@ index 8486ed22..83bfd704 100644
  #include <machine/cpufunc.h>
  #include <machine/frame.h>
  #include <machine/machdep.h>
++#include <machine/wasi.h>
 +#include <machine/smp.h>
  
 -/* A cache line of its own: kwemu polls it at every block end. */
@@ -288,7 +300,7 @@ index 8486ed22..83bfd704 100644
  
  static struct {
  	void	(*fn)(void *);
-@@ -70,6 +86,32 @@ wasm_irq_establish(int irq, void (*fn)(void *), void *arg)
+@@ -70,6 +87,32 @@ wasm_irq_establish(int irq, void (*fn)(void *), void *arg)
  
  void wasm_clock_poll(void);
  
@@ -321,7 +333,7 @@ index 8486ed22..83bfd704 100644
  /*
   * Run what is pending: the clock, then the host's IRQs. frame is the
   * interrupted user context (the user loop), or NULL in the kernel (idle).
-@@ -90,9 +132,13 @@ wasm_poll_irqs_frame(struct trapframe *frame)
+@@ -90,9 +133,13 @@ wasm_poll_irqs_frame(struct trapframe *frame)
  	td->td_intr_frame = frame != NULL ? frame : &wasm_kernel_tf;
  	wasm_clock_poll();
  	bits = __atomic_exchange_n(pc->pc_irq_word, 0, __ATOMIC_SEQ_CST);
@@ -336,7 +348,7 @@ index 8486ed22..83bfd704 100644
  	td->td_intr_frame = oldframe;
  	td->td_intr_nesting_level--;
  	critical_exit();
-@@ -104,3 +150,101 @@ wasm_poll_irqs(void)
+@@ -104,3 +151,112 @@ wasm_poll_irqs(void)
  
  	wasm_poll_irqs_frame(NULL);
  }
@@ -348,10 +360,21 @@ index 8486ed22..83bfd704 100644
 +	u_int cpu = PCPU_GET(cpuid);
 +
 +	CPU_SET_ATOMIC(cpu, &stopped_cpus);
-+	while (!CPU_ISSET(cpu, &started_cpus))
++	while (!CPU_ISSET(cpu, &started_cpus)) {
++		/*
++		 * CPU 0 runs on the host thread the other CPUs' console
++		 * output and exit go through (the host stops it with this
++		 * IPI when one of them exits): keep taking its turns rather
++		 * than block in an atomic wait.
++		 */
++		if (cpu == 0) {
++			wasi_idle(1000000);
++			continue;
++		}
 +		(void)__builtin_wasm_memory_atomic_wait32(
 +		    (int *)__DEVOLATILE(uint32_t *, PCPU_GET(irq_word)), 0,
 +		    1000000);
++	}
 +	CPU_CLR_ATOMIC(cpu, &started_cpus);
 +	CPU_CLR_ATOMIC(cpu, &stopped_cpus);
 +}

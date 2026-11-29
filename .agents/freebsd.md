@@ -168,9 +168,12 @@ NetBSD ports' (netbsd.md, SMP), on FreeBSD's MP interface
 - **Interrupts and IPIs**: each CPU has a pending word on a cache line of
   its own (`wasm_cpu_irq_words`; CPU 0's is `wasm_host_irqs`, where the
   host's device bits arrive). IPIs are bits 24 and up, set atomically and
-  `memory.atomic.notify`d (AST, PREEMPT, RENDEZVOUS, STOP, STOP_HARD,
-  HARDCLOCK); they are taken at idle, slice ends and in `cpu_spinwait()`
-  loops when interrupts are on. Secondaries idle in
+  `memory.atomic.notify`d (AST, PREEMPT, STOP, RENDEZVOUS, STOP_HARD,
+  HARDCLOCK; STOP is bit 26, the host's `KW_IPI_STOP`, with which it stops
+  CPU 0 when another CPU's instance exits); they are taken at idle, slice
+  ends and in `cpu_spinwait()` loops when interrupts are on. A stopped
+  CPU 0 idles through the host (`wasi_idle`), whose thread the other CPUs'
+  output and exit go through. Secondaries idle in
   `memory.atomic.wait32` on their word up to their clock deadline; CPU 0
   idles in `poll_oneoff`, which its host ends when the word changes.
 - **TLB shootdown** (`pmap_flush`): after a change to a pmap, every other
