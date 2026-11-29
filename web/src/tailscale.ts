@@ -479,7 +479,7 @@ export function tailscalePending(o: Options): string[] {
 }
 
 /**
- * How the top bar's item draws a state (TopBar.tsx TailscaleItem): "ok"
+ * How the top bar's item draws a state (applets/Network.tsx NetworkItem): "ok"
  * connected; "pending" starting or connecting; "attention" needs login,
  * waiting for approval, a link asks to turn it on, or connected with an
  * exit node it cannot use (internet blocked); "error" not started or

@@ -116,6 +116,14 @@ function screen(vm: Instance) {
 	};
 	return { s, waitFor };
 }
+/** Waits until a device callback has recorded `ev` (anywhere in `events`: a slow host's later events do not hide it). */
+async function waitEvent(events: string[], ev: string, ms = 60000) {
+	const end = Date.now() + ms;
+	while (!events.includes(ev)) {
+		if (Date.now() > end) throw new Error(`timeout waiting for ${JSON.stringify(ev)}; events: ${JSON.stringify(events)}`);
+		await new Promise((r) => setTimeout(r, 20));
+	}
+}
 
 describe("api", { concurrency: CONCURRENCY }, () => {
 	// Powering off with exit code 0 is checked by the display, data disk, jit and device tests.
@@ -2257,8 +2265,8 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		const vm = await boot(t, opts(ev1));
 		const a = screen(vm);
 		await a.waitFor(PROMPT);
-		vm.write("kwrec 8000 1 s16 24000 /tmp/c.raw; echo recorded\n"); // 3 s
-		while (ev1.at(-1) !== "start") await new Promise((r) => setTimeout(r, 20));
+		vm.write("kwrec 8000 1 s16 80000 /tmp/c.raw; echo recorded\n"); // 10 s: still recording at the snapshot on a slow host
+		await waitEvent(ev1, "start");
 		await new Promise((r) => setTimeout(r, 300));
 		const snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot({ stop: true })));
 		assert.ok(snap.devices.soundIn?.state.playing && snap.devices.soundIn.state.format?.rate === 8000, JSON.stringify(snap.devices));
@@ -2271,7 +2279,7 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		const b = screen(vm2);
 		assert.deepEqual(ev2, ["open", "prepare", "start"], "replayed to the new source");
 		assert.equal(vm2.soundIn?.capturing, true);
-		await b.waitFor(/kwrec: 24000 frames, \d+ overrun\(s\)[\s\S]*recorded/);
+		await b.waitFor(/kwrec: 80000 frames, \d+ overrun\(s\)[\s\S]*recorded/);
 		assert.equal(ev2.at(-1), "close", ev2.join(","));
 		vm2.write("poweroff\n");
 		assert.equal((await vm2.exited).code, 0);
@@ -2290,7 +2298,7 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		const a = screen(vm);
 		await a.waitFor(PROMPT);
 		vm.write("kwcap yuyv 320 240 10 30 > /tmp/k.txt; tail -1 /tmp/k.txt; echo captured\n"); // 3 s
-		while (s1.at(-1) !== "YUYV 320x240 10") await new Promise((r) => setTimeout(r, 20));
+		await waitEvent(s1, "YUYV 320x240 10");
 		await new Promise((r) => setTimeout(r, 500));
 		const snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot({ stop: true })));
 		assert.deepEqual(snap.devices.camera, { format: { pixelFormat: "YUYV", width: 320, height: 240, fps: 10, bytes: 153600 } });
@@ -2320,7 +2328,7 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		const a = screen(vm);
 		await a.waitFor(PROMPT);
 		vm.write("kwcap h264 320 240 10 30 > /tmp/k.txt 2>&1; echo captured\n"); // 3 s
-		while (s1.at(-1) !== "H264 320x240 10 76800 10") await new Promise((r) => setTimeout(r, 20));
+		await waitEvent(s1, "H264 320x240 10 76800 10");
 		await new Promise((r) => setTimeout(r, 1200));
 		const snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot({ stop: true })));
 		assert.deepEqual(snap.devices.camera, { format: { pixelFormat: "H264", width: 320, height: 240, fps: 10, bytes: 115200, bitrate: 76800, keyInterval: 10 }, compressed: ["H264"] });

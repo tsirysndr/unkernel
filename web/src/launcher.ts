@@ -80,7 +80,7 @@ import { isPageApp, type AppDef, type AppDownload, type AppFiles, type Distro, t
 import { Installer } from "./components/Installer.tsx";
 import { getFile, getFiles, pushFile, pushFiles, type FileSpec } from "./download.ts";
 import { fmtMiB } from "./format.ts";
-import { cleanLine, InstallCancelled, packageParser, runInstall, showInstaller, type InstallCtl } from "./installer.ts";
+import { cancelInstall, cleanLine, InstallCancelled, packageParser, runInstall, showInstaller, type InstallCtl } from "./installer.ts";
 import { keyFor, PREFIX } from "./keys.ts";
 import { KW } from "./kw.ts";
 import { isHeld, isRunning, ui$ } from "./store.ts";
@@ -88,6 +88,7 @@ import { selectTerminal } from "./terminals.ts";
 import { webBluetoothBlocker, webSerialBlocker, type KernelHandle } from "./sdk.ts";
 import { SUDO_SH } from "./sudo.ts";
 import { termWindow } from "./termtabs.ts";
+import { startTransfer } from "./transfers.ts";
 import { wm } from "./wm.ts";
 
 const DISTROS: Distro[] = ["alpine", "debian"];
@@ -391,11 +392,13 @@ async function fetchBundle(vm: KernelHandle, d: TerminalApp, dir: string, files:
 	ctl.stage("bundle", 0);
 	ctl.step("Downloading…");
 	ctl.log(`[installer] fetching ${files.length} files (${fmtMiB(size)}) to ${dir}`);
+	const rec = startTransfer({ kind: "download", name: `${files.length} files`, total: size, path: dir, app: d.id, cancel: () => cancelInstall(d.id) });
 	try {
 		await getFiles(files, {
 			servers: KW.config.wisp,
 			signal,
 			onProgress: (n) => {
+				rec.progress(n);
 				ctl.stage("bundle", Math.min(1, n / size));
 				ctl.step(`Downloading ${fmtMiB(n).replace(/ MiB$/, "")} of ${fmtMiB(size)}…`);
 			},
@@ -410,9 +413,11 @@ async function fetchBundle(vm: KernelHandle, d: TerminalApp, dir: string, files:
 		const msg = `pushed ${files.length} files (${fmtMiB(size)}, ${cached} from the browser cache) to ${dir} in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
 		ctl.log(`[installer] ${msg}`);
 		ui.log(`[app] ${d.id}: ${msg}`, "h");
+		rec.finish();
 	} catch (e) {
 		await pushing.catch(() => {});
-		if (signal.aborted) throw new InstallCancelled();
+		if (signal.aborted) { rec.cancelled(); throw new InstallCancelled(); }
+		rec.fail(e);
 		const msg = (e as Error)?.message ?? String(e);
 		ctl.log(`[installer] ${msg}; the app fetches the rest itself`);
 		ui.log(`[app] ${d.id}: ${msg}; the guest fetches the rest instead`, "e");
@@ -459,12 +464,14 @@ async function prepare(vm: KernelHandle, d: TerminalApp, dir: string, ctl: Insta
 		ctl.stage(`get${i}`, 0);
 		ctl.step("Downloading…");
 		ctl.log(`[installer] fetching ${f.url}`);
+		const rec = startTransfer({ kind: "download", name, total: f.size ?? null, path, app: d.id, cancel: () => cancelInstall(d.id) });
 		try {
 			const t0 = performance.now();
 			const got = await getFile(f, {
 				servers: KW.config.wisp,
 				signal: AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)]),
 				onProgress: (n, total) => {
+					rec.progress(n, total);
 					if (total) ctl.stage(`get${i}`, n / total);
 					ctl.step(`Downloading ${fmtMiB(n).replace(/ MiB$/, "")}${total ? ` of ${fmtMiB(total)}` : " MiB"}…`);
 				},
@@ -479,8 +486,10 @@ async function prepare(vm: KernelHandle, d: TerminalApp, dir: string, ctl: Insta
 				`${((t1 - t0) / 1000).toFixed(1)} s to get, ${((performance.now() - t1) / 1000).toFixed(1)} s to push`;
 			ctl.log(`[installer] ${msg}`);
 			ui.log(`[app] ${d.id}: ${msg}`, "h");
+			rec.finish({ done: got.bytes.length });
 		} catch (e) {
-			if (signal.aborted) throw new InstallCancelled();
+			if (signal.aborted) { rec.cancelled(); throw new InstallCancelled(); }
+			rec.fail(e);
 			const msg = (e as Error)?.message ?? String(e);
 			ctl.log(`[installer] ${name}: ${msg}; the app fetches it itself`);
 			ui.log(`[app] ${d.id}: ${name}: ${msg}; the guest fetches it instead`, "e");

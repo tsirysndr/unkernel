@@ -11,7 +11,8 @@
 //   which the kernel fills where the source has none, at its rate. The
 //   tracks are stopped when the guest stops streaming (STREAMOFF, or it
 //   closed the device), so the browser's camera indicator goes off. A
-//   refusal is asked again at the next start.
+//   refusal is asked again at the next start, or at retry() (from a click:
+//   a page's Allow button) while the guest streams.
 // - Frames: with MediaStreamTrackProcessor (Chromium) the track's
 //   VideoFrames are read as they come; otherwise a <video> element plays
 //   the stream and each new frame (requestVideoFrameCallback, else a timer
@@ -92,12 +93,20 @@ export interface CameraInStats {
 	/** The camera's frames' colour space as last seen (or the option's), null before. */
 	colorSpace: CameraColour | null;
 	encoder?: CameraEncoderStats;
+	/** The camera's name as the browser gives it (its track's label), or "" while there is none. */
+	device: string;
 }
 
 /** A camera source for one kernel at a time; pass it to the next one, or close() it. */
 export interface Camera extends CameraSource {
 	readonly state: CameraState;
 	stats(): CameraInStats;
+	/**
+	 * Ask for the camera again now, while the guest streams and it was
+	 * refused or unavailable ("denied", "unavailable" without a track): call
+	 * it from a click (a browser may only ask again then). Otherwise nothing.
+	 */
+	retry(): void;
 	/** The newest VideoFrame (owned by the camera: clone() it to keep it), or null. */
 	currentFrame(): VideoFrame | null;
 	/** Stop for good: releases the camera. */
@@ -129,7 +138,7 @@ export function createCamera(opts: CameraOptions = {}): Camera {
 	let canvas: OffscreenCanvas | HTMLCanvasElement | null = null, ctx: Canvas2D | null = null;
 	let planar: Uint8Array | null = null;
 	let video: HTMLVideoElement | null = null, timer: ReturnType<typeof setInterval> | undefined;
-	const stats: CameraInStats = { mode: null, trackWidth: 0, trackHeight: 0, converted: 0, scaled: 0, h264: false, colorSpace: opts.colorSpace ? { ...opts.colorSpace } : null };
+	const stats: CameraInStats = { mode: null, trackWidth: 0, trackHeight: 0, converted: 0, scaled: 0, h264: false, colorSpace: opts.colorSpace ? { ...opts.colorSpace } : null, device: "" };
 	/** A camera frame's colour space: kept for the next H.264 stream's black frames. */
 	const learn = (c: CameraColour | null): void => {
 		const k = stats.colorSpace;
@@ -447,7 +456,12 @@ export function createCamera(opts: CameraOptions = {}): Camera {
 		},
 		currentFrame: () => current,
 		get state() { return state; },
-		stats: () => ({ ...stats, colorSpace: stats.colorSpace && { ...stats.colorSpace }, ...(encoder ? { encoder: encoder.stats() } : {}) }),
+		stats: () => ({ ...stats, colorSpace: stats.colorSpace && { ...stats.colorSpace }, ...(encoder ? { encoder: encoder.stats() } : {}), device: stream?.getVideoTracks()[0]?.label ?? "" }),
+		retry(): void {
+			if (closed || !want || stream || asking || (state !== "denied" && state !== "unavailable")) return;
+			refused = false;
+			start(want);
+		},
 		async close(): Promise<void> {
 			if (closed) return;
 			want = null;

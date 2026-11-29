@@ -35,11 +35,13 @@ their top):
   option: its saved keys, login link and status), `apk.ts` (apk index
   prefetch), `download.ts` (files the page fetches for the guest),
   `drop.ts` and `upload.ts` (host files dropped on the page, into the guest),
+  `transfers.ts` (the record of what moves between the host and the guest),
   `sudo.ts` (root in the guest: `SUDO_SH`, `execAsRoot()`), `data.ts` (the
   data disk), `session.ts` (the suspended session), `autosuspend.ts`
   (suspending in the background and the question on leaving: when,
   decided without a DOM), `display.ts` (the guest display's window, the
   mode offered, keyboard routing), `stats.ts` (the resource sampler),
+  `ports.ts` (the guest's listening TCP servers, from the sampler's read),
   `preview.ts` and `preview-ws.ts` (the guest preview's page side),
   `open.ts` (the guest's `open` and `xdg-open`, host commands: a URL on the
   guest's own address in the preview, any other http(s) URL in a new tab,
@@ -55,8 +57,9 @@ their top):
   top bar's app menu), `desktop.ts` (the wallpaper), `pins.ts` (the Dock's
   pins), `keys.ts` (the shortcut table and its dispatch), `terminals.ts`
   (the terminal actions), `termtabs.ts` (the Terminal windows and their
-  tabs), `wterms.ts` (terminals 1-9), `bottom.ts` (keeps a terminal at
-  its bottom when it gets shorter), `autohide.ts` (the console minimizing
+  tabs), `wterms.ts` (terminals 1-9), `bottom.ts` (keeps a terminal, or
+  System's Kernel log, at its bottom when it gets shorter, and tells the
+  log whether to follow new lines), `autohide.ts` (the console minimizing
   itself after boot), `sysapps.ts` (the Settings and System windows),
   `launcher.ts` (how an app runs), `docs.ts` (the Docs window: the docs
   site in a credentialless iframe, in the page's theme), `installer.ts` (an app's install, out
@@ -70,8 +73,16 @@ their top):
   `Window.tsx` (a window's frame), `SnapPreview.tsx`, `Wallpaper.tsx`,
   `DesktopMenu.tsx` (the bare desktop's menu), `Dock.tsx`,
   `DockStack.tsx` (a pinned group's popover), `TopBar.tsx`,
-  `BootIndicator.tsx`, `ControlCenter.tsx`, `Glance.tsx` (its
-  resources), `Charts.tsx`, `Launcher.tsx`, `Installer.tsx`,
+  `BootIndicator.tsx`, `ControlCenter.tsx` (the Control Center and
+  `BarPopover`), `applets/` (the top bar's applets: `Applet.tsx`, what
+  they share; `Cpu.tsx`, `Memory.tsx`, `Disk.tsx` and `Resource.tsx`,
+  their shared parts; `Network.tsx`; `Ports.tsx`; `Display.tsx` and `Gpu.tsx`, its GPU
+  renderers' sections; `Media.tsx` (sound, microphone, camera); `Bluetooth.tsx`,
+  `Serial.tsx`, `Usb.tsx` and `Devices.tsx`, their shared parts;
+  `Transfers.tsx`),
+  `TailscalePanel.tsx` (Tailscale's part of the Network applet),
+  `Glance.tsx` (resource helpers the Overview, the widget and the
+  applets share), `Charts.tsx`, `Launcher.tsx`, `Installer.tsx`,
   `TerminalTabs.tsx` and `Tabs.tsx`, `KeysHud.tsx`, `KeyHint.tsx`,
   `Keys.tsx` (the key bar), `Menu.tsx`, `Apps.tsx` and `AppShell.tsx` (the
   system apps' portals and frame), `Settings.tsx`, `Options.tsx`,
@@ -833,18 +844,36 @@ deploying the page needs no kernel toolchain.
   boot indicator (BootIndicator.tsx, `#tb-boot`: a ring with the boot's
   progress and the step, red with the failure's title, a press opens
   System); on the right Errors (`#tb-errors`) while there are any, the
-  resource meters (`#tb-cpu`, `#tb-mem`, from sm up `#tb-disk`, `#tb-net`,
-  and `#tb-gpu` while guest GL's or guest Vulkan's renderer is loaded: its
-  bar the share of the page's time the two renderers took together, its
-  tooltip each one's figures), which open
-  Resources, Tailscale's item (`#tb-ts`, always; from sm up, but always
-  while it needs the user: Tailscale's mark, whose shape says the state
-  (`data-kind`), faint while it is off or not set up; a click opens its
-  panel, below; nothing of the client loads for it), and the Control
-  Center's item
-  (`#tb-status`, `#tb-status-label`). The bar always shows.
-- Control Center (`ControlCenter.tsx`, `#tb-cc`), opened by hovering or
-  clicking `#tb-status`:
+  applets (`applets/`, each a status item `#tb-<id>` and its own panel
+  `#tb-<id>-panel`), left to right CPU (`#tb-cpu`), Memory (`#tb-mem`),
+  from sm up Disk (`#tb-disk`, with a data disk), Network (`#tb-net`), from
+  sm up Ports (`#tb-ports`, while a server listens), from sm up Display (`#tb-display`, always: a monitor, and while guest GL's or
+  guest Vulkan's renderer is loaded a bar of the share of the page's time
+  the two took together, red while one is lost), Sound and media (`#tb-media`, from sm up, and always while a
+  program has the microphone or the camera open), Bluetooth (`#tb-bt`), Serial (`#tb-serial`) and USB
+  (`#tb-usb`; the three device items only where the browser has the API, Bluetooth also only where the
+  browser sees a Bluetooth adapter on the computer),
+  Transfers (`#tb-transfers`, only while one runs or finished lately),
+  then the Control Center's item (`#tb-status`, `#tb-status-label`). The
+  resource items are an icon and a slim bar (amber from 85 %, red from
+  95 %, the figures in the tooltip). The right side sits on a plate over
+  the wallpaper (`.tb-right::before`: a tint, `--tb-plate`, over a backdrop
+  blur; a light tint with dark icons over a light wallpaper; none while the
+  bar is solid), its icons at full strength, 16 px, strokes a little
+  heavier. The bar always shows.
+- The bar's popovers (`ControlCenter.tsx` `BarPopover`, `data-tb-pop`,
+  which `TopBar.tsx` and `focus.ts` look for): the Control Center or one
+  applet's panel at a time, lightly glassy as the menus are (`.popover`:
+  the `--popover-*` tokens, a nearly opaque tint over a backdrop blur,
+  solid without backdrop-filter). Every item opens its own the same way: under
+  the mouse after 130 ms (`HOVER_DELAY`; a sweep across the bar opens
+  nothing), gone 300 ms after the mouse has left the items and the popover;
+  with one open, the mouse on another item switches at once; a click or
+  a key pins it, a second click closes it (the mouse resting there does not
+  reopen it). Esc gives the focus back as the menus do. An applet's panel
+  whose item goes (the data disk, a device API) closes.
+- Control Center (`ControlCenter.tsx`, `#tb-cc`), opened from
+  `#tb-status`:
   the state and the uptime, quick buttons for what applies at once (full
   screen, the next random wallpaper, the Display window), Settings…, System…
   (`#tb-cc-system`), the kernel log, the shortcuts and About, and the
@@ -852,34 +881,128 @@ deploying the page needs no kernel toolchain.
   `#tb-resume`, `#tb-reboot`: "Reboot to apply" while Settings' options
   differ from this boot's, and it asks first; Leave safe mode in safe
   mode). Boot options stay in Settings.
-- Resources popover (`ControlCenter.tsx`, `#tb-res`), opened by clicking
-  a meter (that resource's row marked), under the last meter:
-  every resource's sparkline and facts (`Glance.tsx`; `#tb-gpu` marks both
-  GPU rows, GPU for guest GL and Vulkan), then System…
-  (`#tb-res-system`).
-- Tailscale's panel (`TailscalePanel.tsx`, `#tb-ts-panel`, on the same
-  popover), opened by clicking `#tb-ts`: its mark, "Tailscale" and the
-  state as a pill (`#tb-ts-state`); what the state means, or once connected
-  a label/value grid (IPv4, IPv6, Name, Tailnet, Home relay, Peers, Login
-  server; a waiting login's link), values selectable and truncated, each
-  address, the name, the tailnet and the link with a copy button
-  (`#tb-ts-copy-<key>`: the panel stays, a check for a moment, announced);
-  while a node runs and there is a choice or a peer that offers itself,
-  the exit node (`#tb-ts-exit`: its state, `#tb-ts-exit-state`, then
-  None, the listed exit nodes and an unlisted choice as rows with a check,
-  `#tb-ts-exit-none`, `#tb-ts-exit-<node id>`, `#tb-ts-exit-chosen`; a row
-  switches at once and the panel stays); the footer: Settings… (`#tb-ts-settings`), Log out… (`#tb-ts-logout`,
-  quiet red, asks first) while logged in, and the state's action as the
-  primary button (`#tb-ts-login`, `#tb-ts-ignore` and `#tb-ts-accept`, or
-  Set up Tailscale…). One of the three popovers is open at a time.
+- An applet's panel (`applets/Applet.tsx` `AppletPanel`): a header with
+  the icon, the name, the state as a pill (`#tb-<id>-state`) and two icon
+  buttons, Monitor (`#tb-<id>-monitor`: System's Overview, or for the
+  device applets the kernel log, so named, with its icon) and Settings
+  (`#tb-<id>-settings`: the applet's Settings section); the applet's
+  content; a footer with its own actions (text buttons) when it has some.
+  The resource panels sample at the full rate while open:
+  - CPU: the busy history, each CPU's share with several, load averages,
+    CPUs, tasks, context switches, JIT compiles (and kwemu's instruction
+    rate on a stats kernel), the busiest processes; Settings is Machine.
+  - Memory: the in-use history, one bar of in use, cache and free, in use,
+    available, cache, free, shared, swap, the machine's memory, the
+    largest processes; Settings is Machine.
+  - Disk: /data's use (df, else the blocks written), the root's own
+    changes, the block I/O history and rates (all disks), where the data
+    disk is kept and its state, the root image; Settings is Storage.
+  - Display (`Display.tsx`): the theme as a segmented control
+    (`#tb-display-theme-auto`, `-dark`, `-light`: at once, the panel
+    stays), the guest display (its mode while a program has `/dev/fb0`
+    open, with Show or Minimize for the Display window,
+    `#tb-display-window`; else a line why not), then a section each for
+    guest GL and Vulkan while loading or loaded (`Gpu.tsx` `GlSection`,
+    `VkSection`: the state, the activity history, the renderer's share of
+    the page's time and its figures, errors and device losses in red), a
+    quiet line for one off this boot or not loaded yet (`#tb-display-gl`,
+    `#tb-display-vk`); Settings is Display and sound, and the footer's
+    Theme and wallpaper… (`#tb-display-desktop`) opens Settings' Desktop.
+  - Sound and media (`Media.tsx`, `#tb-media`; `media.ts` makes the SDK's
+    sink and sources and follows their state as it happens: AudioOut's
+    `playing` and onPlaying, AudioIn's and Camera's onChange): in the bar a
+    speaker, dim without a sound card, with waves while the guest plays
+    (more than silence), crossed while muted; while a program has the
+    microphone or the camera open its glyph follows, with an orange
+    (`warn`) or green (`ok`) dot while the host stream is live, and the
+    item shows under sm too. The panel: Sound (`#tb-media-sound-state`,
+    Mute `#tb-media-mute`, at once, kept in `kw.sound-muted`; the stream's
+    and the output's format), Microphone and Camera (`#tb-media-mic-state`,
+    `#tb-media-cam-state`: the state, the site's permission, the device's
+    name, formats; Allow… `#tb-media-mic-allow`, `#tb-media-cam-allow`
+    from the click: the source's `retry()` for a program refused, else
+    asked and let go at once while the site is undecided); a device off
+    this boot is a quiet line. Monitor is the kernel log, Settings is
+    Display and sound.
+  - Network (`Network.tsx`): a pill only while eth0 is down (Link down);
+    the mode (`#tb-net-mode`, radios `#tb-net-mode-wisp`, `-off`,
+    `-tailscale`: Wisp tunnel is the network on and Tailscale off, Off no
+    network device, Tailscale both on, its segment with a dot in the
+    node's state and amber while an exit node blocks the internet). They
+    are boot options: this boot's mode is drawn filled, a different one
+    picked for the next boot is checked with a dashed amber outline, a note
+    and Reboot to apply (`#tb-net-reboot`, `ui.confirmReboot()`); a pick
+    sets the same options as Settings, Network (`ui.setOption()`) and the
+    panel stays; Tailscale not set up opens its setup in Settings. Under it
+    a sketch of the traffic's path (`#tb-net-path`: Guest, Page, the Wisp
+    host, Internet; a branch to the tailnet with Tailscale on; through the
+    exit node when one is in use, cut in amber when it blocks; the guest
+    alone when off; `PATH_SKETCH = false` gives a line, `#tb-net-via`,
+    instead); the traffic (rates, history, interfaces, totals since boot,
+    the HTTP mirrors); then Tailscale's section
+    (`TailscalePanel.tsx` `TailscaleSection`, `#tb-net-ts`: a compact row
+    with Set up… while off and not set up; else its state pill
+    `#tb-ts-state`, a label/value grid with copy buttons
+    `#tb-ts-copy-<key>`, the devices `#tb-ts-devices`, the exit node
+    `#tb-ts-exit` with its rows `#tb-ts-exit-none`, `#tb-ts-exit-<node
+    id>`, `#tb-ts-exit-chosen` that switch at once, and its actions:
+    Tailscale settings… `#tb-ts-settings`, Log out… `#tb-ts-logout`, the
+    state's action `#tb-ts-login`, `#tb-ts-ignore`, `#tb-ts-accept`). In
+    the bar, Tailscale's mark follows the globe and the bars (a span with
+    `data-ts`, its kind) while it is set up and not off; the item takes
+    the warn tone while Tailscale needs the user (then also under sm) and
+    the err tone on its error. Nothing of the client loads for it.
+  - Ports (`Ports.tsx`, `#tb-ports`, from sm up, only while a TCP server
+    listens in the guest; `ports.ts` parses): the item a broadcast glyph
+    and the count; the panel a row per port (`#tb-ports-port-<port>`): the
+    owner's process name (another user's process is not visible to the
+    sampler: its uid instead), the port, all interfaces (the tailnet too
+    while Tailscale runs), loopback only or the addresses, the port in the
+    Browser now (else the one opened last), and Open (`#tb-ports-open-<port>`,
+    `openPreview()`, closes the panel) and Copy URL (`#tb-ports-copy-<port>`,
+    `previewUrl()` on this page); only for ports the Browser reaches (it
+    connects to the guest's 127.0.0.1: not ::1 or eth0's address only) and
+    not a well-known non-HTTP service (SSH, PostgreSQL, HTTPS, ...: its
+    label instead). The guest's own helpers listen on vsock and unix
+    sockets, so nothing is filtered. Monitor is the Overview, Settings is
+    Network.
+  - Bluetooth (`Bluetooth.tsx`): a "Bluetooth" row with an on/off switch
+    (`#tb-bt-power`, `role="switch"`; off shows only the switch and a
+    hint), when on the adapter (`#tb-bt-adapter`, a select with more than
+    one kind) and its status (`#tb-bt-status`), the devices added
+    (`#tb-bt-dev-<id>`: a quiet Terminal icon button and Forget), Add
+    device… (`#tb-bt-add`) in the footer.
+  - Serial (`Serial.tsx`) and USB (`Usb.tsx`): the attached devices
+    (`#tb-serial-dev-<slot>`, `#tb-usb-dev-<slot>`: what they are doing,
+    Disconnect; serial ports also a Terminal icon button) and Connect…
+    (`#tb-serial-connect`, `#tb-usb-connect`) in the footer, which opens
+    the browser's chooser and keeps the panel open.
+  - Transfers (`Transfers.tsx`, `#tb-transfers`; the record is
+    `transfers.ts`, in memory, the last 20 finished): uploads
+    (`drop.ts` `uploadFiles()`: drops, Wayland drags, pasted files, Send
+    files…), an install's downloads (`launcher.ts`) and saves to the host
+    (`wayland/copyout.ts`). The item shows, on phones too, while one or an
+    install runs (a bar of the overall share, a count with more than one)
+    and for 2 min after one finishes until the panel was open (a tick, red
+    after a failure), then from sm up for 30 min; else not at all. The
+    panel: Now (each with its bar, rate and Cancel where that stops it: an
+    install's download cancels the install; the installs, Show), Recent
+    (where it went, selectable, with a copy button; errors in red),
+    Clipboard (whether wland's bridge is on, what the guest's clipboard
+    holds, read while open: an app's text as a one-line preview, Copy to
+    the host; Paste into the terminal…, the key bar's Paste), and Clear
+    and Send files… (a file picker, into `~/Downloads`) in the footer.
 - Resource widget (`Widget.tsx`, `#desk-res`), on the wallpaper in the
   workspace's top right corner, under the windows: a sparkline and a value
   per resource, hidden until its button (`#desk-res-toggle`) shows it (kept
   in `kw.widget`, `widget.ts`); none in compact mode.
-- Resources (`stats.ts`): one sampler for the meters, the resource
-  widget, the Resources popover and System's Overview, never two reads at once: a `vm.exec()` of a POSIX
-  sh snippet of builtins only (no program started, nothing read from the
-  image) that prints the guest's `/proc` (every few samples also `df`),
+- Resources (`stats.ts`): one sampler for the applets' items and panels,
+  the resource widget and System's Overview, never two reads at once: a `vm.exec()` of a POSIX
+  sh snippet of builtins only (nothing read from the image) that prints
+  the guest's `/proc`, the listening sockets of `/proc/net/tcp` and `tcp6`
+  included (every few samples also `df`, and once per new listening socket
+  an `ls -ln` of `/proc/<pid>/exe` and `fd/` for its owner, as the
+  default user),
   with the SDK's host counters, guest GL's (`vm.gl`) and guest Vulkan's
   (`vm.vk`: status and stats, read only, never `load()`; without `vm.vk`,
   the option off or no WebGPU, no Vulkan row or panel, as for GL; before
@@ -889,8 +1012,8 @@ deploying the page needs no kernel toolchain.
   and the renderer's share of the page's time (its parse, translate and
   encode ms); a new renderer after a device loss gives no rates across it.
   Its errors and device losses show in red. A light sample every 5 s
-  for the meters and the widget, a full one every 2 s while the Resources popover or the
-  Overview shows; only while the page is visible and the machine runs; the
+  for the bar's items and the widget, a full one every 2 s while a
+  resource applet's panel or the Overview shows; only while the page is visible and the machine runs; the
   last 90 samples kept for the charts.
 - Shortcuts HUD (`KeysHud.tsx`): 180 ms after the prefix is armed, a
   drawn keyboard with every bound key lit (its word and its group's

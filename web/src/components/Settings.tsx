@@ -166,7 +166,7 @@ function DataDisk() {
 }
 
 /** What a port is doing, in a few words. */
-function serialUse(p: SerialPortState): string {
+export function serialUse(p: SerialPortState): string {
 	if (p.error && !p.guestOpen) return p.error;
 	if (p.hungUp) return "hung up: the program using it should close it";
 	if (!p.guestOpen) return "not in use";
@@ -296,7 +296,7 @@ function BluetoothSettings() {
 }
 
 /** What a USB device is doing, in a few words. */
-function usbUse(p: UsbPortState): string {
+export function usbUse(p: UsbPortState): string {
 	if (p.phase !== "connected") return p.error ?? "opening";
 	const parts = [`${p.speed ?? "?"} speed`];
 	parts.push(p.configuration ? (p.claimed.length ? `in use (interface${p.claimed.length > 1 ? "s" : ""} ${p.claimed.join(", ")})` : "configured") : "not configured yet");

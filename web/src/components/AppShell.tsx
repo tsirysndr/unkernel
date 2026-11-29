@@ -15,7 +15,7 @@
 //   follow it.
 // - A section with changes not applied yet has a dot after its name.
 // - Coarse pointers get taller tabs (and style.css taller buttons and fields).
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useSize } from "../hooks.ts";
 import { apps$, selectSection, type AppId } from "../sysapps.ts";
 import type { Tab } from "../store.ts";
@@ -66,9 +66,13 @@ export function AppShell({ app, label, sections, render, footer }: {
 	const { w } = useSize(root);
 	const [wide, setWide] = useState(false);
 	if (w && (w >= WIDE) !== wide) setWide(w >= WIDE);
-	// A new section starts at its top; focus on a tab follows the selection (arrows, shortcuts), as tabs do.
-	useEffect(() => {
+	// A new section starts at its top: in a layout effect, so before the sections' own effects (System's kernel log
+	// puts itself at its end in one, which a reset after it would undo).
+	useLayoutEffect(() => {
 		if (body.current) body.current.scrollTop = 0;
+	}, [section]);
+	// Focus on a tab follows the selection (arrows, shortcuts), as tabs do.
+	useEffect(() => {
 		const tab = list.current?.querySelector<HTMLElement>(`[data-tab="${section}"]`);
 		if (list.current?.contains(document.activeElement)) tab?.focus({ preventScroll: true });
 		tab?.scrollIntoView?.({ block: "nearest", inline: "nearest" });

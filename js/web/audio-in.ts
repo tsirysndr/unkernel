@@ -10,7 +10,8 @@
 //   silence: the kernel fills what the source does not have. The tracks
 //   are stopped when the guest closes the device (the browser's
 //   microphone indicator goes off); a stop without a close (an overrun, a
-//   pause) keeps them. A refusal is asked again at the next open.
+//   pause) keeps them. A refusal is asked again at the next open, or at
+//   retry() (from a click: a page's Allow button) while the device is open.
 // - The microphone goes into an AudioContext created at the stream's rate,
 //   so the browser resamples; where it cannot connect a microphone to a
 //   context at another rate than the device's (Firefox), the context runs
@@ -129,12 +130,20 @@ export interface AudioInStats {
 	rate: number;
 	/** Without the ring: samples queued for read(). */
 	queued: number;
+	/** The microphone's name as the browser gives it (its track's label), or "" while there is none. */
+	device: string;
 }
 
 /** A capture source for one kernel at a time; pass it to the next one, or close() it. */
 export interface AudioIn extends SoundSource {
 	readonly state: AudioInState;
 	stats(): AudioInStats;
+	/**
+	 * Ask for the microphone again now, while a program has the device open
+	 * and it was refused or unavailable ("denied", "unavailable"): call it
+	 * from a click (a browser may only ask again then). Otherwise nothing.
+	 */
+	retry(): void;
 	/** Stop for good: releases the microphone and the AudioContext. */
 	close(): Promise<void>;
 }
@@ -329,7 +338,13 @@ export function createAudioIn(opts: AudioInOptions = {}): AudioIn {
 			return queue.read(out, want);
 		},
 		get state() { return state; },
-		stats: () => ({ mode: node ? (ring ? "ring" : "messages") : null, sampleRate: ctx?.sampleRate ?? 0, rate, queued: queue.queued }),
+		stats: () => ({ mode: node ? (ring ? "ring" : "messages") : null, sampleRate: ctx?.sampleRate ?? 0, rate, queued: queue.queued, device: stream?.getAudioTracks?.()[0]?.label ?? "" }),
+		retry(): void {
+			if (closed || !open || stream || asking || (state !== "denied" && state !== "unavailable")) return;
+			refused = false;
+			state = "idle"; // capture() gives up while "unavailable"
+			capture(rate || 48000);
+		},
 		async close(): Promise<void> {
 			if (closed) return;
 			release();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// The top bar's two popovers, macOS menu-bar extras: plain panels
-// (style.css .popover) under the bar's right side.
+// The top bar's popovers, macOS menu-bar extras: plain panels (style.css
+// .popover) under the bar's right side, all on BarPopover.
 // - The Control Center (#tb-cc), opened by the bar's last item (TopBar.tsx
 //   #tb-status, two switches). Top to bottom:
 //   - the machine's state, quietly: a dot in its colour (running green;
@@ -22,22 +22,20 @@
 //     ui.confirmReboot()), and while in safe mode with a distro, Leave safe
 //     mode (asks first). The items keep the old power menu's ids
 //     (#tb-suspend, #tb-resume, #tb-reboot).
-// - Tailscale's panel (#tb-ts-panel) is TailscalePanel.tsx, on BarPopover.
-// - Resources (#tb-res), opened by clicking a resource meter
-//   (#tb-cpu…#tb-gpu: that resource's row is marked): every resource's
-//   sparkline and facts (Glance.tsx Resources; the sampler runs at the full
-//   rate while it is open), then System… (#tb-res-system: the Overview).
-// Behaviour, both (the opener, TopBar.tsx, keeps which is open, how it
-// opened and which row is marked): a press anywhere but on it or the bar's
-// controls that open them closes it; Esc closes it wherever the focus is (a
-// mouse open leaves the focus in the terminal: presses on its buttons never
-// take it); Tab, Shift-Tab and the arrow keys move through its buttons
-// (wrapping), Home and End. Opened from the keyboard its first button takes
-// the focus. Picking an item or Display closes it; the other tiles keep it.
+// - The applets' panels (#tb-<id>-panel: applets/Applet.tsx AppletPanel,
+//   one module per applet), opened by their items in the bar.
+// Behaviour, all (the opener, TopBar.tsx, keeps which is open and how it
+// opened): a press anywhere but on it or the bar's controls that open them
+// closes it; Esc closes it wherever the focus is (a mouse open leaves the
+// focus in the terminal: presses on its buttons never take it); Tab,
+// Shift-Tab and the arrow keys move through its buttons (wrapping), Home and
+// End. Opened from the keyboard its first button takes the focus. Picking an
+// item or Display closes it; the other tiles keep it. Each carries
+// data-tb-pop, which the bar (TopBar.tsx) and focus.ts (BARS) look for.
 // Portaled to <body> at the menus' layer (--z-menu, over the toast); under
 // sm (phones) a sheet across the page under the bar, else its width (CC_W,
-// RES_W), its right edge under its anchor's, kept EDGE px inside the
-// viewport; taller than the room below the bar, it scrolls.
+// an applet's own), its right edge under its anchor's, kept EDGE px inside
+// the viewport; taller than the room below the bar, it scrolls.
 import { useEffect, useReducer, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { nextRandom, setWallpaper, useDesktop } from "../desktop.ts";
@@ -51,7 +49,6 @@ import { isRunning, phase, useStore, type Phase } from "../store.ts";
 import { openSection, openSettings, SETTINGS, SYSTEM } from "../sysapps.ts";
 import { openItem } from "../winmenu.tsx";
 import { isVisible, useWm } from "../wm.ts";
-import { Resources, type ResKey } from "./Glance.tsx";
 import { openAbout } from "./About.tsx";
 import { DisplayIcon, FullscreenIcon, LayersIcon, LogIcon, PauseIcon, PlayIcon, RebootIcon, ShuffleIcon, Triangle } from "./icons.tsx";
 import { menuKeys } from "./KeyHint.tsx";
@@ -60,7 +57,7 @@ import type { MenuEntry, MenuItem } from "./Menu.tsx";
 /** How it closed: Esc, a press elsewhere, an item picked. */
 export type CcClose = "key" | "away" | "pick";
 
-const EDGE = 8, GAP = 6, CC_W = 300, RES_W = 360;
+const EDGE = 8, GAP = 6, CC_W = 300;
 
 /** The state dot's colour by phase. */
 const DOT: Record<Phase, string> = {
@@ -95,7 +92,7 @@ function Item({ it, onPick }: { it: MenuItem; onPick: (it: MenuItem) => void }) 
 
 export const Sep = () => <div role="separator" className="my-1 border-t border-ink/10" />;
 
-/** What the opener passes to either popover. */
+/** What the opener passes to a popover. */
 export interface PopoverProps {
 	/** The bar's control under which it opens (its rect is read on each render: it moves with the bar). */
 	anchorId: string;
@@ -108,7 +105,7 @@ export interface PopoverProps {
 
 /**
  * The popover itself: placement, closing, the keys; `children` gets pick(), which closes it and runs the item.
- * Opened from the keyboard, its `[data-autofocus]` button (else its first) takes the focus. Also Tailscale's (TailscalePanel.tsx).
+ * Opened from the keyboard, its `[data-autofocus]` button (else its first) takes the focus. Also the applets' panels (applets/Applet.tsx).
  */
 export function BarPopover({ id, label, width, anchorId, kb, inside, onClose, children }: PopoverProps & {
 	id: string; label: string; width: number; children: (pick: (it: MenuItem) => void) => ReactNode;
@@ -161,10 +158,10 @@ export function BarPopover({ id, label, width, anchorId, kb, inside, onClose, ch
 	const place = sheet ? { left: EDGE, right: EDGE, top } : { left, top, width };
 
 	return createPortal(
-		<div ref={box} id={id} role="dialog" aria-label={label} onKeyDown={onKey} onContextMenu={(e) => e.preventDefault()}
+		<div ref={box} id={id} role="dialog" aria-label={label} data-tb-pop="" onKeyDown={onKey} onContextMenu={(e) => e.preventDefault()}
 			// A press on a button keeps the focus where it is (the terminal), as the bar's own buttons do.
 			onMouseDown={(e) => { if ((e.target as Element).closest("button")) e.preventDefault(); }}
-			className="popover fixed z-(--z-menu) flex flex-col overflow-y-auto overscroll-contain rounded-xl py-1 font-mono select-none"
+			className="popover fixed z-(--z-menu) flex flex-col overflow-y-auto overscroll-contain rounded-xl py-1.5 font-mono select-none"
 			style={{ ...place, maxHeight: `calc(100dvh - ${Math.round(top) + EDGE}px)` }}>
 			{children(pick)}
 		</div>,
@@ -236,25 +233,6 @@ export function ControlCenter(props: PopoverProps) {
 					{apps.map((it) => <Item key={it.id} it={it} onPick={pick} />)}
 					<Sep />
 					{power.map((it) => it && <Item key={it.id ?? it.label} it={it} onPick={pick} />)}
-				</>
-			)}
-		</BarPopover>
-	);
-}
-
-/** Resources (#tb-res): every resource's sparkline and facts, `current`'s row marked, then System… (the Overview). */
-export function ResourcesPopover({ current, ...props }: PopoverProps & {
-	/** The resource row marked (the meter under the mouse or last clicked), or null. */
-	current: ResKey | null;
-}) {
-	const system = { ...openItem(SYSTEM, () => openSection("status"))!, id: "tb-res-system" };
-	return (
-		<BarPopover id="tb-res" label="Resources" width={RES_W} {...props}>
-			{(pick) => (
-				<>
-					<Resources current={current} />
-					<Sep />
-					<Item it={system} onPick={pick} />
 				</>
 			)}
 		</BarPopover>
