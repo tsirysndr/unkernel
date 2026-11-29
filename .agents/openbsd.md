@@ -114,8 +114,10 @@ directory.
   start on the primary (the host's devices are there, and the ones that
   peg themselves want it), `sched_peg_curproc()` to another CPU stays
   where it is, and `sched_barrier()` / `smr_grace_wait()`, which run a
-  pegged process on each CPU, instead wait until the CPU switched or
-  idles (`sched_quiesce()`, `spc_nswitch`), kicking it.
+  pegged process on each CPU, instead wait until the CPU switched, idles
+  or is halted (`sched_quiesce()`, `sched_cpu_idle()`, `spc_nswitch`),
+  kicking it: `reboot(2)` halts the secondaries before `boot()`, whose
+  `smr_flush()` waits for them.
 
 ## The machine layer
 
