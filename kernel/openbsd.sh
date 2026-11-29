@@ -239,10 +239,35 @@ sndiod_flags=NO
 ntpd_flags=NO
 RC
 	echo "inet autoconf" > "$stage/etc/hostname.kwnet0"
+	echo "https://cdn.openbsd.org/pub/OpenBSD" > "$stage/etc/installurl"   # pkg_add's mirror
+	cat >> "$stage/root/.profile" <<'PROFILE'
+
+# unkernel (kernel/openbsd.sh image): neofetch at login
+[ -x /usr/local/bin/neofetch ] && neofetch
+PROFILE
 	python3 -I "$root/kernel/tools/openbsd-spec.py" "$stage" \
 		"$set" "$stage/var/sysmerge/etc.tgz" > "$out/image.spec"
 	make_ffs "$stage" "$out/image.spec" 2g "$out/openbsd.img"
 	[ -z "$mnt" ] || hdiutil detach "$mnt" >/dev/null
+	install_pkgs
+}
+
+# The packages the image ships (IMAGE_PKGS; empty: none), installed by
+# pkg_add itself in one boot of the fresh image, which writes the disk in
+# place (a network is needed). Root's .profile runs neofetch at login.
+IMAGE_PKGS=${IMAGE_PKGS-neofetch}
+install_pkgs() {
+	[ -n "$IMAGE_PKGS" ] || return 0
+	local log=$out/pkgs.log
+	echo "image: installing $IMAGE_PKGS with pkg_add in a boot of openbsd.img ($log)"
+	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+		$(kernel_args) --initrd none --disk "$out/openbsd.img" \
+		--distro none --mem "$MEM" \
+		--timeout 1500 --input "root
+pkg_add -I $IMAGE_PKGS && echo KW-PKGS-\"OK\"; halt -p
+" --input-delay 120 < /dev/null > "$log" 2>&1) || true
+	# The marker is quoted in the typed (echoed) command, whole in the output.
+	grep -q '^KW-PKGS-OK' "$log" || { echo "image: installing $IMAGE_PKGS failed (see $log)" >&2; exit 1; }
 }
 
 # Multi-user from openbsd.img: rc, then getty and login on the console.

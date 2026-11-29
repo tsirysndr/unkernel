@@ -171,7 +171,11 @@ Reached (2026-11-28): builds and links; boots to the root prompt; single
 user from an rd image of `/bin` and `/sbin`; multi-user from an FFS2
 disk of the base set to a console login in 15–35 s (first boot generates
 the SSH host keys); networking with `dhcpleased` and `resolvd` on the
-host's stack (ping, HTTP); GENERIC.MP on N CPUs.
+host's stack (ping, HTTP); GENERIC.MP on N CPUs. The `image` step
+installs `IMAGE_PKGS` (default `neofetch`, which brings bash) with
+`pkg_add` in one boot of the fresh image (`/etc/installurl` names the
+mirror, so `pkg_add NAME` works in the guest too), and root's `.profile`
+runs neofetch at login.
 
 Measured (2026-11-29, Node 24, an M-series Mac under load, so by the
 host CPU time of the kernel's node process rather than wall time; one
