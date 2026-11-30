@@ -47,6 +47,8 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Prepare and compile a kernel for later boots without starting a guest.
+    Precompile { kernel: PathBuf },
     /// Boot an unkernel kernel and its root filesystem with automatic setup.
     Boot(preset::Boot),
     /// Boot a prepared kernel.
@@ -680,21 +682,16 @@ async fn run(options: Run) -> Result<u8> {
     let mut hangup = signal(SignalKind::hangup())?;
     let session = async {
         let path = options.kernel.clone();
-        eprintln!("Loading kernel with Wasmtime (the first boot compiles native code)...");
         let start = Instant::now();
         let mut load = tokio::task::spawn_blocking(move || load_kernel(path));
         let (module, bytes) = loop {
             tokio::select! {
                 result = &mut load => break result??,
                 _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                    eprintln!("Still loading kernel ({}s elapsed)...", start.elapsed().as_secs());
+                    eprintln!("Loading kernel with Wasmtime ({}s elapsed)...", start.elapsed().as_secs());
                 }
             }
         };
-        eprintln!(
-            "Kernel ready in {:.1}s. Starting guest...",
-            start.elapsed().as_secs_f64()
-        );
         let (_network, stream) = network::connect(
             options.net.unwrap_or(network::Backend::None),
             options.net_socket.as_deref(),
@@ -739,6 +736,15 @@ async fn command() -> Result<std::process::ExitCode> {
             let mut temp = tempfile::NamedTempFile::new_in(parent)?;
             temp.write_all(&prepared)?;
             temp.persist(output)?;
+            0
+        }
+        Command::Precompile { kernel } => {
+            let path = preset::prepare_for_boot(kernel)?;
+            eprintln!(
+                "Compiling or loading cached native code for {}...",
+                path.display()
+            );
+            load_kernel(path)?;
             0
         }
         Command::NetworkHelper { backend } => {
