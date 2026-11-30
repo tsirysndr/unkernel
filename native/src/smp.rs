@@ -46,6 +46,7 @@ pub fn start(h: &mut Host, cpu: i32, idle: i64) -> Result<i32> {
     );
     let mut worker = Host::empty(h.boot);
     worker.cpu = cpu;
+    worker.jit = crate::jit::Jit::new(h.jit.enabled);
     worker.smp = Some(Arc::clone(&machine));
     worker.init_flag = Some(flag);
     let thread = thread::Builder::new()
