@@ -40,7 +40,7 @@ pub fn start(wisp: Option<&str>, mtu: u16) -> Result<(tokio::task::JoinHandle<()
     let (guest, host) = UnixStream::pair()?;
     host.set_nonblocking(true)?;
     let host = tokio::net::UnixStream::from_std(host)?;
-    let endpoint = wisp.map(Arc::<str>::from);
+    let endpoint = wisp.map(wisp::Client::new).map(Arc::new);
     let task = tokio::spawn(async move {
         if let Err(e) = run(host, endpoint, mtu).await {
             eprintln!("user networking: {e:#}");
@@ -72,7 +72,11 @@ fn destination(remote: SocketAddr, resolver: Option<IpAddr>) -> Option<SocketAdd
     Some(SocketAddr::new(ip, remote.port()))
 }
 
-async fn run(host: tokio::net::UnixStream, endpoint: Option<Arc<str>>, mtu: u16) -> Result<()> {
+async fn run(
+    host: tokio::net::UnixStream,
+    endpoint: Option<Arc<wisp::Client>>,
+    mtu: u16,
+) -> Result<()> {
     let codec = LengthDelimitedCodec::builder()
         .max_frame_length(65535 + 14)
         .new_codec();
@@ -202,13 +206,13 @@ async fn run(host: tokio::net::UnixStream, endpoint: Option<Arc<str>>, mtu: u16)
 
 async fn relay_tcp(
     guest: &mut GuestTcp,
-    server: Option<&str>,
+    server: Option<&wisp::Client>,
     target: &str,
     port: u16,
     dest: Option<SocketAddr>,
 ) -> Result<()> {
-    if let Some(url) = server {
-        let mut flow = timeout(CONNECT, wisp::Flow::open(url, target, port, false)).await??;
+    if let Some(client) = server {
+        let mut flow = timeout(CONNECT, client.open(target, port, false)).await??;
         let mut buffer = [0; 16384];
         let mut eof = false;
         loop {
@@ -217,9 +221,9 @@ async fn relay_tcp(
                     let n = n?;
                     if n == 0 {eof=true;} else {flow.send(&buffer[..n]).await?; flow.credit-=1;}
                 }
-                packet = flow.recv() => match packet? {
+                packet = flow.recv() => match packet {
                     wisp::Event::Data(bytes) => guest.write_all(&bytes).await?,
-                    wisp::Event::Credit => (),
+                    wisp::Event::Credit(n) => flow.credit = n,
                     wisp::Event::Closed => break,
                 },
                 _ = tokio::time::sleep(IDLE), if eof => break,
@@ -239,19 +243,18 @@ async fn relay_udp(
     mut rx: mpsc::Receiver<Vec<u8>>,
     replies: mpsc::Sender<Datagram>,
     (src, remote): (SocketAddr, SocketAddr),
-    server: Option<&str>,
+    server: Option<&wisp::Client>,
     target: &str,
     dest: Option<SocketAddr>,
 ) -> Result<()> {
-    if let Some(url) = server {
-        let mut flow =
-            timeout(CONNECT, wisp::Flow::open(url, target, remote.port(), true)).await??;
+    if let Some(client) = server {
+        let mut flow = timeout(CONNECT, client.open(target, remote.port(), true)).await??;
         loop {
             tokio::select! {
                 Some(data) = rx.recv() => flow.send(&data).await?,
-                packet = flow.recv() => match packet? {
+                packet = flow.recv() => match packet {
                     wisp::Event::Data(data) => replies.send((data, remote, src)).await?,
-                    wisp::Event::Credit => (),
+                    wisp::Event::Credit(n) => flow.credit = n,
                     wisp::Event::Closed => break,
                 },
                 _ = tokio::time::sleep(IDLE) => break,
