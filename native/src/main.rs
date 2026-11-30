@@ -47,6 +47,9 @@ pub struct SessionOptions {
     /// Route guest TCP and UDP through a Wisp v1 WebSocket relay. Repeat to race relays.
     #[arg(long, value_name = "URL", conflicts_with = "net")]
     pub net_wisp: Vec<String>,
+    /// Forward a host loopback TCP port to the guest Ethernet address. Repeat for more ports.
+    #[arg(long, value_name = "HOSTPORT:GUESTPORT")]
+    pub forward: Vec<network::Forward>,
     /// Set the IPv4 user network and DHCP interface MTU (576–1500).
     #[arg(long, value_parser = clap::value_parser!(u16).range(576..=1500))]
     pub net_mtu: Option<u16>,
@@ -133,15 +136,18 @@ async fn run(options: Run) -> Result<u8> {
             }
         };
         let (_network, stream) = network::connect_with_options(
-            options.net.unwrap_or(if options.session.net_mtu.is_some() {
-                network::Backend::User
-            } else {
-                network::Backend::None
-            }),
+            options.net.unwrap_or(
+                if options.session.net_mtu.is_some() || !options.session.forward.is_empty() {
+                    network::Backend::User
+                } else {
+                    network::Backend::None
+                },
+            ),
             options.net_socket.as_deref(),
             &options.session.net_wisp,
             &options.session.tailnet,
             options.session.net_mtu,
+            &options.session.forward,
         )
         .await?;
         let _terminal = Terminal::enter()?;
