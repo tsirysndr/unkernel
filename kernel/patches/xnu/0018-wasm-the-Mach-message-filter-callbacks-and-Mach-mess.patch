@@ -1,0 +1,146 @@
+From bc91544281b83a5ba9ed7534dd9927c87520b0ad Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 08:53:46 +0300
+Subject: [PATCH] wasm: the Mach message filter callbacks, and Mach message ids
+ in the syscall trace
+
+Sandbox.kext registers the message filter callbacks too; without them
+mach_port_is_connection_for_service (mach_port.c) is KERN_NOT_SUPPORTED,
+libxpc's servers refuse every connection, and mDNSResponder reconnecting
+to configd in a loop starved the CPU (ping of a name never returned).
+kw_sandbox.c registers callbacks that label nothing and allow every
+message. kw_trace=2 (trap.c) prints a mach_msg2 trap's options, message
+id and ports, and a received message's header: the loop was found by
+its ids (3240, mach_port_is_connection_for_service, answered in 36 bytes:
+an error reply).
+---
+ bsd/dev/wasm/kw_sandbox.c | 65 ++++++++++++++++++++++++++++++++++++++-
+ osfmk/wasm/trap.c         | 15 +++++++++
+ 2 files changed, 79 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/wasm/kw_sandbox.c b/bsd/dev/wasm/kw_sandbox.c
+index 7ecbcf3..981ba47 100644
+--- a/bsd/dev/wasm/kw_sandbox.c
++++ b/bsd/dev/wasm/kw_sandbox.c
+@@ -8,16 +8,75 @@
+  * __mac_syscall fails with ENOPOLICY, which launchd takes for a denial of
+  * every Mach lookup it checks (its log: "Sandbox restriction"), and
+  * configd, whose own services it then cannot find, crashes at start.
+- * Nothing is enforced, as the AMFI interface (kw_amfi.c).
++ * Nothing is enforced, as the AMFI interface (kw_amfi.c); the Mach
++ * message filter callbacks the kext registers are here too (below).
+  */
+ 
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <sys/proc.h>
+ #include <security/mac_policy.h>
++#include <kern/mach_filter.h>
+ 
+ void kw_sandbox_init(void);
+ 
++/*
++ * Sandbox.kext also registers the Mach message filter callbacks. Without
++ * them mach_port_is_connection_for_service (mach_port.c) fails with
++ * KERN_NOT_SUPPORTED, libxpc's servers refuse every connection, and a
++ * client such as mDNSResponder, with configd, reconnects in a loop that
++ * starves the CPU. These label nothing and allow every message.
++ */
++static boolean_t
++kw_sandbox_fetch_filter_policy(struct task *task __unused, void *portlabel __unused,
++    mach_msg_id_t msgid __unused, mach_msg_filter_id *fpid)
++{
++	*fpid = MACH_MSG_FILTER_POLICY_ALLOW;
++	return TRUE;
++}
++
++static kern_return_t
++kw_sandbox_alloc_sblabel(mach_service_port_info_t info __unused, void **sblabel)
++{
++	*sblabel = NULL;
++	return KERN_SUCCESS;
++}
++
++static void
++kw_sandbox_dealloc_sblabel(void *sblabel __unused)
++{
++}
++
++static void *
++kw_sandbox_derive_sblabel(void *sblabel __unused, boolean_t *send_side_filtering)
++{
++	*send_side_filtering = FALSE;
++	return NULL;
++}
++
++static kern_return_t
++kw_sandbox_connection_policy(void *service_sblabel __unused, void *conn_sblabel __unused,
++    uint64_t *fpid)
++{
++	*fpid = 0;
++	return KERN_SUCCESS;
++}
++
++static void
++kw_sandbox_retain_sblabel(void *sblabel __unused)
++{
++}
++
++static const struct mach_msg_filter_callbacks kw_sandbox_filter = {
++	.version = MACH_MSG_FILTER_CALLBACKS_VERSION_1,
++	.fetch_filter_policy = kw_sandbox_fetch_filter_policy,
++	.alloc_service_port_sblabel = kw_sandbox_alloc_sblabel,
++	.dealloc_service_port_sblabel = kw_sandbox_dealloc_sblabel,
++	.derive_sblabel_from_service_port = kw_sandbox_derive_sblabel,
++	.get_connection_port_filter_policy = kw_sandbox_connection_policy,
++	.retain_sblabel = kw_sandbox_retain_sblabel,
++};
++
+ static int
+ kw_sandbox_syscall(struct proc *p __unused, int call __unused, user_addr_t arg __unused)
+ {
+@@ -54,4 +113,8 @@ kw_sandbox_init(void)
+ 	if (err != 0) {
+ 		printf("kw_sandbox: mac_policy_register: %d\n", err);
+ 	}
++	err = mach_msg_filter_register_callback(&kw_sandbox_filter);
++	if (err != 0) {
++		printf("kw_sandbox: mach_msg_filter_register_callback: %d\n", err);
++	}
+ }
+diff --git a/osfmk/wasm/trap.c b/osfmk/wasm/trap.c
+index 0a808e8..385f13d 100644
+--- a/osfmk/wasm/trap.c
++++ b/osfmk/wasm/trap.c
+@@ -318,6 +318,12 @@ kw_user_slice(thread_t th, uint64_t *budget)
+ 		    (unsigned long long)regs->x[1], (unsigned long long)regs->x[2],
+ 		    (unsigned long long)regs->x[3], (unsigned long long)regs->x[4],
+ 		    (unsigned long long)regs->x[7]);
++		if (n == -47) {         /* mach_msg2_trap: what is sent (the id names the MIG routine) */
++			kprintf("kw_trace: pid %d mach_msg2 opts %#llx send id %u size %u remote %#x local %#x rcv %#x\n",
++			    proc_selfpid(), (unsigned long long)regs->x[1], (unsigned)(regs->x[4] >> 32),
++			    (unsigned)(regs->x[2] >> 32), (unsigned)regs->x[3], (unsigned)(regs->x[3] >> 32),
++			    (unsigned)regs->x[5]);
++		}
+ 	}
+ 	sleh_synchronous(th->machine.contextData, esr, far, false);
+ 	if (kw_trace >= 2 && ev == KW_EV_SYSCALL) {
+@@ -326,6 +332,15 @@ kw_user_slice(thread_t th, uint64_t *budget)
+ 		kprintf("kw_trace: pid %d svc %lld -> %#llx%s\n", proc_selfpid(),
+ 		    (long long)(int64_t)regs->x[16], (unsigned long long)ss->x[0],
+ 		    (ss->cpsr & 0x20000000) ? " (error)" : "");
++		/* A received message (no vector form): its header, from the user buffer. */
++		if ((int64_t)regs->x[16] == -47 && ss->x[0] == 0 && (regs->x[1] & 0x2) &&
++		    !(regs->x[1] & 0x100000000ULL)) {
++			uint32_t hdr[6] = { 0 };
++
++			(void)copyin(regs->x[0], hdr, sizeof(hdr));
++			kprintf("kw_trace: pid %d mach_msg2 rcvd bits %#x size %u remote %#x local %#x id %u\n",
++			    proc_selfpid(), hdr[0], hdr[1], hdr[2], hdr[3], hdr[5]);
++		}
+ 	}
+ }
+ 
+-- 
+2.53.0
+

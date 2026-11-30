@@ -51,6 +51,11 @@ starts them:
     sandbox syscall (sandbox_init, sandbox_check, ...) succeeds and
     allows. Without one they fail with ENOPOLICY, which launchd takes for
     a denial of the Mach lookups it checks, and configd crashes at start.
+    It also registers the Mach message filter callbacks (labels nothing,
+    allows every message): without them
+    `mach_port_is_connection_for_service` is KERN_NOT_SUPPORTED, libxpc
+    servers refuse every connection, and mDNSResponder reconnecting to
+    configd in a loop starves the CPU (`ping host` never returns).
   - `iokit/Kernel/KWPlatformExpert.cpp` is the platform driver. It matches
     `unkernel,wasm`, brings the CPU up, publishes IORTC, and its
     haltRestart calls the host's exit.
