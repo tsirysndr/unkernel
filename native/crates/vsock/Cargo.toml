@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 cap-std = "4"
+socket2 = "0.6"
 libc = "0.2"
 rustix = { workspace = true, features = ["fs"] }
 
