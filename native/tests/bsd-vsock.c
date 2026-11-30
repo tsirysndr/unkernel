@@ -8,8 +8,28 @@
 #include <string.h>
 #include <unistd.h>
 
+static void
+check_host_9p(void)
+{
+	/* Negotiate 9P2000.L with the host file server through a user socket. */
+	unsigned char version[] = { 21, 0, 0, 0, 100, 255, 255, 0, 32, 0, 0,
+	    8, 0, '9', 'P', '2', '0', '0', '0', '.', 'L' };
+	unsigned char reply[sizeof(version)];
+	int fd = socket(AF_VSOCK, SOCK_STREAM, 0);
+	struct sockaddr_vm addr = { .svm_len = sizeof(addr),
+	    .svm_family = AF_VSOCK, .svm_cid = VMADDR_CID_HOST, .svm_port = 564 };
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) ||
+	    send(fd, version, sizeof(version), 0) != sizeof(version) ||
+	    recv(fd, reply, sizeof(reply), MSG_WAITALL) != sizeof(reply))
+		err(1, "9P version exchange");
+	version[4] = 101;
+	if (memcmp(reply, version, sizeof(reply)))
+		errx(1, "unexpected 9P version");
+	close(fd);
+}
+
 int
-main(void)
+main(int argc, char **argv)
 {
 	struct sockaddr_vm addr = { .svm_len = sizeof(addr),
 	    .svm_family = AF_VSOCK, .svm_cid = VMADDR_CID_HOST,
@@ -22,20 +42,11 @@ main(void)
 		errx(1, "expected ECONNREFUSED");
 	close(fd);
 
-	/* Negotiate 9P2000.L with the host file server through a user socket. */
-	unsigned char version[] = { 21, 0, 0, 0, 100, 255, 255, 0, 32, 0, 0,
-	    8, 0, '9', 'P', '2', '0', '0', '0', '.', 'L' };
-	unsigned char reply[sizeof(version)];
-	fd = socket(AF_VSOCK, SOCK_STREAM, 0);
-	addr.svm_port = 564;
-	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) ||
-	    send(fd, version, sizeof(version), 0) != sizeof(version) ||
-	    recv(fd, reply, sizeof(reply), MSG_WAITALL) != sizeof(reply))
-		err(1, "9P version exchange");
-	version[4] = 101;
-	if (memcmp(reply, version, sizeof(reply)))
-		errx(1, "unexpected 9P version");
-	close(fd);
+	if (argc > 1) {
+		check_host_9p();
+		if (strcmp(argv[1], "9p-only") == 0)
+			return 0;
+	}
 
 	int listener = socket(AF_VSOCK, SOCK_STREAM, 0);
 	addr.svm_cid = VMADDR_CID_ANY;

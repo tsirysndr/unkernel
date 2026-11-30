@@ -66,46 +66,65 @@ def check(cpus):
                 raise
 
 
-def check_freebsd(cpus):
+def check_bsd(guest, cpus, sysroot):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         data = os.urandom(512 * 1024)
         (root / "source").write_bytes(data)
         include = root / "include"
         (include / "sys").mkdir(parents=True)
-        shutil.copy("vendor/src/freebsd/sys/sys/vsock.h", include / "sys")
+        shutil.copy(f"vendor/src/{guest}/sys/sys/vsock.h", include / "sys")
+        freebsd = guest == "freebsd"
+        build = Path("vendor/build") / guest
+        target = "aarch64-unknown-freebsd15" if freebsd else "aarch64-unknown-netbsd"
+        if sysroot is None:
+            sysroot = build / "image"
+        link = ["-static"] if freebsd else [f"-L{build / 'image/lib'}"]
+        binaries = root / "bin"
+        binaries.mkdir()
         subprocess.run([
-            os.environ.get("CLANG", "clang"), "--target=aarch64-unknown-freebsd15",
-            "--sysroot=vendor/build/freebsd/image", "-fuse-ld=lld", "-static",
-            "-I", str(include), "native/tests/freebsd-vsock.c", "-o", str(root / "probe"),
+            os.environ.get("CLANG", "clang"), f"--target={target}",
+            f"--sysroot={sysroot}", "-fuse-ld=lld", *link,
+            "-I", str(include), "native/tests/bsd-vsock.c", "-o", str(binaries / "probe"),
         ], check=True)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         args = [
-            "target/release/unkernel", "boot", "vendor/build/freebsd/freebsd32.wasm",
-            "vendor/build/freebsd/freebsd.img", "--net", "none", "--snapshot",
-            "--cpus", str(cpus), "--mount", f"{temp}:/mnt/rw",
-            "--mount", f"{temp}:/mnt/ro:ro", "--vsock-forward", f"{port}:70000", "--timeout", "150",
+            "target/release/unkernel", "boot", str(build / f"{guest}32.wasm"),
+            str(build / f"{guest}.img"), "--net", "none", "--snapshot",
+            "--cpus", str(cpus), "--vsock-forward", f"{port}:70000", "--timeout", "150",
         ]
         command = (
-            b"/mnt/rw/probe && cp /mnt/ro/source /mnt/rw/result && "
+            b"/mnt/rw/bin/probe 9p && cp /mnt/ro/source /mnt/rw/result && "
             b"! (echo bad > /mnt/ro/forbidden) && "
             b"umount /mnt/ro && umount /mnt/rw && echo VERIFIED_MOUNTS; "
             b"shutdown -p now\n"
         )
+        if freebsd:
+            args.extend(["--mount", f"{temp}:/mnt/rw", "--mount", f"{temp}:/mnt/ro:ro"])
+            prompt = b"root@freebsd:~ #"
+        else:
+            # Supply the probe on a separate FFS disk. This also tests vsock without a file share.
+            disk = root / "probe.img"
+            subprocess.run(["vendor/build/netbsd-tools/bin/nbmakefs", "-t", "ffs", "-B", "le",
+                            "-o", "version=2", "-s", "4m", disk, binaries], check=True)
+            args.extend(["--data", str(disk)])
+            command = (b"mount -r /dev/ld1a /mnt && /mnt/probe && umount /mnt"
+                       b" && echo VERIFIED_'STREAM'; shutdown -p now\n")
+            prompt = b"netbsd#"
         output = bytearray()
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, bufsize=0) as vm:
             try:
-                for prompt, line in [(b"login:", b"root\n"), (b"root@freebsd:~ #", command),
+                for prompt, line in [(b"login:", b"root\n"), (prompt, command),
                                      (b"READY_VSOCK", None)]:
                     while prompt not in output:
                         if not select.select([vm.stdout], [], [], 155)[0]:
-                            raise TimeoutError("waiting for FreeBSD console")
+                            raise TimeoutError("waiting for guest console")
                         block = os.read(vm.stdout.fileno(), 65536)
                         if not block:
-                            raise RuntimeError("FreeBSD stopped before the console prompt")
+                            raise RuntimeError("guest stopped before the console prompt")
                         output.extend(block)
                     if line is not None:
                         vm.stdin.write(line)
@@ -116,9 +135,13 @@ def check_freebsd(cpus):
                         assert result.read() == data
                 rest, _ = vm.communicate(timeout=120)
                 output.extend(rest)
-                assert vm.returncode == 0 and b"\nVERIFIED_MOUNTS" in output
-                assert (root / "result").read_bytes() == data
-                assert not (root / "forbidden").exists()
+                assert vm.returncode == 0
+                if freebsd:
+                    assert b"\nVERIFIED_MOUNTS" in output
+                    assert (root / "result").read_bytes() == data
+                    assert not (root / "forbidden").exists()
+                else:
+                    assert b"\nVERIFIED_STREAM" in output
             except BaseException:
                 vm.terminate()
                 vm.wait()
@@ -129,6 +152,10 @@ def check_freebsd(cpus):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cpus", type=int, default=1)
-    parser.add_argument("--os", choices=["linux", "freebsd"], default="linux")
+    parser.add_argument("--os", choices=["linux", "freebsd", "netbsd"], default="linux")
+    parser.add_argument("--sysroot", type=Path, help="BSD cross-compilation sysroot with development headers and libraries")
     args = parser.parse_args()
-    (check_freebsd if args.os == "freebsd" else check)(args.cpus)
+    if args.os == "linux":
+        check(args.cpus)
+    else:
+        check_bsd(args.os, args.cpus, args.sysroot)
