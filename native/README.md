@@ -8,34 +8,47 @@ a 64-bit Unix host. Build it with Rust and Cargo. Preparing kernels also
 requires Binaryen's `wasm-opt` on PATH. Node and JSPI are only needed by the
 JavaScript host.
 
+From the repository root, build once and boot any project root disk by giving
+the kernel Wasm and the root filesystem image:
+
 ```sh
 cargo build --release --locked
 runner=target/release/unkernel-native
-mkdir -p vendor/build/native
-"$runner" prepare vendor/build/bundle/unkernel.wasm -o vendor/build/native/linux.wasm
-"$runner" run vendor/build/native/linux.wasm
+
+# Alpine Linux
+"$runner" boot vendor/build/bundle/unkernel.wasm vendor/build/distro/alpine.erofs
+# Debian Linux
+"$runner" boot vendor/build/bundle/unkernel.wasm vendor/build/distro/debian.erofs
+# FreeBSD
+"$runner" boot vendor/build/freebsd/freebsd32.wasm vendor/build/freebsd/freebsd.img
+# NetBSD
+"$runner" boot vendor/build/netbsd/netbsd32.wasm vendor/build/netbsd/netbsd.img
+# OpenBSD
+"$runner" boot vendor/build/openbsd/openbsd32.wasm vendor/build/openbsd/openbsd.img
+# XNU (Darwin)
+"$runner" boot vendor/build/xnu/obj/RELEASE_ARM64_WASM/kernel.wasm vendor/build/xnu/root-apfs.img
 ```
 
-Preparation instruments the module once and preserves its bundled initramfs
-and command line. Use `--initrd FILE` and `--append 'ARGS'` to override them.
-The console uses stdin and stdout. Ctrl-] quits an interactive session.
+`boot` recognizes the kernel, prepares and caches raw Wasm on first use,
+and selects the root arguments and RAM size. The default is one vCPU.
+Use `--cpus 2` for SMP, `--mem 1024` for 1024 MiB of RAM and `--jit`
+for guest AArch64 compilation. With the standard project paths, the runner
+finds the sibling SMP build. Otherwise supply the SMP kernel directly.
+Linux uses the embedded initramfs or the project's `initramfs/base.cpio`
+and mounts a `kwroot` distro image read-only. A standalone Linux root filesystem
+boots directly from `/dev/wda` read-write. BSD and XNU attach writable root
+disks. For XNU APFS, keep the volume UUID file (`IMAGE.uuid`) and
+`kexts.kwkc` beside the root image.
 
-Each kernel uses the same two commands. For example, to boot NetBSD after
-building its kernel and disk with `kernel/netbsd.sh`,
+Networking starts automatically using `gvproxy` on PATH.
+Use `--net qemu` to select `qemu-system-aarch64` or `--net none` to boot offline.
+Both managed backends use a private socket per invocation and are reaped
+on shutdown, Ctrl-], SIGINT, SIGTERM or SIGHUP.
 
-```sh
-"$runner" prepare vendor/build/netbsd/netbsd32.wasm -o vendor/build/native/netbsd.wasm
-"$runner" run vendor/build/native/netbsd.wasm --disk vendor/build/netbsd/netbsd.img --append root=ld0a
-```
-
-`--disk PATH` attaches a writable raw image and persists guest writes.
-Append `:ro` for a read-only attachment. Supply multiple disks in guest
-device order. FreeBSD uses `freebsd32.wasm`, its raw disk, `--mem 1024`
-and `--append 'vfs.root.mountfrom=ufs:/dev/kwblk0'`. OpenBSD uses
-`openbsd32.wasm` and its raw disk. XNU's APFS configuration uses its
-wasm64 kernel, `--mem 2048`, the APFS image followed by `kexts.kwkc:ro`,
-and the same `fips_mode=64 rd=uuid boot-uuid=UUID` arguments as
-`ROOT=apfs kernel/xnu.sh boot`.
+For custom kernels or disk layouts, `prepare INPUT -o OUTPUT` and
+`run OUTPUT` expose the initrd, kernel command line and individual disks
+through `--initrd FILE`, `--append 'ARGS'` and repeatable `--disk PATH[:ro]`.
+`run` accepts the same managed backends and defaults to offline.
 
 ## Architecture
 
@@ -64,21 +77,7 @@ clock deadline on Tokio. On SMP it waits on the primary CPU’s shared IRQ word.
 Both host input and guest interprocessor interrupts notify that word. Raw disks use
 synchronous positional I/O through the kwblk protocol. The Ethernet option
 `--net-socket PATH` connects to a Unix stream carrying QEMU frames (a
-four-byte big-endian length followed by the Ethernet payload). The user
-supplies the network backend and its subnet.
-
-For a backend with the gateway and DNS server expected by the XNU image,
-run this in a separate terminal. QEMU supplies only the Ethernet backend.
-
-```sh
-qemu-system-aarch64 -machine none -nodefaults -display none -monitor none -serial none \
-  -netdev user,id=outside \
-  -netdev stream,id=inside,server=on,addr.type=unix,addr.path="$PWD/vendor/build/native/net.sock" \
-  -netdev hubport,id=wan,hubid=0,netdev=outside \
-  -netdev hubport,id=lan,hubid=0,netdev=inside
-```
-
-Pass `--net-socket "$PWD/vendor/build/native/net.sock"` to `run`.
+four-byte big-endian length followed by the Ethernet payload). This option connects to an externally managed backend.
 
 ## Multiple CPUs
 
