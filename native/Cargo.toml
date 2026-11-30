@@ -11,10 +11,10 @@ publish = false
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
-rustix = { version = "1", features = ["termios"] }
+rustix = { version = "1", features = ["termios", "process"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "sync", "signal"] }
 sha2 = "0.10"
 tempfile = "3"
 wasm-encoder = "0.261"
 wasmparser = "0.261"
-wasmtime = { version = "50.0.1", default-features = false, features = ["std", "runtime", "cranelift", "anyhow", "gc", "gc-null", "threads"] }
+wasmtime = { version = "50.0.1", default-features = false, features = ["std", "runtime", "cranelift", "cache", "parallel-compilation", "anyhow", "gc", "gc-null", "threads"] }
