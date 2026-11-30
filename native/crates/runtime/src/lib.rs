@@ -5,9 +5,9 @@ mod devices;
 use unkernel_net::ethernet;
 mod jit;
 use unkernel_kernel as prepare;
+pub mod profile;
 mod ram;
 mod smp;
-pub mod profile;
 pub mod stats;
 use ram::Ram;
 mod scheduler;
@@ -33,8 +33,14 @@ use wasmtime::{
 
 pub use unkernel_vsock::{Device as Vsock, Mount, MountMode};
 
+pub use unkernel_media::{Audio, Camera};
+
 pub struct GuestConfig {
+    pub audio: Audio,
     pub profile: Option<profile::Options>,
+    pub camera: bool,
+    pub serial: bool,
+    pub display: Option<u32>,
     pub vsock: Option<unkernel_vsock::Device>,
     pub cpus: u32,
     pub mem: u32,
@@ -54,6 +60,7 @@ pub struct GuestConfig {
 
 enum Event {
     Input(Vec<u8>),
+    Script(session::script::Action),
     Frame(Vec<u8>),
     Resize(u32),
     Quit,
@@ -93,6 +100,15 @@ impl InputSender {
 }
 
 pub struct Host {
+    profile: Option<profile::Profile>,
+    input_mask: u32,
+    evdev: VecDeque<[i32; 4]>,
+    captures: VecDeque<PathBuf>,
+    framebuffer: Option<devices::Framebuffer>,
+    audio: Audio,
+    camera: Option<Camera>,
+    serial: Option<devices::Serial>,
+    display: Option<u32>,
     jit: jit::Jit,
     scheduler: scheduler::Scheduler,
     smp: Option<Arc<smp::Machine>>,
@@ -106,7 +122,6 @@ pub struct Host {
     input: VecDeque<u8>,
     rx: mpsc::Receiver<Event>,
     net: Option<UnixStream>,
-    profile: Option<profile::Profile>,
     net_offload: bool,
     vsock: Option<unkernel_vsock::Device>,
     frames: VecDeque<Vec<u8>>,
@@ -124,6 +139,15 @@ impl Host {
         Self {
             jit: Default::default(),
             scheduler: Default::default(),
+            profile: None,
+            input_mask: 0,
+            evdev: Default::default(),
+            captures: Default::default(),
+            framebuffer: None,
+            audio: Audio::default(),
+            camera: None,
+            serial: None,
+            display: None,
             smp: None,
             cpu: 0,
             console_size: 0,
@@ -136,7 +160,6 @@ impl Host {
             rx: mpsc::channel(1).1,
             eof: false,
             net: None,
-            profile: None,
             net_offload: false,
             vsock: None,
             frames: Default::default(),
@@ -151,6 +174,19 @@ impl Host {
     fn event(&mut self, event: Event) -> Result<()> {
         match event {
             Event::Input(data) => self.input.extend(data),
+            Event::Script(session::script::Action::Save) => {}
+            Event::Script(session::script::Action::Events(events)) => {
+                if self.evdev.len() + events.len() <= 4096 {
+                    self.evdev.extend(
+                        events
+                            .into_iter()
+                            .filter(|e| self.input_mask & (1 << e[0]) != 0),
+                    );
+                }
+            }
+            Event::Script(session::script::Action::Frame(path)) => self.captures.push_back(path),
+            Event::Script(session::script::Action::Text(bytes)) => self.input.extend(bytes),
+            Event::Script(session::script::Action::Delay(_)) => {}
             Event::Frame(data) => {
                 if self.frames.len() < 128 {
                     self.frames.push_back(data)
@@ -178,11 +214,19 @@ impl Host {
         while let Ok(event) = self.rx.try_recv() {
             self.event(event)?
         }
+        while let Some(path) = self.captures.pop_front() {
+            if let Some(fb) = &self.framebuffer {
+                fb.capture(b, &path)?;
+            } else {
+                eprintln!("No open guest framebuffer for {}", path.display());
+            }
+        }
         if let Some(device) = &mut self.vsock {
             device.poll()?;
         }
         let vsock_ready = self.vsock.as_mut().is_some_and(|v| v.take_irq());
-        let bits = (u32::from(vsock_ready) << 6)
+        let bits = (u32::from(!self.evdev.is_empty()) << 5)
+            | (u32::from(vsock_ready) << 6)
             | (u32::from(self.resized || !self.input.is_empty()) << 1)
             | (u32::from(!self.frames.is_empty()) << 2);
         if bits != 0
@@ -402,7 +446,110 @@ fn dispatch(
                 }
                 result as i64
             }
-            "wasm_driver_virtio_init" | "wasm_driver_sound_init" | "wasm_driver_block_reap" => 0,
+            "wasm_driver_virtio_init" | "wasm_driver_block_reap" => 0,
+            "wasm_driver_fb_init" => {
+                if h.display.is_some() {
+                    0
+                } else {
+                    -19
+                }
+            }
+            "wasm_driver_fb_mode" => h.display.unwrap_or(0).into(),
+            // No monitor-specific physical dimensions are available on the headless host.
+            "wasm_driver_fb_attach" => {
+                h.framebuffer = devices::Framebuffer::attach(b, params)?;
+                0
+            }
+            "wasm_driver_input_init" => {
+                if h.display.is_some() {
+                    0
+                } else {
+                    -19
+                }
+            }
+            "wasm_driver_input_state" => {
+                h.input_mask = params[0].unwrap_i32() as u32;
+                0
+            }
+            "wasm_driver_input_read" => {
+                let addr = usize::try_from(params[0].unwrap_i64())?;
+                let n = h.evdev.len().min(usize::try_from(params[1].unwrap_i64())?);
+                b.range(addr, n * 12)?;
+                for (i, [dev, kind, code, value]) in h.evdev.drain(..n).enumerate() {
+                    let at = addr + i * 12;
+                    for (off, v) in [(0, dev), (2, kind), (4, code), (6, 0)] {
+                        b.put(at + off, &(v as u16).to_le_bytes())?;
+                    }
+                    b.put(at + 8, &value.to_le_bytes())?;
+                }
+                n as i64
+            }
+            n if n.starts_with("wasm_driver_serial_") => {
+                if let Some(serial) = &mut h.serial {
+                    let result = serial.call(n, b, params)?;
+                    if serial.needs_irq()
+                        && let Some(addr) = h.irq
+                    {
+                        b.raise(addr, 1 << 12)?;
+                    }
+                    result
+                } else {
+                    -19
+                }
+            }
+            "wasm_driver_camera_init" => {
+                if h.camera.is_some() {
+                    0
+                } else {
+                    -19
+                }
+            }
+            "wasm_driver_camera_stream" => {
+                if let Some(camera) = &mut h.camera {
+                    camera.stream(
+                        params[0].unwrap_i32() as u32,
+                        params[1].unwrap_i32() as u32,
+                        params[2].unwrap_i32() as u32,
+                    );
+                }
+                0
+            }
+            "wasm_driver_camera_frame" => {
+                let addr = usize::try_from(params[0].unwrap_i64())?;
+                let n = usize::try_from(params[1].unwrap_i64())?;
+                b.range(addr, n)?;
+                if let Some(frame) = h.camera.as_mut().and_then(|cam| cam.frame(n)) {
+                    b.put(addr, &frame)?;
+                    n as i64
+                } else {
+                    0
+                }
+            }
+            "wasm_driver_sound_init" => h.audio.init(),
+            "wasm_driver_sound_event" | "wasm_driver_sound_capture_event" => {
+                h.audio.event(
+                    name == "wasm_driver_sound_capture_event",
+                    params[0].unwrap_i32(),
+                    params[1].unwrap_i32(),
+                    params[2].unwrap_i32(),
+                    params[3].unwrap_i32(),
+                );
+                0
+            }
+            "wasm_driver_sound_write" | "wasm_driver_sound_read" => {
+                let addr = usize::try_from(params[0].unwrap_i64())?;
+                let n = usize::try_from(params[1].unwrap_i64())?;
+                b.range(addr, n)?;
+                if name == "wasm_driver_sound_write" {
+                    h.audio.write(&b.bytes(addr, n)?)?;
+                    0
+                } else {
+                    let mut buffer = vec![0; n.min(65536)];
+                    let used = h.audio.read(&mut buffer)?;
+                    b.put(addr, &buffer[..used])?;
+                    used as i64
+                }
+            }
             "wasm_driver_console_size" => h.console_size.into(),
             "wasm_dump_stacktrace" => {
                 if params[1].unwrap_i64() > 0 {
@@ -479,6 +626,10 @@ pub fn boot(
     let CompiledKernel { module, bytes } = kernel;
     let GuestConfig {
         profile,
+        audio,
+        serial,
+        camera,
+        display,
         vsock,
         mem: mib,
         cpus,
@@ -568,6 +719,10 @@ pub fn boot(
     let mut store = Store::new(
         engine,
         Host {
+            audio,
+            serial: serial.then(devices::Serial::default),
+            camera: camera.then(Camera::default),
+            display,
             jit: jit::Jit::new(jit, stats, 0),
             args,
             console_size: size.or_else(session::terminal_size).unwrap_or(0),
@@ -628,8 +783,8 @@ pub fn boot(
         watch_size(tx.clone())?;
     }
     if let Some(script) = input {
-        session::feed(script, input_delay, move |bytes| {
-            tx.send(Event::Input(bytes)).is_ok()
+        session::script::feed(script, input_delay, display, move |action| {
+            tx.send(Event::Script(action)).is_ok()
         });
     } else {
         let interactive = io::stdin().is_terminal();
