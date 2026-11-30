@@ -221,6 +221,7 @@ do_image() {
 
 # unkernel (kernel/netbsd.sh image)
 rc_configured=YES
+certctl_init=YES	# populate OpenSSL trust anchors on first boot
 hostname=netbsd
 no_swap=YES
 savecore=NO
