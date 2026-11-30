@@ -40,6 +40,12 @@ boots directly from `/dev/wda` read-write. BSD and XNU attach writable root
 disks. For XNU APFS, keep the volume UUID file (`IMAGE.uuid`) and
 `kexts.kwkc` beside the root image.
 
+Pass `--data FILE` to keep Alpine or Debian changes across boots. On first
+use, the runner creates a sparse image from `--data-template FILE`, the
+kernel’s bundled template, or `vendor/build/disk/kwdata.kwsparse.gz`, in
+that order. Later boots reuse the file. Add `--snapshot` to discard that
+session’s writes on exit.
+
 Networking starts automatically using `gvproxy` on PATH.
 Use `--net qemu` to select `qemu-system-aarch64` or `--net none` to boot offline.
 Wasmtime compiles the kernel before starting the network helper and caches
