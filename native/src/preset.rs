@@ -26,7 +26,7 @@ pub struct Boot {
     #[arg(long)]
     mem: Option<u32>,
     /// Network backend (defaults to gvproxy).
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, conflicts_with = "tailnet")]
     net: Option<Backend>,
     /// Compile hot AArch64 regions.
     #[arg(long)]
