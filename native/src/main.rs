@@ -124,6 +124,27 @@ pub struct SessionOptions {
     /// Initial delay before scripted console input, in seconds.
     #[arg(long, default_value="0", value_parser=unkernel_console::duration)]
     pub input_delay: Duration,
+    /// Expose a headless Linux framebuffer (default 640x480).
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="640x480", value_parser=unkernel_console::size)]
+    pub display: Option<u32>,
+    /// Expose four Linux serial ports with a loopback on ttyACM0.
+    #[arg(long)]
+    pub serial: bool,
+    /// Expose a synthetic raw V4L2 camera.
+    #[arg(long)]
+    pub camera: bool,
+    /// Expose a guest sound card and discard playback.
+    #[arg(long)]
+    pub sound: bool,
+    /// Record guest playback in a new stereo 48 kHz PCM WAV file.
+    #[arg(long)]
+    pub sound_wav: Option<PathBuf>,
+    /// Provide a 440 Hz capture tone.
+    #[arg(long, conflicts_with = "sound_in_wav")]
+    pub sound_in: bool,
+    /// Supply capture audio from an 8-bit or 16-bit PCM WAV file.
+    #[arg(long)]
+    pub sound_in_wav: Option<PathBuf>,
     /// Set the guest terminal dimensions, e.g. 100x40.
     #[arg(long, value_parser=unkernel_console::size)]
     pub size: Option<u32>,
@@ -185,7 +206,8 @@ async fn run(options: Run) -> Result<u8> {
                 }
             }
         };
-        let use_vsock = kernel.imports("wasm_driver_vsock_init") && !options.session.no_vsock;
+        let use_vsock =
+            kernel.imports("wasm_driver_vsock_init") && !options.session.no_vsock;
         let guest_mounts = kernel.imports("wasm_driver_9p_mount");
         let kwtty = kernel.is_linux();
         anyhow::ensure!(
@@ -265,6 +287,12 @@ async fn run(options: Run) -> Result<u8> {
         )
         .await?;
         let _terminal = Terminal::enter()?;
+        let audio = unkernel_runtime::Audio::new(
+            options.session.sound,
+            options.session.sound_in,
+            options.session.sound_in_wav.as_deref(),
+            options.session.sound_wav.as_deref(),
+        )?;
         let profile = options
             .session
             .profile
@@ -276,6 +304,10 @@ async fn run(options: Run) -> Result<u8> {
             });
         let guest = GuestConfig {
             profile,
+            audio,
+            camera: options.session.camera,
+            serial: options.session.serial,
+            display: options.session.display.map(|size| size.rotate_left(16)),
             vsock,
             cpus: options.cpus,
             mem: options.mem,
