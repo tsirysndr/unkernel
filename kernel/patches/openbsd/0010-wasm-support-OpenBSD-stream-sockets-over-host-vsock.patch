@@ -1,0 +1,748 @@
+From a82782d0dcd1f820ba7ad2891fc19efc15f10bdb Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 22:03:08 +0300
+Subject: [PATCH] wasm: support OpenBSD stream sockets over host vsock
+
+---
+ sys/arch/wasm/conf/files.wasm |   1 +
+ sys/arch/wasm/dev/kwvsock.c   | 653 ++++++++++++++++++++++++++++++++++
+ sys/arch/wasm/include/intr.h  |   1 +
+ sys/kern/uipc_domain.c        |   7 +
+ sys/sys/vsock.h               |  22 ++
+ 5 files changed, 684 insertions(+)
+ create mode 100644 sys/arch/wasm/dev/kwvsock.c
+ create mode 100644 sys/sys/vsock.h
+
+diff --git a/sys/arch/wasm/conf/files.wasm b/sys/arch/wasm/conf/files.wasm
+index 606ec442..0e06be9f 100644
+--- a/sys/arch/wasm/conf/files.wasm
++++ b/sys/arch/wasm/conf/files.wasm
+@@ -42,6 +42,7 @@ include "dev/wsfont/files.wsfont"
+ define	kwbus {}
+ device	mainbus: kwbus
+ attach	mainbus at root
++file	arch/wasm/dev/kwvsock.c
+ file	arch/wasm/dev/kwbus.c			mainbus
+ 
+ device	cpu
+diff --git a/sys/arch/wasm/dev/kwvsock.c b/sys/arch/wasm/dev/kwvsock.c
+new file mode 100644
+index 00000000..b9ac7e7d
+--- /dev/null
++++ b/sys/arch/wasm/dev/kwvsock.c
+@@ -0,0 +1,653 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Tsiry Sandratraina. */
++
++/* OpenBSD stream sockets over the host's virtio-vsock packet ABI. Socket
++ * callbacks only touch the socket buffers and PCB. CPU 0 owns the device. */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/task.h>
++#include <sys/timeout.h>
++#include <sys/proc.h>
++#include <sys/domain.h>
++#include <sys/socket.h>
++#include <sys/ucred.h>
++#include <sys/kernel.h>
++#include <sys/malloc.h>
++#include <sys/mbuf.h>
++#include <sys/protosw.h>
++#include <sys/socketvar.h>
++#include <sys/vsock.h>
++
++#include <machine/intr.h>
++
++#define IMPORT(n) __attribute__((import_module("unkernel"), import_name(#n)))
++struct hdr {
++	uint64_t src, dst;
++	uint32_t sport, dport, len;
++	uint16_t type, op;
++	uint32_t flags, window, consumed;
++} __packed;
++_Static_assert(sizeof(struct hdr) == 44, "vsock header");
++enum { REQUEST = 1, RESPONSE, RESET, SHUTDOWN, DATA, CREDIT, ASK_CREDIT };
++enum state { IDLE, LISTEN, DIAL, WAIT, ACCEPTING, OPEN, DEAD };
++#define CHUNK  16384
++#define WINDOW (64 * 1024)
++#define CID    3
++static struct {
++	struct hdr h;
++	char data[CHUNK];
++} rx;
++static char tx[CHUNK];
++int wasm_driver_vsock_init(uint32_t, uint32_t) IMPORT(wasm_driver_vsock_init);
++int wasm_driver_vsock_send(const struct hdr *, const void *, uint32_t)
++    IMPORT(wasm_driver_vsock_send);
++int wasm_driver_vsock_recv(void *, uint32_t) IMPORT(wasm_driver_vsock_recv);
++int wasm_driver_vsock_rx_len(void) IMPORT(wasm_driver_vsock_rx_len);
++
++struct vsockpcb {
++	LIST_ENTRY(vsockpcb) link;
++	struct socket *so;
++	enum state state;
++	uint32_t local, remote, sent, received, peer_read, peer_window;
++	uint32_t shut, shut_sent, peer_shut;
++	int bound, credit, reset;
++	/* close(2) can release the socket before the peer has granted enough
++	 * credit to send the last write. Keep only its unsent mbufs. */
++	struct mbuf *tail;
++	unsigned tail_len;
++	int expires;
++};
++/* The registry lock protects membership, port reservations and the socket
++ * pointer. Socket locks protect protocol state. Only the CPU 0 task removes
++ * entries, so a registry walk can drop the mutex before locking a socket. */
++static LIST_HEAD(, vsockpcb) sockets = LIST_HEAD_INITIALIZER(sockets);
++static struct timeout reap;
++static struct task io_task;
++static struct mutex registry = MUTEX_INITIALIZER(IPL_MPFLOOR);
++static int enabled;
++static uint32_t next_port = 49152;
++
++static void
++kick(void *arg)
++{
++	task_add(systq, &io_task);
++}
++
++static struct socket *
++lock_socket(struct vsockpcb *p)
++{
++	mtx_enter(&registry);
++	struct socket *so = soref(p->so);
++	mtx_leave(&registry);
++	if (so) {
++		solock(so);
++		if (so->so_pcb != p) {
++			sounlock(so);
++			sorele(so);
++			so = NULL;
++		}
++	}
++	return so;
++}
++
++static void
++release_socket(struct socket *so)
++{
++	if (so) {
++		sounlock(so);
++		sorele(so);
++	}
++}
++
++static struct vsockpcb *
++bound(uint32_t port)
++{
++	struct vsockpcb *p;
++	LIST_FOREACH(p, &sockets, link)
++		if (p->bound && p->local == port)
++			return p;
++	return NULL;
++}
++
++static int
++reserve_port(struct vsockpcb *p, uint32_t port)
++{
++	if (p->bound)
++		return EINVAL;
++	if (port == VMADDR_PORT_ANY) {
++		do {
++			port = next_port++;
++			if (next_port == VMADDR_PORT_ANY)
++				next_port = 49152;
++		} while (bound(port));
++	} else {
++		if (bound(port))
++			return EADDRINUSE;
++	}
++	p->local = port;
++	p->bound = 1;
++	return 0;
++}
++
++static int
++bind_port(struct vsockpcb *p, uint32_t port)
++{
++	mtx_enter(&registry);
++	int error = reserve_port(p, port);
++	mtx_leave(&registry);
++	return error;
++}
++
++static int
++attach(struct socket *so, int proto, int wait)
++{
++	if (!enabled)
++		return EAFNOSUPPORT;
++	if (proto != 0)
++		return EPROTONOSUPPORT;
++	if (!so->so_snd.sb_hiwat) {
++		int error = soreserve(so, WINDOW, WINDOW);
++		if (error)
++			return error;
++	}
++	struct vsockpcb *p = malloc(sizeof(*p), M_PCB, M_NOWAIT | M_ZERO);
++	if (p == NULL)
++		return ENOBUFS;
++	p->so = so;
++	p->local = VMADDR_PORT_ANY;
++	so->so_pcb = p;
++	mtx_enter(&registry);
++	LIST_INSERT_HEAD(&sockets, p, link);
++	mtx_leave(&registry);
++	return 0;
++}
++
++static int
++detach(struct socket *so)
++{
++	struct vsockpcb *p = so->so_pcb;
++	if (p->state == OPEN) {
++		mtx_enter(&so->so_snd.sb_mtx);
++		p->tail_len = so->so_snd.sb_cc;
++		p->tail = so->so_snd.sb_mb;
++		for (struct mbuf *m = p->tail; m; m = m->m_next)
++			sbfree(&so->so_snd, m);
++		so->so_snd.sb_mb = so->so_snd.sb_mbtail =
++		    so->so_snd.sb_lastrecord = NULL;
++
++		mtx_leave(&so->so_snd.sb_mtx);
++		p->shut = 3;
++	} else if (p->state == WAIT || p->state == ACCEPTING)
++		p->reset = 1;
++	else if (p->state == DIAL)
++		p->state = DEAD;
++	p->expires = ticks + 10 * hz;
++	mtx_enter(&registry);
++	p->so = NULL;
++	if (p->state == LISTEN || p->state == IDLE)
++		p->bound = 0;
++	mtx_leave(&registry);
++	so->so_pcb = NULL;
++	sofree(so, 1);
++	kick(NULL);
++	return 0;
++}
++
++static int
++valid(struct mbuf *nam)
++{
++	if (!nam || nam->m_len != sizeof(struct sockaddr_vm))
++		return 0;
++	struct sockaddr *sa = mtod(nam, struct sockaddr *);
++	return sa->sa_family == AF_VSOCK &&
++	    sa->sa_len == sizeof(struct sockaddr_vm) &&
++	    !((struct sockaddr_vm *)sa)->svm_reserved1;
++}
++
++static int
++bind_addr(struct socket *so, struct mbuf *nam, struct proc *proc)
++{
++	if (!valid(nam))
++		return EINVAL;
++	struct sockaddr_vm *a = mtod(nam, struct sockaddr_vm *);
++	if (a->svm_cid != CID && a->svm_cid != VMADDR_CID_ANY)
++		return EADDRNOTAVAIL;
++
++	if (a->svm_port < 1024 && suser(proc))
++		return EACCES;
++	return bind_port(so->so_pcb, a->svm_port);
++}
++
++static int
++connect_addr(struct socket *so, struct mbuf *nam)
++{
++	if (!valid(nam))
++		return EINVAL;
++	struct sockaddr_vm *a = mtod(nam, struct sockaddr_vm *);
++	if (a->svm_port == VMADDR_PORT_ANY)
++		return EINVAL;
++	if (a->svm_cid != VMADDR_CID_HOST)
++		return ENETUNREACH;
++
++	struct vsockpcb *p = so->so_pcb;
++	int error = 0;
++	if (p->state != IDLE)
++		error = EISCONN;
++	else if (p->bound || !(error = bind_port(p, VMADDR_PORT_ANY))) {
++		p->remote = a->svm_port;
++		p->state = DIAL;
++		soisconnecting(so);
++		kick(NULL);
++	}
++	return error;
++}
++
++static int
++listen_socket(struct socket *so)
++{
++	struct vsockpcb *p = so->so_pcb;
++	int error = p->bound ? 0 : bind_port(p, VMADDR_PORT_ANY);
++	if (!error)
++		p->state = LISTEN;
++	return error;
++}
++
++static int
++address(struct socket *so, struct mbuf *nam, int peer)
++{
++	struct sockaddr_vm *a = mtod(nam, struct sockaddr_vm *);
++	nam->m_len = sizeof(*a);
++
++	struct vsockpcb *p = so->so_pcb;
++	*a = (struct sockaddr_vm) { .svm_family = AF_VSOCK,
++		.svm_len = sizeof(*a),
++		.svm_cid = peer ? VMADDR_CID_HOST : CID,
++		.svm_port = peer ? p->remote : p->local };
++	return 0;
++}
++
++static int
++localaddr(struct socket *so, struct mbuf *sa)
++{
++	return address(so, sa, 0);
++}
++
++static int
++peeraddr(struct socket *so, struct mbuf *sa)
++{
++	return address(so, sa, 1);
++}
++
++static int
++send_data(struct socket *so, struct mbuf *m, struct mbuf *sa,
++    struct mbuf *control)
++{
++	int error = 0;
++	struct vsockpcb *p = so->so_pcb;
++
++	if (control || sa)
++		error = EOPNOTSUPP;
++	else if ((p->state != OPEN && p->state != ACCEPTING) || (p->shut & 2))
++		error = EPIPE;
++	else {
++		if (m) {
++			mtx_enter(&so->so_snd.sb_mtx);
++			sbappendstream(&so->so_snd, m);
++			mtx_leave(&so->so_snd.sb_mtx);
++		}
++
++		m = NULL;
++		kick(NULL);
++	}
++
++	m_freem(m);
++	m_freem(control);
++	return error;
++}
++
++static void
++received(struct socket *so)
++{
++	((struct vsockpcb *)so->so_pcb)->credit = 1;
++	kick(NULL);
++}
++
++static int
++shutdown_socket(struct socket *so)
++{
++	struct vsockpcb *p = so->so_pcb;
++	if (p->state != OPEN && p->state != ACCEPTING)
++		return ENOTCONN;
++	p->shut |= 2;
++	socantsendmore(so);
++	kick(NULL);
++	return 0;
++}
++
++static int
++disconnect_socket(struct socket *so)
++{
++	struct vsockpcb *p = so->so_pcb;
++	p->shut = 3;
++	kick(NULL);
++	return 0;
++}
++
++static void
++abort_socket(struct socket *so)
++{
++	struct vsockpcb *p = so->so_pcb;
++	p->state = DEAD;
++	p->reset = 1;
++	detach(so);
++}
++
++static void
++fail(struct vsockpcb *p, int error)
++{
++	p->state = DEAD;
++	if (p->so) {
++		p->so->so_error = error;
++		soisdisconnected(p->so);
++	}
++}
++
++static int
++emit(struct vsockpcb *p, int op, unsigned flags, const void *data, unsigned n)
++{
++	struct hdr h = { .src = CID,
++		.dst = VMADDR_CID_HOST,
++		.sport = p->local,
++		.dport = p->remote,
++		.type = 1,
++		.op = op,
++		.flags = flags,
++		.len = n,
++		.consumed = p->received,
++		.window = WINDOW };
++	if (p->so) {
++		mtx_enter(&p->so->so_rcv.sb_mtx);
++		h.consumed -= p->so->so_rcv.sb_cc;
++		h.window = MIN(WINDOW, p->so->so_rcv.sb_hiwat);
++		mtx_leave(&p->so->so_rcv.sb_mtx);
++	}
++	return wasm_driver_vsock_send(&h, data, n);
++}
++
++/* Called with the selected socket locked, or for a detached stream by its
++ * sole owner (the device task). */
++static void
++handle_packet(struct vsockpcb *p, struct hdr *h)
++{
++	p->peer_read = h->consumed;
++	p->peer_window = h->window;
++	switch (h->op) {
++	case REQUEST:
++		if (p->state == ACCEPTING)
++			return;
++		break;
++	case RESPONSE:
++		if (p->state == WAIT && p->so) {
++			p->state = OPEN;
++			soisconnected(p->so);
++			return;
++		}
++		break;
++	case CREDIT:
++		return;
++	case ASK_CREDIT:
++		p->credit = 1;
++		return;
++	case RESET:
++		if (p->state == WAIT)
++			fail(p, ECONNREFUSED);
++		else if ((p->peer_shut & 2) && (p->shut & 2))
++			fail(p, 0);
++		else
++			fail(p, ECONNRESET);
++		return;
++	case SHUTDOWN:
++		if (p->so && p->state == OPEN) {
++			p->peer_shut |= h->flags;
++			if (h->flags & 2)
++				socantrcvmore(p->so);
++			if (h->flags & 1) {
++				socantsendmore(p->so);
++				p->shut |= 2;
++			}
++		}
++		return;
++	case DATA:
++		if (p->state != OPEN)
++			break;
++		if (!h->len)
++			return;
++		if (p->so) {
++			struct sockbuf *sb = &p->so->so_rcv;
++			mtx_enter(&sb->sb_mtx);
++			if (!(sb->sb_state & SS_CANTRCVMORE)) {
++				struct mbuf *m = NULL;
++				if (sb->sb_cc + h->len <= sb->sb_hiwat)
++					m = m_devget(rx.data, h->len, 0);
++				if (!m) {
++					mtx_leave(&sb->sb_mtx);
++					break;
++				}
++				sbappendstream(sb, m);
++				mtx_leave(&sb->sb_mtx);
++				p->received += h->len;
++				sorwakeup(p->so);
++				return;
++			}
++			mtx_leave(&sb->sb_mtx);
++		}
++		p->received += h->len;
++		p->credit = 1;
++		return;
++
++	}
++	fail(p, EPROTO);
++	p->reset = 1;
++}
++
++static struct vsockpcb *
++first_socket(void)
++{
++	mtx_enter(&registry);
++	struct vsockpcb *p = LIST_FIRST(&sockets);
++	mtx_leave(&registry);
++	return p;
++}
++
++static void
++input(struct hdr *h)
++{
++	for (struct vsockpcb *p = first_socket(); p; p = LIST_NEXT(p, link)) {
++		struct socket *so = lock_socket(p);
++		if (p->local == h->dport && p->remote == h->sport &&
++		    p->state != IDLE && p->state != LISTEN && p->state != DEAD) {
++			handle_packet(p, h);
++			release_socket(so);
++			return;
++		}
++		release_socket(so);
++	}
++	if (h->op == REQUEST) {
++		mtx_enter(&registry);
++		struct vsockpcb *listener = bound(h->dport);
++		mtx_leave(&registry);
++		if (listener) {
++			struct socket *so = lock_socket(listener);
++			if (so && listener->state == LISTEN) {
++				struct socket *child = sonewconn(so, SS_ISCONNECTED, M_NOWAIT);
++				if (child) {
++					struct vsockpcb *p = child->so_pcb;
++					p->state = ACCEPTING;
++					p->local = h->dport;
++					p->remote = h->sport;
++					handle_packet(p, h);
++					sounlock_nonet(child);
++					release_socket(so);
++					return;
++				}
++			}
++			release_socket(so);
++		}
++	}
++	if (h->op != RESET) {
++		struct vsockpcb unknown = { .local = h->dport, .remote = h->sport };
++		emit(&unknown, RESET, 0, NULL, 0);
++	}
++}
++
++static int
++output(struct vsockpcb *p)
++{
++	int error = 0;
++	if (p->reset) {
++		error = emit(p, RESET, 0, NULL, 0);
++		if (!error)
++			p->reset = 0;
++		return error;
++	}
++	if (p->state == DIAL || p->state == ACCEPTING) {
++		int dial = p->state == DIAL;
++		error = emit(p, dial ? REQUEST : RESPONSE, 0, NULL, 0);
++		if (error)
++			return error;
++		p->state = dial ? WAIT : OPEN;
++	}
++	if (p->state != OPEN)
++		return 0;
++	if (p->credit) {
++		error = emit(p, CREDIT, 0, NULL, 0);
++		if (error)
++			return error;
++		p->credit = 0;
++	}
++	unsigned queued;
++	do {
++		struct socket *so = p->so;
++
++		if (so)
++			mtx_enter(&so->so_snd.sb_mtx);
++		queued = so ? so->so_snd.sb_cc : p->tail_len;
++		uint32_t used = p->sent - p->peer_read;
++		unsigned n = used >= p->peer_window ?
++		    0 :
++		    MIN(CHUNK, MIN(queued, p->peer_window - used));
++		if (n)
++			m_copydata(so ? so->so_snd.sb_mb : p->tail, 0, n, tx);
++		if (so)
++			mtx_leave(&so->so_snd.sb_mtx);
++		if (n) {
++			error = emit(p, DATA, 0, tx, n);
++			if (!error) {
++				p->sent += n;
++				queued -= n;
++				if (so) {
++					mtx_enter(&so->so_snd.sb_mtx);
++					sbdrop(&so->so_snd, n);
++					mtx_leave(&so->so_snd.sb_mtx);
++				} else {
++					m_adj(p->tail, n);
++					p->tail_len -= n;
++				}
++			}
++		}
++		if (so && n && !error)
++			sowwakeup(so);
++		if (!n || error)
++			break;
++	} while (queued);
++	if (!error && !queued && p->shut != p->shut_sent) {
++		error = emit(p, SHUTDOWN, p->shut, NULL, 0);
++		if (!error)
++			p->shut_sent = p->shut;
++	}
++	return error;
++}
++
++static void
++work(void *arg)
++{
++	struct vsockpcb *p, *tmp;
++	int n;
++
++	while ((n = wasm_driver_vsock_rx_len()) > 0) {
++		if (n < sizeof(struct hdr) || n > sizeof(rx)) {
++			wasm_driver_vsock_recv(NULL, 0);
++			continue;
++		}
++		if (wasm_driver_vsock_recv(&rx, sizeof(rx)) == n &&
++		    rx.h.src == 2 && rx.h.dst == CID && rx.h.type == 1 &&
++		    rx.h.len == n - sizeof(struct hdr))
++			input(&rx.h);
++	}
++	int waiting = 0;
++	for (p = first_socket(); p; p = tmp) {
++		tmp = LIST_NEXT(p, link);
++		struct socket *so = lock_socket(p);
++		int error = output(p);
++		if (error && error != -11)
++			fail(p, EIO);
++		if (!p->so) {
++			if ((error != -11 &&
++				(!p->tail_len || p->state != OPEN)) ||
++			    (int)(ticks - p->expires) >= 0) {
++				mtx_enter(&registry);
++				LIST_REMOVE(p, link);
++				mtx_leave(&registry);
++				m_freem(p->tail);
++				free(p, M_PCB, sizeof(*p));
++			} else
++				waiting = 1;
++		}
++		if (error == -11)
++			waiting = 1;
++		release_socket(so);
++	}
++	if (waiting)
++		timeout_add(&reap, hz);
++}
++
++static const struct pr_usrreqs requests = {
++	.pru_attach = attach,
++	.pru_detach = detach,
++	.pru_bind = bind_addr,
++	.pru_listen = listen_socket,
++	.pru_connect = connect_addr,
++	.pru_accept = peeraddr,
++	.pru_peeraddr = peeraddr,
++	.pru_sockaddr = localaddr,
++	.pru_send = send_data,
++	.pru_rcvd = received,
++	.pru_shutdown = shutdown_socket,
++	.pru_disconnect = disconnect_socket,
++	.pru_abort = abort_socket,
++};
++extern const struct domain vsockdomain;
++static const struct protosw proto = {
++	.pr_type = SOCK_STREAM,
++	.pr_flags = PR_CONNREQUIRED | PR_WANTRCVD,
++	.pr_domain = &vsockdomain,
++	.pr_usrreqs = &requests,
++};
++static void
++init(void)
++{
++	if (wasm_driver_vsock_init(CID, sizeof(rx)) < 0)
++		return;
++	task_set(&io_task, work, NULL);
++	timeout_set(&reap, kick, NULL);
++	wasm_irq_establish(WASM_IRQ_VSOCK, IPL_NET, kick, NULL);
++	enabled = 1;
++	kick(NULL);
++}
++const struct domain vsockdomain = {
++	.dom_family = AF_VSOCK,
++	.dom_name = "vsock",
++	.dom_init = init,
++	.dom_protosw = &proto,
++	.dom_protoswNPROTOSW = &proto + 1,
++};
+diff --git a/sys/arch/wasm/include/intr.h b/sys/arch/wasm/include/intr.h
+index 78b4be94..a371a609 100644
+--- a/sys/arch/wasm/include/intr.h
++++ b/sys/arch/wasm/include/intr.h
+@@ -74,6 +74,7 @@ void	wasm_splassert_check(int, const char *);
+ #define	WASM_IRQ_NET		2
+ #define	WASM_IRQ_BLOCK		3
+ #define	WASM_IRQ_SYNC		4
++#define	WASM_IRQ_VSOCK		6
+ /* IPIs: bits 24 and up. */
+ #define	WASM_IPI_BASE		24
+ #define	WASM_IPI_NOP		0	/* only end a wait or kw_run */
+diff --git a/sys/kern/uipc_domain.c b/sys/kern/uipc_domain.c
+index d76bdcce..aedff5ce 100644
+--- a/sys/kern/uipc_domain.c
++++ b/sys/kern/uipc_domain.c
+@@ -49,7 +49,14 @@
+ extern const struct domain framedomain;
+ #endif
+ 
++#ifdef __wasm__
++extern const struct domain vsockdomain;
++#endif
++
+ const struct domain *const domains[] = {
++#ifdef __wasm__
++	&vsockdomain,
++#endif
+ #ifdef MPLS
+ 	&mplsdomain,
+ #endif
+diff --git a/sys/sys/vsock.h b/sys/sys/vsock.h
+new file mode 100644
+index 00000000..b125918a
+--- /dev/null
++++ b/sys/sys/vsock.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Tsiry Sandratraina. */
++#ifndef _SYS_VSOCK_H_
++#define _SYS_VSOCK_H_
++#include <sys/types.h>
++#include <sys/socket.h>
++
++/* Private stream socket family of the unkernel OpenBSD port. */
++#define AF_VSOCK 37
++#define PF_VSOCK AF_VSOCK
++#define VMADDR_CID_ANY ((uint32_t)-1)
++#define VMADDR_PORT_ANY ((uint32_t)-1)
++#define VMADDR_CID_HOST 2U
++
++struct sockaddr_vm {
++	uint8_t svm_len;
++	sa_family_t svm_family;
++	uint16_t svm_reserved1;
++	uint32_t svm_port;
++	uint32_t svm_cid;
++};
++#endif
+-- 
+2.53.0
+
