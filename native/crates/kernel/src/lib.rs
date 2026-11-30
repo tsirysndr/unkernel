@@ -32,9 +32,61 @@ pub fn prepare(path: &Path) -> Result<Vec<u8>> {
         .context("run Binaryen wasm-opt")?;
     ensure!(status.success(), "wasm-opt failed ({status})");
     let bytes = fs::read(output.path())?;
+    exports(&bytes, false)
+}
+
+/// Export mutable scalar globals for checkpoints. Modules that mutate tables or
+/// passive segment lifetimes need additional state to be restorable.
+pub fn checkpoint_module(bytes: &[u8]) -> Result<Vec<u8>> {
+    exports(bytes, true)
+}
+
+fn exports(bytes: &[u8], checkpoint: bool) -> Result<Vec<u8>> {
+    let mut globals = Vec::new();
     let mut module = Module::new();
     for payload in Parser::new(0).parse_all(&bytes) {
         let payload = payload?;
+        if checkpoint {
+            match &payload {
+                Payload::GlobalSection(reader) => {
+                    for (i, g) in reader.clone().into_iter().enumerate() {
+                        let ty = g?.ty;
+                        if ty.mutable {
+                            ensure!(
+                                matches!(
+                                    ty.content_type,
+                                    wasmparser::ValType::I32
+                                        | wasmparser::ValType::I64
+                                        | wasmparser::ValType::F32
+                                        | wasmparser::ValType::F64
+                                ),
+                                "unsupported mutable global type for checkpoints"
+                            );
+                            globals.push(i as u32);
+                        }
+                    }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    use wasmparser::Operator::*;
+                    for op in body.get_operators_reader()? {
+                        ensure!(
+                            !matches!(
+                                op?,
+                                TableSet { .. }
+                                    | TableFill { .. }
+                                    | TableCopy { .. }
+                                    | TableGrow { .. }
+                                    | TableInit { .. }
+                                    | ElemDrop { .. }
+                                    | DataDrop { .. }
+                            ),
+                            "kernel uses mutable table or passive segment state unsupported by checkpoints"
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
         if let Payload::ExportSection(exports) = payload {
             let mut section = ExportSection::new();
             for export in exports {
@@ -49,7 +101,13 @@ pub fn prepare(path: &Path) -> Result<Vec<u8>> {
                 };
                 section.export(e.name, kind, e.index);
             }
-            section.export(STACK_MEMORY, ExportKind::Memory, 1);
+            if checkpoint {
+                for i in &globals {
+                    section.export(&format!("kw_checkpoint_global_{i}"), ExportKind::Global, *i);
+                }
+            } else {
+                section.export(STACK_MEMORY, ExportKind::Memory, 1);
+            }
             module.section(&section);
         } else if let Some((id, range)) = payload.as_section() {
             module.section(&RawSection {
