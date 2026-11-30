@@ -21,3 +21,4 @@ unkernel-vsock = { path = "../vsock" }
 serde_json = "1"
 tempfile.workspace = true
 object = { version = "0.40", default-features = false, features = ["read_core", "elf", "std"] }
+unkernel-media = { path = "../media" }
