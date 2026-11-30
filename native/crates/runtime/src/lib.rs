@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+pub mod checkpoint;
 mod devices;
 use unkernel_net::ethernet;
 mod jit;
@@ -36,6 +37,7 @@ pub use unkernel_vsock::{Device as Vsock, Mount, MountMode};
 pub use unkernel_media::{Audio, Camera};
 
 pub struct GuestConfig {
+    pub checkpoint: checkpoint::Options,
     pub audio: Audio,
     pub profile: Option<profile::Options>,
     pub camera: bool,
@@ -100,6 +102,9 @@ impl InputSender {
 }
 
 pub struct Host {
+    checkpoint: checkpoint::Options,
+    checkpoint_kernel: [u8; 32],
+    save_requested: bool,
     profile: Option<profile::Profile>,
     input_mask: u32,
     evdev: VecDeque<[i32; 4]>,
@@ -139,6 +144,9 @@ impl Host {
         Self {
             jit: Default::default(),
             scheduler: Default::default(),
+            checkpoint: Default::default(),
+            checkpoint_kernel: [0; 32],
+            save_requested: false,
             profile: None,
             input_mask: 0,
             evdev: Default::default(),
@@ -174,7 +182,7 @@ impl Host {
     fn event(&mut self, event: Event) -> Result<()> {
         match event {
             Event::Input(data) => self.input.extend(data),
-            Event::Script(session::script::Action::Save) => {}
+            Event::Script(session::script::Action::Save) => self.save_requested = true,
             Event::Script(session::script::Action::Events(events)) => {
                 if self.evdev.len() + events.len() <= 4096 {
                     self.evdev.extend(
@@ -591,7 +599,15 @@ impl CompiledKernel {
 }
 
 pub fn load_kernel(path: PathBuf) -> Result<CompiledKernel> {
+    load_for_session(path, false)
+}
+pub fn load_for_session(path: PathBuf, checkpoint: bool) -> Result<CompiledKernel> {
     let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+    let bytes = if checkpoint {
+        prepare::checkpoint_module(&bytes)?
+    } else {
+        bytes
+    };
     let mut config = Config::new();
     config
         .wasm_gc(true)
@@ -625,6 +641,7 @@ pub fn boot(
     let net_offload = kernel.is_linux();
     let CompiledKernel { module, bytes } = kernel;
     let GuestConfig {
+        checkpoint,
         profile,
         audio,
         serial,
@@ -646,6 +663,12 @@ pub fn boot(
         stats,
         jit,
     } = options;
+    use sha2::Digest;
+    let checkpoint_kernel = if checkpoint.save.is_some() || checkpoint.restore.is_some() {
+        sha2::Sha256::digest(&bytes).into()
+    } else {
+        [0; 32]
+    };
     let mut embedded_initrd = &[][..];
     let mut embedded_template = None;
     let mut embedded_args = "";
@@ -719,6 +742,8 @@ pub fn boot(
     let mut store = Store::new(
         engine,
         Host {
+            checkpoint,
+            checkpoint_kernel,
             audio,
             serial: serial.then(devices::Serial::default),
             camera: camera.then(Camera::default),
@@ -743,6 +768,10 @@ pub fn boot(
         })
         .context("missing RAM import")?;
     if mem_type.is_shared() {
+        ensure!(
+            store.data().checkpoint.save.is_none() && store.data().checkpoint.restore.is_none(),
+            "checkpoints require a private-memory kernel"
+        );
         let pages = u64::from(mib) * 16;
         ensure!(
             pages >= mem_type.minimum(),
@@ -781,6 +810,19 @@ pub fn boot(
     }
     if size.is_none() {
         watch_size(tx.clone())?;
+    }
+    if store.data().checkpoint.save.is_some() {
+        let mut signal =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+        let sender = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _=sender.tx.closed()=>break,
+                    Some(_)=signal.recv()=> if sender.tx.send(Event::Script(session::script::Action::Save)).await.is_err(){break}
+                }
+            }
+        });
     }
     if let Some(script) = input {
         session::script::feed(script, input_delay, display, move |action| {
