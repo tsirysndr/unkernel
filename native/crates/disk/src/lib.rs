@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+mod template;
+pub use template::open_data;
+
 use std::os::unix::fs::FileExt;
 use std::{collections::HashMap, fs::File, io};
 

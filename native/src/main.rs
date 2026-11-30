@@ -45,6 +45,12 @@ pub struct SessionOptions {
     /// Keep guest disk writes in memory until exit.
     #[arg(long)]
     pub snapshot: bool,
+    /// Attach a persistent data image after the other disks, creating it if missing.
+    #[arg(long)]
+    pub data: Option<PathBuf>,
+    /// Sparse image template to use when creating the data disk.
+    #[arg(long, requires = "data")]
+    pub data_template: Option<PathBuf>,
     /// Stop after this many seconds (exit code 124). Zero disables the limit.
     #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u64).range(..=u32::MAX as u64))]
     pub timeout: u64,
@@ -125,6 +131,8 @@ async fn run(options: Run) -> Result<u8> {
             disk: options.disk,
             jit: options.jit,
             snapshot: options.session.snapshot,
+            data: options.session.data,
+            data_template: options.session.data_template,
             size: options.session.size,
             input: options.session.input,
             input_delay: options.session.input_delay,
