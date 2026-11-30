@@ -91,6 +91,18 @@ pub struct SessionOptions {
     /// Set the IPv4 user network and DHCP interface MTU (576–1500).
     #[arg(long, value_parser = clap::value_parser!(u16).range(576..=1500))]
     pub net_mtu: Option<u16>,
+    /// Write a new JSON histogram of guest PC samples at shutdown.
+    #[arg(long)]
+    pub profile: Option<PathBuf>,
+    /// Resolve sampled file offsets against ELF symbols in a copy of the guest root.
+    #[arg(long, requires = "profile")]
+    pub profile_root: Option<PathBuf>,
+    /// Time samples per second per CPU (shared-memory kernel).
+    #[arg(long, requires="profile", value_parser=clap::value_parser!(u32).range(..=10000))]
+    pub profile_hz: Option<u32>,
+    /// Guest instructions between PC samples (zero disables instruction sampling).
+    #[arg(long, requires = "profile")]
+    pub profile_insns: Option<u64>,
     /// Print per-CPU guest JIT counters on exit.
     #[arg(long)]
     pub stats: bool,
@@ -253,7 +265,17 @@ async fn run(options: Run) -> Result<u8> {
         )
         .await?;
         let _terminal = Terminal::enter()?;
+        let profile = options
+            .session
+            .profile
+            .map(|path| unkernel_runtime::profile::Options {
+                path,
+                root: options.session.profile_root,
+                hz: options.session.profile_hz.unwrap_or(1000),
+                period: options.session.profile_insns.unwrap_or(1_000_000),
+            });
         let guest = GuestConfig {
+            profile,
             vsock,
             cpus: options.cpus,
             mem: options.mem,
