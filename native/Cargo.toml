@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[package]
+name = "unkernel-native"
+edition = "2024"
+version = "0.1.0"
+license = "GPL-2.0-or-later"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+getrandom = "0.4"
+rustix = { version = "1", features = ["termios"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tempfile = "3"
+wasm-encoder = "0.261"
+wasmparser = "0.261"
+wasmtime = { version = "50.0.1", default-features = false, features = ["std", "runtime", "cranelift", "anyhow", "gc", "gc-null", "threads"] }
