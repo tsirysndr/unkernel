@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+pub mod script;
 use anyhow::{Result, anyhow, ensure};
 use std::io::IsTerminal;
 use std::{io, time::Duration};
@@ -33,30 +34,10 @@ pub fn feed(
     delay: Duration,
     mut send: impl FnMut(Vec<u8>) -> bool + Send + 'static,
 ) {
-    std::thread::spawn(move || {
-        std::thread::sleep(delay);
-        let text = script.replace("\\n", "\n").replace("^C", "\x03");
-        let mut start = 0;
-        for (at, _) in text.match_indices('{') {
-            let Some(end) = text[at + 1..].find('}') else {
-                continue;
-            };
-            let token = &text[at + 1..at + 1 + end];
-            if !token.is_empty()
-                && token.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-                && let Ok(delay) = duration(token)
-            {
-                if at > start && !send(text.as_bytes()[start..at].to_vec()) {
-                    return;
-                }
-                std::thread::sleep(delay);
-                start = at + end + 2;
-            }
-        }
-        if start < text.len() {
-            let _ = send(text.as_bytes()[start..].to_vec());
-        }
-    });
+    script::feed(script, delay, None, move |action| match action {
+        script::Action::Text(bytes) => send(bytes),
+        _ => true,
+    })
 }
 pub struct Terminal(Option<rustix::termios::Termios>);
 impl Terminal {
