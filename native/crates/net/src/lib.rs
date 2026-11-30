@@ -106,12 +106,23 @@ pub async fn connect_with_options(
                 && (!wisp.is_empty() || backend == Backend::User)),
         "--forward requires user or Wisp networking"
     );
-    if tailnet.enabled() {
+    if tailnet.enabled() && std::env::var_os("UNKERNEL_TAILNET_HELPER").is_some() {
         let (child, stream) = tailnet.start(wisp, mtu).await?;
         return Ok((Some(Network::Tailnet(child)), Some(stream)));
     }
-    if !wisp.is_empty() || backend == Backend::User {
-        let (task, stream) = user::start(wisp, mtu.unwrap_or(1500), forwards).await?;
+    if tailnet.enabled() || !wisp.is_empty() || backend == Backend::User {
+        let overlay = if tailnet.enabled() {
+            Some(tailnet.native().await?)
+        } else {
+            None
+        };
+        let (task, stream) = user::start(
+            wisp,
+            mtu.unwrap_or(if overlay.is_some() { 1280 } else { 1500 }),
+            forwards,
+            overlay,
+        )
+        .await?;
         return Ok((Some(Network::User(task)), Some(stream)));
     }
     if let Some(path) = external {

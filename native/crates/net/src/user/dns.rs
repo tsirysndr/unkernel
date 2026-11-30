@@ -72,16 +72,65 @@ impl Names {
 pub async fn serve_tcp(
     guest: &mut netstack_smoltcp::TcpStream,
     names: std::sync::Arc<std::sync::Mutex<Names>>,
+    overlay: Option<std::sync::Arc<super::overlay::Overlay>>,
+    wisp: bool,
+    resolver: Option<IpAddr>,
 ) -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     loop {
         let mut query =
             vec![0; usize::from(tokio::time::timeout(super::IDLE, guest.read_u16()).await??)];
         tokio::time::timeout(super::IDLE, guest.read_exact(&mut query)).await??;
-        let Some(reply) = names.lock().unwrap().reply(&query) else {
+        let Some(reply) = resolve(&query, &names, overlay.as_deref(), wisp, resolver, true).await?
+        else {
             return Ok(());
         };
         guest.write_u16(u16::try_from(reply.len())?).await?;
         guest.write_all(&reply).await?;
     }
+}
+
+pub async fn resolve(
+    query: &[u8],
+    names: &std::sync::Mutex<Names>,
+    overlay: Option<&super::overlay::Overlay>,
+    wisp: bool,
+    resolver: Option<IpAddr>,
+    tcp: bool,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    use anyhow::Context;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if let Some(client) = overlay
+        && let Some(reply) = client.dns(query).await?
+    {
+        return Ok(Some(reply));
+    }
+    if wisp {
+        return Ok(names.lock().unwrap().reply(query));
+    }
+    let addr = std::net::SocketAddr::new(resolver.context("no host resolver")?, 53);
+    tokio::time::timeout(super::CONNECT, async {
+        if tcp {
+            let mut socket = tokio::net::TcpStream::connect(addr).await?;
+            socket.write_u16(u16::try_from(query.len())?).await?;
+            socket.write_all(query).await?;
+            let mut buf = vec![0; usize::from(socket.read_u16().await?)];
+            socket.read_exact(&mut buf).await?;
+            Ok(Some(buf))
+        } else {
+            let socket = tokio::net::UdpSocket::bind(if addr.is_ipv4() {
+                "0.0.0.0:0"
+            } else {
+                "[::]:0"
+            })
+            .await?;
+            socket.connect(addr).await?;
+            socket.send(query).await?;
+            let mut buf = vec![0; 65535];
+            let n = socket.recv(&mut buf).await?;
+            buf.truncate(n);
+            Ok(Some(buf))
+        }
+    })
+    .await?
 }

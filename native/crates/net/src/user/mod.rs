@@ -4,6 +4,7 @@
 mod dns;
 pub(crate) mod forward;
 mod lan;
+pub(crate) mod overlay;
 mod wisp;
 
 use anyhow::{Context, Result};
@@ -33,6 +34,7 @@ pub async fn start(
     wisp: &[String],
     mtu: u16,
     forwards: &[forward::Forward],
+    overlay: Option<overlay::Overlay>,
 ) -> Result<(tokio::task::JoinHandle<()>, UnixStream)> {
     let (guest, host) = UnixStream::pair()?;
     host.set_nonblocking(true)?;
@@ -40,7 +42,7 @@ pub async fn start(
     let listeners = forward::bind(forwards).await?;
     let endpoint = (!wisp.is_empty()).then(|| Arc::new(wisp::Client::new(wisp.to_vec())));
     let task = tokio::spawn(async move {
-        if let Err(e) = run(host, endpoint, mtu, listeners).await {
+        if let Err(e) = run(host, endpoint, mtu, listeners, overlay.map(Arc::new)).await {
             eprintln!("user networking: {e:#}");
         }
     });
@@ -75,6 +77,7 @@ async fn run(
     endpoint: Option<Arc<wisp::Client>>,
     mtu: u16,
     listeners: Vec<(tokio::net::TcpListener, u16)>,
+    overlay: Option<Arc<overlay::Overlay>>,
 ) -> Result<()> {
     let codec = LengthDelimitedCodec::builder()
         .max_frame_length(65535 + 14)
@@ -99,12 +102,21 @@ async fn run(
     if forwarding {
         services.spawn(forward::run(listeners, forward_rx, lan_tx.clone(), mtu));
     }
+    if let Some(client) = &overlay {
+        client.start(&mut services, lan_tx.clone());
+    }
+    let tunnel = overlay.clone();
     let direct = endpoint.is_none();
     services.spawn(async move {
         let mut probes = JoinSet::new();
         while let Some(frame) = frames_in.next().await {
             let frame = frame?;
             while probes.try_join_next().is_some() {}
+            if let Some(client) = &tunnel
+                && client.outbound(&frame).await.unwrap_or(true)
+            {
+                continue;
+            }
             match lan::input(&frame, mtu, forwarding) {
                 Some(lan::Action::Echo(addr, reply)) if direct && probes.len() < 8 => {
                     let tx = lan_tx.clone();
@@ -165,10 +177,11 @@ async fn run(
             Some((mut guest, _, remote)) = tcp.next() => {
                 if tasks.len() >= MAX_FLOWS { continue; }
                 let server = endpoint.clone();
-                if server.is_some() && remote == SocketAddr::from((lan::DNS, 53)) {
+                if (server.is_some() || overlay.is_some()) && remote == SocketAddr::from((lan::DNS, 53)) {
                     let names = names.clone();
+                    let overlay = overlay.clone();
                     tasks.spawn(async move {
-                        let _ = dns::serve_tcp(&mut guest, names).await;
+                        let _ = dns::serve_tcp(&mut guest, names, overlay, server.is_some(), resolver).await;
                         None
                     });
                 } else {
@@ -181,11 +194,16 @@ async fn run(
                 }
             }
             Some((data, src, remote)) = udp_in.next() => {
-                if endpoint.is_some() && remote == SocketAddr::from((lan::DNS, 53)) {
-                    let response = names.lock().unwrap().reply(&data);
-                    if let Some(packet) = response {
-                        reply_tx.send((packet, remote, src)).await?;
-                    }
+                if (endpoint.is_some() || overlay.is_some()) && remote == SocketAddr::from((lan::DNS, 53)) {
+                    if tasks.len() >= MAX_FLOWS {continue;}
+                    let (names, overlay, replies) = (names.clone(), overlay.clone(), reply_tx.clone());
+                    let wisp = endpoint.is_some();
+                    tasks.spawn(async move {
+                        if let Ok(Some(reply)) = dns::resolve(&data,&names,overlay.as_deref(),wisp,resolver,false).await {
+                            let _ = replies.send((reply,remote,src)).await;
+                        }
+                        None
+                    });
                     continue;
                 }
                 let key = (src, remote);
