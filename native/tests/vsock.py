@@ -76,22 +76,32 @@ def check_bsd(guest, cpus, sysroot):
         shutil.copy(f"vendor/src/{guest}/sys/sys/vsock.h", include / "sys")
         freebsd = guest == "freebsd"
         build = Path("vendor/build") / guest
-        target = "aarch64-unknown-freebsd15" if freebsd else "aarch64-unknown-netbsd"
+        openbsd = guest == "openbsd"
+        target = "aarch64-unknown-" + ("freebsd15" if freebsd else guest)
         if sysroot is None:
-            sysroot = build / "image"
+            sysroot = build / ("sysroot" if openbsd else "image")
         link = ["-static"] if freebsd else [f"-L{build / 'image/lib'}"]
+        clang = "clang"
+        if openbsd:
+            # Use the same LLVM installation as kernel/openbsd.sh on macOS.
+            llvm = Path(os.environ.get("LLVM_BIN", "/opt/homebrew/opt/llvm/bin"))
+            if (llvm / "clang").is_file():
+                clang = str(llvm / "clang")
+            libc, = (sysroot / "usr/lib").glob("libc.so.*")
+            link = ["-nodefaultlibs", f"-Wl,-l:{libc.name}"]
         binaries = root / "bin"
         binaries.mkdir()
         subprocess.run([
-            os.environ.get("CLANG", "clang"), f"--target={target}",
+            os.environ.get("CLANG", clang), f"--target={target}",
             f"--sysroot={sysroot}", "-fuse-ld=lld", *link,
             "-I", str(include), "native/tests/bsd-vsock.c", "-o", str(binaries / "probe"),
         ], check=True)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
+        kernel = f"{guest}-mp32.wasm" if cpus > 1 else f"{guest}32.wasm"
         args = [
-            "target/release/unkernel", "boot", str(build / f"{guest}32.wasm"),
+            "target/release/unkernel", "boot", str(build / kernel),
             str(build / f"{guest}.img"), "--net", "none", "--snapshot",
             "--cpus", str(cpus), "--vsock-forward", f"{port}:70000", "--timeout", "150",
         ]
@@ -107,12 +117,21 @@ def check_bsd(guest, cpus, sysroot):
         else:
             # Supply the probe on a separate FFS disk. This also tests vsock without a file share.
             disk = root / "probe.img"
-            subprocess.run(["vendor/build/netbsd-tools/bin/nbmakefs", "-t", "ffs", "-B", "le",
-                            "-o", "version=2", "-s", "4m", disk, binaries], check=True)
+            if openbsd:
+                subprocess.run(["vendor/build/openbsd-tools/bin/makefs", "-t", "ffs",
+                                "-o", "version=2,rdroot,minfree=0,bsize=16384,fsize=2048,density=8192",
+                                "-s", "4m", disk, binaries], check=True)
+            else:
+                subprocess.run(["vendor/build/netbsd-tools/bin/nbmakefs", "-t", "ffs", "-B", "le",
+                                "-o", "version=2", "-s", "4m", disk, binaries], check=True)
             args.extend(["--data", str(disk)])
-            command = (b"mount -r /dev/ld1a /mnt && /mnt/probe && umount /mnt"
-                       b" && echo VERIFIED_'STREAM'; shutdown -p now\n")
-            prompt = b"netbsd#"
+            # Older OpenBSD images used a 16-minor stride for the second disk.
+            prepare = "mknod /dev/kwprobe b 4 64 && " if openbsd else ""
+            device = "kwprobe" if openbsd else "ld1a"
+            shutdown = "halt -p" if openbsd else "shutdown -p now"
+            command = (f"{prepare}mount -r /dev/{device} /mnt && /mnt/probe && umount /mnt"
+                       f" && echo VERIFIED_'STREAM'; {shutdown}\n").encode()
+            prompt = f"{guest}#".encode()
         output = bytearray()
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, bufsize=0) as vm:
@@ -152,7 +171,7 @@ def check_bsd(guest, cpus, sysroot):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cpus", type=int, default=1)
-    parser.add_argument("--os", choices=["linux", "freebsd", "netbsd"], default="linux")
+    parser.add_argument("--os", choices=["linux", "freebsd", "netbsd", "openbsd"], default="linux")
     parser.add_argument("--sysroot", type=Path, help="BSD cross-compilation sysroot with development headers and libraries")
     args = parser.parse_args()
     if args.os == "linux":
