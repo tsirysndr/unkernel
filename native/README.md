@@ -60,6 +60,10 @@ where permitted. Use `--net-mtu N` to set the user network MTU (576–1500).
 | `--net gvproxy` or `--net qemu` | A managed `gvproxy` or `qemu-system-aarch64` executable on PATH |
 | `--net none` | Offline boot |
 
+With user or Wisp networking, add `--forward 8080:80` to reach a guest TCP
+service at `127.0.0.1:8080` on the host. The guest service must listen on
+`10.0.2.15:80` or `0.0.0.0:80`. Repeat the flag for additional ports.
+
 With `--tailscale`, use the login URL or set `TS_AUTHKEY`. Pass
 `--tailscale-state FILE` to reuse a node identity, `--tailscale-login-server URL`
 for Headscale, `--tailscale-accept-routes` for peer subnet routes, or

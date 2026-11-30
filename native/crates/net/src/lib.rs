@@ -5,6 +5,7 @@ pub mod ethernet;
 mod tailnet;
 mod user;
 pub use tailnet::Tailnet;
+pub use user::forward::Forward;
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
@@ -65,7 +66,7 @@ pub async fn connect(
     backend: Backend,
     external: Option<&Path>,
 ) -> Result<(Option<Network>, Option<UnixStream>)> {
-    connect_with_options(backend, external, &[], &Tailnet::default(), None).await
+    connect_with_options(backend, external, &[], &Tailnet::default(), None, &[]).await
 }
 
 pub async fn connect_with_options(
@@ -74,6 +75,7 @@ pub async fn connect_with_options(
     wisp: &[String],
     tailnet: &Tailnet,
     mtu: Option<u16>,
+    forwards: &[Forward],
 ) -> Result<(Option<Network>, Option<UnixStream>)> {
     for url in wisp {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -97,12 +99,19 @@ pub async fn connect_with_options(
             "--net-mtu requires user, Wisp or Tailscale networking"
         );
     }
+    anyhow::ensure!(
+        forwards.is_empty()
+            || (external.is_none()
+                && !tailnet.enabled()
+                && (!wisp.is_empty() || backend == Backend::User)),
+        "--forward requires user or Wisp networking"
+    );
     if tailnet.enabled() {
         let (child, stream) = tailnet.start(wisp, mtu).await?;
         return Ok((Some(Network::Tailnet(child)), Some(stream)));
     }
     if !wisp.is_empty() || backend == Backend::User {
-        let (task, stream) = user::start(wisp, mtu.unwrap_or(1500))?;
+        let (task, stream) = user::start(wisp, mtu.unwrap_or(1500), forwards).await?;
         return Ok((Some(Network::User(task)), Some(stream)));
     }
     if let Some(path) = external {

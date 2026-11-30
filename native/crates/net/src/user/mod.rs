@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 mod dns;
+pub(crate) mod forward;
 mod lan;
 mod wisp;
 
@@ -28,13 +29,18 @@ const IDLE: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(15);
 const MAX_FLOWS: usize = 1024;
 
-pub fn start(wisp: &[String], mtu: u16) -> Result<(tokio::task::JoinHandle<()>, UnixStream)> {
+pub async fn start(
+    wisp: &[String],
+    mtu: u16,
+    forwards: &[forward::Forward],
+) -> Result<(tokio::task::JoinHandle<()>, UnixStream)> {
     let (guest, host) = UnixStream::pair()?;
     host.set_nonblocking(true)?;
     let host = tokio::net::UnixStream::from_std(host)?;
+    let listeners = forward::bind(forwards).await?;
     let endpoint = (!wisp.is_empty()).then(|| Arc::new(wisp::Client::new(wisp.to_vec())));
     let task = tokio::spawn(async move {
-        if let Err(e) = run(host, endpoint, mtu).await {
+        if let Err(e) = run(host, endpoint, mtu, listeners).await {
             eprintln!("user networking: {e:#}");
         }
     });
@@ -68,6 +74,7 @@ async fn run(
     host: tokio::net::UnixStream,
     endpoint: Option<Arc<wisp::Client>>,
     mtu: u16,
+    listeners: Vec<(tokio::net::TcpListener, u16)>,
 ) -> Result<()> {
     let codec = LengthDelimitedCodec::builder()
         .max_frame_length(65535 + 14)
@@ -87,13 +94,18 @@ async fn run(
     services.spawn(runner.context("missing IP stack")?);
     let (lan_tx, mut lan_rx) = mpsc::channel::<Vec<u8>>(64);
     // Keep each direction independently pollable under backpressure.
+    let forwarding = !listeners.is_empty();
+    let (forward_tx, forward_rx) = mpsc::channel(128);
+    if forwarding {
+        services.spawn(forward::run(listeners, forward_rx, lan_tx.clone(), mtu));
+    }
     let direct = endpoint.is_none();
     services.spawn(async move {
         let mut probes = JoinSet::new();
         while let Some(frame) = frames_in.next().await {
             let frame = frame?;
             while probes.try_join_next().is_some() {}
-            match lan::input(&frame, mtu) {
+            match lan::input(&frame, mtu, forwarding) {
                 Some(lan::Action::Echo(addr, reply)) if direct && probes.len() < 8 => {
                     let tx = lan_tx.clone();
                     probes.spawn(async move {
@@ -109,6 +121,9 @@ async fn run(
                     if lan_tx.send(reply).await.is_err() {
                         break;
                     }
+                }
+                Some(lan::Action::Forward(port, ip)) => {
+                    let _ = forward_tx.try_send((port, ip.to_vec()));
                 }
                 Some(lan::Action::Route(ip)) => ip_out.send(ip.to_vec()).await?,
                 None => (),
