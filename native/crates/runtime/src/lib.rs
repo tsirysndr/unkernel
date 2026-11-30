@@ -38,6 +38,8 @@ pub struct GuestConfig {
     pub disk: Vec<String>,
     pub jit: bool,
     pub snapshot: bool,
+    pub data: Option<PathBuf>,
+    pub data_template: Option<PathBuf>,
     pub size: Option<u32>,
     pub input: Option<String>,
     pub input_delay: Duration,
@@ -389,6 +391,8 @@ pub fn boot(
         append: cmdline,
         initrd,
         snapshot,
+        data,
+        data_template,
         size,
         input,
         input_delay,
@@ -397,10 +401,12 @@ pub fn boot(
         jit,
     } = options;
     let mut embedded_initrd = &[][..];
+    let mut embedded_template = None;
     let mut embedded_args = "";
     for payload in wasmparser::Parser::new(0).parse_all(&bytes) {
         if let wasmparser::Payload::CustomSection(s) = payload? {
             match s.name() {
+                "unkernel.datadisk" => embedded_template = Some(s.data()),
                 "unkernel.initrd" => embedded_initrd = s.data(),
                 "unkernel.cmdline" => embedded_args = std::str::from_utf8(s.data())?,
                 _ => {}
@@ -422,6 +428,12 @@ pub fn boot(
         let ro = spec.ends_with(":ro");
         let path = spec.strip_suffix(":ro").unwrap_or(&spec);
         disks.push(Disk::open(path, ro, snapshot).with_context(|| format!("open {path}"))?);
+    }
+    if let Some(path) = data {
+        let disk =
+            unkernel_disk::open_data(&path, snapshot, data_template.as_deref(), embedded_template)
+                .with_context(|| format!("open data disk {}", path.display()))?;
+        disks.push(disk);
     }
     let engine = module.engine();
     let (tx, rx) = mpsc::channel(32);
