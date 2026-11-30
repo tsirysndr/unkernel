@@ -2,8 +2,11 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 mod devices;
+mod ethernet;
 mod jit;
+mod network;
 mod prepare;
+mod preset;
 mod ram;
 mod smp;
 use ram::Ram;
@@ -42,6 +45,8 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Boot an unkernel kernel and its root filesystem with automatic setup.
+    Boot(preset::Boot),
     /// Boot a prepared kernel.
     Run(Run),
 }
@@ -64,9 +69,14 @@ struct Run {
     append: Option<String>,
     #[arg(long)]
     initrd: Option<PathBuf>,
+    #[arg(skip)]
+    skip_embedded_initrd: bool,
     /// Attach a raw image in order. Append :ro for a read-only disk.
     #[arg(long)]
     disk: Vec<String>,
+    /// Launch and manage the selected Ethernet backend.
+    #[arg(long, value_enum, conflicts_with = "net_socket")]
+    net: Option<network::Backend>,
     /// Connect Ethernet to a QEMU length-prefixed Unix stream (e.g. passt).
     #[arg(long)]
     net_socket: Option<PathBuf>,
@@ -123,6 +133,7 @@ pub struct Host {
     input: VecDeque<u8>,
     rx: mpsc::Receiver<Event>,
     net: Option<UnixStream>,
+    net_offload: bool,
     frames: VecDeque<Vec<u8>>,
     eof: bool,
     irq: Option<usize>,
@@ -148,6 +159,7 @@ impl Host {
             rx: mpsc::channel(1).1,
             eof: false,
             net: None,
+            net_offload: false,
             frames: Default::default(),
             irq: None,
             memory: None,
@@ -319,11 +331,10 @@ fn dispatch(
             "wasm_driver_net_send" => {
                 let addr = usize::try_from(params[0].unwrap_i64())?;
                 let n = usize::try_from(params[1].unwrap_i64())?;
-                ensure!(n <= 65535, "invalid frame length");
+                ensure!(n <= 65535 + 14, "invalid frame length");
                 let data = b.bytes(addr, n)?;
                 let net = h.net.as_mut().context("network not attached")?;
-                net.write_all(&(n as u32).to_be_bytes())?;
-                net.write_all(&data)?;
+                ethernet::send(net, data, h.net_offload)?;
                 n as i64
             }
             "wasm_driver_net_rx_len" => h.frames.front().map_or(0, |f| f.len() as i64),
@@ -365,15 +376,15 @@ fn dispatch(
     Ok(())
 }
 
-fn boot(options: Run) -> Result<u8> {
+fn boot(options: Run, stream: Option<UnixStream>) -> Result<u8> {
     let Run {
         kernel: path,
         mem: mib,
         cpus,
         append: cmdline,
         initrd,
+        skip_embedded_initrd,
         disk: images,
-        net_socket,
         jit,
         ..
     } = options;
@@ -396,6 +407,7 @@ fn boot(options: Run) -> Result<u8> {
     }
     let initrd = match initrd {
         Some(p) => fs::read(p)?,
+        None if skip_embedded_initrd => Vec::new(),
         None => embedded_initrd.to_vec(),
     };
     let mut disks = Vec::new();
@@ -437,8 +449,7 @@ fn boot(options: Run) -> Result<u8> {
         tx,
         wake: wake.clone(),
     };
-    let net = if let Some(path) = net_socket {
-        let stream = UnixStream::connect(path)?;
+    let net = if let Some(stream) = stream {
         let mut reader = stream.try_clone()?;
         let sender = tx.clone();
         std::thread::spawn(move || {
@@ -472,6 +483,7 @@ fn boot(options: Run) -> Result<u8> {
             jit: jit::Jit::new(jit),
             args,
             rx,
+            net_offload: module.get_export("linux_banner").is_some(),
             net,
             disks,
             initrd,
@@ -517,7 +529,6 @@ fn boot(options: Run) -> Result<u8> {
         Ram::Shared(machine.memory.data()).word(addr)?;
         let _ = wake.0.set((machine.memory.clone(), addr));
     }
-    let _terminal = Terminal::enter()?;
     let interactive = io::stdin().is_terminal();
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
@@ -650,8 +661,40 @@ impl Drop for Terminal {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<std::process::ExitCode> {
+async fn run(options: Run) -> Result<u8> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let session = async {
+        let (_network, stream) = network::connect(
+            options.net.unwrap_or(network::Backend::None),
+            options.net_socket.as_deref(),
+        )
+        .await?;
+        let _terminal = Terminal::enter()?;
+        tokio::task::spawn_blocking(move || boot(options, stream)).await?
+    };
+    tokio::select! {
+        code = session => code,
+        _ = term.recv() => Ok(143),
+        _ = interrupt.recv() => Ok(130),
+        _ = hangup.recv() => Ok(129),
+    }
+}
+
+fn main() -> Result<std::process::ExitCode> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(command());
+    // A signal can arrive while Cranelift is compiling on a blocking thread.
+    // Session guards have restored the terminal and reaped the network helper.
+    runtime.shutdown_background();
+    result
+}
+
+async fn command() -> Result<std::process::ExitCode> {
     let result = match Cli::parse().command {
         Command::Prepare { kernel, output } => {
             if output.exists() {
@@ -670,7 +713,8 @@ async fn main() -> Result<std::process::ExitCode> {
             temp.persist(output)?;
             0
         }
-        Command::Run(options) => tokio::task::spawn_blocking(move || boot(options)).await??,
+        Command::Run(options) => run(options).await?,
+        Command::Boot(options) => run(options.resolve()?).await?,
     };
     Ok(result.into())
 }
