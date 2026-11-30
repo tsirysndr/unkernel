@@ -190,7 +190,7 @@ async fn run(options: Run) -> Result<u8> {
                 &ports,
                 &options.session.vsock_forward,
                 if kernel.imports("wasm_driver_9p_status") {
-                    unkernel_runtime::MountMode::NetbsdRc
+                    unkernel_runtime::MountMode::GuestRc
                 } else if guest_mounts {
                     unkernel_runtime::MountMode::Kernel
                 } else {
