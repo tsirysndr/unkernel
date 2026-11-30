@@ -25,6 +25,12 @@ pub struct Forward {
     guest: NonZeroU16,
 }
 
+impl Forward {
+    pub fn ports(&self) -> (u16, u16) {
+        (self.host.get(), self.guest.get())
+    }
+}
+
 impl FromStr for Forward {
     type Err = anyhow::Error;
     fn from_str(text: &str) -> Result<Self> {
