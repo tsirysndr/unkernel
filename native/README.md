@@ -56,7 +56,7 @@ where permitted. Use `--net-mtu N` to set the user network MTU (576–1500).
 | --- | --- |
 | `--net user` | In-process Rust networking |
 | `--net-wisp URL` | A Wisp v1 relay at a `ws://` or `wss://` URL. The Rust client multiplexes guest TCP and UDP flows over one WebSocket. Repeat the flag to race relays. The first valid Wisp handshake wins, and new flows race again after a disconnect. Guest DNS returns synthetic IPv4 addresses and the relay resolves names. UDP requires relay support. |
-| `--tailscale` | Node 24 and the project’s tailnet client. The Rust host runs the kernel and the helper maps the guest IPv4 address onto the tailnet. |
+| `--tailscale` | An in-process Rust Tailscale client. The guest keeps its DHCP address and the host maps it to the node’s tailnet IPv4 address. |
 | `--net gvproxy` or `--net qemu` | A managed `gvproxy` or `qemu-system-aarch64` executable on PATH |
 | `--net none` | Offline boot |
 
@@ -68,8 +68,8 @@ With `--tailscale`, use the login URL or set `TS_AUTHKEY`. Pass
 `--tailscale-state FILE` to reuse a node identity, `--tailscale-login-server URL`
 for Headscale, `--tailscale-accept-routes` for peer subnet routes, or
 `--tailscale-exit-node NAME` for an exit node. `--net-wisp` can also carry
-non-tailnet traffic in this mode. A standalone runner can locate the SDK
-through `UNKERNEL_TAILNET_HELPER=/path/to/unkernel/js/node/tailnet-bridge.ts`.
+non-tailnet traffic in this mode. To explicitly run the older Node 24 SDK
+helper, set `UNKERNEL_TAILNET_HELPER=/path/to/unkernel/js/node/tailnet-bridge.ts`.
 
 Wasmtime compiles the kernel before starting the network helper and caches
 the native code for later boots. Kernel loading reports progress only if it takes
@@ -96,7 +96,7 @@ ports.
 | `unkernel-runtime` | Wasmtime instances, SMP, scheduler, guest JIT and host imports |
 | `unkernel-kernel` | Prepare kernel Wasm with Binaryen and export the scheduler’s unwind memory |
 | `unkernel-disk` | Raw image I/O and the in-memory write overlay for `--snapshot` |
-| `unkernel-net` | User-mode networking, Wisp, Tailscale helper, managed backends and Ethernet framing |
+| `unkernel-net` | User-mode networking, Wisp, native Tailscale, managed backends and Ethernet framing |
 | `unkernel-console` | Host terminal mode, dimensions and scripted input |
 
 ```mermaid
