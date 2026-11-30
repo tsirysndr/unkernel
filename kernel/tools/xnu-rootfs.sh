@@ -171,6 +171,8 @@ mkdir -p "$mnt/System/Library/xpc" "$mnt/System/Library/LaunchDaemons"
 cp "$cfg/LaunchDaemons/"*.plist "$mnt/System/Library/LaunchDaemons/"
 # The network job's script (en0 at the host stack's fixed addresses).
 cp -p "$cfg/libexec/kw-network" "$mnt/usr/libexec/kw-network"
+xcrun clang -arch arm64 -mmacosx-version-min=15 -O2 -Wall -Werror \
+    "$here/../../guest/src/kwforward.c" -o "$mnt/usr/libexec/kwforward"
 # configd's plugins, and its network preferences: one manual service on
 # en0 at the host stack's addresses, which IPConfiguration applies and
 # IPMonitor publishes (the DNS configuration libinfo and mDNSResponder
