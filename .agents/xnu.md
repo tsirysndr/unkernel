@@ -51,6 +51,9 @@ starts them:
     sandbox syscall (sandbox_init, sandbox_check, ...) succeeds and
     allows. Without one they fail with ENOPOLICY, which launchd takes for
     a denial of the Mach lookups it checks, and configd crashes at start.
+    It publishes the per-boot temporary file suffix
+    (`security.mac.sandbox.sentinel`) that Security's `_amkrtemp` needs
+    to create the MDS databases during securityd startup.
     It also registers the Mach message filter callbacks (labels nothing,
     allows every message): without them
     `mach_port_is_connection_for_service` is KERN_NOT_SUPPORTED, libxpc
@@ -347,7 +350,9 @@ memory:
   the third disk with `mount_apfs /dev/disk3s1 /Volumes`.
 - Network (2026-11-29): en0 comes up on the host's stack; `ping
   10.0.2.2` answers in 0.3 ms, `dig example.com @10.0.2.3` and
-  `nslookup example.com` resolve.
+  `nslookup example.com` resolve. On the APFS root (2026-11-30),
+  `ping -c 2 www.google.com` resolves through mDNSResponder and receives
+  both replies.
 - On the APFS root (2026-11-29, `ROOT=apfs`, 2 GiB): the container
   mounts about 2 minutes in, launchd boots to the login prompt in about
   6 minutes, `mount` shows `/dev/disk1s1 on / (apfs, local, journaled)`,

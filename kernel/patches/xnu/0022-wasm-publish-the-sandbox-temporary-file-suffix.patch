@@ -1,0 +1,48 @@
+From deedabc6f5b2fab24f3b8fe98b6f099046223865 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 12:13:12 +0300
+Subject: [PATCH] wasm: publish the sandbox temporary file suffix
+
+Security reads security.mac.sandbox.sentinel to form temporary names for atomic MDS database writes. Provide a per-boot suffix so securityd can initialize CSSM and mDNSResponder can serve hostname lookups.
+---
+ bsd/dev/wasm/kw_sandbox.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/bsd/dev/wasm/kw_sandbox.c b/bsd/dev/wasm/kw_sandbox.c
+index 981ba47..c1bf2d0 100644
+--- a/bsd/dev/wasm/kw_sandbox.c
++++ b/bsd/dev/wasm/kw_sandbox.c
+@@ -15,11 +15,20 @@
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <sys/proc.h>
++#include <sys/random.h>
++#include <sys/sysctl.h>
+ #include <security/mac_policy.h>
+ #include <kern/mach_filter.h>
+ 
+ void kw_sandbox_init(void);
+ 
++/* _amkrtemp reads this suffix when Security creates an atomic database file. */
++static char kw_sandbox_sentinel[sizeof(".sb-00000000")];
++SYSCTL_DECL(_security_mac);
++SYSCTL_NODE(_security_mac, OID_AUTO, sandbox, CTLFLAG_RD, 0, "Sandbox");
++SYSCTL_STRING(_security_mac_sandbox, OID_AUTO, sentinel, CTLFLAG_RD | CTLFLAG_LOCKED,
++    kw_sandbox_sentinel, sizeof(kw_sandbox_sentinel), "Temporary file suffix");
++
+ /*
+  * Sandbox.kext also registers the Mach message filter callbacks. Without
+  * them mach_port_is_connection_for_service (mach_port.c) fails with
+@@ -108,6 +117,9 @@ void
+ kw_sandbox_init(void)
+ {
+ 	static mac_policy_handle_t handle;
++	uint32_t nonce;
++	read_random(&nonce, sizeof(nonce));
++	snprintf(kw_sandbox_sentinel, sizeof(kw_sandbox_sentinel), ".sb-%08x", nonce);
+ 	int err = mac_policy_register(&kw_sandbox_conf, &handle, NULL);
+ 
+ 	if (err != 0) {
+-- 
+2.53.0
+
