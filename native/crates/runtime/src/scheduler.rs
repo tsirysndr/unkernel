@@ -6,17 +6,18 @@ use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 use wasmtime::{Caller, Instance, Linker, Store, TypedFunc};
 
-#[derive(Clone, Copy, Default)]
-enum Entry {
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Entry {
     #[default]
     Start,
     Secondary(i64),
     Fork(i64, i64),
 }
 
-struct Parked {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Parked {
     entry: Entry,
-    stack: Vec<u8>,
+    pub(crate) stack: Vec<u8>,
 }
 
 struct Switch {
@@ -28,9 +29,9 @@ struct Switch {
 
 #[derive(Default)]
 pub struct Scheduler {
-    parked: HashMap<i64, Parked>,
+    pub(crate) parked: HashMap<i64, Parked>,
     pending: Option<Switch>,
-    resuming: Option<i64>,
+    pub(crate) resuming: Option<i64>,
     unwind: Option<TypedFunc<i32, ()>>,
     stop_rewind: Option<TypedFunc<(), ()>>,
 }
@@ -99,7 +100,23 @@ pub fn run(store: &mut Store<Host>, instance: Instance, idle: Option<i64>) -> Re
     let limit = u32::try_from(stack_mem.data_size(&*store))?;
     stack_mem.write(&mut *store, 0, &8u32.to_le_bytes())?;
     stack_mem.write(&mut *store, 4, &limit.to_le_bytes())?;
+    if let Some(path) = store.data_mut().checkpoint.restore.take() {
+        entry = crate::checkpoint::restore(store, instance, stack_mem, &path)?;
+    }
     loop {
+        if std::mem::take(&mut store.data_mut().save_requested)
+            && let Some(path) = store.data().checkpoint.save.clone()
+        {
+            match crate::checkpoint::save(store, instance, stack_mem, entry, &path) {
+                Ok(()) => store.data_mut().checkpoint.save = None,
+                Err(error) => {
+                    eprintln!("Could not save checkpoint to {}: {error:#}", path.display())
+                }
+            }
+        }
+        if store.data().scheduler.resuming.is_some() {
+            rewind.call(&mut *store, 0)?;
+        }
         match entry {
             Entry::Start => start.call(&mut *store, ())?,
             Entry::Secondary(idle) => secondary
@@ -146,7 +163,6 @@ pub fn run(store: &mut Store<Host>, instance: Instance, idle: Option<i64>) -> Re
             buf[..4].copy_from_slice(&(end as u32).to_le_bytes());
             entry = task.entry;
             store.data_mut().scheduler.resuming = Some(switch.prev);
-            rewind.call(&mut *store, 0)?;
         }
     }
 }
