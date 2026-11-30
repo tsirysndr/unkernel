@@ -6,11 +6,14 @@
 launchd starts the system's daemons from this cache, which on macOS lists
 all 800-odd of them. The guest (kernel/tools/xnu-rootfs.sh) has no GUI,
 IOKit drivers or most services, so this keeps the jobs named in LABELS from
-this Mac's cache and adds the jobs of the plists given (the console getty).
+this Mac's cache, copies their plists into the image, and adds the jobs of
+the plists given (the console getty).
 
 usage: xnu-launchd-plist.py OUT JOB.plist... -- LABEL...
 """
+import os
 import plistlib
+import shutil
 import sys
 
 out = sys.argv[1]
@@ -29,6 +32,17 @@ for path in jobs:
 missing = labels - {j.get("Label") for j in daemons.values()}
 if missing:
     sys.exit(f"not in this Mac's launchd cache: {', '.join(sorted(missing))}")
+# The kept jobs' plists on disk too, where the cache says they are (launchd
+# checks them; a label need not match its file's name: mDNSResponder's is
+# com.apple.mDNSResponder.reloaded).
+suffix = "/System/Library/xpc/launchd.plist"
+root = out[:-len(suffix)] if out.endswith(suffix) else None
+if root:
+    for path in daemons:
+        if os.path.isfile(path) and not os.path.exists(root + path):
+            os.makedirs(os.path.dirname(root + path), exist_ok=True)
+            shutil.copyfile(path, root + path)  # (not the flags: SIP's restricted)
+            os.chmod(root + path, 0o644)
 cache = {
     "LaunchDaemons": daemons,
     "AppExtensions": {},

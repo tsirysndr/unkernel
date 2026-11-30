@@ -186,9 +186,6 @@ for b in InterfaceNamer IPConfiguration IPMonitor KernelEventMonitor LinkConfigu
 done
 mkdir -p "$mnt/Library/Preferences/SystemConfiguration"
 cp "$cfg/Library/Preferences/SystemConfiguration/preferences.plist" "$mnt/Library/Preferences/SystemConfiguration/"
-for l in $(grep -v '^#' "$cfg/daemons"); do
-	cp "/System/Library/LaunchDaemons/$l.plist" "$mnt/System/Library/LaunchDaemons/" 2>/dev/null || true
-done
 # shellcheck disable=SC2046
 python3 -I "$here/xnu-launchd-plist.py" "$mnt/System/Library/xpc/launchd.plist" \
 	"$cfg/LaunchDaemons/"*.plist -- $(grep -v '^#' "$cfg/daemons")
