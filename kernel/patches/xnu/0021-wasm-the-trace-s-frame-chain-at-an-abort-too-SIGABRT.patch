@@ -1,0 +1,33 @@
+From 8941d5482e683496c438df7772a871533b092943 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 11:06:05 +0300
+Subject: [PATCH] wasm: the trace's frame chain at an abort too (SIGABRT to
+ self)
+
+---
+ osfmk/wasm/trap.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/osfmk/wasm/trap.c b/osfmk/wasm/trap.c
+index 937670c..f25e25d 100644
+--- a/osfmk/wasm/trap.c
++++ b/osfmk/wasm/trap.c
+@@ -318,12 +318,12 @@ kw_user_slice(thread_t th, uint64_t *budget)
+ 		    (unsigned long long)regs->x[1], (unsigned long long)regs->x[2],
+ 		    (unsigned long long)regs->x[3], (unsigned long long)regs->x[4],
+ 		    (unsigned long long)regs->x[7]);
+-		if (n == 1) {           /* exit: who decided, by the frame chain */
++		if (n == 1 || (n == 328 && regs->x[1] == 6)) {  /* exit, or abort (SIGABRT to self): who decided, by the frame chain */
+ 			extern pmap_paddr_t pmap_kw_user_pa_nolock(pmap_t pmap, vm_map_address_t va, bool write);
+ 			uint64_t fp = regs->x[29];
+ 
+-			kprintf("kw_trace: pid %d exit(%d) lr %#llx frames:", proc_selfpid(), (int)regs->x[0],
+-			    (unsigned long long)regs->x[30]);
++			kprintf("kw_trace: pid %d %s(%d) lr %#llx frames:", proc_selfpid(), n == 1 ? "exit" : "abort",
++			    (int)regs->x[0], (unsigned long long)regs->x[30]);
+ 			for (int i = 0; i < 16 && fp != 0 && (fp & 7) == 0; i++) {
+ 				pmap_paddr_t pa = pmap_kw_user_pa_nolock(th->map->pmap, fp, false);
+ 				uint64_t *frame;
+-- 
+2.53.0
+

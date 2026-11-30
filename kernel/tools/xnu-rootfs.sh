@@ -189,6 +189,11 @@ done
 # its plug-ins, resources and XPC services are here (7 MB).
 mkdir -p "$mnt/System/Library/Frameworks"
 cp -Rp /System/Library/Frameworks/Security.framework "$mnt/System/Library/Frameworks/"
+# securityd loads CSSM from the MDS databases, which it builds from the
+# framework's .mdsinfo files at first start on a Mac; that build throws
+# here ("load cssm failed", an abort), so this Mac's are copied.
+mkdir -p "$mnt/private/var/db/mds/system" "$mnt/private/var/db/mds/messages"
+cp /private/var/db/mds/system/mdsObject.db /private/var/db/mds/system/mdsDirectory.db "$mnt/private/var/db/mds/system/"
 mkdir -p "$mnt/Library/Preferences/SystemConfiguration"
 cp "$cfg/Library/Preferences/SystemConfiguration/preferences.plist" "$mnt/Library/Preferences/SystemConfiguration/"
 # shellcheck disable=SC2046
