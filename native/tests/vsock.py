@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Run from the repo root after cargo build --release. Requires the selected guest kernel and disk."""
 import argparse
+import plistlib
 from pathlib import Path
 import os
 import socket
@@ -168,13 +169,86 @@ def check_bsd(guest, cpus, sysroot):
                 raise
 
 
+def check_xnu(cpus):
+    """Stage the probe in a private APFS clone, preserving the original disk."""
+    build = Path("vendor/build/xnu")
+    with tempfile.TemporaryDirectory(dir=build) as temp:
+        root = Path(temp)
+        disk = root / "root.img"
+        subprocess.run(["cp", "-c", build / "root-apfs.img", disk], check=True)
+        shutil.copyfile(build / "root-apfs.img.uuid", root / "root.img.uuid")
+        (root / "kexts.kwkc").symlink_to((build / "kexts.kwkc").resolve())
+        mount = root / "mnt"
+        mount.mkdir()
+        info = subprocess.check_output(["hdiutil", "attach", "-plist", "-nobrowse",
+                                        "-noverify", "-nomount", disk])
+        devices = plistlib.loads(info)["system-entities"]
+        try:
+            volume = next(d["dev-entry"] for d in devices if
+                          d.get("volume-kind") == "apfs" and d["dev-entry"].endswith("s1"))
+            subprocess.run(["diskutil", "quiet", "mount", "-mountPoint", mount.resolve(),
+                            volume], check=True)
+            subprocess.run(["xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=15",
+                            "-Os", "native/tests/bsd-vsock.c", "-o",
+                            mount / "Users/mac/vsock-probe"], check=True)
+        finally:
+            subprocess.run(["hdiutil", "detach", devices[0]["dev-entry"]], check=True)
+        check_xnu_forward(build, disk, cpus)
+
+
+def check_xnu_forward(build, disk, cpus):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    obj = "obj-smp" if cpus > 1 else "obj"
+    cmd = ["target/release/unkernel", "boot", build / obj / "RELEASE_ARM64_WASM/kernel.wasm",
+           disk, "--snapshot", "--net", "none", "--cpus", str(cpus),
+           "--vsock-forward", f"{port}:70000", "--timeout", "600"]
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, bufsize=0) as vm:
+        output = bytearray()
+
+        def expect(marker):
+            start = len(output)
+            while marker not in output[start:]:
+                chunk = os.read(vm.stdout.fileno(), 65536)
+                if not chunk:
+                    raise RuntimeError(f"guest stopped while waiting for {marker!r}")
+                output.extend(chunk)
+
+        try:
+            expect(b"login:")
+            vm.stdin.write(b"mac\n")
+            expect(b"mac@unkernel")
+            vm.stdin.write(b"/Users/mac/vsock-probe && echo PROBE_'OK'; sudo -n halt\n")
+            expect(b"\nREADY_VSOCK")
+            data = os.urandom(512 * 1024)
+            with socket.create_connection(("127.0.0.1", port), timeout=45) as stream:
+                stream.sendall(data)
+                stream.shutdown(socket.SHUT_WR)
+                with stream.makefile("rb") as result:
+                    echoed = result.read()
+                assert echoed == data, f"received {len(echoed)} of {len(data)} bytes"
+            rest, _ = vm.communicate(timeout=120)
+            output.extend(rest)
+            assert b"\nPROBE_OK" in output and vm.returncode == 0
+        except BaseException:
+            if vm.poll() is None:
+                vm.terminate()
+            vm.wait()
+            print(output.decode(errors="replace"))
+            raise
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cpus", type=int, default=1)
-    parser.add_argument("--os", choices=["linux", "freebsd", "netbsd", "openbsd"], default="linux")
+    parser.add_argument("--os", choices=["linux", "freebsd", "netbsd", "openbsd", "xnu"], default="linux")
     parser.add_argument("--sysroot", type=Path, help="BSD cross-compilation sysroot with development headers and libraries")
     args = parser.parse_args()
     if args.os == "linux":
         check(args.cpus)
+    elif args.os == "xnu":
+        check_xnu(args.cpus)
     else:
         check_bsd(args.os, args.cpus, args.sysroot)
