@@ -1992,6 +1992,7 @@ dependencies = [
  "clap",
  "etherparse",
  "futures-util",
+ "getrandom 0.4.3",
  "hickory-proto",
  "netstack-smoltcp",
  "rustix",

@@ -7,7 +7,8 @@ use std::net::Ipv4Addr;
 
 pub const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
 pub const DNS: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 3);
-const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
+pub const FORWARD: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 4);
+pub const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 const HOST_MAC: [u8; 6] = [0x52, 0x54, 0, 0x12, 0x35, 2];
 const GUEST_MAC: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
 
@@ -23,10 +24,11 @@ pub fn ethernet(packet: &[u8]) -> Vec<u8> {
 pub enum Action<'a> {
     Reply(Vec<u8>),
     Echo(Ipv4Addr, Vec<u8>),
+    Forward(u16, &'a [u8]),
     Route(&'a [u8]),
 }
 
-pub fn input(frame: &[u8], mtu: u16) -> Option<Action<'_>> {
+pub fn input(frame: &[u8], mtu: u16, forwarding: bool) -> Option<Action<'_>> {
     let payload = frame.get(14..)?;
     match &frame[12..14] {
         [8, 6] => {
@@ -34,7 +36,10 @@ pub fn input(frame: &[u8], mtu: u16) -> Option<Action<'_>> {
                 return None;
             }
             let target = &payload[24..28];
-            if target != GATEWAY.octets() && target != DNS.octets() {
+            if target != GATEWAY.octets()
+                && target != DNS.octets()
+                && !(forwarding && target == FORWARD.octets())
+            {
                 return None;
             }
             let mut reply = Vec::with_capacity(42);
@@ -50,6 +55,16 @@ pub fn input(frame: &[u8], mtu: u16) -> Option<Action<'_>> {
             let ip = Ipv4Packet::new_checked(payload).ok()?;
             if ip.version() != 4 || ip.more_frags() || ip.frag_offset() != 0 {
                 return None;
+            }
+            if forwarding && ip.dst_addr() == FORWARD {
+                if ip.src_addr() != GUEST || ip.next_header() != smoltcp::wire::IpProtocol::Tcp {
+                    return None;
+                }
+                let tcp = smoltcp::wire::TcpPacket::new_checked(ip.payload()).ok()?;
+                return Some(Action::Forward(
+                    tcp.dst_port(),
+                    &payload[..usize::from(ip.total_len())],
+                ));
             }
             if ip.next_header() == smoltcp::wire::IpProtocol::Icmp {
                 let body = ip.payload();
@@ -194,14 +209,14 @@ mod tests {
         request.extend(GUEST.octets());
         request.extend([0; 6]);
         request.extend(DNS.octets());
-        let Some(Action::Reply(reply)) = input(&request, 1500) else {
+        let Some(Action::Reply(reply)) = input(&request, 1500, false) else {
             panic!("missing DNS ARP reply")
         };
         assert_eq!(&reply[20..22], &[0, 2]);
         assert_eq!(&reply[28..32], &DNS.octets());
         assert_eq!(&reply[32..38], &GUEST_MAC);
         request[41] = 99;
-        assert!(input(&request, 1500).is_none());
-        assert!(input(&request[..14], 1500).is_none());
+        assert!(input(&request, 1500, false).is_none());
+        assert!(input(&request[..14], 1500, false).is_none());
     }
 }
