@@ -44,6 +44,8 @@ flowchart TD
     K["Kernel Wasm"] --> P["Binaryen Asyncify and exception conversion"]
     P --> W["Wasmtime instance per vCPU on its own host thread"]
     W <--> R["Guest RAM shared across vCPUs"]
+    W -->|"kwemu emits a hot AArch64 region"| J["Wasmtime guest JIT (optional)"]
+    J -->|"Install compiled function in this CPU’s table"| W
     W <-->|"wasm_switch_to and ret_from_fork"| S["Rust scheduler"]
     S --> A["Separate unwind memory and saved task stacks"]
     W <-->|"WASI preview 1 and unkernel imports"| D["Console, clocks, initrd, disk and Ethernet"]
@@ -100,7 +102,14 @@ initialization flag before starting a secondary at `kw_secondary_entry`.
 Device state belongs to CPU 0. Secondary CPUs share the monotonic clock
 origin and have their own globals, tables, and parked tasks.
 
-This host uses kwemu's interpreter for user space. The JavaScript host
-also implements the kwemu JIT and additional devices. Run
+Pass `--jit` to `run` to enable kwemu's guest AArch64 JIT on each CPU.
+Wasmtime compiles hot regions emitted by kwemu and installs them in that
+CPU's kernel function table. Omitting the flag or passing `--no-jit`
+uses the interpreter. Each CPU reuses identical compiled regions. Because
+Wasmtime retains instances for the lifetime of the store, each CPU admits up
+to 4096 distinct regions or 16 MiB of module input. Once either limit is
+reached, uncached regions use the interpreter.
+
+Run
 `cargo test --locked` with Binaryen installed for the scheduler regression
 test.
