@@ -42,7 +42,7 @@ fn run(wat: &str, cpus: u32) {
     run_with_args(wat, cpus, &[]);
 }
 
-fn run_with_args(wat: &str, cpus: u32, args: &[&str]) {
+fn run_with_args(wat: &str, cpus: u32, args: &[&str]) -> String {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("switch.wat");
     let output = dir.path().join("switch.wasm");
@@ -58,17 +58,17 @@ fn run_with_args(wat: &str, cpus: u32, args: &[&str]) {
             .unwrap()
             .success()
     );
-    assert!(
-        Command::new(cli)
-            .arg("run")
-            .arg(output)
-            .args(["--mem", "4", "--cpus", &cpus.to_string()])
-            .args(args)
-            .stdin(Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    );
+    let result = Command::new(cli)
+        .arg("run")
+        .arg(output)
+        .args(["--mem", "4", "--cpus", &cpus.to_string()])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+    stderr.into_owned()
 }
 
 /// A secondary must run while CPU 0 is blocked inside a Wasm atomic wait.
@@ -167,5 +167,11 @@ fn guest_jit_slot_lifecycle() {
          (call $exit (i32.const 0))))"#,
         len = bytes.len()
     );
-    run_with_args(&kernel, 1, &["--jit"]);
+    let report = run_with_args(&kernel, 1, &["--jit", "--stats"]);
+    assert!(
+        report.contains(
+            "[jit cpu0] enabled installed=2 reused=1 failed=1 freed=1 live=0 peak_live=1"
+        ),
+        "{report}"
+    );
 }

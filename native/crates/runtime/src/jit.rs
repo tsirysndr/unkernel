@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
-use crate::{Host, Ram};
+use crate::{Host, Ram, stats::JitStats};
 use anyhow::{Context, Result, ensure};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 use wasmtime::{Caller, Extern, Func, Linker, Module, Ref, Table};
 
 // Wasmtime retains instantiated code until the Store is dropped. Reuse
@@ -15,6 +15,7 @@ const MAX_SOURCE_BYTES: usize = 16 << 20;
 #[derive(Default)]
 pub struct Jit {
     pub enabled: bool,
+    pub stats: Option<JitStats>,
     originals: HashMap<u32, Func>,
     compiled: HashMap<Vec<u8>, Func>,
     instances: usize,
@@ -24,9 +25,13 @@ pub struct Jit {
 }
 
 impl Jit {
-    pub fn new(enabled: bool) -> Self {
+    pub fn new(enabled: bool, stats: Option<JitStats>, cpu: i32) -> Self {
+        if let Some(report) = &stats {
+            report.update(cpu, |_| {});
+        }
         Self {
             enabled,
+            stats,
             ..Self::default()
         }
     }
@@ -41,6 +46,9 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
         "unkernel",
         "kw_host_jit_caps",
         |mut c: Caller<Host>| -> i32 {
+            if let Some(report) = &c.data().jit.stats {
+                report.update(c.data().cpu, |s| s.requested = true);
+            }
             if !c.data().jit.enabled || table(&mut c).is_none() {
                 return 0;
             }
@@ -59,8 +67,25 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
         "unkernel",
         "kw_host_jit_compile",
         |mut c: Caller<Host>, ptr: i64, len: i64, slot: u32, _flags: u32| -> i32 {
-            match install(&mut c, ptr, len, slot) {
-                Ok(()) => 0,
+            let start = c.data().jit.stats.as_ref().map(|_| Instant::now());
+            let result = install(&mut c, ptr, len, slot);
+            let host = c.data();
+            if let (Some(report), Some(start)) = (&host.jit.stats, start) {
+                report.update(host.cpu, |s| {
+                    s.install_time += start.elapsed();
+                    match &result {
+                        Ok(reused) => {
+                            s.installed += 1;
+                            s.reused += u64::from(*reused);
+                            s.live = host.jit.originals.len();
+                            s.peak_live = s.peak_live.max(s.live);
+                        }
+                        Err(_) => s.failed += 1,
+                    }
+                });
+            }
+            match result {
+                Ok(_) => 0,
                 Err(e) => {
                     if !c.data().jit.warned {
                         eprintln!("CPU {} guest JIT declined a region: {e:#}", c.data().cpu);
@@ -80,6 +105,13 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
                     table(&mut c).ok_or_else(|| wasmtime::Error::msg("missing kernel table"))?;
                 table.set(&mut c, slot.into(), Ref::Func(Some(original)))?;
                 c.data_mut().jit.originals.remove(&slot);
+                let host = c.data();
+                if let Some(report) = &host.jit.stats {
+                    report.update(host.cpu, |s| {
+                        s.freed += 1;
+                        s.live = host.jit.originals.len();
+                    });
+                }
             }
             Ok(())
         },
@@ -87,7 +119,7 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
     Ok(())
 }
 
-fn install(c: &mut Caller<Host>, ptr: i64, len: i64, slot: u32) -> Result<()> {
+fn install(c: &mut Caller<Host>, ptr: i64, len: i64, slot: u32) -> Result<bool> {
     ensure!(c.data().jit.enabled && slot != 0, "invalid JIT request");
     let table = table(c).context("missing kernel table")?;
     let Some(Ref::Func(Some(original))) = table.get(&mut *c, slot.into()) else {
@@ -111,8 +143,8 @@ fn install(c: &mut Caller<Host>, ptr: i64, len: i64, slot: u32) -> Result<()> {
         mem.read(&*c, ptr, &mut bytes)?;
         (Extern::Memory(mem), bytes)
     };
-    let f = if let Some(&f) = c.data().jit.compiled.get(&bytes) {
-        f
+    let (f, reused) = if let Some(&f) = c.data().jit.compiled.get(&bytes) {
+        (f, true)
     } else {
         let jit = &c.data().jit;
         ensure!(
@@ -131,7 +163,7 @@ fn install(c: &mut Caller<Host>, ptr: i64, len: i64, slot: u32) -> Result<()> {
             .get_typed_func::<(i64, i64, i64, i64), i64>(&mut *c, "f")?
             .func();
         c.data_mut().jit.compiled.insert(bytes, f);
-        f
+        (f, false)
     };
     table.set(&mut *c, slot.into(), Ref::Func(Some(f)))?;
     c.data_mut().jit.originals.entry(slot).or_insert(original);
@@ -139,5 +171,5 @@ fn install(c: &mut Caller<Host>, ptr: i64, len: i64, slot: u32) -> Result<()> {
         eprintln!("CPU {} guest JIT active", c.data().cpu);
         c.data_mut().jit.active = true;
     }
-    Ok(())
+    Ok(reused)
 }
