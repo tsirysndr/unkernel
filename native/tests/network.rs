@@ -19,7 +19,7 @@ fn supervisor(bin: &Path) -> (Child, PathBuf, rustix::process::Pid) {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_unkernel-native"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_unkernel"))
         .args(["network-helper", "gvproxy"])
         .env("PATH", paths)
         .stdin(Stdio::piped())

@@ -1,20 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 [package]
-name = "unkernel-native"
+name = "unkernel"
 edition = "2024"
 version = "0.1.0"
 license = "GPL-2.0-or-later"
 publish = false
 
 [dependencies]
-anyhow = "1"
-clap = { version = "4", features = ["derive"] }
-getrandom = "0.4"
-rustix = { version = "1", features = ["termios", "process"] }
-tokio = { version = "1", features = ["rt", "macros", "time", "sync", "signal"] }
-sha2 = "0.10"
-tempfile = "3"
-wasm-encoder = "0.261"
-wasmparser = "0.261"
-wasmtime = { version = "50.0.1", default-features = false, features = ["std", "runtime", "cranelift", "cache", "parallel-compilation", "anyhow", "gc", "gc-null", "threads"] }
+anyhow.workspace = true
+clap.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+wasmparser.workspace = true
+unkernel-console.workspace = true
+unkernel-kernel.workspace = true
+unkernel-net.workspace = true
+unkernel-runtime.workspace = true
+
+[dev-dependencies]
+rustix.workspace = true
+wasm-encoder.workspace = true
