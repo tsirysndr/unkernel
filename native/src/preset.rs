@@ -7,7 +7,6 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
 };
 use wasmparser::{Parser, Payload};
@@ -17,9 +16,18 @@ pub struct Boot {
     #[command(flatten)]
     session: crate::SessionOptions,
     /// Original or Wasmtime-prepared unkernel kernel.
-    kernel: PathBuf,
+    kernel: Option<PathBuf>,
     /// Guest root disk image.
-    rootfs: PathBuf,
+    rootfs: Option<PathBuf>,
+    /// Boot a named OS using the project build artifacts.
+    #[arg(long, value_enum)]
+    os: Option<Os>,
+    /// Select a locally built Linux distribution.
+    #[arg(long, value_parser = ["alpine", "debian", "none"], conflicts_with = "rootfs")]
+    distro: Option<String>,
+    /// Select the Linux console user.
+    #[arg(long)]
+    user: Option<String>,
     #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=256))]
     cpus: u32,
     /// Guest RAM in MiB (defaults to the OS boot profile).
@@ -33,7 +41,7 @@ pub struct Boot {
     jit: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, clap::ValueEnum)]
 enum Os {
     Linux,
     Freebsd,
@@ -146,7 +154,11 @@ fn prepared(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
 // whole-disk roots boot directly, as in the Node CLI's --disk path.
 fn distro_image(path: &Path) -> Result<bool> {
     let mut sb = [0; 136];
-    let n = fs::File::open(path)?.read_at(&mut sb, 1024)?;
+    let disk = unkernel_disk::Disk::open(path, true, false)?;
+    let n = disk.size().saturating_sub(1024).min(sb.len() as u64) as usize;
+    if n > 0 {
+        disk.read(&mut sb[..n], 1024)?;
+    }
     let label = b"kwroot\0";
     Ok(
         (n >= 80 && sb[..4] == [0xe2, 0xe1, 0xf5, 0xe0] && sb[64..].starts_with(label))
@@ -156,15 +168,75 @@ fn distro_image(path: &Path) -> Result<bool> {
 
 impl Boot {
     pub fn resolve(self) -> Result<Run> {
-        ensure!(
-            self.rootfs.is_file(),
-            "missing root disk {}",
-            self.rootfs.display()
-        );
-        let mut kernel = self.kernel;
+        let build = Path::new("vendor/build");
+        let requested = self.os.unwrap_or(Os::Linux);
+        let kernel_name = |os| match os {
+            Os::Linux => "bundle/unkernel.wasm",
+            Os::Netbsd => "netbsd/netbsd32.wasm",
+            Os::Freebsd => "freebsd/freebsd32.wasm",
+            Os::Openbsd => "openbsd/openbsd32.wasm",
+            Os::Xnu => "xnu/obj/RELEASE_ARM64_WASM/kernel.wasm",
+        };
+        let local_first = Path::new("kernel/build.sh").is_file()
+            && std::env::var_os("UNKERNEL_RELEASE_URL").is_none();
+        let mut kernel = if let Some(path) = self.kernel {
+            crate::assets::local(path)?
+        } else {
+            let path = build.join(kernel_name(requested));
+            if path.is_file() || local_first {
+                path
+            } else {
+                let name = match requested {
+                    Os::Linux => "unkernel.wasm".into(),
+                    os => format!("{os:?}{}.wasm", if self.cpus > 1 { "-mp" } else { "" })
+                        .to_lowercase(),
+                };
+                crate::assets::local(crate::assets::release(&name)?.into())?
+            }
+        };
         let read = |p: &Path| fs::read(p).with_context(|| format!("read kernel {}", p.display()));
         let mut bytes = read(&kernel)?;
         let mut info = inspect(&bytes)?;
+        ensure!(
+            self.os.is_none_or(|os| os == info.os),
+            "--os does not match the kernel"
+        );
+        ensure!(
+            info.os == Os::Linux || (self.distro.is_none() && self.user.is_none()),
+            "--distro and --user require Linux"
+        );
+        let base_only = self.distro.as_deref() == Some("none");
+        let explicit_disk = self.rootfs.is_some();
+        let mut rootfs = self.rootfs.unwrap_or_else(|| match info.os {
+            Os::Linux => {
+                let name = self.distro.as_deref().unwrap_or("alpine");
+                let dir = build.join("distro");
+                let erofs = dir.join(format!("{name}.erofs"));
+                let ext4 = dir.join(format!("{name}.ext4"));
+                if !erofs.exists() && ext4.is_file() {
+                    ext4
+                } else {
+                    erofs
+                }
+            }
+            Os::Xnu => build.join("xnu/root-apfs.img"),
+            os => {
+                let name = format!("{os:?}").to_lowercase();
+                build.join(&name).join(format!("{name}.img"))
+            }
+        });
+        if !base_only && !explicit_disk && !local_first && !rootfs.is_file() {
+            rootfs = match info.os {
+                Os::Linux => crate::assets::distro(self.distro.as_deref().unwrap_or("alpine"))?,
+                Os::Xnu => anyhow::bail!("XNU needs your local macOS root image"),
+                os => crate::assets::image(&format!("{os:?}").to_lowercase())?,
+            };
+        }
+        ensure!(
+            base_only || rootfs.is_file() || unkernel_disk::is_url(&rootfs),
+            "missing root disk {}",
+            rootfs.display()
+        );
         if self.cpus > 1 && !info.shared {
             let parent = kernel.parent().unwrap_or(Path::new("."));
             let mp = match info.os {
@@ -192,17 +264,22 @@ impl Boot {
             kernel = mp;
         }
         let mut disk = vec![
-            self.rootfs
+            rootfs
                 .to_str()
                 .context("root disk path must be UTF-8")?
                 .to_owned(),
         ];
         let mut initrd = None;
-        let direct_root = info.os == Os::Linux && !distro_image(&self.rootfs)?;
-        let (mem, append) = match info.os {
+        if base_only {
+            disk.clear();
+        }
+        let direct_root = info.os == Os::Linux && !base_only && !distro_image(&rootfs)?;
+        let (mem, mut append) = match info.os {
             Os::Linux if direct_root => (256, Some("console=hvc0 root=/dev/wda rw".into())),
             Os::Linux => {
-                disk[0].push_str(":ro");
+                if let Some(image) = disk.first_mut() {
+                    image.push_str(":ro");
+                }
                 if !info.initrd {
                     let sibling = kernel
                         .parent()
@@ -227,13 +304,13 @@ impl Boot {
             Os::Openbsd => (1024, None),
             Os::Xnu => {
                 let mut args = String::from("fips_mode=64");
-                let mut sidecar = self.rootfs.as_os_str().to_owned();
+                let mut sidecar = rootfs.as_os_str().to_owned();
                 sidecar.push(".uuid");
-                let kexts = self.rootfs.with_file_name("kexts.kwkc");
+                let kexts = rootfs.with_file_name("kexts.kwkc");
                 // APFS containers have NXSB in the first object header.
                 let mut header = [0; 36];
                 use std::io::Read;
-                fs::File::open(&self.rootfs)?.read_exact(&mut header)?;
+                fs::File::open(&rootfs)?.read_exact(&mut header)?;
                 let apfs = &header[32..] == b"NXSB" || Path::new(&sidecar).exists();
                 if apfs {
                     let id = fs::read_to_string(&sidecar).with_context(|| {
@@ -255,6 +332,19 @@ impl Boot {
                 (2048, Some(args))
             }
         };
+        if let Some(user) = self.user {
+            ensure!(
+                !user.is_empty()
+                    && user.len() <= 64
+                    && user
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c)),
+                "invalid guest user name"
+            );
+            append
+                .get_or_insert_with(String::new)
+                .push_str(&format!(" kw.user={user}"));
+        }
         if !info.prepared {
             kernel = prepared(&kernel, &bytes)?;
         }
@@ -324,8 +414,11 @@ mod tests {
             fs::write(&kernel, module.finish())?;
             let run = Boot {
                 session: Default::default(),
-                kernel: kernel.clone(),
-                rootfs: disk.clone(),
+                kernel: Some(kernel.clone()),
+                rootfs: Some(disk.clone()),
+                os: None,
+                distro: None,
+                user: None,
                 cpus: 1,
                 mem: None,
                 net: None,
