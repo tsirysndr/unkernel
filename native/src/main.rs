@@ -179,11 +179,19 @@ async fn run(options: Run) -> Result<u8> {
         let ethernet_forward = options.net_socket.is_none()
             && !options.session.tailnet.enabled()
             && (backend == network::Backend::User || !options.session.net_wisp.is_empty());
+        let offline_forward = backend == network::Backend::None
+            && options.net_socket.is_none()
+            && !options.session.tailnet.enabled()
+            && options.session.net_wisp.is_empty();
+        ensure!(
+            !offline_forward || forwards.is_empty() || use_vsock,
+            "--net none --forward requires guest vsock support"
+        );
         let vsock = if use_vsock {
-            let ports = if ethernet_forward || !kwtty {
-                Vec::new()
-            } else {
+            let ports = if offline_forward || (kwtty && !ethernet_forward) {
                 forwards.drain(..).map(|f| f.ports()).collect()
+            } else {
+                Vec::new()
             };
             Some(unkernel_runtime::Vsock::new(
                 options.session.mount,
