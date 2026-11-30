@@ -174,6 +174,26 @@ async fn run(options: Run) -> Result<u8> {
                 s.peak_live,
                 s.install_time.as_secs_f64() * 1000.0
             );
+            if let Some(k) = s.guest {
+                let share = 100.0 * k.compiled as f64 / k.retired.max(1) as f64;
+                eprintln!(
+                    "[kwemu cpu{cpu}] retired={} compiled={} share={share:.2}% handbacks={} entries={} side={} direct={} indirect={} stops={} exit_handbacks={} region_side_exits={}",
+                    k.retired,
+                    k.compiled,
+                    k.handbacks,
+                    k.entries,
+                    k.side_exits,
+                    k.direct,
+                    k.indirect,
+                    k.stops,
+                    k.exit_handbacks,
+                    k.region_side_exits
+                );
+                eprintln!(
+                    "[kwemu blocks cpu{cpu}] blocks={} block_insns={} decoded={} slow_lookups={} revalidated={} resets={}",
+                    k.blocks, k.block_insns, k.decoded, k.slow_lookups, k.revalidated, k.resets
+                );
+            }
         }
     }
     result
