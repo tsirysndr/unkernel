@@ -7,6 +7,7 @@ mod jit;
 use unkernel_kernel as prepare;
 mod ram;
 mod smp;
+pub mod profile;
 pub mod stats;
 use ram::Ram;
 mod scheduler;
@@ -33,6 +34,7 @@ use wasmtime::{
 pub use unkernel_vsock::{Device as Vsock, Mount, MountMode};
 
 pub struct GuestConfig {
+    pub profile: Option<profile::Options>,
     pub vsock: Option<unkernel_vsock::Device>,
     pub cpus: u32,
     pub mem: u32,
@@ -104,6 +106,7 @@ pub struct Host {
     input: VecDeque<u8>,
     rx: mpsc::Receiver<Event>,
     net: Option<UnixStream>,
+    profile: Option<profile::Profile>,
     net_offload: bool,
     vsock: Option<unkernel_vsock::Device>,
     frames: VecDeque<Vec<u8>>,
@@ -133,6 +136,7 @@ impl Host {
             rx: mpsc::channel(1).1,
             eof: false,
             net: None,
+            profile: None,
             net_offload: false,
             vsock: None,
             frames: Default::default(),
@@ -165,6 +169,9 @@ impl Host {
         Ok(())
     }
     fn pump(&mut self, b: &mut Ram<'_>) -> Result<()> {
+        if let Some(profile) = &mut self.profile {
+            profile.drain(b, false)?;
+        }
         if self.smp.as_ref().is_some_and(|m| m.result.get().is_some()) {
             bail!("another CPU stopped")
         }
@@ -471,6 +478,7 @@ pub fn boot(
     let net_offload = kernel.is_linux();
     let CompiledKernel { module, bytes } = kernel;
     let GuestConfig {
+        profile,
         vsock,
         mem: mib,
         cpus,
@@ -611,6 +619,11 @@ pub fn boot(
         Ram::Shared(machine.memory.data()).word(addr)?;
         let _ = wake.0.set((machine.memory.clone(), addr));
     }
+    if let Some(options) = profile {
+        store.data_mut().profile = Some(profile::Profile::start(
+            &mut store, instance, options, cpus,
+        )?);
+    }
     if size.is_none() {
         watch_size(tx.clone())?;
     }
@@ -638,6 +651,9 @@ pub fn boot(
         });
     }
     let result = scheduler::run(&mut store, instance, None);
+    if let Some(profile) = store.data_mut().profile.take() {
+        profile.finish(&mut store)?;
+    }
     if result.is_ok() || store.data().exit.is_some() {
         crate::stats::collect(&mut store, instance);
     }
