@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tsiry Sandratraina. */
+#include <sys/vsock.h>
+
+#include <err.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int
+main(void)
+{
+	struct sockaddr_vm addr = { .svm_len = sizeof(addr),
+	    .svm_family = AF_VSOCK, .svm_cid = VMADDR_CID_HOST,
+	    .svm_port = 70001 };
+	int fd = socket(AF_VSOCK, SOCK_STREAM, 0);
+	if (fd < 0)
+		err(1, "socket");
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != -1 ||
+	    errno != ECONNREFUSED)
+		errx(1, "expected ECONNREFUSED");
+	close(fd);
+
+	/* Negotiate 9P2000.L with the host file server through a user socket. */
+	unsigned char version[] = { 21, 0, 0, 0, 100, 255, 255, 0, 32, 0, 0,
+	    8, 0, '9', 'P', '2', '0', '0', '0', '.', 'L' };
+	unsigned char reply[sizeof(version)];
+	fd = socket(AF_VSOCK, SOCK_STREAM, 0);
+	addr.svm_port = 564;
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) ||
+	    send(fd, version, sizeof(version), 0) != sizeof(version) ||
+	    recv(fd, reply, sizeof(reply), MSG_WAITALL) != sizeof(reply))
+		err(1, "9P version exchange");
+	version[4] = 101;
+	if (memcmp(reply, version, sizeof(reply)))
+		errx(1, "unexpected 9P version");
+	close(fd);
+
+	int listener = socket(AF_VSOCK, SOCK_STREAM, 0);
+	addr.svm_cid = VMADDR_CID_ANY;
+	addr.svm_port = 70000;
+	if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) ||
+	    listen(listener, 1))
+		err(1, "listen");
+	puts("READY_VSOCK");
+	fflush(stdout);
+	socklen_t len = sizeof(addr);
+	fd = accept(listener, (struct sockaddr *)&addr, &len);
+	if (fd < 0)
+		err(1, "accept");
+	if (len != sizeof(addr) || addr.svm_cid != VMADDR_CID_HOST)
+		errx(1, "wrong peer");
+	if (getsockname(fd, (struct sockaddr *)&addr, &len) || addr.svm_port != 70000)
+		errx(1, "wrong local port");
+	char buf[8192];
+	ssize_t n;
+	while ((n = read(fd, buf, sizeof(buf))) > 0) {
+		for (ssize_t pos = 0; pos < n;) {
+			ssize_t sent = write(fd, buf + pos, n - pos);
+			if (sent <= 0)
+				err(1, "write");
+			pos += sent;
+		}
+	}
+	if (n < 0 || shutdown(fd, SHUT_WR))
+		err(1, "finish stream");
+	close(fd);
+	close(listener);
+	return 0;
+}
