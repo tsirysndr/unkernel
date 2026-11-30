@@ -42,6 +42,12 @@ enum Command {
 
 #[derive(clap::Args, Default)]
 pub struct SessionOptions {
+    /// Route guest TCP and UDP through a Wisp v1 WebSocket relay.
+    #[arg(long, value_name = "URL", conflicts_with = "net")]
+    pub net_wisp: Option<String>,
+    /// Set the IPv4 user network and DHCP interface MTU (576–1500).
+    #[arg(long, value_parser = clap::value_parser!(u16).range(576..=1500))]
+    pub net_mtu: Option<u16>,
     /// Print per-CPU guest JIT counters on exit.
     #[arg(long)]
     pub stats: bool,
@@ -97,7 +103,7 @@ struct Run {
     #[arg(long, value_enum, conflicts_with = "net_socket")]
     net: Option<network::Backend>,
     /// Connect Ethernet to a QEMU length-prefixed Unix stream (e.g. passt).
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["net_wisp", "net_mtu"])]
     net_socket: Option<PathBuf>,
 }
 
@@ -124,9 +130,15 @@ async fn run(options: Run) -> Result<u8> {
                 }
             }
         };
-        let (_network, stream) = network::connect(
-            options.net.unwrap_or(network::Backend::None),
+        let (_network, stream) = network::connect_with_options(
+            options.net.unwrap_or(if options.session.net_mtu.is_some() {
+                network::Backend::User
+            } else {
+                network::Backend::None
+            }),
             options.net_socket.as_deref(),
+            options.session.net_wisp.as_deref(),
+            options.session.net_mtu,
         )
         .await?;
         let _terminal = Terminal::enter()?;
