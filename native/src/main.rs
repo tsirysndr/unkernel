@@ -3,6 +3,7 @@
 
 mod assets;
 mod preset;
+mod session;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use std::{
@@ -37,6 +38,14 @@ enum Command {
     Precompile { kernel: PathBuf },
     /// Boot an unkernel kernel and its root filesystem with automatic setup.
     Boot(preset::Boot),
+    /// Run a program on an already booted Linux guest over a private Unix socket.
+    Exec(session::Exec),
+    /// Fetch an HTTP response body from a server on guest loopback.
+    Fetch {
+        #[arg(long)]
+        socket: PathBuf,
+        url: String,
+    },
     /// Boot a prepared kernel.
     Run(Run),
 }
@@ -70,6 +79,12 @@ pub struct SessionOptions {
     /// Forward host TCP to guest Ethernet in user/Wisp mode, or to guest loopback over vsock.
     #[arg(long, value_name = "HOSTPORT:GUESTPORT")]
     pub forward: Vec<network::Forward>,
+    /// Forward host TCP to guest loopback over vsock with any Ethernet backend.
+    #[arg(long, value_name = "HOSTPORT:GUESTPORT", conflicts_with = "no_vsock")]
+    pub forward_loopback: Vec<network::Forward>,
+    /// Serve guest loopback connections and Linux kwtty sessions on a Unix socket inside an owner-only directory.
+    #[arg(long, value_name = "SOCKET", conflicts_with = "no_vsock")]
+    pub control: Option<PathBuf>,
     /// Forward localhost TCP directly to a guest AF_VSOCK stream listener.
     #[arg(long, value_name = "HOSTPORT:VSOCKPORT", value_parser = parse_vsock_forward, conflicts_with = "no_vsock")]
     pub vsock_forward: Vec<(u16, u32)>,
@@ -169,6 +184,14 @@ async fn run(options: Run) -> Result<u8> {
             use_vsock || options.session.vsock_forward.is_empty(),
             "--vsock-forward requires guest vsock support"
         );
+        ensure!(
+            use_vsock || options.session.forward_loopback.is_empty(),
+            "--forward-loopback requires guest vsock support"
+        );
+        ensure!(
+            options.session.control.is_none() || use_vsock,
+            "--control requires guest vsock support"
+        );
         let mut forwards = options.session.forward;
         let backend = options.net.unwrap_or(
             if options.session.net_mtu.is_some() || !forwards.is_empty() {
@@ -188,12 +211,16 @@ async fn run(options: Run) -> Result<u8> {
             !offline_forward || forwards.is_empty() || use_vsock,
             "--net none --forward requires guest vsock support"
         );
-        let vsock = if use_vsock {
-            let ports = if offline_forward || (kwtty && !ethernet_forward) {
-                forwards.drain(..).map(|f| f.ports()).collect()
-            } else {
-                Vec::new()
-            };
+        let mut vsock = if use_vsock {
+            let mut ports: Vec<_> = options
+                .session
+                .forward_loopback
+                .iter()
+                .map(|f| f.ports())
+                .collect();
+            if offline_forward || (kwtty && !ethernet_forward) {
+                ports.extend(forwards.drain(..).map(|f| f.ports()));
+            }
             Some(unkernel_runtime::Vsock::new(
                 options.session.mount,
                 &ports,
@@ -206,6 +233,13 @@ async fn run(options: Run) -> Result<u8> {
                     unkernel_runtime::MountMode::Kwtty
                 },
             )?)
+        } else {
+            None
+        };
+        let _control = if let Some(path) = options.session.control {
+            let (guard, listener) = session::listen(path)?;
+            vsock.as_mut().unwrap().serve_kwtty(listener)?;
+            Some(guard)
         } else {
             None
         };
@@ -224,7 +258,7 @@ async fn run(options: Run) -> Result<u8> {
             cpus: options.cpus,
             mem: options.mem,
             append: options.append,
-            initrd: options.initrd,
+            initrd: options.initrd.map(assets::local).transpose()?,
             skip_embedded_initrd: options.skip_embedded_initrd,
             disk: options.disk,
             jit: options.jit,
@@ -307,6 +341,19 @@ async fn command() -> Result<std::process::ExitCode> {
         Cli::parse()
     };
     let result = match cli.command {
+        Command::Fetch { socket, url } => {
+            use http_body_util::{BodyExt, Full};
+            let request = hyper::Request::get(url).body(Full::new(hyper::body::Bytes::new()))?;
+            let mut response = unkernel_client::fetch(&socket, request).await?;
+            let ok = response.status().is_success();
+            while let Some(frame) = response.body_mut().frame().await {
+                if let Ok(data) = frame?.into_data() {
+                    std::io::stdout().write_all(&data)?;
+                }
+            }
+            if ok { 0 } else { 1 }
+        }
+        Command::Exec(options) => options.run()?,
         Command::Prepare { kernel, output } => {
             let kernel = assets::local(kernel)?;
             if output.exists() {
