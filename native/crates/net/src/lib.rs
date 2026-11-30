@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+pub mod ethernet;
+
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use std::{

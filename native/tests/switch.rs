@@ -47,7 +47,7 @@ fn run_with_args(wat: &str, cpus: u32, args: &[&str]) {
     let input = dir.path().join("switch.wat");
     let output = dir.path().join("switch.wasm");
     fs::write(&input, wat).unwrap();
-    let cli = env!("CARGO_BIN_EXE_unkernel-native");
+    let cli = env!("CARGO_BIN_EXE_unkernel");
     assert!(
         Command::new(cli)
             .arg("prepare")

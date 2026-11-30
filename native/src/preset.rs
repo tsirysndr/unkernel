@@ -14,6 +14,8 @@ use wasmparser::{Parser, Payload};
 
 #[derive(clap::Args)]
 pub struct Boot {
+    #[command(flatten)]
+    session: crate::SessionOptions,
     /// Original or Wasmtime-prepared unkernel kernel.
     kernel: PathBuf,
     /// Guest root disk image.
@@ -257,6 +259,7 @@ impl Boot {
             kernel = prepared(&kernel, &bytes)?;
         }
         Ok(Run {
+            session: self.session,
             kernel,
             disk,
             initrd,
@@ -319,6 +322,7 @@ mod tests {
             });
             fs::write(&kernel, module.finish())?;
             let run = Boot {
+                session: Default::default(),
                 kernel: kernel.clone(),
                 rootfs: disk.clone(),
                 cpus: 1,
