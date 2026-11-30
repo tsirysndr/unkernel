@@ -17,7 +17,7 @@ interface Options {
 	tailscaleExitNode?: string;
 }
 
-function network(options: Options, wisp: string | null, mtu: number | null) {
+function network(options: Options, wisp: string | readonly string[] | null, mtu: number | null) {
 	const path = options.tailscaleState;
 	if (path && existsSync(path)) chmodSync(path, 0o600);
 	const state = path && existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;

@@ -55,7 +55,7 @@ where permitted. Use `--net-mtu N` to set the user network MTU (576–1500).
 | Option | What it uses |
 | --- | --- |
 | `--net user` | In-process Rust networking |
-| `--net-wisp URL` | A Wisp v1 relay at a `ws://` or `wss://` URL. The Rust client multiplexes guest TCP and UDP flows over one WebSocket. Guest DNS returns synthetic IPv4 addresses and the relay resolves names. UDP requires relay support. |
+| `--net-wisp URL` | A Wisp v1 relay at a `ws://` or `wss://` URL. The Rust client multiplexes guest TCP and UDP flows over one WebSocket. Repeat the flag to race relays. The first valid Wisp handshake wins, and new flows race again after a disconnect. Guest DNS returns synthetic IPv4 addresses and the relay resolves names. UDP requires relay support. |
 | `--tailscale` | Node 24 and the project’s tailnet client. The Rust host runs the kernel and the helper maps the guest IPv4 address onto the tailnet. |
 | `--net gvproxy` or `--net qemu` | A managed `gvproxy` or `qemu-system-aarch64` executable on PATH |
 | `--net none` | Offline boot |
