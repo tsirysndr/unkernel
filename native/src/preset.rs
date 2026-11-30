@@ -348,7 +348,13 @@ impl Boot {
         if !info.prepared {
             kernel = prepared(&kernel, &bytes)?;
         }
-        let net = self.net.unwrap_or(Backend::User);
+        let net = self.net.unwrap_or(
+            if self.session.save.is_some() || self.session.restore.is_some() {
+                Backend::None
+            } else {
+                Backend::User
+            },
+        );
         Ok(Run {
             session: self.session,
             kernel,
