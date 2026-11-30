@@ -146,6 +146,19 @@ fn guest_jit_slot_lifecycle() {
       (global (export "wasm_host_irqs") i32 (i32.const 0))
       (table (export "__indirect_function_table") 2 funcref)
       (elem (i32.const 1) $stub)
+      (func (export "kw_debug_cpu_of_jit_buf") (param $buf i64) (result i64)
+        (if (i64.ne (local.get $buf) (i64.const 512)) (then unreachable))
+        (i64.const 128))
+      (func (export "kw_debug_stats") (param $cpu i64) (param $out i64)
+        (if (i64.ne (local.get $cpu) (i64.const 128)) (then unreachable))
+        (i64.store offset=32 (i32.wrap_i64 (local.get $cpu)) (i64.const 200))
+        (i64.store offset=1624 (i32.wrap_i64 (local.get $out)) (i64.const 120))
+        (i64.store offset=1632 (i32.wrap_i64 (local.get $out)) (i64.const 2))
+        (i64.store offset=3496 (i32.wrap_i64 (local.get $out)) (i64.const 13))
+        (i64.store offset=3512 (i32.wrap_i64 (local.get $out)) (i64.const 3))
+        (i64.store offset=3520 (i32.wrap_i64 (local.get $out)) (i64.const 4))
+        (i64.store offset=3528 (i32.wrap_i64 (local.get $out)) (i64.const 1))
+        (i64.store offset=3688 (i32.wrap_i64 (local.get $out)) (i64.const 3)))
       (data (i32.const 512) "{data}")
       (func $stub (type $region) (param i64 i64 i64 i64) (result i64) (i64.const 7))
       (func $check (param i32) (if (i32.eqz (local.get 0)) (then unreachable)))
@@ -174,4 +187,5 @@ fn guest_jit_slot_lifecycle() {
         ),
         "{report}"
     );
+    assert!(report.contains("[kwemu cpu0] retired=200 compiled=120 share=60.00% handbacks=2 entries=13 side=3 direct=4 indirect=1 stops=3"), "{report}");
 }

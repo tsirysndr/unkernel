@@ -138,6 +138,12 @@ Add `--stats` to `boot` or `run` for per-CPU guest JIT counters on stderr.
 hits. `live` and `peak_live` count occupied guest slots. `install_ms` covers
 all installation attempts, including compilation, cache hits and failures.
 
+With the instrumented Linux bundle from `kernel/build.sh stats`, pass
+`--jit --stats` to also see retired instructions, compiled instructions and
+their share, handbacks and JIT exit reasons. The runtime reads the guest
+counters when a CPU exits after installing a JIT region. A host timeout or
+signal can end the session before that sample is available.
+
 Run
 `cargo test --locked` with Binaryen installed for the scheduler regression
 test.
