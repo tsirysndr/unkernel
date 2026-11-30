@@ -118,6 +118,15 @@ fn banner(line: &[u8]) -> Option<Os> {
     None
 }
 
+pub fn prepare_for_boot(path: PathBuf) -> Result<PathBuf> {
+    let bytes = fs::read(&path).with_context(|| format!("read kernel {}", path.display()))?;
+    if inspect(&bytes)?.prepared {
+        Ok(path)
+    } else {
+        prepared(&path, &bytes)
+    }
+}
+
 fn prepared(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = Path::new("vendor/build/native/prepared-v1");
     fs::create_dir_all(dir)?;
