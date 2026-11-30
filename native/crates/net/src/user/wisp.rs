@@ -34,7 +34,7 @@ struct Session {
 }
 
 pub struct Client {
-    url: String,
+    urls: Vec<String>,
     session: Mutex<Option<Session>>,
 }
 
@@ -54,9 +54,9 @@ fn packet(kind: u8, id: u32, payload: &[u8]) -> Message {
 }
 
 impl Client {
-    pub fn new(url: &str) -> Self {
+    pub fn new(urls: Vec<String>) -> Self {
         Self {
-            url: url.to_owned(),
+            urls,
             session: Mutex::new(None),
         }
     }
@@ -65,7 +65,7 @@ impl Client {
         let mut guard = self.session.lock().await;
         let session = match guard.as_mut() {
             Some(s) if !s.commands.is_closed() => s,
-            _ => guard.insert(Session::connect(&self.url).await?),
+            _ => guard.insert(Session::connect(&self.urls).await?),
         };
         let id = session
             .last_id
@@ -91,8 +91,10 @@ impl Client {
 }
 
 impl Session {
-    async fn connect(url: &str) -> Result<Self> {
-        let (ws, credit) = Self::handshake(url).await?;
+    async fn connect(urls: &[String]) -> Result<Self> {
+        let attempts = urls.iter().map(|url| Box::pin(Self::handshake(url)));
+        let ((ws, credit), remaining) = futures_util::future::select_ok(attempts).await?;
+        drop(remaining); // Cancel the other handshakes before accepting guest flows.
         let (commands, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             if let Err(e) = dispatch(ws, rx).await {
@@ -222,10 +224,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn race_waits_for_a_valid_greeting_and_releases_losers() -> Result<()> {
+        timeout(std::time::Duration::from_secs(5), async {
+            let slow = TcpListener::bind("127.0.0.1:0").await?;
+            let invalid = TcpListener::bind("127.0.0.1:0").await?;
+            let ready = TcpListener::bind("127.0.0.1:0").await?;
+            let urls = [&slow, &invalid, &ready]
+                .iter()
+                .map(|s| Ok(format!("ws://{}/", s.local_addr()?)))
+                .collect::<Result<Vec<_>>>()?;
+            let client = Client::new(urls);
+            let server = async {
+                let (slow, invalid, ready) =
+                    tokio::try_join!(slow.accept(), invalid.accept(), ready.accept())?;
+                let (mut slow, mut invalid, mut ready) = tokio::try_join!(
+                    accept_async(slow.0),
+                    accept_async(invalid.0),
+                    accept_async(ready.0)
+                )?;
+                invalid.send(packet(2, 0, &[])).await?;
+                assert!(matches!(
+                    invalid.next().await,
+                    None | Some(Err(_) | Ok(Message::Close(_)))
+                ));
+                ready.send(packet(3, 0, &8u32.to_le_bytes())).await?;
+                let (kind, id, _) = read(&mut ready).await?;
+                assert_eq!(kind, 1);
+                // The stalled relay receives no guest stream and its socket is released.
+                assert!(matches!(
+                    slow.next().await,
+                    None | Some(Err(_) | Ok(Message::Close(_)))
+                ));
+                ready.send(packet(4, id, &[2])).await?;
+                Ok::<_, anyhow::Error>(())
+            };
+            let guest = async {
+                let mut flow = client.open("web.test", 80, false).await?;
+                assert_eq!(flow.credit, 8);
+                assert!(matches!(flow.recv().await, Event::Closed));
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::try_join!(server, guest)?;
+            Ok(())
+        })
+        .await?
+    }
+
+    #[tokio::test]
     async fn concurrent_flows_share_a_socket_and_reconnect_after_disconnect() -> Result<()> {
         timeout(std::time::Duration::from_secs(5), async {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
-            let client = Client::new(&format!("ws://{}/", listener.local_addr()?));
+            let client = Client::new(vec![format!("ws://{}/", listener.local_addr()?)]);
             let server = tokio::spawn(async move {
                 let mut ws = accept(&listener).await?;
                 let mut tcp = 0;

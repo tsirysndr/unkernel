@@ -65,23 +65,35 @@ pub async fn connect(
     backend: Backend,
     external: Option<&Path>,
 ) -> Result<(Option<Network>, Option<UnixStream>)> {
-    connect_with_options(backend, external, None, &Tailnet::default(), None).await
+    connect_with_options(backend, external, &[], &Tailnet::default(), None).await
 }
 
 pub async fn connect_with_options(
     backend: Backend,
     external: Option<&Path>,
-    wisp: Option<&str>,
+    wisp: &[String],
     tailnet: &Tailnet,
     mtu: Option<u16>,
 ) -> Result<(Option<Network>, Option<UnixStream>)> {
+    for url in wisp {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let req = url
+            .as_str()
+            .into_client_request()
+            .context("invalid Wisp URL")?;
+        anyhow::ensure!(
+            matches!(req.uri().scheme_str(), Some("ws" | "wss")) && req.uri().host().is_some(),
+            "expected ws:// or wss:// Wisp endpoint"
+        );
+    }
     if let Some(mtu) = mtu {
         anyhow::ensure!(
             (576..=1500).contains(&mtu),
             "MTU must be between 576 and 1500"
         );
         anyhow::ensure!(
-            external.is_none() && (tailnet.enabled() || wisp.is_some() || backend == Backend::User),
+            external.is_none()
+                && (tailnet.enabled() || !wisp.is_empty() || backend == Backend::User),
             "--net-mtu requires user, Wisp or Tailscale networking"
         );
     }
@@ -89,7 +101,7 @@ pub async fn connect_with_options(
         let (child, stream) = tailnet.start(wisp, mtu).await?;
         return Ok((Some(Network::Tailnet(child)), Some(stream)));
     }
-    if wisp.is_some() || backend == Backend::User {
+    if !wisp.is_empty() || backend == Backend::User {
         let (task, stream) = user::start(wisp, mtu.unwrap_or(1500))?;
         return Ok((Some(Network::User(task)), Some(stream)));
     }
