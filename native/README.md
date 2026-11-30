@@ -72,7 +72,7 @@ accept the same option and mount each export with their in-kernel p9fs client. A
 export. Repeat the flag for multiple directories. The guest mounts the
 exports over vsock even with Ethernet disabled. Writable exports modify the
 host directory directly, including when the guest uses `--snapshot`.
-On Linux, FreeBSD, NetBSD and OpenBSD, `--vsock-forward 8080:70000` connects host TCP
+On Linux, FreeBSD, NetBSD, OpenBSD and XNU, `--vsock-forward 8080:70000` connects host TCP
 `127.0.0.1:8080` to a guest `AF_VSOCK` stream listener on port 70000.
 This works with `--net none`. On the BSD ports, guest programs include
 `<sys/vsock.h>` from the port. The image build installs this header.
@@ -92,8 +92,12 @@ OpenBSD's wasm kernel supports FUSE. On an image containing `/dev/fuse0`
 and the `/sbin/mount_kw9p` boot helper, the same `--mount` option mounts
 each export over vsock using 9P2000.L. The OpenBSD image build installs
 the helper and starts it from `/etc/rc.local`.
-XNU still needs a guest vsock transport.
-Use `--no-vsock` to boot Linux, FreeBSD, NetBSD or OpenBSD with the device disabled.
+XNU uses Darwin's native `AF_VSOCK` API. Its wasm kernel mounts each
+`--mount HOSTDIR:/Volumes/share[:ro]` export with its built-in 9P2000.L
+client. Existing APFS images work with the rebuilt kernel. Regular file
+reads, writes and private mappings are supported. Shared writable mappings
+are unsupported.
+Use `--no-vsock` to boot Linux, FreeBSD, NetBSD, OpenBSD or XNU with the device disabled.
 
 With `--tailscale`, use the login URL or set `TS_AUTHKEY`. Pass
 `--tailscale-state FILE` to reuse a node identity, `--tailscale-login-server URL`

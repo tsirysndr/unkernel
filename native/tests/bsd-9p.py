@@ -6,6 +6,7 @@ from contextlib import ExitStack
 import os
 from pathlib import Path
 import select
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -38,26 +39,35 @@ def check(guest, server, disk, cpus):
             actions = ["cd '/mnt/share rw'", "mkdir nested", "cp /mnt/ro/source nested/new",
                        "mv nested/new result", "cmp /mnt/ro/source result",
                        "ls -a | grep -qx result", "rmdir nested", "! touch /mnt/ro/forbidden"]
-            if guest == "openbsd":
+            if guest in ("openbsd", "xnu"):
                 actions.extend(["ln result hard", "ln -s result soft", "cmp hard soft",
                                 "chmod 644 result", "touch result", "df .", "rm hard soft"])
             actions.extend(["cd /", "umount '/mnt/share rw'", "umount /mnt/ro"])
             command = " && ".join(actions)
         kernel = f"{guest}-mp32.wasm" if cpus > 1 else f"{guest}32.wasm"
         poweroff = "halt -p" if guest == "openbsd" else "shutdown -p now"
+        kernel = Path(f"vendor/build/{guest}/{kernel}")
+        login, prompt = "root", f"{guest}#".encode()
+        if guest == "xnu":
+            obj = "obj-smp" if cpus > 1 else "obj"
+            kernel = Path("vendor/build/xnu") / obj / "RELEASE_ARM64_WASM/kernel.wasm"
+            login, prompt = "mac", b"mac@unkernel"
+            command = "sudo -n /bin/zsh -c " + shlex.quote(command)
+            poweroff = "sudo -n halt"
+        timeout = 600 if guest == "xnu" else 150
         vm = subprocess.Popen([
-            "target/release/unkernel", "boot", f"vendor/build/{guest}/{kernel}",
-            disk, *options, "--cpus", str(cpus), "--snapshot", "--timeout", "150",
+            "target/release/unkernel", "boot", kernel,
+            disk, *options, "--cpus", str(cpus), "--snapshot", "--timeout", str(timeout),
         ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         stack.callback(stop, vm)
         output = bytearray()
         try:
             for prompt, line in [
-                (b"login:", "root"),
-                (f"{guest}#".encode(), f"{command} && echo SHARE_'OK'; {poweroff}"),
+                (b"login:", login),
+                (prompt, f"{command} && echo SHARE_'OK'; {poweroff}"),
             ]:
                 while prompt not in output:
-                    if not select.select([vm.stdout], [], [], 150)[0]:
+                    if not select.select([vm.stdout], [], [], timeout)[0]:
                         raise TimeoutError("waiting for guest console")
                     chunk = os.read(vm.stdout.fileno(), 65536)
                     if not chunk:
@@ -65,7 +75,7 @@ def check(guest, server, disk, cpus):
                     output.extend(chunk)
                 vm.stdin.write((line + "\n").encode())
                 vm.stdin.flush()
-            rest, _ = vm.communicate(timeout=150)
+            rest, _ = vm.communicate(timeout=timeout)
             output.extend(rest)
             assert vm.returncode == 0 and b"\nSHARE_OK" in output
             assert (root / "result").read_bytes() == data
@@ -78,10 +88,11 @@ def check(guest, server, disk, cpus):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ufs", help="use an external TCP server instead of the built-in vsock server")
-    parser.add_argument("--os", choices=["netbsd", "openbsd"], default="netbsd")
+    parser.add_argument("--os", choices=["netbsd", "openbsd", "xnu"], default="netbsd")
     parser.add_argument("--disk")
     parser.add_argument("--cpus", type=int, default=1)
     args = parser.parse_args()
     if args.ufs and args.os != "netbsd":
         parser.error("--ufs requires NetBSD")
-    check(args.os, args.ufs, args.disk or f"vendor/build/{args.os}/{args.os}.img", args.cpus)
+    image = "root-apfs.img" if args.os == "xnu" else f"{args.os}.img"
+    check(args.os, args.ufs, args.disk or f"vendor/build/{args.os}/{image}", args.cpus)
