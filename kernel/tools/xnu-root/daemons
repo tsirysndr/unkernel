@@ -3,3 +3,5 @@
 com.apple.taskgated
 com.apple.notifyd
 com.apple.syslogd
+com.apple.configd
+com.apple.mDNSResponder.reloaded

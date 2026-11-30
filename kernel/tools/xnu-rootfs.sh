@@ -171,6 +171,9 @@ mkdir -p "$mnt/System/Library/xpc" "$mnt/System/Library/LaunchDaemons"
 cp "$cfg/LaunchDaemons/"*.plist "$mnt/System/Library/LaunchDaemons/"
 # The network job's script (en0 at the host stack's fixed addresses).
 cp -p "$cfg/libexec/kw-network" "$mnt/usr/libexec/kw-network"
+# configd's plugins (IPMonitor publishes the DNS configuration libinfo and
+# mDNSResponder resolve with, from the store the network job fills).
+cp -Rp /System/Library/SystemConfiguration "$mnt/System/Library/" 2>/dev/null || true
 for l in $(grep -v '^#' "$cfg/daemons"); do
 	cp "/System/Library/LaunchDaemons/$l.plist" "$mnt/System/Library/LaunchDaemons/" 2>/dev/null || true
 done
@@ -195,6 +198,20 @@ if [ -d /opt/homebrew/.git ]; then
 	# (safe.directory: under sudo, git distrusts a directory root owns.)
 	git -c safe.directory='*' clone -q --depth 1 "file:///opt/homebrew" "$mnt/opt/homebrew"
 	git -c safe.directory='*' -C "$mnt/opt/homebrew" remote set-url origin https://github.com/Homebrew/brew
+fi
+# neofetch, from this Mac's Homebrew (brew install neofetch: a script in its
+# Cellar and the bin link), run when an interactive zsh starts (/etc/zshrc).
+if [ -d /opt/homebrew/Cellar/neofetch ] && [ -d "$mnt/opt/homebrew" ]; then
+	mkdir -p "$mnt/opt/homebrew/Cellar" "$mnt/opt/homebrew/bin"
+	cp -Rp /opt/homebrew/Cellar/neofetch "$mnt/opt/homebrew/Cellar/"
+	cp -RP /opt/homebrew/bin/neofetch "$mnt/opt/homebrew/bin/"
+	cat >> "$mnt/private/etc/zshrc" <<'ZSHRC'
+
+# neofetch at the start of an interactive shell (kernel/tools/xnu-rootfs.sh).
+if [[ -o interactive ]] && [ -x /opt/homebrew/bin/neofetch ]; then
+	/opt/homebrew/bin/neofetch
+fi
+ZSHRC
 fi
 # Homebrew stays the default user's (brew refuses to run as root).
 python3 -I - "$mnt" "$man" <<'PY'
