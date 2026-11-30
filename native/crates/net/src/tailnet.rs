@@ -47,7 +47,7 @@ impl Tailnet {
     }
     pub(super) async fn start(
         &self,
-        wisp: Option<&str>,
+        wisp: &[String],
         mtu: Option<u16>,
     ) -> Result<(super::TailnetProcess, UnixStream)> {
         let relative = "js/node/tailnet-bridge.ts";
@@ -78,6 +78,7 @@ impl Tailnet {
         let child = super::TailnetProcess(child);
         guest.set_nonblocking(true)?;
         let mut stream = tokio::net::UnixStream::from_std(guest)?;
+        let wisp = (!wisp.is_empty()).then_some(wisp);
         let config =
             serde_json::to_vec(&serde_json::json!({"tailnet": self, "wisp": wisp, "mtu": mtu}))?;
         ensure!(config.len() <= 65536, "Tailscale configuration too large");
