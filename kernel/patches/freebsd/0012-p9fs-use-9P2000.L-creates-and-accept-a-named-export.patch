@@ -1,0 +1,115 @@
+From 5ce515e074b3ed9dfba3e34d5954b9ad583abb14 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 20:42:11 +0300
+Subject: [PATCH] p9fs: use 9P2000.L creates and accept a named export
+
+---
+ sys/fs/p9fs/p9_client.c   | 17 +++++++++++++++--
+ sys/fs/p9fs/p9fs.h        |  2 +-
+ sys/fs/p9fs/p9fs_subr.c   | 12 ++++++++++--
+ sys/fs/p9fs/p9fs_vfsops.c |  2 +-
+ sys/fs/p9fs/p9fs_vnops.c  |  3 ++-
+ 5 files changed, 29 insertions(+), 7 deletions(-)
+
+diff --git a/sys/fs/p9fs/p9_client.c b/sys/fs/p9fs/p9_client.c
+index d3be87ee..005590b8 100644
+--- a/sys/fs/p9fs/p9_client.c
++++ b/sys/fs/p9fs/p9_client.c
+@@ -1060,11 +1060,24 @@ p9_client_file_create(struct p9_fid *fid, char *name, uint32_t perm, int mode,
+ 	if (fid->mode != -1)
+ 		return (EINVAL);
+ 
+-	req = p9_client_request(clnt, P9PROTO_TCREATE, &error, "dsdb?s",
+-	    fid->fid, name, perm, mode, extension);
++	if (p9_is_proto_dotl(clnt) && (perm & P9PROTO_DMDIR)) {
++		req = p9_client_request(clnt, P9PROTO_TMKDIR, &error,
++		    "dsdd", fid->fid, name, perm & 0777, curthread->td_ucred->cr_gid);
++	} else if (p9_is_proto_dotl(clnt) && (perm & ~0777U) == 0) {
++		req = p9_client_request(clnt, P9PROTO_TLCREATE, &error,
++		    "dsddd", fid->fid, name, mode, perm, curthread->td_ucred->cr_gid);
++	} else {
++		req = p9_client_request(clnt, P9PROTO_TCREATE, &error,
++		    "dsdb?s", fid->fid, name, perm, mode, extension);
++	}
+ 	if (error != 0)
+ 		return (error);
+ 
++	if (p9_is_proto_dotl(clnt) && (perm & P9PROTO_DMDIR)) {
++		error = p9_buf_readf(&req->rc, clnt->proto_version, "Q", &qid);
++		p9_free_req(clnt, req);
++		return (error);
++	}
+ 	error = p9_buf_readf(&req->rc, clnt->proto_version, "Qd", &qid, &mtu);
+ 	if (error != 0)
+ 		goto out;
+diff --git a/sys/fs/p9fs/p9fs.h b/sys/fs/p9fs/p9fs.h
+index b469495e..3ac00777 100644
+--- a/sys/fs/p9fs/p9fs.h
++++ b/sys/fs/p9fs/p9fs.h
+@@ -149,7 +149,7 @@ struct p9fs_session {
+ 	struct p9fs_node rnp;				/* root p9fs node for this session */
+ 	uid_t uid;					/* the uid that has access */
+ 	const char *uname;				/* user name to mount as */
+-	const char *aname;				/* name of remote file tree being mounted */
++	char aname[MNAMELEN];				/* name of remote file tree being mounted */
+ 	struct p9_client *clnt;				/* 9p client */
+ 	struct mtx p9fs_mtx;				/* mutex used for guarding the chain.*/
+ 	STAILQ_HEAD( ,p9fs_node) virt_node_list;	/* list of p9fs nodes in this session*/
+diff --git a/sys/fs/p9fs/p9fs_subr.c b/sys/fs/p9fs/p9fs_subr.c
+index f66e7a17..95e19952 100644
+--- a/sys/fs/p9fs/p9fs_subr.c
++++ b/sys/fs/p9fs/p9fs_subr.c
+@@ -58,13 +58,21 @@ p9fs_init_session(struct mount *mp, int *error)
+ 	struct p9fs_session *vses;
+ 	struct p9fs_mount *virtmp;
+ 	struct p9_fid *fid;
+-	char *access;
++	char *access, *aname;
+ 
+ 	virtmp = VFSTOP9(mp);
+ 	vses = &virtmp->p9fs_session;
+ 	vses->uid = P9_NONUNAME;
+ 	vses->uname = P9_DEFUNAME;
+-	vses->aname = P9_DEFANAME;
++	/* Stream transports identify the export at attach, not at probe. */
++	aname = vfs_getopts(mp->mnt_optnew, "aname", error);
++	if (aname == NULL && *error != ENOENT)
++		return (NULL);
++	if (strlcpy(vses->aname, aname != NULL ? aname : P9_DEFANAME,
++	    sizeof(vses->aname)) >= sizeof(vses->aname)) {
++		*error = ENAMETOOLONG;
++		return (NULL);
++	}
+ 
+ 	/*
+ 	 * Create the client structure. Call into the driver to create
+diff --git a/sys/fs/p9fs/p9fs_vfsops.c b/sys/fs/p9fs/p9fs_vfsops.c
+index 7a085980..d4b7cefd 100644
+--- a/sys/fs/p9fs/p9fs_vfsops.c
++++ b/sys/fs/p9fs/p9fs_vfsops.c
+@@ -59,7 +59,7 @@ extern struct vop_vector p9fs_vnops;
+ 
+ /* option parsing */
+ static const char *p9fs_opts[] = {
+-        "from", "trans", "access", "msize", NULL
++        "from", "trans", "aname", "access", "msize", NULL
+ };
+ 
+ /* Dispose p9fs node, freeing it to the UMA zone */
+diff --git a/sys/fs/p9fs/p9fs_vnops.c b/sys/fs/p9fs/p9fs_vnops.c
+index de2ffa3e..bd768233 100644
+--- a/sys/fs/p9fs/p9fs_vnops.c
++++ b/sys/fs/p9fs/p9fs_vnops.c
+@@ -471,7 +471,8 @@ create_common(struct p9fs_node *dnp, struct componentname *cnp,
+ 			if (error != 0)
+ 				goto out;
+ 
+-			if (ofid != NULL) {
++			/* TMKDIR leaves the fid referring to the parent. */
++			if (!(p9_is_proto_dotl(vses->clnt) && (perm & P9PROTO_DMDIR))) {
+ 				struct p9fs_node *np = P9FS_VTON(*vpp);
+ 				ofid->v_opens = 0;
+ 				/*
+-- 
+2.53.0
+

@@ -1,0 +1,422 @@
+From fb80a30cd4396f76c0652bc2653d4e5387fc9c2d Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 20:42:12 +0300
+Subject: [PATCH] wasm: mount host directories over vsock with p9fs
+
+---
+ sys/conf/files.wasm   |   1 +
+ sys/wasm/conf/GENERIC |   1 +
+ sys/wasm/dev/kwp9.c   | 383 ++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 385 insertions(+)
+ create mode 100644 sys/wasm/dev/kwp9.c
+
+diff --git a/sys/conf/files.wasm b/sys/conf/files.wasm
+index 4a5afbc8..0510e168 100644
+--- a/sys/conf/files.wasm
++++ b/sys/conf/files.wasm
+@@ -35,3 +35,4 @@ wasm/wasm/compiler_rt.c		standard
+ wasm/dev/kwblk.c		standard
+ wasm/dev/if_kwnet.c		standard
+ wasm/wasm/mp_machdep.c		optional	smp
++wasm/dev/kwp9.c optional p9fs
+diff --git a/sys/wasm/conf/GENERIC b/sys/wasm/conf/GENERIC
+index 2fb1f6ae..d79eee42 100644
+--- a/sys/wasm/conf/GENERIC
++++ b/sys/wasm/conf/GENERIC
+@@ -38,3 +38,4 @@ device		bpf			# Berkeley packet filter (dhclient)
+ device		md			# Memory "disks"
+ device		pty			# BSD-style compatibility pseudo ttys
+ options 	MAXPHYS=(128*1024)	# each pager buffer's KVA is real memory here
++options P9FS
+diff --git a/sys/wasm/dev/kwp9.c b/sys/wasm/dev/kwp9.c
+new file mode 100644
+index 00000000..d2d85746
+--- /dev/null
++++ b/sys/wasm/dev/kwp9.c
+@@ -0,0 +1,383 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Tsiry Sandratraina. */
++
++/* p9fs over guest-initiated kwvsock streams to CID 2, port 564. The p9fs
++ * caller may sleep on any CPU. Only the CPU 0 software interrupt exchanges
++ * host packets. Serialize RPCs per stream so a response always has a buffer. */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/bus.h>
++#include <sys/endian.h>
++#include <sys/eventhandler.h>
++#include <sys/fcntl.h>
++#include <sys/filedesc.h>
++#include <sys/interrupt.h>
++#include <sys/kernel.h>
++#include <sys/kthread.h>
++#include <sys/lock.h>
++#include <sys/malloc.h>
++#include <sys/mount.h>
++#include <sys/mutex.h>
++#include <sys/proc.h>
++#include <sys/sx.h>
++#include <sys/syscallsubr.h>
++#include <sys/vnode.h>
++
++#include <machine/machdep.h>
++
++#include <fs/p9fs/p9_client.h>
++#include <fs/p9fs/p9_transport.h>
++
++#define IMPORT(n) __attribute__((import_module("unkernel"), import_name(#n)))
++struct hdr {
++	uint64_t src, dst;
++	uint32_t sport, dport, len;
++	uint16_t type, op;
++	uint32_t flags, window, consumed;
++} __packed;
++_Static_assert(sizeof(struct hdr) == 44, "vsock header");
++enum { REQUEST = 1, RESPONSE, RESET, SHUTDOWN, DATA, CREDIT, ASK_CREDIT };
++enum { INIT, CONNECTING, OPEN, DEAD, CLOSING, CLOSED };
++#define CHUNK  16384
++#define WINDOW (256 * 1024)
++static struct {
++	struct hdr h;
++	uint8_t data[CHUNK];
++} rx;
++int wasm_driver_vsock_init(uint32_t, uint32_t) IMPORT(wasm_driver_vsock_init);
++int wasm_driver_vsock_send(const struct hdr *, const void *, uint32_t)
++    IMPORT(wasm_driver_vsock_send);
++int wasm_driver_vsock_recv(void *, uint32_t) IMPORT(wasm_driver_vsock_recv);
++int wasm_driver_vsock_rx_len(void) IMPORT(wasm_driver_vsock_rx_len);
++/* Returns -ENOENT at the end, otherwise fills path and returns the ro flag. */
++int wasm_driver_9p_mount(unsigned, char *, unsigned)
++    IMPORT(wasm_driver_9p_mount);
++
++struct stream {
++	LIST_ENTRY(stream) link;
++	struct sx serial;
++	uint32_t port, sent, consumed, peer_read, window;
++	int state, error;
++	bool credit;
++	struct p9_req_t *req;
++	uint32_t txoff, rxoff;
++};
++static LIST_HEAD(, stream) streams = LIST_HEAD_INITIALIZER(streams);
++static struct mtx lock;
++static void *swi;
++static uint32_t next_port = 49152;
++static MALLOC_DEFINE(M_KWP9, "kwp9", "kwvsock 9p channels");
++
++static int
++sendpkt(struct stream *s, unsigned op, const void *data, unsigned len)
++{
++	struct hdr h = { .src = 3,
++		.dst = 2,
++		.sport = s->port,
++		.dport = 564,
++		.len = len,
++		.type = 1,
++		.op = op,
++		.window = WINDOW,
++		.consumed = s->consumed };
++	return (wasm_driver_vsock_send(&h, data, len));
++}
++
++static void
++failed(struct stream *s, int error)
++{
++	s->state = DEAD;
++	s->error = error;
++	s->req = NULL;
++	wakeup(s);
++}
++
++static void
++receive(struct stream *s, struct hdr *h)
++{
++	struct p9_req_t *r = s->req;
++	uint32_t size;
++
++	s->peer_read = h->consumed;
++	s->window = h->window;
++	switch (h->op) {
++	case RESPONSE:
++		if (s->state != CONNECTING)
++			break;
++		s->state = OPEN;
++		wakeup(s);
++		return;
++	case DATA:
++		if (r == NULL || h->len > r->rc.capacity - s->rxoff)
++			break;
++		memcpy(r->rc.sdata + s->rxoff, rx.data, h->len);
++		s->rxoff += h->len;
++		s->consumed += h->len;
++		s->credit = true;
++		if (s->rxoff < 4)
++			return;
++		size = le32dec(r->rc.sdata);
++		if (size < 7 || size > r->rc.capacity || s->rxoff > size)
++			break;
++		if (s->rxoff == size) {
++			if (le16dec(r->rc.sdata + 5) !=
++			    le16dec(r->tc.sdata + 5))
++				break;
++			r->rc.size = size;
++			s->req = NULL;
++			wakeup(s);
++		}
++		return;
++	case ASK_CREDIT:
++		s->credit = true;
++		return;
++	case CREDIT:
++		return;
++	case RESET:
++	case SHUTDOWN:
++		failed(s, ECONNRESET);
++		return;
++	}
++	failed(s, EPROTO);
++}
++
++static void
++work(void *unused)
++{
++	struct stream *s;
++	int n, error;
++
++	mtx_lock(&lock);
++	while ((n = wasm_driver_vsock_rx_len()) > 0) {
++		if (n < sizeof(struct hdr) || n > sizeof(rx)) {
++			wasm_driver_vsock_recv(NULL, 0);
++			continue;
++		}
++		if (wasm_driver_vsock_recv(&rx, sizeof(rx)) != n ||
++		    rx.h.src != 2 || rx.h.dst != 3 || rx.h.type != 1 ||
++		    rx.h.len != n - sizeof(struct hdr))
++			continue;
++		LIST_FOREACH(s, &streams, link)
++			if (rx.h.dport == s->port && rx.h.sport == 564) {
++				receive(s, &rx.h);
++				break;
++			}
++		/* Reject connections to unserved guest ports. */
++		if (s == NULL && rx.h.op == REQUEST) {
++			struct hdr rst = { .src = 3,
++				.dst = 2,
++				.sport = rx.h.dport,
++				.dport = rx.h.sport,
++				.type = 1,
++				.op = RESET };
++			wasm_driver_vsock_send(&rst, NULL, 0);
++		}
++	}
++	LIST_FOREACH(s, &streams, link) {
++		error = 0;
++		if (s->state == INIT) {
++			error = sendpkt(s, REQUEST, NULL, 0);
++			if (error == 0)
++				s->state = CONNECTING;
++		} else if (s->state == CLOSING) {
++			error = sendpkt(s, RESET, NULL, 0);
++			if (error != -11) {
++				s->state = CLOSED;
++				wakeup(s);
++			}
++		} else if (s->state == OPEN) {
++			if (s->credit) {
++				error = sendpkt(s, CREDIT, NULL, 0);
++				if (error == 0)
++					s->credit = false;
++			}
++			while (error == 0 && s->req &&
++			    s->txoff < s->req->tc.size) {
++				uint32_t used = s->sent - s->peer_read;
++				if (used >= s->window)
++					break;
++				n = MIN(CHUNK,
++				    MIN(s->window - used,
++					s->req->tc.size - s->txoff));
++				error = sendpkt(s, DATA,
++				    s->req->tc.sdata + s->txoff, n);
++				if (error == 0) {
++					s->sent += n;
++					s->txoff += n;
++				}
++			}
++		}
++		if (error < 0 && error != -11)
++			failed(s, EIO);
++	}
++	mtx_unlock(&lock);
++}
++
++static void
++interrupt(void *unused)
++{
++	swi_sched(swi, 0);
++}
++
++static void
++close_stream(void *handle)
++{
++	struct stream *s = handle;
++
++	mtx_lock(&lock);
++	s->state = CLOSING;
++	swi_sched(swi, 0);
++	while (s->state == CLOSING)
++		if (msleep(s, &lock, 0, "p9close", 5 * hz))
++			break;
++	LIST_REMOVE(s, link);
++	mtx_unlock(&lock);
++	sx_destroy(&s->serial);
++	free(s, M_KWP9);
++}
++
++static int
++connect_stream(const char *tag, void **handle)
++{
++	struct stream *s = malloc(sizeof(*s), M_KWP9, M_WAITOK | M_ZERO);
++	int error = 0;
++
++	sx_init(&s->serial, "kwp9 rpc");
++	mtx_lock(&lock);
++	s->port = next_port++;
++	LIST_INSERT_HEAD(&streams, s, link);
++	swi_sched(swi, 0);
++	while (s->state == INIT || s->state == CONNECTING)
++		if ((error = msleep(s, &lock, 0, "p9dial", 15 * hz)) != 0)
++			break;
++	if (!error)
++		error = s->error;
++	mtx_unlock(&lock);
++	if (error)
++		close_stream(s);
++	else
++		*handle = s;
++	return (error);
++}
++
++static int
++request(void *handle, struct p9_req_t *r)
++{
++	struct stream *s = handle;
++	int error;
++
++	sx_xlock(&s->serial);
++	mtx_lock(&lock);
++	if (s->state == OPEN) {
++		s->req = r;
++		s->txoff = s->rxoff = 0;
++		swi_sched(swi, 0);
++		while (s->req != NULL)
++			if (msleep(s, &lock, 0, "p9rpc", 30 * hz))
++				failed(s, ETIMEDOUT);
++	}
++	error = s->error;
++	mtx_unlock(&lock);
++	sx_xunlock(&s->serial);
++	return (error);
++}
++
++static struct p9_trans_module transport = {
++	.name = "vsock",
++	.create = connect_stream,
++	.close = close_stream,
++	.request = request,
++};
++
++/* Run after mountroot so newly created path components live on the real root.
++ * rc remounts its initially read-only UFS root read-write. */
++struct boot_mount {
++	STAILQ_ENTRY(boot_mount) link;
++	char path[MAXPATHLEN];
++	bool ro;
++};
++static STAILQ_HEAD(, boot_mount) mounts = STAILQ_HEAD_INITIALIZER(mounts);
++
++static void
++automount(void *unused)
++{
++	char tag[32], *path, *p;
++	struct mntarg *ma;
++	struct boot_mount *m;
++	int error;
++	unsigned i = 0;
++
++	pwd_ensure_dirs();
++	while ((m = STAILQ_FIRST(&mounts)) != NULL) {
++		STAILQ_REMOVE_HEAD(&mounts, link);
++		path = m->path;
++		snprintf(tag, sizeof(tag), "fs%u", i++);
++		for (int tries = 0;; tries++) {
++			error = 0;
++			for (p = path + 1;; p++) {
++				if (*p != '/' && *p != '\0')
++					continue;
++				char saved = *p;
++				*p = '\0';
++				error = kern_mkdirat(curthread, AT_FDCWD, path,
++				    UIO_SYSSPACE, 0755);
++				*p = saved;
++				if (error == EEXIST)
++					error = 0;
++				if (error || !saved)
++					break;
++			}
++			if (error != EROFS || tries >= 120)
++				break;
++			pause("p9root", hz / 2);
++		}
++		if (error == 0) {
++			ma = mount_arg(NULL, "fstype", "p9fs", -1);
++			ma = mount_arg(ma, "fspath", path, -1);
++			ma = mount_arg(ma, "from", tag, -1);
++			ma = mount_arg(ma, "aname", tag, -1);
++			ma = mount_arg(ma, "trans", "vsock", -1);
++			ma = mount_arg(ma, "access", "any", -1);
++			error = kernel_mount(ma, m->ro ? MNT_RDONLY : 0);
++		}
++		printf("kwp9: %s on %s: %s (%d)\n", tag, path,
++		    error ? "mount failed" : "mounted", error);
++		free(m, M_KWP9);
++	}
++	kproc_exit(0);
++}
++static void
++mounted_root(void *unused)
++{
++	kproc_create(automount, NULL, NULL, 0, 0, "kwp9mount");
++}
++
++static void
++init(void *unused)
++{
++	if (wasm_driver_vsock_init(3, sizeof(rx)) < 0)
++		return;
++	mtx_init(&lock, "kwp9 streams", NULL, MTX_DEF);
++	if (wasm_swi_add_cpu0("kwp9", work, NULL, SWI_NET, &swi))
++		return;
++	wasm_irq_establish(6, interrupt, NULL);
++	p9_register_trans(&transport);
++	/* Collect configuration here on the bootstrap CPU. */
++	for (unsigned i = 0;; i++) {
++		struct boot_mount *m = malloc(sizeof(*m), M_KWP9, M_WAITOK);
++		int ro = wasm_driver_9p_mount(i, m->path, sizeof(m->path));
++		if (ro < 0) {
++			free(m, M_KWP9);
++			if (ro != -2)
++				printf("kwp9: invalid mount %u (%d)\n", i, ro);
++			break;
++		}
++		m->ro = ro != 0;
++		STAILQ_INSERT_TAIL(&mounts, m, link);
++	}
++	if (!STAILQ_EMPTY(&mounts))
++		EVENTHANDLER_REGISTER(mountroot, mounted_root, NULL,
++		    EVENTHANDLER_PRI_ANY);
++	swi_sched(swi, 0);
++}
++SYSINIT(kwp9, SI_SUB_DRIVERS, SI_ORDER_LAST, init, NULL);
+-- 
+2.53.0
+

@@ -190,6 +190,7 @@ do_image() {
 	mkdir -p "$stage"
 	tar xf "$out/base.txz" -C "$stage" 2>/dev/null || true
 	chmod -R u+rwX "$stage"
+	cp "$src/sys/sys/vsock.h" "$stage/usr/include/sys/vsock.h"
 	cat >> "$stage/etc/rc.conf" <<'RC'
 # unkernel (kernel/freebsd.sh image)
 hostname="freebsd"

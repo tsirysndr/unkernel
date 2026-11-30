@@ -1,0 +1,39 @@
+From 136ac16b5f544c716a4e20f8e299caff417d2c6d Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 20:46:03 +0300
+Subject: [PATCH] p9fs: translate Linux error numbers in 9P2000.L replies
+
+---
+ sys/fs/p9fs/p9_client.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/sys/fs/p9fs/p9_client.c b/sys/fs/p9fs/p9_client.c
+index 005590b8..b073a396 100644
+--- a/sys/fs/p9fs/p9_client.c
++++ b/sys/fs/p9fs/p9_client.c
+@@ -43,6 +43,9 @@
+ #include <fs/p9fs/p9_debug.h>
+ #include <fs/p9fs/p9_transport.h>
+ 
++#include <compat/linux/linux_errno.h>
++#include <compat/linux/linux_errno.inc>
++
+ #define QEMU_HEADER 7
+ #define P9FS_MAX_FID_CNT (1024 * 1024 * 1024)
+ #define P9FS_ROOT_FID_NO 2
+@@ -231,7 +234,11 @@ p9_client_check_return(struct p9_client *c, struct p9_req_t *req)
+ 		goto out;
+ 
+ 	/* if there was an ecode error make this the err now */
+-	error = ecode;
++	if (req->rc.id == P9PROTO_RLERROR)
++		error = (ecode > 0 && (unsigned)ecode < nitems(linux_to_bsd_errtbl)) ?
++		    linux_to_bsd_errtbl[ecode] : EPROTO;
++	else
++		error = ecode;
+ 
+ 	/*
+ 	 * Note this is still not completely an error, as lookups for files
+-- 
+2.53.0
+
