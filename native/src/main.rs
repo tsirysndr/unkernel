@@ -40,6 +40,15 @@ enum Command {
     Run(Run),
 }
 
+fn parse_vsock_forward(value: &str) -> Result<(u16, u32)> {
+    let (host, guest) = value
+        .split_once(':')
+        .ok_or_else(|| anyhow::anyhow!("expected HOSTPORT:VSOCKPORT"))?;
+    let (host, guest) = (host.parse()?, guest.parse()?);
+    ensure!(host != 0 && guest != u32::MAX, "invalid forwarding port");
+    Ok((host, guest))
+}
+
 #[derive(clap::Args, Default)]
 pub struct SessionOptions {
     #[command(flatten)]
@@ -47,9 +56,22 @@ pub struct SessionOptions {
     /// Route guest TCP and UDP through a Wisp v1 WebSocket relay. Repeat to race relays.
     #[arg(long, value_name = "URL", conflicts_with = "net")]
     pub net_wisp: Vec<String>,
-    /// Forward a host loopback TCP port to the guest Ethernet address. Repeat for more ports.
+    /// Mount a host directory in a guest with kwvsock and kwbox. Repeat for more directories.
+    #[arg(
+        long,
+        value_name = "HOSTDIR:/GUESTPATH[:ro]",
+        conflicts_with = "no_vsock"
+    )]
+    pub mount: Vec<unkernel_runtime::Mount>,
+    /// Disable the guest vsock transport.
+    #[arg(long)]
+    pub no_vsock: bool,
+    /// Forward host TCP to guest Ethernet in user/Wisp mode, or to guest loopback over vsock.
     #[arg(long, value_name = "HOSTPORT:GUESTPORT")]
     pub forward: Vec<network::Forward>,
+    /// Forward localhost TCP directly to a guest AF_VSOCK stream listener.
+    #[arg(long, value_name = "HOSTPORT:VSOCKPORT", value_parser = parse_vsock_forward, conflicts_with = "no_vsock")]
+    pub vsock_forward: Vec<(u16, u32)>,
     /// Set the IPv4 user network and DHCP interface MTU (576–1500).
     #[arg(long, value_parser = clap::value_parser!(u16).range(576..=1500))]
     pub net_mtu: Option<u16>,
@@ -135,23 +157,54 @@ async fn run(options: Run) -> Result<u8> {
                 }
             }
         };
+        let use_vsock = kernel.imports("wasm_driver_vsock_init") && !options.session.no_vsock;
+        anyhow::ensure!(
+            use_vsock || options.session.mount.is_empty(),
+            "--mount requires a guest kernel with kwvsock and 9P"
+        );
+        ensure!(
+            use_vsock || options.session.vsock_forward.is_empty(),
+            "--vsock-forward requires guest vsock support"
+        );
+        let mut forwards = options.session.forward;
+        let backend = options.net.unwrap_or(
+            if options.session.net_mtu.is_some() || !forwards.is_empty() {
+                network::Backend::User
+            } else {
+                network::Backend::None
+            },
+        );
+        let ethernet_forward = options.net_socket.is_none()
+            && !options.session.tailnet.enabled()
+            && (backend == network::Backend::User || !options.session.net_wisp.is_empty());
+        let guest_mounts = kernel.imports("wasm_driver_9p_mount");
+        let vsock = if use_vsock {
+            let ports = if ethernet_forward || guest_mounts {
+                Vec::new()
+            } else {
+                forwards.drain(..).map(|f| f.ports()).collect()
+            };
+            Some(unkernel_runtime::Vsock::new(
+                options.session.mount,
+                &ports,
+                &options.session.vsock_forward,
+                guest_mounts,
+            )?)
+        } else {
+            None
+        };
         let (_network, stream) = network::connect_with_options(
-            options.net.unwrap_or(
-                if options.session.net_mtu.is_some() || !options.session.forward.is_empty() {
-                    network::Backend::User
-                } else {
-                    network::Backend::None
-                },
-            ),
+            backend,
             options.net_socket.as_deref(),
             &options.session.net_wisp,
             &options.session.tailnet,
             options.session.net_mtu,
-            &options.session.forward,
+            &forwards,
         )
         .await?;
         let _terminal = Terminal::enter()?;
         let guest = GuestConfig {
+            vsock,
             cpus: options.cpus,
             mem: options.mem,
             append: options.append,
