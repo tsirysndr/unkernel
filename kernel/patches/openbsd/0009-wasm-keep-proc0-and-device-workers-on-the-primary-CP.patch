@@ -1,0 +1,41 @@
+From 2c45f595ce4a0d972321a3c38022576f44643819 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 22:03:08 +0300
+Subject: [PATCH] wasm: keep proc0 and device workers on the primary CPU
+
+---
+ sys/arch/wasm/wasm/machdep.c | 3 +++
+ sys/kern/kern_sched.c        | 3 ++-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/sys/arch/wasm/wasm/machdep.c b/sys/arch/wasm/wasm/machdep.c
+index c2065ea6..af257c6e 100644
+--- a/sys/arch/wasm/wasm/machdep.c
++++ b/sys/arch/wasm/wasm/machdep.c
+@@ -240,6 +240,9 @@ cpu_startup(void)
+ 	printf("avail mem = %lu (%luMB)\n", ptoa((u_long)uvmexp.free),
+ 	    ptoa((u_long)uvmexp.free) / 1024 / 1024);
+ 
++	/* proc0 enters directly on CPU 0, without the first-run switch that
++	 * pins every other process to its wasm instance. */
++	proc0.p_md.md_cpu = curcpu();
+ 	curpcb = &proc0.p_addr->u_pcb;
+ 	curpcb->pcb_flags = 0;
+ 	curpcb->pcb_tf = &proc0tf;
+diff --git a/sys/kern/kern_sched.c b/sys/kern/kern_sched.c
+index c7cce620..4c2b03d4 100644
+--- a/sys/kern/kern_sched.c
++++ b/sys/kern/kern_sched.c
+@@ -561,7 +561,8 @@ sched_steal_proc(struct cpu_info *self)
+ 			if (p->p_flag & P_CPUPEG)
+ 				continue;
+ #ifdef __HAVE_PROC_STUCK
+-			if (PROC_STUCK_CPU(p) != NULL)
++			/* Keep fresh kernel threads on the CPU chosen at fork. */
++			if (PROC_STUCK_CPU(p) != NULL || (p->p_flag & P_SYSTEM))
+ 				continue;
+ #endif
+ 
+-- 
+2.53.0
+
