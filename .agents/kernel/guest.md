@@ -202,7 +202,9 @@ with one floor: an image from before kwbox does not boot on a base with it
   no display at all, such as one not started from a shell, gets wland's
   session first, where `/dev/kwshm` is; with a render node but no
   `libEGL.so.1` it says to install `libegl1 libegl-mesa0`, without which
-  Chromium renders in software; web.md, Wayland desktop). Programs the host starts without
+  Chromium renders in software; with a render node and libva's DRM
+  backend, `--hardware-video-device-path` names the node for VA-API
+  decode; web.md, Wayland desktop). Programs the host starts without
   a shell (`vm.exec()`, `vm.spawn()`) get no session: `/etc/environment`
   is static and kwtty sets none, `/etc/profile.d/kw-term.sh
   (busybox init's console is vt102, without colours: TERM becomes

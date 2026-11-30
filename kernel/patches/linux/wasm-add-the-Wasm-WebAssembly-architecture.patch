@@ -166,7 +166,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/Kbuild                         |    1 +
  arch/wasm/Kconfig                        |  119 +++
  arch/wasm/Kconfig.debug                  |    1 +
- arch/wasm/Makefile                       |   46 +
+ arch/wasm/Makefile                       |   64 ++
  arch/wasm/include/asm/Kbuild             |   11 +
  arch/wasm/include/asm/asm.h              |   44 +
  arch/wasm/include/asm/atomic.h           |   77 ++
@@ -185,7 +185,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/irq.h              |   59 ++
  arch/wasm/include/asm/irq_work.h         |   15 +
  arch/wasm/include/asm/irqflags.h         |   98 ++
- arch/wasm/include/asm/kw_emu.h           |  256 +++++
+ arch/wasm/include/asm/kw_emu.h           |  246 +++++
  arch/wasm/include/asm/kwcpu.h            |   23 +
  arch/wasm/include/asm/kwprof.h           |  106 ++
  arch/wasm/include/asm/linkage.h          |   15 +
@@ -254,7 +254,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/syscall_table.c         |   24 +
  arch/wasm/kernel/time.c                  |  124 +++
  arch/wasm/kernel/traps.c                 |  258 +++++
- arch/wasm/kernel/vmlinux.lds.S           |   89 ++
+ arch/wasm/kernel/vmlinux.lds.S           |  106 ++
  arch/wasm/kernel/wait.c                  |  268 +++++
  arch/wasm/kernel/wasi.c                  |  382 +++++++
  arch/wasm/lib/Makefile                   |    4 +
@@ -269,7 +269,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10416 insertions(+)
+ 106 files changed, 10441 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -514,7 +514,7 @@ diff --git a/arch/wasm/Makefile b/arch/wasm/Makefile
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/Makefile
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,64 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +
 +KBUILD_DEFCONFIG := kw_defconfig
@@ -547,6 +547,24 @@ new file mode 100644
 +KCFLAGS += -matomics -mbulk-memory
 +KAFLAGS += -matomics -mbulk-memory
 +endif
++
++# The module exports only what the host reads (unkernel's js/core): the
++# entry points and the function table, which kwemu's JIT fills, and the
++# addresses of wasm_host_irqs, linux_banner, _end and kw_prof. The rest
++# depends on the build: the other CPUs' entry points (SMP), the flag that
++# guards the data segments of a shared memory, and the counters of a kwemu
++# built with stats. kw_abi_version is for the build tools, which read the
++# number it returns from the module.
++LDFLAGS_vmlinux += --export-table
++LDFLAGS_vmlinux += --export=_start --export=ret_from_fork --export=kw_resume
++LDFLAGS_vmlinux += --export=wasm_host_irqs --export=linux_banner
++LDFLAGS_vmlinux += --export=_end --export=kw_prof
++LDFLAGS_vmlinux += --export-if-defined=kw_secondary_entry
++LDFLAGS_vmlinux += --export-if-defined=kw_secondary_resume
++LDFLAGS_vmlinux += --export-if-defined=__wasm_init_memory_flag
++LDFLAGS_vmlinux += --export-if-defined=kw_abi_version
++LDFLAGS_vmlinux += --export-if-defined=kw_debug_stats
++LDFLAGS_vmlinux += --export-if-defined=kw_debug_cpu_of_jit_buf
 +
 +core-y += arch/wasm/kernel/
 +core-y += arch/wasm/mm/
@@ -1455,7 +1473,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/kw_emu.h
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,246 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Contract between the wasm Linux kernel (arch side) and the guest CPU
@@ -1538,7 +1556,7 @@ new file mode 100644
 +extern "C" {
 +#endif
 +
-+#define KW_ABI_VERSION 5
++#define KW_ABI_VERSION 4
 +
 +/*
 + * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
@@ -1559,9 +1577,6 @@ new file mode 100644
 +	uint32_t _pad;
 +	uint64_t tpidr_el0;
 +	uint64_t v[32][2] __attribute__((aligned(16)));
-+	uint64_t tpidrro_el0; /* TPIDRRO_EL0, read-only from EL0 (Darwin's
-+				 thread pointer); 0 for kernels that do not use it */
-+	uint64_t _pad2;
 +} __attribute__((aligned(16)));
 +
 +enum kw_event_kind {
@@ -1668,13 +1683,6 @@ new file mode 100644
 +#define KW_ISA_SHA512	(1ULL << 6)	/* SHA512H, SHA512H2, SHA512SU0/1 (HWCAP_SHA512);
 +					   needs KW_ISA_SHA2: kw_set_isa drops it without */
 +#define KW_ISA_SHA3	(1ULL << 7)	/* EOR3, BCAX, RAX1, XAR (HWCAP_SHA3) */
-+#define KW_ISA_PAUTH	(1ULL << 8)	/* pointer authentication (FEAT_PAuth) with
-+					   no key: PAC* leave the pointer as it is,
-+					   AUT* always succeed (Darwin's arm64e) */
-+#define KW_ISA_LRCPC	(1ULL << 9)	/* LDAPR, LDAPRB, LDAPRH (HWCAP_LRCPC) */
-+#define KW_ISA_TBI	(1ULL << 10)	/* Top Byte Ignore: data addresses' bits 63..56
-+					   are not translated (TCR_EL1.TBI0); a fault
-+					   reports the address without them */
 +
 +/* The KW_ISA_* features this kwemu build implements. */
 +uint64_t kw_isa_supported(void);
@@ -9412,7 +9420,7 @@ diff --git a/arch/wasm/kernel/vmlinux.lds.S b/arch/wasm/kernel/vmlinux.lds.S
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/vmlinux.lds.S
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,106 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#include <asm/asm-offsets.h>
@@ -9434,6 +9442,23 @@ new file mode 100644
 +	.builtin_fw : AT(ADDR(.builtin_fw) - LOAD_OFFSET) {		\
 +		BOUNDED_SECTION_PRE_LABEL(.builtin_fw, _builtin_fw, __start, __end) \
 +	}
++
++/*
++ * wasm-ld defines a symbol of the script only if an object refers to it or
++ * the module exports it, and an expression of the script can then not use
++ * one that is neither: nothing refers to __start_init_stack, so the end of
++ * the initial stack is taken from init_stack, which head.S uses. Otherwise
++ * identical to the code in asm-generic/vmlinux.lds.h.
++ */
++#undef INIT_TASK_DATA
++#define INIT_TASK_DATA(align)						\
++	. = ALIGN(align);						\
++	__start_init_stack = .;						\
++	init_thread_union = .;						\
++	init_stack = .;							\
++	KEEP(*(.data..init_thread_info))				\
++	. = init_stack + THREAD_SIZE;					\
++	__end_init_stack = .;
 +
 +/*
 + * Linker scripts in wasm-ld currently does not support alignment sorting.
