@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 mod devices;
+mod jit;
 mod prepare;
 mod ram;
 mod smp;
@@ -42,24 +43,33 @@ enum Command {
         output: PathBuf,
     },
     /// Boot a prepared kernel.
-    Run {
-        kernel: PathBuf,
-        /// Guest CPUs. Counts above one require the SMP kernel build.
-        #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=256))]
-        cpus: u32,
-        #[arg(long, default_value_t = 256)]
-        mem: u32,
-        #[arg(long)]
-        append: Option<String>,
-        #[arg(long)]
-        initrd: Option<PathBuf>,
-        /// Attach a raw image in order. Append :ro for a read-only disk.
-        #[arg(long)]
-        disk: Vec<String>,
-        /// Connect Ethernet to a QEMU length-prefixed Unix stream (e.g. passt).
-        #[arg(long)]
-        net_socket: Option<PathBuf>,
-    },
+    Run(Run),
+}
+
+#[derive(clap::Args)]
+struct Run {
+    /// Compile hot guest AArch64 code with Wasmtime.
+    #[arg(long, overrides_with = "no_jit")]
+    jit: bool,
+    /// Run guest code with kwemu's interpreter (default).
+    #[arg(long, overrides_with = "jit")]
+    no_jit: bool,
+    kernel: PathBuf,
+    /// Guest CPUs. Counts above one require the SMP kernel build.
+    #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=256))]
+    cpus: u32,
+    #[arg(long, default_value_t = 256)]
+    mem: u32,
+    #[arg(long)]
+    append: Option<String>,
+    #[arg(long)]
+    initrd: Option<PathBuf>,
+    /// Attach a raw image in order. Append :ro for a read-only disk.
+    #[arg(long)]
+    disk: Vec<String>,
+    /// Connect Ethernet to a QEMU length-prefixed Unix stream (e.g. passt).
+    #[arg(long)]
+    net_socket: Option<PathBuf>,
 }
 
 enum Event {
@@ -102,6 +112,7 @@ impl InputSender {
 }
 
 pub struct Host {
+    jit: jit::Jit,
     scheduler: scheduler::Scheduler,
     smp: Option<Arc<smp::Machine>>,
     cpu: i32,
@@ -125,6 +136,7 @@ pub struct Host {
 impl Host {
     fn empty(boot: Instant) -> Self {
         Self {
+            jit: Default::default(),
             scheduler: Default::default(),
             smp: None,
             cpu: 0,
@@ -256,7 +268,6 @@ fn dispatch(
                     | "wasm_cpu_start"
                     | "wasm_stack_drop"
                     | "wasm_dump_stacktrace"
-                    | "kw_host_jit_caps"
             ),
             "CPU {} called primary-only {name}",
             h.cpu
@@ -331,7 +342,6 @@ fn dispatch(
             "wasm_driver_virtio_init"
             | "wasm_driver_sound_init"
             | "wasm_driver_block_reap"
-            | "kw_host_jit_caps"
             | "wasm_driver_console_size" => 0,
             "wasm_dump_stacktrace" => {
                 if params[1].unwrap_i64() > 0 {
@@ -355,15 +365,18 @@ fn dispatch(
     Ok(())
 }
 
-fn boot(
-    path: PathBuf,
-    mib: u32,
-    cpus: u32,
-    cmdline: Option<String>,
-    initrd: Option<PathBuf>,
-    images: Vec<String>,
-    net_socket: Option<PathBuf>,
-) -> Result<u8> {
+fn boot(options: Run) -> Result<u8> {
+    let Run {
+        kernel: path,
+        mem: mib,
+        cpus,
+        append: cmdline,
+        initrd,
+        disk: images,
+        net_socket,
+        jit,
+        ..
+    } = options;
     let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
     let mut embedded_initrd = &[][..];
     let mut embedded_args = "";
@@ -456,6 +469,7 @@ fn boot(
     let mut store = Store::new(
         &engine,
         Host {
+            jit: jit::Jit::new(jit),
             args,
             rx,
             net,
@@ -543,6 +557,7 @@ fn instantiate(store: &mut Store<Host>, module: &Module, mib: u32) -> Result<was
     store.set_epoch_deadline(1);
     let mut linker = Linker::new(store.engine());
     scheduler::link(&mut linker)?;
+    jit::link(&mut linker)?;
     for i in module.imports() {
         let name = i.name().to_owned();
         let ns = i.module().to_owned();
@@ -566,7 +581,15 @@ fn instantiate(store: &mut Store<Host>, module: &Module, mib: u32) -> Result<was
                 store.data_mut().memory = Some(mem);
                 linker.define(&*store, &ns, &name, mem)?;
             }
-            ExternType::Func(_) if ns == "unkernel" && name == "wasm_switch_to" => {}
+            ExternType::Func(_)
+                if ns == "unkernel"
+                    && matches!(
+                        name.as_str(),
+                        "wasm_switch_to"
+                            | "kw_host_jit_caps"
+                            | "kw_host_jit_compile"
+                            | "kw_host_jit_free"
+                    ) => {}
             ExternType::Func(ty) => {
                 // Wasmtime initializes dynamic result slots with placeholders.
                 let types: Vec<_> = ty.results().collect();
@@ -647,20 +670,7 @@ async fn main() -> Result<std::process::ExitCode> {
             temp.persist(output)?;
             0
         }
-        Command::Run {
-            kernel,
-            mem,
-            cpus,
-            append,
-            initrd,
-            disk,
-            net_socket,
-        } => {
-            tokio::task::spawn_blocking(move || {
-                boot(kernel, mem, cpus, append, initrd, disk, net_socket)
-            })
-            .await??
-        }
+        Command::Run(options) => tokio::task::spawn_blocking(move || boot(options)).await??,
     };
     Ok(result.into())
 }
