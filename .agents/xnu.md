@@ -346,6 +346,11 @@ KW_SMP=1 kernel/xnu.sh kernel && CPUS=2 ROOT=apfs kernel/xnu.sh boot   # two CPU
 
 Boot args (`osfmk/wasm/trap.c`, `intr.c`):
 
+- `-v` keeps the kernel's printf and IOLog on the console after launchd
+  starts; without it they leave the console then (serial_general.c,
+  `kw_printf_console`, cleared in `bsdinit_task`), as on a Mac's screen,
+  and only the message buffer (`dmesg`, as root) has them. kprintf
+  (`debug=0x8`) and panics are not affected.
 - `kw_trace=1` logs exceptions. It exhausts Node's heap on long runs.
 - `kw_trace=2` also logs syscalls with their paths.
 - `kw_hang=SECONDS` dumps every thread with its user backtrace, and each
