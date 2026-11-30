@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+mod unix;
 use crate::Export;
 use cap_std::fs::{
     Metadata, MetadataExt, OpenOptions, OpenOptionsExt, Permissions, PermissionsExt,
@@ -33,6 +34,11 @@ const T_VERSION: u8 = 100;
 const T_ATTACH: u8 = 104;
 const T_FLUSH: u8 = 108;
 const T_WALK: u8 = 110;
+const T_OPEN: u8 = 112;
+const T_CREATE: u8 = 114;
+const T_REMOVE: u8 = 122;
+const T_STAT: u8 = 124;
+const T_WSTAT: u8 = 126;
 const T_READ: u8 = 116;
 const T_WRITE: u8 = 118;
 const T_CLUNK: u8 = 120;
@@ -106,6 +112,7 @@ struct Fid {
     export: usize,
     path: PathBuf,
     file: Option<File>,
+    write_allowed: bool,
     ino: u64,
     dev: u64,
 }
@@ -115,6 +122,7 @@ impl Fid {
             export,
             path,
             file: None,
+            write_allowed: false,
             ino: m.ino(),
             dev: m.dev(),
         }
@@ -125,14 +133,18 @@ pub(super) struct Server {
     fids: HashMap<u32, Fid>,
     buf: Vec<u8>,
     msize: usize,
+    export: Option<usize>,
+    unix: bool,
 }
 impl Server {
-    pub fn new(exports: Arc<Vec<Export>>) -> Self {
+    pub fn new(exports: Arc<Vec<Export>>, export: Option<usize>) -> Self {
         Self {
             exports,
             fids: HashMap::new(),
             buf: vec![],
             msize: MAX,
+            export,
+            unix: false,
         }
     }
     fn lookup(&self, id: u32) -> io::Result<(&Fid, &Export, Metadata)> {
@@ -143,6 +155,62 @@ impl Server {
             return Err(Error::from_raw_os_error(libc::ESTALE));
         }
         Ok((f, e, m))
+    }
+    fn rename(&mut self, export: usize, from: PathBuf, to: PathBuf) -> io::Result<()> {
+        let e = &self.exports[export];
+        e.root.rename(&from, &e.root, &to)?;
+        for fid in self.fids.values_mut().filter(|x| x.export == export) {
+            if let Ok(rest) = fid.path.strip_prefix(&from) {
+                fid.path = if rest.as_os_str().is_empty() {
+                    to.clone()
+                } else {
+                    to.join(rest)
+                };
+            }
+        }
+        Ok(())
+    }
+    fn open_fid(
+        &mut self,
+        id: u32,
+        name: Option<&str>,
+        flags: u32,
+        mode: u32,
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let (f, e, m) = self.lookup(id)?;
+        let path = if let Some(name) = name {
+            if !m.is_dir() {
+                return Err(ErrorKind::NotADirectory.into());
+            }
+            f.path.join(name)
+        } else {
+            f.path.clone()
+        };
+        let writable = flags & 3 != 0;
+        if name.is_some() || writable || flags & 512 != 0 {
+            e.writable()?
+        }
+        if name.is_none() && !m.is_dir() && !m.is_file() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(flags & 3 != 1)
+            .write(writable || name.is_some())
+            .truncate(flags & 512 != 0)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        if name.is_some() {
+            opts.create_new(true).mode(mode);
+        }
+        let file = e.root.open_with(&path, &opts)?;
+        let meta = file.metadata()?;
+        qid(out, &meta);
+        out.extend(0u32.to_le_bytes());
+        let mut new = Fid::new(f.export, path, &meta);
+        new.file = Some(file.into_std());
+        new.write_allowed = writable;
+        self.fids.insert(id, new);
+        Ok(())
     }
     fn vacant(&self, id: u32) -> io::Result<()> {
         if self.fids.contains_key(&id) {
@@ -167,8 +235,14 @@ impl Server {
             let mut response = vec![0, 0, 0, 0, frame[4].wrapping_add(1), frame[5], frame[6]];
             if let Err(err) = self.handle(frame[4], Fields(&frame[7..]), &mut response) {
                 response.truncate(7);
-                response[4] = 7;
-                response.extend(linux_errno(err).to_le_bytes());
+                if self.unix {
+                    response[4] = 107; // Rerror
+                    string(&mut response, err.to_string().as_bytes())?;
+                    response.extend(unix::netbsd_errno(&err).to_le_bytes());
+                } else {
+                    response[4] = 7;
+                    response.extend(linux_errno(err).to_le_bytes());
+                }
             }
             let size = response.len() as u32;
             response[..4].copy_from_slice(&size.to_le_bytes());
@@ -186,10 +260,13 @@ impl Server {
                 }
                 self.msize = n.min(MAX);
                 self.fids.clear();
+                self.unix = self.export.is_some() && version == "9P2000.u";
                 out.extend((self.msize as u32).to_le_bytes());
                 string(
                     out,
-                    if version == "9P2000.L" {
+                    if self.unix {
+                        b"9P2000.u"
+                    } else if version == "9P2000.L" {
                         b"9P2000.L"
                     } else {
                         b"unknown"
@@ -202,11 +279,17 @@ impl Server {
                 r.word()?;
                 r.string()?;
                 let name = r.string()?;
-                let index = self
-                    .exports
-                    .iter()
-                    .position(|e| e.name == name)
-                    .ok_or(ErrorKind::NotFound)?;
+                let index = if let Some(index) = self.export {
+                    if !name.is_empty() {
+                        return Err(ErrorKind::NotFound.into());
+                    }
+                    index
+                } else {
+                    self.exports
+                        .iter()
+                        .position(|e| e.name == name)
+                        .ok_or(ErrorKind::NotFound)?
+                };
                 let m = self.exports[index].root.dir_metadata()?;
                 qid(out, &m);
                 self.fids.insert(id, Fid::new(index, ".".into(), &m));
@@ -323,42 +406,19 @@ impl Server {
                     out.extend(v.to_le_bytes())
                 }
             }
+            T_OPEN | T_CREATE | T_REMOVE | T_STAT | T_WSTAT if self.unix => {
+                return self.unix_request(op, r, out);
+            }
             T_LOPEN | T_LCREATE => {
                 let id = r.word()?;
-                let (f, e, m) = self.lookup(id)?;
-                let create = op == T_LCREATE;
-                let path = if create {
-                    if !m.is_dir() {
-                        return Err(ErrorKind::NotADirectory.into());
-                    }
-                    f.path.join(r.name()?)
+                let name = if op == T_LCREATE {
+                    Some(r.name()?)
                 } else {
-                    f.path.clone()
+                    None
                 };
                 let flags = r.word()?;
-                let mode = if create { r.word()? & 0o777 } else { 0 };
-                let writable = flags & 3 != 0;
-                if create || writable || flags & 512 != 0 {
-                    e.writable()?
-                }
-                if !create && !m.is_dir() && !m.is_file() {
-                    return Err(ErrorKind::PermissionDenied.into());
-                }
-                let mut opts = OpenOptions::new();
-                opts.read(flags & 3 != 1)
-                    .write(writable)
-                    .truncate(flags & 512 != 0)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-                if create {
-                    opts.create_new(true).mode(mode);
-                }
-                let file = e.root.open_with(&path, &opts)?;
-                let meta = file.metadata()?;
-                qid(out, &meta);
-                out.extend(0u32.to_le_bytes());
-                let mut new = Fid::new(f.export, path, &meta);
-                new.file = Some(file.into_std());
-                self.fids.insert(id, new);
+                let mode = if name.is_some() { r.word()? & 0o777 } else { 0 };
+                self.open_fid(id, name, flags, mode, out)?;
             }
             T_READ | T_WRITE | T_FSYNC => {
                 let id = r.word()?;
@@ -369,13 +429,18 @@ impl Server {
                 } else {
                     let offset = r.long()?;
                     let count = r.word()? as usize;
-                    if op == T_READ {
+                    if op == T_READ && self.unix && file.metadata()?.is_dir() {
+                        self.unix_readdir(id, offset, count, out)?;
+                    } else if op == T_READ {
                         let mut data = vec![0; count.min(self.msize - 11)];
                         let n = file.read_at(&mut data, offset)?;
                         out.extend((n as u32).to_le_bytes());
                         out.extend(&data[..n]);
                     } else {
                         self.exports[f.export].writable()?;
+                        if !f.write_allowed {
+                            return Err(ErrorKind::PermissionDenied.into());
+                        }
                         let n = file.write_at(r.take(count)?, offset)?;
                         out.extend((n as u32).to_le_bytes());
                     }
@@ -440,17 +505,7 @@ impl Server {
                     return Err(Error::from_raw_os_error(libc::EXDEV));
                 }
                 let to = g.path.join(r.name()?);
-                e.root.rename(&from, &e.root, &to)?;
-                let export = f.export;
-                for fid in self.fids.values_mut().filter(|x| x.export == export) {
-                    if let Ok(rest) = fid.path.strip_prefix(&from) {
-                        fid.path = if rest.as_os_str().is_empty() {
-                            to.clone()
-                        } else {
-                            to.join(rest)
-                        }
-                    }
-                }
+                self.rename(f.export, from, to)?;
             }
             T_READLINK => {
                 let (f, e, _) = self.lookup(r.word()?)?;
@@ -555,7 +610,7 @@ mod tests {
             name: "fs0".into(),
             ro: true,
         };
-        let mut server = Server::new(Arc::new(vec![export]));
+        let mut server = Server::new(Arc::new(vec![export]), None);
         let mut attach = Vec::from(1u32.to_le_bytes());
         attach.extend(u32::MAX.to_le_bytes());
         string(&mut attach, b"root").unwrap();

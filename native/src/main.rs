@@ -158,9 +158,11 @@ async fn run(options: Run) -> Result<u8> {
             }
         };
         let use_vsock = kernel.imports("wasm_driver_vsock_init") && !options.session.no_vsock;
+        let guest_mounts = kernel.imports("wasm_driver_9p_mount");
+        let kwtty = kernel.is_linux();
         anyhow::ensure!(
-            use_vsock || options.session.mount.is_empty(),
-            "--mount requires a guest kernel with kwvsock and 9P"
+            options.session.mount.is_empty() || (use_vsock && (kwtty || guest_mounts)),
+            "--mount requires guest vsock and either Linux kwtty or kernel-managed 9P mounts"
         );
         ensure!(
             use_vsock || options.session.vsock_forward.is_empty(),
@@ -177,9 +179,8 @@ async fn run(options: Run) -> Result<u8> {
         let ethernet_forward = options.net_socket.is_none()
             && !options.session.tailnet.enabled()
             && (backend == network::Backend::User || !options.session.net_wisp.is_empty());
-        let guest_mounts = kernel.imports("wasm_driver_9p_mount");
         let vsock = if use_vsock {
-            let ports = if ethernet_forward || guest_mounts {
+            let ports = if ethernet_forward || !kwtty {
                 Vec::new()
             } else {
                 forwards.drain(..).map(|f| f.ports()).collect()
@@ -188,7 +189,13 @@ async fn run(options: Run) -> Result<u8> {
                 options.session.mount,
                 &ports,
                 &options.session.vsock_forward,
-                guest_mounts,
+                if kernel.imports("wasm_driver_9p_status") {
+                    unkernel_runtime::MountMode::NetbsdRc
+                } else if guest_mounts {
+                    unkernel_runtime::MountMode::Kernel
+                } else {
+                    unkernel_runtime::MountMode::Kwtty
+                },
             )?)
         } else {
             None
