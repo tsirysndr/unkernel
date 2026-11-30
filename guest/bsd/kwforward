@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+#
+# PROVIDE: kwforward
+# REQUIRE: NETWORKING
+# BEFORE: LOGIN
+
+case "$1" in
+start|faststart|quietstart) /usr/libexec/kwforward </dev/null & ;;
+esac

@@ -50,6 +50,7 @@ SETS_URL=${SETS_URL:-https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/evbarm-aarch6
 PKGS_URL=${PKGS_URL:-ftp://ftp.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.1/All}
 PKGIN_URL=${PKGIN_URL:-http://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.1/All}
 BASE_SHA512=e39dd71119b207c8dedd03875ec2eac6b11674acfba1ba33312ac98ed0aa77726a24b16e19db1bd1013dad64c399f6a68aaccedc8c3a2aa1d5ac2e2bcac391fe
+COMP_SHA512=20be5927ec646f4483c56ed43e4c638556e16d847d152dd0516d9bd31a1cbf91e83f7d6ab426aa43ef7682f800ae157c5898fd062572959720699887a85ba58b
 ETC_SHA512=d2254b0d1e7f9cbf643959afb03e7145228af57eab355888c2c0328bc2f2edecf8dcdf47ced8594bf43d111f625dbf79da2994b79409d8c75c871c65939de194
 
 # What the kernel and the host tools (makefs among them) need from the tree.
@@ -218,6 +219,17 @@ do_image() {
 	chmod -R u+rwX "$stage"
 	mkdir -p "$stage/usr/include/sys"
 	cp "$src/sys/sys/vsock.h" "$stage/usr/include/sys/vsock.h"
+	fetch "$SETS_URL/comp.tar.xz" "$out/comp.tar.xz" "$COMP_SHA512"
+	sysroot=$out/kwforward-sysroot
+	mkdir -p "$sysroot"
+	tar xf "$out/comp.tar.xz" -C "$sysroot" ./usr/include ./usr/lib/crt0.o ./usr/lib/crtbegin.o \
+	    ./usr/lib/crtend.o ./usr/lib/crti.o ./usr/lib/crtn.o
+	ln -snf aarch64 "$sysroot/usr/include/machine"
+	cp "$src/sys/sys/vsock.h" "$sysroot/usr/include/sys/vsock.h"
+	"$LLVM_BIN/clang" --target=aarch64-unknown-netbsd --sysroot="$sysroot" \
+	    -O2 -Wall -Werror -fuse-ld=lld -nodefaultlibs "$root/guest/src/kwforward.c" \
+	    -L"$stage/lib" -lc -o "$stage/usr/libexec/kwforward"
+	install -m 755 "$root/guest/bsd/kwforward" "$stage/etc/rc.d/kwforward"
 	install -m 755 "$root/guest/netbsd/kw9p" "$stage/etc/rc.d/kw9p"
 	mkdir -p "$stage/dev/fd" "$stage/dev/pts" "$stage/kern" "$stage/proc"
 	cat >> "$stage/etc/rc.conf" <<'RC'
