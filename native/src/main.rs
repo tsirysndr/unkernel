@@ -39,6 +39,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(hide = true)]
+    NetworkHelper { backend: network::Backend },
     /// Create a Wasmtime-ready module (requires Binaryen wasm-opt).
     Prepare {
         kernel: PathBuf,
@@ -376,9 +378,35 @@ fn dispatch(
     Ok(())
 }
 
-fn boot(options: Run, stream: Option<UnixStream>) -> Result<u8> {
+fn load_kernel(path: PathBuf) -> Result<(Module, Vec<u8>)> {
+    let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+    let mut config = Config::new();
+    config
+        .wasm_gc(true)
+        .wasm_function_references(true)
+        .wasm_exceptions(true)
+        .wasm_multi_memory(true);
+    config
+        .wasm_threads(true)
+        .shared_memory(true)
+        .epoch_interruption(true);
+    match wasmtime::Cache::new(wasmtime::CacheConfig::new()) {
+        Ok(cache) => {
+            config.cache(Some(cache));
+        }
+        Err(e) => eprintln!("Native code cache unavailable: {e}"),
+    }
+    let engine = Engine::new(&config)?;
+    let module = Module::from_binary(&engine, &bytes)?;
+    ensure!(
+        module.get_export(prepare::STACK_MEMORY).is_some(),
+        "run 'unkernel-native prepare' on the kernel first"
+    );
+    Ok((module, bytes))
+}
+
+fn boot(options: Run, module: Module, bytes: Vec<u8>, stream: Option<UnixStream>) -> Result<u8> {
     let Run {
-        kernel: path,
         mem: mib,
         cpus,
         append: cmdline,
@@ -388,7 +416,6 @@ fn boot(options: Run, stream: Option<UnixStream>) -> Result<u8> {
         jit,
         ..
     } = options;
-    let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
     let mut embedded_initrd = &[][..];
     let mut embedded_args = "";
     for payload in wasmparser::Parser::new(0).parse_all(&bytes) {
@@ -427,22 +454,7 @@ fn boot(options: Run, stream: Option<UnixStream>) -> Result<u8> {
             readonly: ro,
         });
     }
-    let mut config = Config::new();
-    config
-        .wasm_gc(true)
-        .wasm_function_references(true)
-        .wasm_exceptions(true)
-        .wasm_multi_memory(true);
-    config
-        .wasm_threads(true)
-        .shared_memory(true)
-        .epoch_interruption(true);
-    let engine = Engine::new(&config)?;
-    let module = Module::new(&engine, bytes)?;
-    ensure!(
-        module.get_export(prepare::STACK_MEMORY).is_some(),
-        "run 'unkernel-native prepare' on the kernel first"
-    );
+    let engine = module.engine();
     let (tx, rx) = mpsc::channel(32);
     let wake = Wake::default();
     let tx = InputSender {
@@ -478,7 +490,7 @@ fn boot(options: Run, stream: Option<UnixStream>) -> Result<u8> {
         None
     };
     let mut store = Store::new(
-        &engine,
+        engine,
         Host {
             jit: jit::Jit::new(jit),
             args,
@@ -509,7 +521,7 @@ fn boot(options: Run, stream: Option<UnixStream>) -> Result<u8> {
             .min(pages)
             .max(Some(pages))
             .build()?;
-        let memory = wasmtime::SharedMemory::new(&engine, ty)?;
+        let memory = wasmtime::SharedMemory::new(engine, ty)?;
         store.data_mut().smp = Some(Arc::new(smp::Machine {
             module: module.clone(),
             memory,
@@ -667,13 +679,29 @@ async fn run(options: Run) -> Result<u8> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let session = async {
+        let path = options.kernel.clone();
+        eprintln!("Loading kernel with Wasmtime (the first boot compiles native code)...");
+        let start = Instant::now();
+        let mut load = tokio::task::spawn_blocking(move || load_kernel(path));
+        let (module, bytes) = loop {
+            tokio::select! {
+                result = &mut load => break result??,
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                    eprintln!("Still loading kernel ({}s elapsed)...", start.elapsed().as_secs());
+                }
+            }
+        };
+        eprintln!(
+            "Kernel ready in {:.1}s. Starting guest...",
+            start.elapsed().as_secs_f64()
+        );
         let (_network, stream) = network::connect(
             options.net.unwrap_or(network::Backend::None),
             options.net_socket.as_deref(),
         )
         .await?;
         let _terminal = Terminal::enter()?;
-        tokio::task::spawn_blocking(move || boot(options, stream)).await?
+        tokio::task::spawn_blocking(move || boot(options, module, bytes, stream)).await?
     };
     tokio::select! {
         code = session => code,
@@ -711,6 +739,10 @@ async fn command() -> Result<std::process::ExitCode> {
             let mut temp = tempfile::NamedTempFile::new_in(parent)?;
             temp.write_all(&prepared)?;
             temp.persist(output)?;
+            0
+        }
+        Command::NetworkHelper { backend } => {
+            network::supervise(backend)?;
             0
         }
         Command::Run(options) => run(options).await?,

@@ -5,8 +5,10 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use std::{
     fs, io,
+    io::{BufRead, Read, Write},
     os::unix::net::UnixStream,
-    path::Path,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -18,17 +20,14 @@ pub enum Backend {
     None,
 }
 
-// Keep the helper alive until boot returns. Reap it before removing the
-// private socket directory, including when a later boot step fails.
-pub struct Network {
-    child: Child,
-    _dir: tempfile::TempDir,
-}
+// The supervisor owns the backend and its files. Its stdin is a private
+// lifetime pipe: the OS closes it even if the runner aborts or gets SIGKILL.
+pub struct Network(Child);
 
 impl Drop for Network {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
     }
 }
 
@@ -45,6 +44,46 @@ pub async fn connect(
     if backend == Backend::None {
         return Ok((None, None));
     }
+    let child = Command::new(std::env::current_exe()?)
+        .arg("network-helper")
+        .arg(backend.to_possible_value().unwrap().get_name())
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("start network supervisor")?;
+    let mut network = Network(child);
+    let mut line = String::new();
+    let pipe = network
+        .0
+        .stdout
+        .take()
+        .context("missing supervisor output")?;
+    let count = io::BufReader::new(pipe).read_line(&mut line)?;
+    anyhow::ensure!(count != 0, "{backend:?} supervisor failed to start");
+    let path = PathBuf::from(line.trim_end());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = network.0.try_wait()? {
+            bail!("{backend:?} exited during network startup ({status})");
+        }
+        match UnixStream::connect(&path) {
+            Ok(stream) => return Ok((Some(network), Some(stream))),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await
+            }
+            Err(e) => return Err(e).context("connect to network helper"),
+        }
+    }
+}
+
+pub fn supervise(backend: Backend) -> Result<()> {
+    anyhow::ensure!(backend != Backend::None, "missing managed backend");
     // A short path fits sockaddr_un even on hosts with long TMPDIR names.
     let dir = tempfile::Builder::new()
         .prefix("unkernel-net-")
@@ -85,7 +124,7 @@ pub async fn connect(
             let config = dir.path().join("gvproxy.yaml");
             fs::write(
                 &config,
-                "stack:\n  subnet: 10.0.2.0/24\n  gatewayIP: 10.0.2.3\n  gatewayVirtualIPs: [10.0.2.2]\n  dhcpStaticLeases:\n    10.0.2.15: '5a:94:ef:e4:0c:ee'\n",
+                "log-level: warn\nstack:\n  subnet: 10.0.2.0/24\n  gatewayIP: 10.0.2.3\n  gatewayVirtualIPs: [10.0.2.2]\n  dhcpStaticLeases:\n    10.0.2.15: '5a:94:ef:e4:0c:ee'\n",
             )?;
             let mut cmd = Command::new("gvproxy");
             cmd.arg("-config")
@@ -96,7 +135,7 @@ pub async fn connect(
         }
         Backend::None => unreachable!(),
     };
-    let child = cmd
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
@@ -107,23 +146,41 @@ pub async fn connect(
                 backend.to_possible_value().unwrap().get_name()
             )
         })?;
-    let mut network = Network { child, _dir: dir };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Some(status) = network.child.try_wait()? {
-            bail!("{backend:?} exited during network startup ({status})");
-        }
-        match UnixStream::connect(&path) {
-            Ok(stream) => return Ok((Some(network), Some(stream))),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(Duration::from_millis(25)).await
+    // Reading the runner's pipe is independent of the backend's socket.
+    // If the backend exits first, its status reaches the connecting runner.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = io::stdin().read(&mut [0; 1]);
+        let _ = tx.send(());
+    });
+    let result = (|| -> Result<()> {
+        writeln!(io::stdout().lock(), "{}", path.display())?;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                anyhow::ensure!(status.success(), "{backend:?} exited ({status})");
+                break;
             }
-            Err(e) => return Err(e).context("connect to network helper"),
+            if rx.recv_timeout(Duration::from_millis(100)).is_ok() {
+                break;
+            }
         }
+        Ok(())
+    })();
+    // The Child handle identifies just this session. The child remains
+    // ours to reap, so its PID cannot be recycled before try_wait/wait.
+    if child.try_wait()?.is_none() {
+        use rustix::process::{Pid, Signal, kill_process};
+        if let Some(pid) = Pid::from_raw(child.id() as i32) {
+            let _ = kill_process(pid, Signal::TERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while child.try_wait()?.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if child.try_wait()?.is_none() {
+            let _ = child.kill();
+        }
+        child.wait()?;
     }
+    result
 }
