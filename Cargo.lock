@@ -3955,6 +3955,7 @@ dependencies = [
  "unkernel-console",
  "unkernel-disk",
  "unkernel-kernel",
+ "unkernel-media",
  "unkernel-net",
  "unkernel-vsock",
  "wasmparser",
