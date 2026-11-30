@@ -42,8 +42,11 @@ disks. For XNU APFS, keep the volume UUID file (`IMAGE.uuid`) and
 
 Networking starts automatically using `gvproxy` on PATH.
 Use `--net qemu` to select `qemu-system-aarch64` or `--net none` to boot offline.
-Both managed backends use a private socket per invocation and are reaped
-on shutdown, Ctrl-], SIGINT, SIGTERM or SIGHUP.
+Wasmtime compiles the kernel before starting the network helper and caches
+the native code for later boots. A cold boot reports elapsed time during compilation.
+Each session owns its backend and private socket directory. A supervisor
+reaps that backend and removes the directory when the runner exits, including
+after a crash or SIGKILL.
 
 For custom kernels or disk layouts, `prepare INPUT -o OUTPUT` and
 `run OUTPUT` expose the initrd, kernel command line and individual disks
