@@ -17,3 +17,4 @@ unkernel-console.workspace = true
 unkernel-disk.workspace = true
 unkernel-kernel.workspace = true
 unkernel-net.workspace = true
+unkernel-vsock = { path = "../vsock" }
