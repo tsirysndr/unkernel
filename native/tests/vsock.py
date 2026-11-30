@@ -67,6 +67,22 @@ def check(cpus):
                 raise
 
 
+def forward_ports():
+    with socket.socket() as raw, socket.socket() as tcp:
+        raw.bind(("127.0.0.1", 0))
+        tcp.bind(("127.0.0.1", 0))
+        return raw.getsockname()[1], tcp.getsockname()[1]
+
+
+def check_echo(port, data):
+    with socket.create_connection(("127.0.0.1", port), timeout=45) as stream:
+        stream.sendall(data)
+        stream.shutdown(socket.SHUT_WR)
+        with stream.makefile("rb") as result:
+            echoed = result.read()
+        assert echoed == data, f"received {len(echoed)} of {len(data)} bytes"
+
+
 def check_bsd(guest, cpus, sysroot):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
@@ -80,34 +96,34 @@ def check_bsd(guest, cpus, sysroot):
         openbsd = guest == "openbsd"
         target = "aarch64-unknown-" + ("freebsd15" if freebsd else guest)
         if sysroot is None:
-            sysroot = build / ("sysroot" if openbsd else "image")
-        link = ["-static"] if freebsd else [f"-L{build / 'image/lib'}"]
-        clang = "clang"
+            sysroot = build / {"freebsd": "image", "openbsd": "kw9p-sysroot",
+                               "netbsd": "kwforward-sysroot"}[guest]
+        llvm = Path(os.environ.get("LLVM_BIN", "/opt/homebrew/opt/llvm/bin"))
+        clang = str(llvm / "clang") if (llvm / "clang").is_file() else "clang"
         if openbsd:
-            # Use the same LLVM installation as kernel/openbsd.sh on macOS.
-            llvm = Path(os.environ.get("LLVM_BIN", "/opt/homebrew/opt/llvm/bin"))
-            if (llvm / "clang").is_file():
-                clang = str(llvm / "clang")
             libc, = (sysroot / "usr/lib").glob("libc.so.*")
             link = ["-nodefaultlibs", f"-Wl,-l:{libc.name}"]
+        elif freebsd:
+            link = ["-static"]
+        else:
+            link = ["-nodefaultlibs", f"-L{build / 'image/lib'}", "-lc"]
         binaries = root / "bin"
         binaries.mkdir()
         subprocess.run([
             os.environ.get("CLANG", clang), f"--target={target}",
-            f"--sysroot={sysroot}", "-fuse-ld=lld", *link,
-            "-I", str(include), "native/tests/bsd-vsock.c", "-o", str(binaries / "probe"),
+            f"--sysroot={sysroot}", "-fuse-ld=lld", "-I", str(include),
+            "native/tests/bsd-vsock.c", *link, "-o", str(binaries / "probe"),
         ], check=True)
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
+        port, tcp_port = forward_ports()
         kernel = f"{guest}-mp32.wasm" if cpus > 1 else f"{guest}32.wasm"
         args = [
             "target/release/unkernel", "boot", str(build / kernel),
             str(build / f"{guest}.img"), "--net", "none", "--snapshot",
-            "--cpus", str(cpus), "--vsock-forward", f"{port}:70000", "--timeout", "150",
+            "--cpus", str(cpus), "--vsock-forward", f"{port}:70000",
+            "--forward", f"{tcp_port}:8031", "--timeout", "150",
         ]
         command = (
-            b"/mnt/rw/bin/probe 9p && cp /mnt/ro/source /mnt/rw/result && "
+            b"/mnt/rw/bin/probe 9p && /mnt/rw/bin/probe tcp && cp /mnt/ro/source /mnt/rw/result && "
             b"! (echo bad > /mnt/ro/forbidden) && "
             b"umount /mnt/ro && umount /mnt/rw && echo VERIFIED_MOUNTS; "
             b"shutdown -p now\n"
@@ -130,7 +146,7 @@ def check_bsd(guest, cpus, sysroot):
             prepare = "mknod /dev/kwprobe b 4 64 && " if openbsd else ""
             device = "kwprobe" if openbsd else "ld1a"
             shutdown = "halt -p" if openbsd else "shutdown -p now"
-            command = (f"{prepare}mount -r /dev/{device} /mnt && /mnt/probe && umount /mnt"
+            command = (f"{prepare}mount -r /dev/{device} /mnt && /mnt/probe && /mnt/probe tcp && umount /mnt"
                        f" && echo VERIFIED_'STREAM'; {shutdown}\n").encode()
             prompt = f"{guest}#".encode()
         output = bytearray()
@@ -138,7 +154,7 @@ def check_bsd(guest, cpus, sysroot):
                               stderr=subprocess.STDOUT, bufsize=0) as vm:
             try:
                 for prompt, line in [(b"login:", b"root\n"), (prompt, command),
-                                     (b"READY_VSOCK", None)]:
+                                     (b"READY_VSOCK", None), (b"READY_TCP", None)]:
                     while prompt not in output:
                         if not select.select([vm.stdout], [], [], 155)[0]:
                             raise TimeoutError("waiting for guest console")
@@ -148,11 +164,8 @@ def check_bsd(guest, cpus, sysroot):
                         output.extend(block)
                     if line is not None:
                         vm.stdin.write(line)
-                with socket.create_connection(("127.0.0.1", port), timeout=20) as stream:
-                    stream.sendall(data)
-                    stream.shutdown(socket.SHUT_WR)
-                    with stream.makefile("rb") as result:
-                        assert result.read() == data
+                    else:
+                        check_echo(port if prompt == b"READY_VSOCK" else tcp_port, data)
                 rest, _ = vm.communicate(timeout=120)
                 output.extend(rest)
                 assert vm.returncode == 0
@@ -197,13 +210,11 @@ def check_xnu(cpus):
 
 
 def check_xnu_forward(build, disk, cpus):
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+    port, tcp_port = forward_ports()
     obj = "obj-smp" if cpus > 1 else "obj"
     cmd = ["target/release/unkernel", "boot", build / obj / "RELEASE_ARM64_WASM/kernel.wasm",
            disk, "--snapshot", "--net", "none", "--cpus", str(cpus),
-           "--vsock-forward", f"{port}:70000", "--timeout", "600"]
+           "--vsock-forward", f"{port}:70000", "--forward", f"{tcp_port}:8031", "--timeout", "600"]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, bufsize=0) as vm:
         output = bytearray()
@@ -220,15 +231,12 @@ def check_xnu_forward(build, disk, cpus):
             expect(b"login:")
             vm.stdin.write(b"mac\n")
             expect(b"mac@unkernel")
-            vm.stdin.write(b"/Users/mac/vsock-probe && echo PROBE_'OK'; sudo -n halt\n")
+            vm.stdin.write(b"/Users/mac/vsock-probe && /Users/mac/vsock-probe tcp && echo PROBE_'OK'; sudo -n halt\n")
             expect(b"\nREADY_VSOCK")
             data = os.urandom(512 * 1024)
-            with socket.create_connection(("127.0.0.1", port), timeout=45) as stream:
-                stream.sendall(data)
-                stream.shutdown(socket.SHUT_WR)
-                with stream.makefile("rb") as result:
-                    echoed = result.read()
-                assert echoed == data, f"received {len(echoed)} of {len(data)} bytes"
+            check_echo(port, data)
+            expect(b"\nREADY_TCP")
+            check_echo(tcp_port, data)
             rest, _ = vm.communicate(timeout=120)
             output.extend(rest)
             assert b"\nPROBE_OK" in output and vm.returncode == 0
