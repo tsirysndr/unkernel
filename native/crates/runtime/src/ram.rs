@@ -79,6 +79,15 @@ impl Ram<'_> {
             Self::Shared(b) => Ok(u32::from_le(atomic_word(b, p)?.load(Ordering::SeqCst))),
         }
     }
+    pub fn set_word(&mut self, p: usize, value: u32) -> Result<()> {
+        match self {
+            Self::Private(_) => self.put(p, &value.to_le_bytes()),
+            Self::Shared(b) => {
+                atomic_word(b, p)?.store(value.to_le(), Ordering::SeqCst);
+                Ok(())
+            }
+        }
+    }
     pub fn raise(&mut self, p: usize, bits: u32) -> Result<()> {
         match self {
             Self::Private(_) => {
