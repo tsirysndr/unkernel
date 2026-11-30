@@ -72,13 +72,24 @@ accept the same option and mount each export with their in-kernel p9fs client. A
 export. Repeat the flag for multiple directories. The guest mounts the
 exports over vsock even with Ethernet disabled. Writable exports modify the
 host directory directly, including when the guest uses `--snapshot`.
-On Linux and FreeBSD, `--vsock-forward 8080:70000` connects host TCP
+On Linux, FreeBSD and NetBSD, `--vsock-forward 8080:70000` connects host TCP
 `127.0.0.1:8080` to a guest `AF_VSOCK` stream listener on port 70000.
-This works with `--net none`. On FreeBSD, guest programs include
+This works with `--net none`. On FreeBSD and NetBSD, guest programs include
 `<sys/vsock.h>` from the port. The image build installs this header.
-FreeBSD's `--forward` uses Ethernet for guest TCP services.
-NetBSD, OpenBSD and XNU still need guest vsock transports.
-Use `--no-vsock` to boot Linux or FreeBSD with the device disabled.
+FreeBSD and NetBSD use Ethernet for `--forward` to guest TCP services.
+NetBSD's stock `mount_9p` can mount a TCP server that speaks 9P2000.
+For a server listening on host loopback port 5640, boot with `--net user`
+and run `mkdir -p /mnt/share && mount_9p -4 -p 5640 10.0.2.2:/ /mnt/share`
+in the guest. New NetBSD disks include `/dev/puffs`. On an older disk,
+run `(cd /dev && sh MAKEDEV putter)` once as root.
+With the rebuilt NetBSD kernel and a disk containing `/etc/rc.d/kw9p` and
+`/dev/puffs`, `--mount HOSTDIR:/mnt/share[:ro]` starts the stock
+`mount_9p` client at boot over vsock. It works with `--net none` and
+requires no external 9P server. The NetBSD image build installs the boot
+script. For an existing disk, copy `guest/netbsd/kw9p` to `/etc/rc.d/kw9p`
+with mode 755 and create the PUFFS device as above.
+OpenBSD and XNU still need guest vsock transports.
+Use `--no-vsock` to boot Linux, FreeBSD or NetBSD with the device disabled.
 
 With `--tailscale`, use the login URL or set `TS_AUTHKEY`. Pass
 `--tailscale-state FILE` to reuse a node identity, `--tailscale-login-server URL`
