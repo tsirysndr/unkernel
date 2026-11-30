@@ -553,6 +553,9 @@ pub fn boot(
         });
     }
     let result = scheduler::run(&mut store, instance, None);
+    if result.is_ok() || store.data().exit.is_some() {
+        crate::stats::collect(&mut store, instance);
+    }
     if let Some(machine) = &store.data().smp {
         if let Some(code) = store.data().exit {
             machine.stop(Ok(code))
