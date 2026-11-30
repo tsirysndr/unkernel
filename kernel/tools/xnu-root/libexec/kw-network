@@ -13,4 +13,31 @@
 /sbin/ifconfig en0 inet 10.0.2.15 netmask 255.255.255.0 up
 /sbin/route -n add default 10.0.2.2 >/dev/null 2>&1
 [ -s /etc/resolv.conf ] || printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
+
+# configd's IPConfiguration and InterfaceNamer wait for IOKit network
+# interfaces, which en0 (a BSD ifnet) is not, so the service's state is
+# published here as they would: IPMonitor makes it the primary service and
+# publishes the DNS configuration (State:/Network/Global/DNS) libinfo and
+# mDNSResponder resolve with. The service is the preferences' (its UUID).
+svc=4B570000-0000-4000-8000-0000000000E0
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+	/usr/sbin/scutil <<'SC' >/dev/null 2>&1 && break
+list
+SC
+	sleep 1
+done
+/usr/sbin/scutil >/dev/null 2>&1 <<SC
+d.init
+d.add Addresses * 10.0.2.15
+d.add SubnetMasks * 255.255.255.0
+d.add Router 10.0.2.2
+d.add InterfaceName en0
+set State:/Network/Service/$svc/IPv4
+d.init
+d.add ServerAddresses * 10.0.2.3
+set State:/Network/Service/$svc/DNS
+d.init
+d.add Active # TRUE
+set State:/Network/Interface/en0/Link
+SC
 exit 0
