@@ -79,6 +79,8 @@ dev("ksyms", "c", 251, 0, "0440", "kmem")
 dev("bpf", "c", 11, 0, "0600")
 dev("ptmx", "c", 165, 0, "0666")
 dev("ptm", "c", 165, 1, "0666")
+dev("putter", "c", 178, 0, "0600")
+out.append("./dev/puffs type=link uname=root gname=wheel mode=0777 link=putter")
 dev("cpuctl", "c", 188, 0, "0666")
 parts = "abcdefghijklmnop"			# MAXPARTITIONS 16
 for unit in range(4):
