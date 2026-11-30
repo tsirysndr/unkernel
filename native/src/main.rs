@@ -42,6 +42,8 @@ enum Command {
 
 #[derive(clap::Args, Default)]
 pub struct SessionOptions {
+    #[command(flatten)]
+    pub tailnet: network::Tailnet,
     /// Route guest TCP and UDP through a Wisp v1 WebSocket relay.
     #[arg(long, value_name = "URL", conflicts_with = "net")]
     pub net_wisp: Option<String>,
@@ -100,10 +102,10 @@ struct Run {
     #[arg(long)]
     disk: Vec<String>,
     /// Launch and manage the selected Ethernet backend.
-    #[arg(long, value_enum, conflicts_with = "net_socket")]
+    #[arg(long, value_enum, conflicts_with_all = ["net_socket", "tailnet"])]
     net: Option<network::Backend>,
     /// Connect Ethernet to a QEMU length-prefixed Unix stream (e.g. passt).
-    #[arg(long, conflicts_with_all = ["net_wisp", "net_mtu"])]
+    #[arg(long, conflicts_with_all = ["net_wisp", "tailnet", "net_mtu"])]
     net_socket: Option<PathBuf>,
 }
 
@@ -138,6 +140,7 @@ async fn run(options: Run) -> Result<u8> {
             }),
             options.net_socket.as_deref(),
             options.session.net_wisp.as_deref(),
+            &options.session.tailnet,
             options.session.net_mtu,
         )
         .await?;
