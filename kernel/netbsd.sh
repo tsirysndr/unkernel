@@ -216,6 +216,8 @@ do_image() {
 	tar xpJf "$out/etc.tar.xz" -C "$stage"
 	# makefs runs as us: let it read everything (the spec has the real modes).
 	chmod -R u+rwX "$stage"
+	mkdir -p "$stage/usr/include/sys"
+	cp "$src/sys/sys/vsock.h" "$stage/usr/include/sys/vsock.h"
 	mkdir -p "$stage/dev/fd" "$stage/dev/pts" "$stage/kern" "$stage/proc"
 	cat >> "$stage/etc/rc.conf" <<'RC'
 
