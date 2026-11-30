@@ -1,0 +1,42 @@
+From 5f090de01c15e8195f59923d36ed10766758b2d0 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 15:29:29 +0300
+Subject: [PATCH] wasm: report the evbarm machine class to guest programs
+
+---
+ sys/arch/wasm/include/param.h | 4 ++--
+ sys/arch/wasm/wasm/machdep.c  | 3 ++-
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/sys/arch/wasm/include/param.h b/sys/arch/wasm/include/param.h
+index acf7aeb9..09c1485c 100644
+--- a/sys/arch/wasm/include/param.h
++++ b/sys/arch/wasm/include/param.h
+@@ -5,8 +5,8 @@
+ 
+ /*
+  * The kernel runs as a wasm64 module; user space is aarch64 (ARMv8.0-A
+- * EL0) under kwemu. MACHINE is what uname -m reports; pkgsrc keys on
+- * MACHINE_ARCH, so a NetBSD/evbarm64 user space and its packages fit.
++ * EL0) under kwemu. MACHINE selects the kernel port. Guest programs see
++ * evbarm from uname -m and aarch64 from hw.machine_arch.
+  */
+ #define	_MACHINE	wasm
+ #define	MACHINE		"wasm"
+diff --git a/sys/arch/wasm/wasm/machdep.c b/sys/arch/wasm/wasm/machdep.c
+index 3cc472af..8a6c614d 100644
+--- a/sys/arch/wasm/wasm/machdep.c
++++ b/sys/arch/wasm/wasm/machdep.c
+@@ -68,7 +68,8 @@ int		wasm_cpu_count(void) WASM_UNKERNEL(wasm_cpu_count);
+ #endif
+ 
+ char wasm_bootargs[256];
+-char machine[] = MACHINE;
++/* uname(3) reports the machine class of the evbarm userland we run. */
++char machine[] = "evbarm";
+ char machine_arch[] = MACHINE_ARCH;
+ char cpu_model[64] = "wasm64 kernel, aarch64 user mode (kwemu)";
+ 
+-- 
+2.53.0
+
