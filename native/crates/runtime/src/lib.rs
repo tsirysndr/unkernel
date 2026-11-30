@@ -30,7 +30,7 @@ use wasmtime::{
     Caller, Config, Engine, ExternType, Linker, Memory, MemoryType, Module, Store, Val,
 };
 
-pub use unkernel_vsock::{Device as Vsock, Mount};
+pub use unkernel_vsock::{Device as Vsock, Mount, MountMode};
 
 pub struct GuestConfig {
     pub vsock: Option<unkernel_vsock::Device>,
@@ -358,6 +358,12 @@ fn dispatch(
                     -2
                 }
             }
+            "wasm_driver_9p_status" => {
+                if let Some(v) = h.vsock.as_mut() {
+                    v.mount_status(params[0].unwrap_i32())?;
+                }
+                0
+            }
             "wasm_driver_vsock_keep" => 0,
             "wasm_driver_vsock_rx_len" => h.vsock.as_mut().map_or(0, |v| v.rx_len()) as i64,
             "wasm_driver_vsock_recv" => {
@@ -419,6 +425,10 @@ pub struct CompiledKernel {
 }
 
 impl CompiledKernel {
+    pub fn is_linux(&self) -> bool {
+        self.module.get_export("linux_banner").is_some()
+    }
+
     pub fn imports(&self, name: &str) -> bool {
         self.module
             .imports()
@@ -458,6 +468,7 @@ pub fn boot(
     kernel: CompiledKernel,
     stream: Option<UnixStream>,
 ) -> Result<u8> {
+    let net_offload = kernel.is_linux();
     let CompiledKernel { module, bytes } = kernel;
     let GuestConfig {
         vsock,
@@ -554,7 +565,7 @@ pub fn boot(
             console_size: size.or_else(session::terminal_size).unwrap_or(0),
             rx,
             vsock,
-            net_offload: module.get_export("linux_banner").is_some(),
+            net_offload,
             net,
             disks,
             initrd,
