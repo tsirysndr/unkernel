@@ -30,7 +30,10 @@ use wasmtime::{
     Caller, Config, Engine, ExternType, Linker, Memory, MemoryType, Module, Store, Val,
 };
 
+pub use unkernel_vsock::{Device as Vsock, Mount};
+
 pub struct GuestConfig {
+    pub vsock: Option<unkernel_vsock::Device>,
     pub cpus: u32,
     pub mem: u32,
     pub append: Option<String>,
@@ -102,6 +105,7 @@ pub struct Host {
     rx: mpsc::Receiver<Event>,
     net: Option<UnixStream>,
     net_offload: bool,
+    vsock: Option<unkernel_vsock::Device>,
     frames: VecDeque<Vec<u8>>,
     eof: bool,
     irq: Option<usize>,
@@ -130,6 +134,7 @@ impl Host {
             eof: false,
             net: None,
             net_offload: false,
+            vsock: None,
             frames: Default::default(),
             irq: None,
             memory: None,
@@ -166,7 +171,12 @@ impl Host {
         while let Ok(event) = self.rx.try_recv() {
             self.event(event)?
         }
-        let bits = (u32::from(self.resized || !self.input.is_empty()) << 1)
+        if let Some(device) = &mut self.vsock {
+            device.poll()?;
+        }
+        let vsock_ready = self.vsock.as_mut().is_some_and(|v| v.take_irq());
+        let bits = (u32::from(vsock_ready) << 6)
+            | (u32::from(self.resized || !self.input.is_empty()) << 1)
             | (u32::from(!self.frames.is_empty()) << 2);
         if bits != 0
             && let Some(p) = self.irq
@@ -178,6 +188,10 @@ impl Host {
     }
 
     fn wait(&mut self, timeout: Option<Duration>) -> Result<()> {
+        let timeout = match self.vsock.as_ref().and_then(|v| v.poll_interval()) {
+            Some(d) => Some(timeout.map_or(d, |t| t.min(d))),
+            None => timeout,
+        };
         if let Some(machine) = &self.smp {
             // Guest IPIs and host events notify this same Wasmtime wait queue.
             let addr = self.irq.context("missing primary IRQ word")?;
@@ -325,6 +339,56 @@ fn dispatch(
                     0
                 }
             }
+            "wasm_driver_vsock_init" => h.vsock.as_mut().map_or(-19, |v| {
+                v.init(params[0].unwrap_i32() as u32, params[1].unwrap_i32() as u32)
+            }) as i64,
+            "wasm_driver_9p_mount" => {
+                let index = params[0].unwrap_i32() as u32 as usize;
+                if let Some((path, ro)) = h.vsock.as_ref().and_then(|v| v.mount(index)) {
+                    let cap = params[2].unwrap_i32() as u32 as usize;
+                    if path.len() >= cap {
+                        -36
+                    } else {
+                        let addr = usize::try_from(params[1].unwrap_i64())?;
+                        put(b, addr, path.as_bytes())?;
+                        put(b, addr + path.len(), &[0])?;
+                        i64::from(ro)
+                    }
+                } else {
+                    -2
+                }
+            }
+            "wasm_driver_vsock_keep" => 0,
+            "wasm_driver_vsock_rx_len" => h.vsock.as_mut().map_or(0, |v| v.rx_len()) as i64,
+            "wasm_driver_vsock_recv" => {
+                if let Some(p) = h.vsock.as_mut().and_then(|v| v.recv()) {
+                    let addr = params[0].unwrap_i64() as usize;
+                    if addr != 0 {
+                        put(
+                            b,
+                            addr,
+                            &p[..p.len().min(params[1].unwrap_i32() as u32 as usize)],
+                        )?;
+                    }
+                    p.len() as i64
+                } else {
+                    0
+                }
+            }
+            "wasm_driver_vsock_send" => {
+                let n = params[2].unwrap_i32() as u32 as usize;
+                ensure!(n <= 65536, "invalid vsock payload");
+                let hdr = b.read(params[0].unwrap_i64() as usize)?;
+                let data = b.bytes(params[1].unwrap_i64() as usize, n)?;
+                let device = h.vsock.as_mut().context("vsock disabled")?;
+                let result = device.send(&hdr, &data)?;
+                if device.take_irq()
+                    && let Some(addr) = h.irq
+                {
+                    b.raise(addr, 1 << 6)?;
+                }
+                result as i64
+            }
             "wasm_driver_virtio_init" | "wasm_driver_sound_init" | "wasm_driver_block_reap" => 0,
             "wasm_driver_console_size" => h.console_size.into(),
             "wasm_dump_stacktrace" => {
@@ -352,6 +416,14 @@ fn dispatch(
 pub struct CompiledKernel {
     module: Module,
     bytes: Vec<u8>,
+}
+
+impl CompiledKernel {
+    pub fn imports(&self, name: &str) -> bool {
+        self.module
+            .imports()
+            .any(|i| i.module() == "unkernel" && i.name() == name)
+    }
 }
 
 pub fn load_kernel(path: PathBuf) -> Result<CompiledKernel> {
@@ -388,6 +460,7 @@ pub fn boot(
 ) -> Result<u8> {
     let CompiledKernel { module, bytes } = kernel;
     let GuestConfig {
+        vsock,
         mem: mib,
         cpus,
         append: cmdline,
@@ -480,6 +553,7 @@ pub fn boot(
             args,
             console_size: size.or_else(session::terminal_size).unwrap_or(0),
             rx,
+            vsock,
             net_offload: module.get_export("linux_banner").is_some(),
             net,
             disks,

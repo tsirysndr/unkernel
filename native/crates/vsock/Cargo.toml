@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[package]
+name = "unkernel-vsock"
+edition = "2024"
+version = "0.1.0"
+license = "GPL-2.0-or-later"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+cap-std = "4"
+libc = "0.2"
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+tempfile.workspace = true

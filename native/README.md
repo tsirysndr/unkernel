@@ -63,6 +63,22 @@ where permitted. Use `--net-mtu N` to set the user network MTU (576–1500).
 With user or Wisp networking, add `--forward 8080:80` to reach a guest TCP
 service at `127.0.0.1:8080` on the host. The guest service must listen on
 `10.0.2.15:80` or `0.0.0.0:80`. Repeat the flag for additional ports.
+With a kwvsock-enabled Linux kernel and `--net none`, the same flag connects
+to the guest’s loopback through kwtty. This also works for loopback-only services.
+
+Use `--mount ./src:/mnt/src` to share a host directory with a Linux guest
+that includes kwvsock, 9P2000.L and kwbox. The rebuilt FreeBSD kernels also
+accept the same option and mount each export with their in-kernel p9fs client. Append `:ro` for a read-only
+export. Repeat the flag for multiple directories. The guest mounts the
+exports over vsock even with Ethernet disabled. Writable exports modify the
+host directory directly, including when the guest uses `--snapshot`.
+On Linux and FreeBSD, `--vsock-forward 8080:70000` connects host TCP
+`127.0.0.1:8080` to a guest `AF_VSOCK` stream listener on port 70000.
+This works with `--net none`. On FreeBSD, guest programs include
+`<sys/vsock.h>` from the port. The image build installs this header.
+FreeBSD's `--forward` uses Ethernet for guest TCP services.
+NetBSD, OpenBSD and XNU still need guest vsock transports.
+Use `--no-vsock` to boot Linux or FreeBSD with the device disabled.
 
 With `--tailscale`, use the login URL or set `TS_AUTHKEY`. Pass
 `--tailscale-state FILE` to reuse a node identity, `--tailscale-login-server URL`
@@ -97,6 +113,7 @@ ports.
 | `unkernel-kernel` | Prepare kernel Wasm with Binaryen and export the scheduler’s unwind memory |
 | `unkernel-disk` | Raw image I/O and the in-memory write overlay for `--snapshot` |
 | `unkernel-net` | User-mode networking, Wisp, native Tailscale, managed backends and Ethernet framing |
+| `unkernel-vsock` | Guest vsock streams, kwtty loopback forwarding and host-directory exports over 9P2000.L |
 | `unkernel-console` | Host terminal mode, dimensions and scripted input |
 
 ```mermaid
