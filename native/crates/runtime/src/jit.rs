@@ -16,6 +16,7 @@ const MAX_SOURCE_BYTES: usize = 16 << 20;
 pub struct Jit {
     pub enabled: bool,
     pub stats: Option<JitStats>,
+    pub emit_buffer: Option<i64>,
     originals: HashMap<u32, Func>,
     compiled: HashMap<Vec<u8>, Func>,
     instances: usize,
@@ -69,6 +70,9 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
         |mut c: Caller<Host>, ptr: i64, len: i64, slot: u32, _flags: u32| -> i32 {
             let start = c.data().jit.stats.as_ref().map(|_| Instant::now());
             let result = install(&mut c, ptr, len, slot);
+            if start.is_some() && result.is_ok() {
+                c.data_mut().jit.emit_buffer = Some(ptr);
+            }
             let host = c.data();
             if let (Some(report), Some(start)) = (&host.jit.stats, start) {
                 report.update(host.cpu, |s| {

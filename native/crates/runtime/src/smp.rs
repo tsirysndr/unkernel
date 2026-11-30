@@ -57,6 +57,9 @@ pub fn start(h: &mut Host, cpu: i32, idle: i64) -> Result<i32> {
                     let mut store = Store::new(machine.module.engine(), worker);
                     let instance = instantiate(&mut store, &machine.module, 0)?;
                     let result = scheduler::run(&mut store, instance, Some(idle));
+                    if result.is_ok() || store.data().exit.is_some() {
+                        crate::stats::collect(&mut store, instance);
+                    }
                     if let Some(code) = store.data().exit {
                         return Ok(code);
                     }
