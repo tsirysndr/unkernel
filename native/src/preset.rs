@@ -25,7 +25,7 @@ pub struct Boot {
     /// Guest RAM in MiB (defaults to the OS boot profile).
     #[arg(long)]
     mem: Option<u32>,
-    /// Network backend (defaults to gvproxy).
+    /// Network backend (defaults to in-process user networking).
     #[arg(long, value_enum, conflicts_with = "tailnet")]
     net: Option<Backend>,
     /// Compile hot AArch64 regions.
@@ -258,11 +258,7 @@ impl Boot {
         if !info.prepared {
             kernel = prepared(&kernel, &bytes)?;
         }
-        let net = self.net.unwrap_or(if self.session.net_mtu.is_some() {
-            Backend::User
-        } else {
-            Backend::Gvproxy
-        });
+        let net = self.net.unwrap_or(Backend::User);
         Ok(Run {
             session: self.session,
             kernel,
@@ -336,7 +332,7 @@ mod tests {
                 jit: false,
             }
             .resolve()?;
-            assert_eq!(run.net, Some(Backend::Gvproxy));
+            assert_eq!(run.net, Some(Backend::User));
             assert_eq!((run.mem, run.append.as_deref()), (mem, args));
             assert_eq!(run.disk[0].ends_with(":ro"), banner.starts_with("Linux"));
             assert_eq!(
