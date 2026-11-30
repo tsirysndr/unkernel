@@ -106,6 +106,12 @@ pub struct SessionOptions {
     /// Print per-CPU guest JIT counters on exit.
     #[arg(long)]
     pub stats: bool,
+    /// Save a live native checkpoint on SIGUSR1 or the {save} scripted input token.
+    #[arg(long, value_name = "FILE")]
+    pub save: Option<PathBuf>,
+    /// Resume an offline single-vCPU checkpoint with the same kernel, root disk and RAM.
+    #[arg(long, value_name = "FILE")]
+    pub restore: Option<PathBuf>,
     /// Keep guest disk writes in memory until exit.
     #[arg(long)]
     pub snapshot: bool,
@@ -197,7 +203,38 @@ async fn run(options: Run) -> Result<u8> {
     let session = async {
         let path = assets::local(options.kernel.clone())?;
         let start = Instant::now();
-        let mut load = tokio::task::spawn_blocking(move || load_kernel(path));
+        let checkpointing = options.session.save.is_some() || options.session.restore.is_some();
+        if checkpointing {
+            ensure!(
+                options.cpus == 1 && !options.jit && options.session.profile.is_none(),
+                "native checkpoints require one interpreter vCPU"
+            );
+            ensure!(
+                options.net.unwrap_or(network::Backend::None) == network::Backend::None
+                    && options.net_socket.is_none()
+                    && !options.session.tailnet.enabled()
+                    && options.session.net_wisp.is_empty()
+                    && options.session.forward.is_empty()
+                    && options.session.mount.is_empty()
+                    && options.session.vsock_forward.is_empty()
+                    && options.session.forward_loopback.is_empty()
+                    && options.session.control.is_none()
+                    && !options.session.serial
+                    && !options.session.camera
+                    && options.session.display.is_none()
+                    && !options.session.sound
+                    && !options.session.sound_in
+                    && options.session.sound_wav.is_none()
+                    && options.session.sound_in_wav.is_none(),
+                "native checkpoints currently support offline console and block devices"
+            );
+            if let Some(path) = &options.session.save {
+                ensure!(!path.exists(), "checkpoint destination already exists");
+            }
+        }
+        let mut load = tokio::task::spawn_blocking(move || {
+            unkernel_runtime::load_for_session(path, checkpointing)
+        });
         let kernel = loop {
             tokio::select! {
                 result = &mut load => break result??,
@@ -207,7 +244,7 @@ async fn run(options: Run) -> Result<u8> {
             }
         };
         let use_vsock =
-            kernel.imports("wasm_driver_vsock_init") && !options.session.no_vsock;
+            kernel.imports("wasm_driver_vsock_init") && !options.session.no_vsock && !checkpointing;
         let guest_mounts = kernel.imports("wasm_driver_9p_mount");
         let kwtty = kernel.is_linux();
         anyhow::ensure!(
@@ -317,7 +354,11 @@ async fn run(options: Run) -> Result<u8> {
             disk: options.disk,
             jit: options.jit,
             stats: stats.clone(),
-            snapshot: options.session.snapshot,
+            snapshot: options.session.snapshot || checkpointing,
+            checkpoint: unkernel_runtime::checkpoint::Options {
+                save: options.session.save,
+                restore: options.session.restore,
+            },
             data: options.session.data,
             data_template: options.session.data_template,
             size: options.session.size,

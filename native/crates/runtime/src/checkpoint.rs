@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+
+use crate::{
+    Host,
+    scheduler::{Entry, Parked},
+};
+use anyhow::{Context, Result, ensure};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::File,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use wasmtime::{Global, Instance, Memory, Store, Val};
+
+#[derive(Default)]
+pub struct Options {
+    pub save: Option<PathBuf>,
+    pub restore: Option<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct State {
+    kernel: [u8; 32],
+    initrd: [u8; 32],
+    cmdline: Vec<String>,
+    ram: u64,
+    stacks: u64,
+    disks: u32,
+    elapsed: u64,
+    input: VecDeque<u8>,
+    size: u32,
+    init_pos: Option<usize>,
+    entry: Entry,
+    resuming: Option<i64>,
+    parked: HashMap<i64, Parked>,
+    globals: Vec<(String, u64)>,
+}
+
+fn globals(store: &mut Store<Host>, instance: Instance) -> Vec<(String, Global)> {
+    instance
+        .exports(&mut *store)
+        .filter_map(|e| {
+            let name = e.name().to_owned();
+            if name.starts_with("kw_checkpoint_global_") {
+                Some((name, e.into_global()?))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn save(
+    store: &mut Store<Host>,
+    instance: Instance,
+    stack: Memory,
+    entry: Entry,
+    path: &Path,
+) -> Result<()> {
+    let ram = store
+        .data()
+        .memory
+        .context("checkpoint requires private guest RAM")?;
+    let mut saved = Vec::new();
+    for (name, g) in globals(store, instance) {
+        let bits = match g.get(&mut *store) {
+            Val::I32(v) => u64::from(v as u32),
+            Val::I64(v) => v as u64,
+            Val::F32(v) => u64::from(v),
+            Val::F64(v) => v,
+            _ => anyhow::bail!("unsupported global {name}"),
+        };
+        saved.push((name, bits));
+    }
+    // Parked task stacks are restored to the live scheduler before returning,
+    // including when encoding or writing the checkpoint fails.
+    let h = store.data_mut();
+    let state = State {
+        kernel: h.checkpoint_kernel,
+        initrd: Sha256::digest(&h.initrd).into(),
+        cmdline: h.args.clone(),
+        ram: ram.data_size(&*store) as u64,
+        stacks: stack.data_size(&*store) as u64,
+        disks: store.data().disks.len() as u32,
+        elapsed: store.data().boot.elapsed().as_nanos() as u64,
+        input: store.data().input.clone(),
+        size: store.data().console_size,
+        init_pos: store.data().init_pos,
+        entry,
+        resuming: store.data().scheduler.resuming,
+        globals: saved,
+        parked: std::mem::take(&mut store.data_mut().scheduler.parked),
+    };
+    let meta = postcard::to_allocvec(&state);
+    store.data_mut().scheduler.parked = state.parked;
+    let meta = meta?;
+    ensure!(
+        meta.len() <= 128 << 20,
+        "checkpoint task metadata too large"
+    );
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut out = GzEncoder::new(file.as_file_mut(), Compression::fast());
+    out.write_all(b"KWNATIVE\x01")?;
+    out.write_all(&(meta.len() as u32).to_le_bytes())?;
+    out.write_all(&meta)?;
+    out.write_all(ram.data(&*store))?;
+    out.write_all(stack.data(&*store))?;
+    for disk in &store.data().disks {
+        disk.save_overlay(&mut out)?;
+    }
+    out.finish()?.sync_all()?;
+    file.persist_noclobber(path)?;
+    eprintln!("Saved guest checkpoint to {}", path.display());
+    Ok(())
+}
+
+pub(crate) fn restore(
+    store: &mut Store<Host>,
+    instance: Instance,
+    stack: Memory,
+    path: &Path,
+) -> Result<Entry> {
+    let ram = store
+        .data()
+        .memory
+        .context("restore requires private guest RAM")?;
+    let mut input = GzDecoder::new(File::open(path)?);
+    let mut magic = [0; 9];
+    input.read_exact(&mut magic)?;
+    ensure!(
+        &magic == b"KWNATIVE\x01",
+        "unknown native checkpoint format"
+    );
+    let mut len = [0; 4];
+    input.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    ensure!(len <= 128 << 20, "invalid checkpoint metadata length");
+    let mut meta = vec![0; len];
+    input.read_exact(&mut meta)?;
+    let state: State = postcard::from_bytes(&meta)?;
+    let h = store.data();
+    ensure!(
+        state.kernel == h.checkpoint_kernel
+            && state.cmdline == h.args
+            && state.initrd == <[u8; 32]>::from(Sha256::digest(&h.initrd)),
+        "checkpoint kernel, command line or initrd mismatch"
+    );
+    ensure!(
+        state.ram == ram.data_size(&*store) as u64
+            && state.stacks == stack.data_size(&*store) as u64
+            && state.disks as usize == h.disks.len(),
+        "checkpoint RAM size or disk count mismatch"
+    );
+    ensure!(
+        state.init_pos.is_none_or(|offset| offset <= h.initrd.len()),
+        "invalid checkpoint initrd position"
+    );
+    let stack_capacity = stack.data_size(&*store).saturating_sub(8);
+    ensure!(
+        state
+            .parked
+            .values()
+            .all(|task| task.stack.len() <= stack_capacity),
+        "invalid checkpoint parked stack size"
+    );
+    input.read_exact(ram.data_mut(&mut *store))?;
+    input.read_exact(stack.data_mut(&mut *store))?;
+    for d in &mut store.data_mut().disks {
+        d.restore_overlay(&mut input)?;
+    }
+    ensure!(
+        input.read(&mut [0])? == 0,
+        "unexpected checkpoint trailing data"
+    );
+    let globs = globals(store, instance);
+    ensure!(
+        globs.len() == state.globals.len(),
+        "checkpoint global count mismatch"
+    );
+    for ((name, g), (key, bits)) in globs.into_iter().zip(state.globals) {
+        ensure!(name == key, "checkpoint globals mismatch");
+        let value = match g.get(&mut *store) {
+            Val::I32(_) => Val::I32(bits as i32),
+            Val::I64(_) => Val::I64(bits as i64),
+            Val::F32(_) => Val::F32(bits as u32),
+            Val::F64(_) => Val::F64(bits),
+            _ => anyhow::bail!("unsupported checkpoint global {name}"),
+        };
+        g.set(&mut *store, value)?;
+    }
+    let h = store.data_mut();
+    h.input = state.input;
+    h.console_size = state.size;
+    h.resized = true;
+    h.init_pos = state.init_pos;
+    h.boot = Instant::now()
+        .checked_sub(Duration::from_nanos(state.elapsed))
+        .context("invalid saved guest uptime")?;
+    h.scheduler.parked = state.parked;
+    h.scheduler.resuming = state.resuming;
+    Ok(state.entry)
+}
