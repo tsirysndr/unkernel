@@ -184,6 +184,11 @@ mkdir -p "$mnt/System/Library/SystemConfiguration"
 for b in InterfaceNamer IPConfiguration IPMonitor KernelEventMonitor LinkConfiguration PreferencesMonitor QoSMarking; do
 	cp -Rp "/System/Library/SystemConfiguration/$b.bundle" "$mnt/System/Library/SystemConfiguration/" 2>/dev/null || true
 done
+# securityd (for mDNSResponder's keychain callback) aborts without the
+# Security framework's bundle on disk: its code is in the shared cache,
+# its plug-ins, resources and XPC services are here (7 MB).
+mkdir -p "$mnt/System/Library/Frameworks"
+cp -Rp /System/Library/Frameworks/Security.framework "$mnt/System/Library/Frameworks/"
 mkdir -p "$mnt/Library/Preferences/SystemConfiguration"
 cp "$cfg/Library/Preferences/SystemConfiguration/preferences.plist" "$mnt/Library/Preferences/SystemConfiguration/"
 # shellcheck disable=SC2046

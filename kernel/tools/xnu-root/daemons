@@ -5,3 +5,5 @@ com.apple.notifyd
 com.apple.syslogd
 com.apple.configd
 com.apple.mDNSResponder.reloaded
+# securityd: mDNSResponder quits (-50, errSecParam) when SecKeychainAddCallback finds no SecurityServer.
+com.apple.securityd

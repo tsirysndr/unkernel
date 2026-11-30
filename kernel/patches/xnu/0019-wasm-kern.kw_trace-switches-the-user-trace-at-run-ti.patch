@@ -1,0 +1,94 @@
+From d5e5c7ff02d9c1ca71c70050e2588b2183102df8 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 09:59:22 +0300
+Subject: [PATCH] wasm: kern.kw_trace switches the user trace at run time, and
+ exit's frames
+
+A whole boot traced at kw_trace=2 is slow and long; kern.kw_trace
+(kw_sysctl.c) switches it for the moments of interest. At an exit
+syscall the trace prints the thread's frame chain (who returned the
+status): mDNSResponder's -50 was SecKeychainAddCallback's errSecParam,
+returned by main with no securityd to answer.
+---
+ bsd/conf/files.wasm      |  1 +
+ bsd/dev/wasm/kw_sysctl.c | 17 +++++++++++++++++
+ osfmk/wasm/trap.c        | 23 +++++++++++++++++++++--
+ 3 files changed, 39 insertions(+), 2 deletions(-)
+ create mode 100644 bsd/dev/wasm/kw_sysctl.c
+
+diff --git a/bsd/conf/files.wasm b/bsd/conf/files.wasm
+index af6ef12..6105191 100644
+--- a/bsd/conf/files.wasm
++++ b/bsd/conf/files.wasm
+@@ -20,3 +20,4 @@ bsd/dev/wasm/kwnet.c		standard
+ bsd/dev/wasm/kw_kc.c		standard
+ bsd/dev/wasm/kw_amfi.c		standard
+ bsd/dev/wasm/kw_sandbox.c		standard
++bsd/dev/wasm/kw_sysctl.c		standard
+diff --git a/bsd/dev/wasm/kw_sysctl.c b/bsd/dev/wasm/kw_sysctl.c
+new file mode 100644
+index 0000000..c0fe087
+--- /dev/null
++++ b/bsd/dev/wasm/kw_sysctl.c
+@@ -0,0 +1,17 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * The wasm machine's sysctls: kern.kw_trace, osfmk/wasm/trap.c's user trace
++ * (the kw_trace boot-arg), switched at run time: 1 logs exceptions, 2
++ * syscalls too (a whole boot at 2 is slow and long; switch it on for the
++ * moments of interest).
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/sysctl.h>
++
++extern uint32_t kw_trace;
++SYSCTL_UINT(_kern, OID_AUTO, kw_trace, CTLFLAG_RW | CTLFLAG_LOCKED, &kw_trace, 0,
++    "the wasm machine's user trace: 1 exceptions, 2 syscalls too");
+diff --git a/osfmk/wasm/trap.c b/osfmk/wasm/trap.c
+index 385f13d..937670c 100644
+--- a/osfmk/wasm/trap.c
++++ b/osfmk/wasm/trap.c
+@@ -57,8 +57,8 @@ void longjmp(kw_jmp_buf env, int val) __attribute__((noreturn));
+ #define KW_YIELD_NS     20000000
+ 
+ 
+-/* kw_trace=1 (a boot-arg, for debugging): every user exception but svc. */
+-static TUNABLE(uint32_t, kw_trace, "kw_trace", 0);
++/* kw_trace=1 (a boot-arg, for debugging; kern.kw_trace at run time): every user exception but svc. */
++TUNABLE(uint32_t, kw_trace, "kw_trace", 0);
+ 
+ /* The user registers of th, from its arm_context_t into r and back. */
+ void
+@@ -318,6 +318,25 @@ kw_user_slice(thread_t th, uint64_t *budget)
+ 		    (unsigned long long)regs->x[1], (unsigned long long)regs->x[2],
+ 		    (unsigned long long)regs->x[3], (unsigned long long)regs->x[4],
+ 		    (unsigned long long)regs->x[7]);
++		if (n == 1) {           /* exit: who decided, by the frame chain */
++			extern pmap_paddr_t pmap_kw_user_pa_nolock(pmap_t pmap, vm_map_address_t va, bool write);
++			uint64_t fp = regs->x[29];
++
++			kprintf("kw_trace: pid %d exit(%d) lr %#llx frames:", proc_selfpid(), (int)regs->x[0],
++			    (unsigned long long)regs->x[30]);
++			for (int i = 0; i < 16 && fp != 0 && (fp & 7) == 0; i++) {
++				pmap_paddr_t pa = pmap_kw_user_pa_nolock(th->map->pmap, fp, false);
++				uint64_t *frame;
++
++				if (pa == 0 || ((pa + 15) & PAGE_MASK) < (pa & PAGE_MASK)) {
++					break;
++				}
++				frame = (uint64_t *)(uintptr_t)pa;
++				kprintf(" %#llx", (unsigned long long)frame[1]);
++				fp = frame[0];
++			}
++			kprintf("\n");
++		}
+ 		if (n == -47) {         /* mach_msg2_trap: what is sent (the id names the MIG routine) */
+ 			kprintf("kw_trace: pid %d mach_msg2 opts %#llx send id %u size %u remote %#x local %#x rcv %#x\n",
+ 			    proc_selfpid(), (unsigned long long)regs->x[1], (unsigned)(regs->x[4] >> 32),
+-- 
+2.53.0
+

@@ -37,7 +37,7 @@ d.init
 d.add ServerAddresses * 10.0.2.3
 set State:/Network/Service/$svc/DNS
 d.init
-d.add Active # TRUE
+d.add Active ? TRUE
 set State:/Network/Interface/en0/Link
 SC
 exit 0
