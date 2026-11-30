@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 Tsiry Sandratraina. */
 #include <sys/socket.h>
 #include <sys/vsock.h>
+#include <netinet/in.h>
 
 #include <err.h>
 #include <errno.h>
@@ -29,9 +30,47 @@ check_host_9p(void)
 	close(fd);
 }
 
+static void
+echo_stream(int fd)
+{
+	char buf[8192];
+	ssize_t n;
+	while ((n = read(fd, buf, sizeof(buf))) > 0) {
+		for (ssize_t pos = 0; pos < n;) {
+			ssize_t sent = write(fd, buf + pos, n - pos);
+			if (sent <= 0)
+				err(1, "write");
+			pos += sent;
+		}
+	}
+	if (n < 0 || shutdown(fd, SHUT_WR))
+		err(1, "finish stream");
+}
+
+static int
+loopback_echo(void)
+{
+	struct sockaddr_in addr = { .sin_len = sizeof(addr), .sin_family = AF_INET,
+	    .sin_port = htons(8031), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+	int listener = socket(AF_INET, SOCK_STREAM, 0);
+	if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) || listen(listener, 1))
+		err(1, "listen on loopback");
+	puts("READY_TCP");
+	fflush(stdout);
+	int fd = accept(listener, NULL, NULL);
+	if (fd < 0)
+		err(1, "accept loopback");
+	echo_stream(fd);
+	close(fd);
+	close(listener);
+	return 0;
+}
+
 int
 main(int argc, char **argv)
 {
+	if (argc == 2 && strcmp(argv[1], "tcp") == 0)
+		return loopback_echo();
 	struct sockaddr_vm addr = { .svm_len = sizeof(addr),
 	    .svm_family = AF_VSOCK, .svm_cid = VMADDR_CID_HOST,
 	    .svm_port = 70001 };
@@ -69,18 +108,7 @@ main(int argc, char **argv)
 		errx(1, "wrong peer");
 	if (getsockname(fd, (struct sockaddr *)&addr, &len) || addr.svm_port != 70000)
 		errx(1, "wrong local port");
-	char buf[8192];
-	ssize_t n;
-	while ((n = read(fd, buf, sizeof(buf))) > 0) {
-		for (ssize_t pos = 0; pos < n;) {
-			ssize_t sent = write(fd, buf + pos, n - pos);
-			if (sent <= 0)
-				err(1, "write");
-			pos += sent;
-		}
-	}
-	if (n < 0 || shutdown(fd, SHUT_WR))
-		err(1, "finish stream");
+	echo_stream(fd);
 	close(fd);
 	close(listener);
 	return 0;
