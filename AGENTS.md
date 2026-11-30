@@ -45,6 +45,8 @@ kernel/build.sh kernel      # the UP kernel, refreshes the bundle (smp: the SMP 
 node js/cli.ts              # boot Alpine (vendor/build/distro) on the bundle; --help lists options
 ```
 
+Use `--release` for Cargo builds, runs, tests and Clippy checks in this workspace.
+
 Run the quick check for what you changed (testing.md, Quick checks); the
 full matrix is for releases or when asked. Do not run the browser tests
 (`web/test/`) unless asked.
