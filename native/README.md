@@ -8,8 +8,10 @@ a 64-bit Unix host. Build it with Rust and Cargo. Preparing kernels also
 requires Binaryen's `wasm-opt` on PATH. Node and JSPI are only needed by the
 JavaScript host.
 
-From the repository root, build once and boot any project root disk by giving
-the kernel Wasm and the root filesystem image:
+From the repository root, build once. Running `unkernel` alone boots Alpine.
+Use `boot --distro debian`, `boot --distro none` for the base shell, or
+`boot --os freebsd|netbsd|openbsd|xnu` for another local build. Linux accepts
+`--user NAME` for the console. You can also supply the exact kernel and disk:
 
 ```sh
 cargo build --release --locked
@@ -78,7 +80,9 @@ On Linux, FreeBSD, NetBSD, OpenBSD and XNU, `--vsock-forward 8080:70000` connect
 `127.0.0.1:8080` to a guest `AF_VSOCK` stream listener on port 70000.
 This works with `--net none`. On the BSD ports, guest programs include
 `<sys/vsock.h>` from the port. The image build installs this header.
-FreeBSD, NetBSD and OpenBSD use Ethernet for `--forward` to guest TCP services.
+With Ethernet enabled, `--forward-loopback 8080:80` explicitly targets the
+guest loopback over vsock on all five ports. It can coexist with Ethernet
+`--forward` listeners on other host ports.
 NetBSD's stock `mount_9p` can mount a TCP server that speaks 9P2000.
 For a server listening on host loopback port 5640, boot with `--net user`
 and run `mkdir -p /mnt/share && mount_9p -4 -p 5640 10.0.2.2:/ /mnt/share`
@@ -122,6 +126,71 @@ For custom kernels or disk layouts, `prepare INPUT -o OUTPUT` and
 through `--initrd FILE`, `--append 'ARGS'` and repeatable `--disk PATH[:ro]`.
 `run` accepts the same managed backends and defaults to offline.
 
+## Guest sessions
+
+Pass `--control SOCKET` to serve the guest's kwtty protocol on a Unix socket.
+Its parent directory must belong to you and have mode 0700. Other processes
+with access to that socket can run commands as a guest user, including root.
+The Linux image needs kwtty. Start the runner in one terminal:
+
+```sh
+control_dir=$(mktemp -d)
+echo "$control_dir/vm.sock"
+target/release/unkernel boot --control "$control_dir/vm.sock"
+```
+
+In another terminal, set `sock` to the printed path:
+
+```sh
+target/release/unkernel exec --socket "$sock" -- id
+printf 'hello\n' | target/release/unkernel exec --socket "$sock" -- wc -c
+target/release/unkernel exec --socket "$sock" -t -- sh
+target/release/unkernel fetch --socket "$sock" http://localhost:8080/
+```
+
+Piped commands preserve stdin, stdout, stderr and exit status. Use `--cwd`
+or `--user` to select the guest working directory or account. A PTY with
+`--session NAME` accepts takeover using `exec --socket "$sock" --attach NAME`
+while the original client is live. The Rust library `unkernel-client`
+exposes `exec`, a byte-stream `connect`, and streaming HTTP/1.1 `fetch`.
+Loopback connections also work with BSD and XNU images containing kwforward.
+
+## Guest devices and profiling
+
+Linux guests with the respective drivers accept these options:
+
+| Option | Guest or host interface |
+| --- | --- |
+| `--display[=WIDTHxHEIGHT]` | Headless XRGB8888 framebuffer and evdev keyboard, mouse and tablet. Scripted input accepts `{key=KeyA}`, `{rel=2,-3}`, `{btn=left:1}`, `{abs=50%,50%}`, wheel events, and `{fb=FILE}` to save an open framebuffer as a new PPM file. |
+| `--sound`, `--sound-wav FILE` | PCM playback sink, optionally recorded in a new stereo 48 kHz, 16-bit WAV. |
+| `--sound-in`, `--sound-in-wav FILE` | A 440 Hz capture tone or an 8-bit or 16-bit PCM WAV, mixed to mono and resampled for the guest. |
+| `--camera` | V4L2 moving test pattern in I420, NV12 or YUYV format. |
+| `--serial` | Four guest serial ports, with loopback attached to `/dev/ttyACM0`. |
+| `--profile FILE` | Write a new JSON histogram on guest shutdown. Each row identifies CPU, process, PC, previous block, file and offset, sample kind, execution tier and count. `--profile-insns N` selects the instruction interval. `--profile-hz N` selects time samples per second on shared-memory kernels. Supply a matching unpacked guest filesystem with `--profile-root DIR` to resolve ELF symbols. |
+
+## Boot assets
+
+Kernel and initrd HTTP(S) URLs download to the local cache. An HTTP(S) root
+disk or `run --disk URL` reads blocks on demand with HTTP Range and keeps
+writes in a session overlay. A server must return valid partial content.
+Named distros use the checkout's built images or download and verify the
+release image against its `distros.json`. Named BSD disks downloaded from
+a release are unpacked once and retain writes. `UNKERNEL_CACHE_DIR` selects
+the cache and `UNKERNEL_RELEASE_URL` selects the release directory.
+XNU requires a local macOS root disk and its sidecars.
+
+## Live checkpoints
+
+For an offline single-vCPU interpreter guest, start with `boot --save FILE`.
+Send SIGUSR1 to the runner, or include `{save}` in scripted input. At the
+next guest context switch the runner writes a new compressed checkpoint and
+continues execution. Each run writes its destination once. Resume with `boot --restore FILE` and the same kernel,
+initrd, disk contents, command line and RAM size. Disk writes use private
+overlays during both runs. Each restore begins from the saved CPU state,
+parked task stacks, memory and dirty disk pages. This mode supports a
+console and local block disks. Network connections, vsock, media devices,
+SMP and guest JIT require further checkpoint support.
+
 ## Architecture
 
 The Cargo workspace builds one executable, `unkernel`. The CLI resolves boot
@@ -135,6 +204,8 @@ ports.
 | `unkernel-disk` | Raw image I/O and the in-memory write overlay for `--snapshot` |
 | `unkernel-net` | User-mode networking, Wisp, native Tailscale, managed backends and Ethernet framing |
 | `unkernel-vsock` | Guest vsock streams, kwtty loopback forwarding and host-directory exports over 9P2000.L |
+| `unkernel-client` | Guest process, TCP and HTTP client over a Unix control socket |
+| `unkernel-media` | Guest PCM playback and capture, WAV conversion and synthetic camera frames |
 | `unkernel-console` | Host terminal mode, dimensions and scripted input |
 
 ```mermaid
