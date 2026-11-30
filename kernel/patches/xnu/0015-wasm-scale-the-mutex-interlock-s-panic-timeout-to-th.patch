@@ -1,0 +1,189 @@
+From 94d230c4a1c2808104d105291635a9e050f9cf23 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 06:16:37 +0300
+Subject: [PATCH] wasm: scale the mutex interlock's panic timeout to the
+ nanosecond timebase, and dump the mutex waits
+
+lock_panic_timeout (locks_arm.c) is 0xc00000 ticks of arm64's 24 MHz
+timebase, 524 ms; on this machine's timebase, the host's monotonic clock
+in nanoseconds, that read as 12.6 ms, and a CPU is a host thread the
+host's scheduler, a JIT compile or a host import may pause for longer
+while the other CPU spins on its handoff: the interlock timeout seen
+once under load with the lock word free. 2 s now, as LockTimeOut,
+TLockTimeOut and MutexSpin are already set in nanoseconds (cpu.c).
+
+For the next lock timeout, the mutex paths (lock_mtx.c) note which wait
+this CPU is in and on which mutex (kw_lck_site, kw_lck_wait), and the
+panic dump (intr.c, kw_dump_threads) prints them with the mutex's state,
+its group's name and the CPU's MCS node.
+---
+ osfmk/arm/locks_arm.c | 11 +++++++++++
+ osfmk/kern/lock_mtx.c | 21 +++++++++++++++++++++
+ osfmk/wasm/intr.c     | 25 +++++++++++++++++++++++++
+ 3 files changed, 57 insertions(+)
+
+diff --git a/osfmk/arm/locks_arm.c b/osfmk/arm/locks_arm.c
+index e86d3d3..077f138 100644
+--- a/osfmk/arm/locks_arm.c
++++ b/osfmk/arm/locks_arm.c
+@@ -103,8 +103,19 @@
+ 
+ extern unsigned int not_in_kdp;
+ 
++#if defined(__wasm__)
++/*
++ * The timebase is in nanoseconds (osfmk/wasm/intr.c), and a CPU is a host
++ * thread the host's scheduler, a JIT compile or a host import may pause for
++ * tens of milliseconds while another spins on its handoff: arm64's 524 ms,
++ * four times over.
++ */
++MACHINE_TIMEOUT(lock_panic_timeout, "lock-panic",
++    2000000000 /* 2 s */, MACHINE_TIMEOUT_UNIT_TIMEBASE, NULL);
++#else
+ MACHINE_TIMEOUT(lock_panic_timeout, "lock-panic",
+     0xc00000 /* 12.5 m ticks ~= 524ms with 24MHz OSC */, MACHINE_TIMEOUT_UNIT_TIMEBASE, NULL);
++#endif
+ 
+ #define NOINLINE                __attribute__((noinline))
+ 
+diff --git a/osfmk/kern/lock_mtx.c b/osfmk/kern/lock_mtx.c
+index 0bdba2e..968379b 100644
+--- a/osfmk/kern/lock_mtx.c
++++ b/osfmk/kern/lock_mtx.c
+@@ -40,6 +40,19 @@
+ #include <machine/cpu_data.h>
+ #include <machine/machine_cpu.h>
+ 
++#if defined(__wasm__)
++/* osfmk/wasm/intr.c: which wait this CPU is in, on which mutex (the panic dump). */
++extern uint32_t kw_lck_site[];
++extern void *kw_lck_wait[];
++#define KW_LCK_SITE(n, lock) ({ \
++	int __c = cpu_number(); \
++	kw_lck_wait[__c] = (lock); \
++	kw_lck_site[__c] = (n); \
++})
++#else
++#define KW_LCK_SITE(n, lock) ((void)0)
++#endif
++
+ #if !LCK_MTX_USE_ARCH
+ 
+ /*
+@@ -399,6 +412,7 @@ lck_mtx_ilk_lock_cleanup_as_mcs(
+ 		 *	Lastly update the previous node @c lmm_as_next
+ 		 *	field as well to terminate the dequeue.
+ 		 */
++		KW_LCK_SITE(6, lock);
+ 		while (!hw_spin_wait_until(&mcs->lmm_as_next, nnode, nnode)) {
+ 			hw_spin_policy_t pol = &lck_mtx_ilk_timeout_policy;
+ 			hw_spin_should_keep_spinning(lock, pol, to, ss);
+@@ -451,6 +465,7 @@ lck_mtx_ilk_lock_contended(
+ 		pnode = lck_mtx_get_mcs(pidx);
+ 		os_atomic_store(&pnode->lmm_ilk_next, mcs, relaxed);
+ 
++		KW_LCK_SITE(3, lock);
+ 		while (!hw_spin_wait_until(&mcs->lmm_ilk_ready, ready, ready)) {
+ 			hw_spin_should_keep_spinning(lock, pol, to, &ss);
+ 		}
+@@ -467,6 +482,7 @@ lck_mtx_ilk_lock_contended(
+ 	 *
+ 	 *	Also clear the interlock MCS tail if @c mcs is last.
+ 	 */
++	KW_LCK_SITE(4, lock);
+ 	do {
+ 		while (!hw_spin_wait_until(&lock->lck_mtx.val,
+ 		    state.val, state.ilocked == 0)) {
+@@ -492,6 +508,7 @@ lck_mtx_ilk_lock_contended(
+ 	 *	Lastly, clear the MCS node.
+ 	 */
+ 	if (state.ilk_tail != idx) {
++		KW_LCK_SITE(5, lock);
+ 		while (!hw_spin_wait_until(&mcs->lmm_ilk_next, nnode, nnode)) {
+ 			hw_spin_should_keep_spinning(lock, pol, to, &ss);
+ 		}
+@@ -503,6 +520,7 @@ lck_mtx_ilk_lock_contended(
+ 		lck_mtx_ilk_lock_cleanup_as_mcs(lock, idx, mcs, to, &ss);
+ 	}
+ 	lck_mtx_mcs_clear(mcs);
++	KW_LCK_SITE(0, NULL);
+ 
+ 	if (mode != LCK_MTX_MODE_SPIN) {
+ 		LCK_MTX_ADAPTIVE_SPIN_END(lock, lock->lck_mtx_grp, spin_start);
+@@ -725,6 +743,7 @@ lck_mtx_lock_adaptive_spin(lck_mtx_t *lock, lck_mtx_state_t state)
+ 		mcs->lmm_as_prev = pidx;
+ 		os_atomic_store(&node->lmm_as_next, mcs, release);
+ 
++		KW_LCK_SITE(1, lock);
+ 		while (!hw_spin_wait_until(&mcs->lmm_as_prev, prev,
+ 		    prev == 0 || (os_atomic_load(astp, relaxed) & AST_URGENT))) {
+ 			hw_spin_should_keep_spinning(lock, pol, to, &ss);
+@@ -749,6 +768,7 @@ lck_mtx_lock_adaptive_spin(lck_mtx_t *lock, lck_mtx_state_t state)
+ 	 */
+ 	deadline = ml_get_timebase() + os_atomic_load(&MutexSpin, relaxed);
+ 
++	KW_LCK_SITE(2, lock);
+ 	for (;;) {
+ 		state.val = lock_load_exclusive(&lock->lck_mtx.val, acquire);
+ 
+@@ -794,6 +814,7 @@ lck_mtx_lock_adaptive_spin(lck_mtx_t *lock, lck_mtx_state_t state)
+ 		lck_mtx_ilk_lock_cleanup_as_mcs(lock, idx, mcs, to, &ss);
+ 		lck_mtx_mcs_clear(mcs);
+ 	}
++	KW_LCK_SITE(0, NULL);
+ 
+ 	KERNEL_DEBUG(MACHDBG_CODE(DBG_MACH_LOCKS, LCK_MTX_LCK_SPIN_CODE) | DBG_FUNC_END,
+ 	    trace_lck, VM_KERNEL_UNSLIDE_OR_PERM(thread),
+diff --git a/osfmk/wasm/intr.c b/osfmk/wasm/intr.c
+index 8a24c80..ca55340 100644
+--- a/osfmk/wasm/intr.c
++++ b/osfmk/wasm/intr.c
+@@ -28,6 +28,8 @@
+ #include <mach/arm/thread_status.h>
+ #include <arm/cpu_internal.h>
+ #include <wasm/kw_machdep.h>
++#include <kern/locks_internal.h>
++#include <kern/lock_group.h>
+ 
+ extern void *get_bsdthreadtask_info(thread_t th);
+ extern pmap_paddr_t pmap_kw_user_pa_nolock(pmap_t pmap, vm_map_address_t va, bool write);
+@@ -220,6 +222,10 @@ static uint64_t kw_hang_at;
+ static bool kw_hang_dumped;
+ static uint64_t kw_hang_switches;
+ 
++/* The mutex wait each CPU is in (kern/lock_mtx.c: 1 AS prev, 2 AS head, 3 ilk ready, 4 ilk word, 5 ilk next, 6 AS next). */
++uint32_t kw_lck_site[KW_MAX_CPUS];
++void *kw_lck_wait[KW_MAX_CPUS];
++
+ void
+ kw_dump_threads(void)
+ {
+@@ -239,6 +245,25 @@ kw_dump_threads(void)
+ 		    kw_pcpus[i] ? *kw_pcpus[i]->irq_word : 0,
+ 		    (unsigned long long)cd->rtcPop, (unsigned long long)ml_get_timebase(),
+ 		    cd->cpu_pending_ast);
++		{
++			lck_mcs_t mcs = PERCPU_GET_WITH_BASE(other_percpu_base((int)i), lck_mcs);
++			lck_mtx_t *mtx = kw_lck_wait[i];
++			const char *grp = "";
++
++			if (mtx != NULL && mtx->lck_mtx_type == LCK_TYPE_MUTEX) {
++				lck_grp_t *g = lck_grp_resolve(mtx->lck_mtx_grp);
++
++				grp = g ? g->lck_grp_name : "?";
++				kprintf("    mutex %p %s <0x%08x as %#x ilk %#x>", mtx, grp, mtx->lck_mtx.data,
++				    mtx->lck_mtx.as_tail, mtx->lck_mtx.ilk_tail);
++			} else {
++				kprintf("    mutex %p", mtx);
++			}
++			kprintf(" site %u mcs ilk_cur %p ilk_next %p ready %lu as_next %p as_prev %#llx\n",
++			    kw_lck_site[i], mcs->mcs_mtx.lmm_ilk_current, mcs->mcs_mtx.lmm_ilk_next,
++			    mcs->mcs_mtx.lmm_ilk_ready, mcs->mcs_mtx.lmm_as_next,
++			    (unsigned long long)mcs->mcs_mtx.lmm_as_prev);
++		}
+ 	}
+ 	queue_iterate(&threads, th, thread_t, threads) {
+ 		char name[MAXTHREADNAMESIZE] = "";
+-- 
+2.53.0
+

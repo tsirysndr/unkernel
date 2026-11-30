@@ -298,8 +298,12 @@ and runs its idle thread.
   WASI scratch (wasi.c) were shared without a lock; LLVM's longjmp
   argument block (libc.c) was one for all CPUs; the per-CPU page queue
   heads (`vm_page_init_local_q`) were aligned to the cache line the
-  port reports (16) where packed pointers need 64; and the hang dump
-  took locks from the switch path.
+  port reports (16) where packed pointers need 64; the hang dump
+  took locks from the switch path; and the mutex interlock's panic
+  timeout (`lock_panic_timeout`, locks_arm.c: 0xc00000 ticks of a
+  24 MHz timebase) read as 12.6 ms on the nanosecond timebase, where a
+  CPU is a host thread the host may pause for longer (it is 2 s now;
+  `LockTimeOut`, `TLockTimeOut` and `MutexSpin` are set in ns in cpu.c).
 - Bring-up checks that stay, cheap: `hw_lock_unlock` of a lock the
   thread does not hold panics (locks.c), as does a thread set current on
   two CPUs (cswitch.c).
@@ -346,7 +350,8 @@ Boot args (`osfmk/wasm/trap.c`, `intr.c`):
 - `kw_trace=2` also logs syscalls with their paths.
 - `kw_hang=SECONDS` dumps every thread with its user backtrace, and each
   processor's state, that long after boot (`debug=0x8` for the console to
-  carry it); from idle or a user return, never from a switch.
+  carry it); from idle or a user return, never from a switch. A panic of
+  the SMP kernel prints the same dump.
 - `kw_ktrace=1` logs every call a kext makes into the kernel, with the
   strings of lookup-like calls; `kw_ktrace_kext=STR` only from kexts whose
   bundle ID contains STR. `kw_ktrace=2` runs kexts one instruction at a
@@ -366,11 +371,10 @@ Boot args (`osfmk/wasm/trap.c`, `intr.c`):
   the program.
 - SMP is young (SMP above): two CPUs boot to login and run processes
   in parallel; more CPUs, long runs and the kext CPUs under load are
-  untested, and the JIT's host slots are still one CPU's. Seen once in
-  five runs under two `yes` processes: a mutex interlock timeout on both
-  CPUs with the lock word free (`lock_mtx.c`, the MCS handoff); a panic
-  now dumps every thread and processor (debug.c, `kw_dump_threads`) for
-  the next time.
+  untested, and the JIT's host slots are still one CPU's. A panic
+  dumps every thread and processor (debug.c, `kw_dump_threads`), with
+  the mutex wait each CPU is in and its MCS node (`kw_lck_site`,
+  lock_mtx.c), for the next lock timeout.
 - `IOWorkLoop::Action`s cast from member functions of fewer arguments
   (`OSMemberFunctionCast`) trap on wasm when run: `IOServicePM::
   gatedSerialize` (ioreg, `top`) takes the padding arguments now;
