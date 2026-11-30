@@ -1,14 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+mod http;
+pub use http::{download, is_url};
 mod template;
 pub use template::open_data;
 
 use std::os::unix::fs::FileExt;
 use std::{collections::HashMap, fs::File, io};
 
+enum Backing {
+    File(File),
+    Http(http::Remote),
+}
+impl Backing {
+    fn read_exact_at(&self, buf: &mut [u8], off: u64) -> io::Result<()> {
+        match self {
+            Self::File(f) => f.read_exact_at(buf, off),
+            Self::Http(r) => r.read(buf, off),
+        }
+    }
+}
 pub struct Disk {
-    file: File,
+    file: Backing,
     size: u64,
     readonly: bool,
     overlay: Option<HashMap<u64, Box<[u8; 4096]>>>,
@@ -20,6 +34,16 @@ impl Disk {
         readonly: bool,
         snapshot: bool,
     ) -> io::Result<Self> {
+        let path = path.as_ref();
+        if is_url(path) {
+            let remote = http::Remote::open(path.to_str().unwrap())?;
+            return Ok(Self {
+                size: remote.size,
+                file: Backing::Http(remote),
+                readonly,
+                overlay: (!readonly).then(Default::default),
+            });
+        }
         let file = File::options()
             .read(true)
             .write(!readonly && !snapshot)
@@ -32,7 +56,7 @@ impl Disk {
             ));
         }
         Ok(Self {
-            file,
+            file: Backing::File(file),
             size: meta.len(),
             readonly,
             overlay: (snapshot && !readonly).then(Default::default),
@@ -49,12 +73,23 @@ impl Disk {
         if self.overlay.is_some() || self.readonly {
             Ok(())
         } else {
-            self.file.sync_data()
+            match &self.file {
+                Backing::File(f) => f.sync_data(),
+                Backing::Http(_) => Ok(()),
+            }
         }
     }
 
     pub fn read(&self, buf: &mut [u8], off: u64) -> io::Result<()> {
-        self.file.read_exact_at(buf, off)?;
+        if off
+            .checked_add(buf.len() as u64)
+            .is_none_or(|end| end > self.size)
+        {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if self.overlay.as_ref().is_none_or(|pages| pages.is_empty()) {
+            return self.file.read_exact_at(buf, off);
+        }
         if let Some(pages) = &self.overlay {
             let mut done = 0;
             while done < buf.len() {
@@ -63,6 +98,8 @@ impl Disk {
                 let n = (4096 - start).min(buf.len() - done);
                 if let Some(page) = pages.get(&(at / 4096)) {
                     buf[done..done + n].copy_from_slice(&page[start..start + n]);
+                } else {
+                    self.file.read_exact_at(&mut buf[done..done + n], at)?;
                 }
                 done += n;
             }
@@ -81,7 +118,10 @@ impl Disk {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let Some(pages) = &mut self.overlay else {
-            return self.file.write_all_at(buf, off);
+            return match &self.file {
+                Backing::File(f) => f.write_all_at(buf, off),
+                Backing::Http(_) => Err(io::ErrorKind::PermissionDenied.into()),
+            };
         };
         let mut done = 0;
         while done < buf.len() {
@@ -128,5 +168,74 @@ mod tests {
         assert_eq!(actual, expected);
         assert!(disk.write(&[1; 2], 4199).is_err());
         assert_eq!(std::fs::read(image.path()).unwrap(), original);
+    }
+}
+
+impl Disk {
+    fn checkpoint_id(&self) -> io::Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let Backing::File(f) = &self.file else {
+            return Err(io::Error::other("checkpoint requires local disk images"));
+        };
+        if self.overlay.is_none() && !self.readonly {
+            return Err(io::Error::other("checkpoint requires disk write overlays"));
+        }
+        let mut hash = Sha256::new();
+        hash.update(self.size.to_le_bytes());
+        hash.update([self.readonly as u8]);
+        let mut buf = vec![0; 1024 * 1024];
+        let mut at = 0;
+        while at < self.size {
+            let n = (self.size - at).min(buf.len() as u64) as usize;
+            f.read_exact_at(&mut buf[..n], at)?;
+            hash.update(&buf[..n]);
+            at += n as u64;
+        }
+        Ok(hash.finalize().into())
+    }
+    pub fn save_overlay(&self, out: &mut impl io::Write) -> io::Result<()> {
+        out.write_all(&self.checkpoint_id()?)?;
+        let n = self.overlay.as_ref().map_or(0, HashMap::len) as u64;
+        out.write_all(&n.to_le_bytes())?;
+        if let Some(pages) = &self.overlay {
+            for (index, page) in pages {
+                out.write_all(&index.to_le_bytes())?;
+                out.write_all(&page[..])?;
+            }
+        }
+        Ok(())
+    }
+    pub fn restore_overlay(&mut self, input: &mut impl io::Read) -> io::Result<()> {
+        let mut id = [0; 32];
+        input.read_exact(&mut id)?;
+        if self.checkpoint_id()? != id {
+            return Err(io::Error::other(
+                "checkpoint disk contents or access mode differ",
+            ));
+        }
+        let mut word = [0; 8];
+        input.read_exact(&mut word)?;
+        let count = u64::from_le_bytes(word);
+        if count == 0 {
+            return Ok(());
+        }
+        if count > self.size.div_ceil(4096) {
+            return Err(io::Error::other("invalid checkpoint disk page count"));
+        }
+        let pages = self
+            .overlay
+            .as_mut()
+            .ok_or_else(|| io::Error::other("dirty pages on read-only disk"))?;
+        for _ in 0..count {
+            input.read_exact(&mut word)?;
+            let index = u64::from_le_bytes(word);
+            if index >= self.size.div_ceil(4096) || pages.contains_key(&index) {
+                return Err(io::Error::other("invalid checkpoint disk page"));
+            }
+            let mut page = Box::new([0; 4096]);
+            input.read_exact(&mut page[..])?;
+            pages.insert(index, page);
+        }
+        Ok(())
     }
 }
