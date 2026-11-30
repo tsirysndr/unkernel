@@ -3854,6 +3854,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "unkernel-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "tokio",
+ "unkernel-vsock",
+]
+
+[[package]]
 name = "unkernel-console"
 version = "0.1.0"
 dependencies = [
@@ -3930,6 +3942,7 @@ dependencies = [
  "cap-std",
  "libc",
  "rustix",
+ "socket2",
  "tempfile",
 ]
 

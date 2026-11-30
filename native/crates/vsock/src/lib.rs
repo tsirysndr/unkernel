@@ -2,13 +2,15 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 mod p9;
-mod tty;
+pub mod tty;
 use anyhow::{Context, Result, bail, ensure};
 use cap_std::{ambient_authority, fs::Dir};
+use socket2::Socket;
+use std::os::unix::net::UnixListener;
 use std::{
     collections::{HashMap, VecDeque},
     io::{self, Read, Write},
-    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
+    net::{Ipv4Addr, Shutdown, TcpListener},
     path::{Component, Path, PathBuf},
     str::FromStr,
     sync::Arc,
@@ -77,7 +79,7 @@ enum Service {
     Files(p9::Server),
     Mount(usize),
     Forward {
-        socket: TcpStream,
+        socket: Socket,
         tty_port: Option<u16>,
         opened: bool,
         local_eof: bool,
@@ -133,7 +135,7 @@ pub struct Device {
     exports: Arc<Vec<Export>>,
     pending: VecDeque<usize>,
     mount_active: bool,
-    listeners: Vec<(TcpListener, Destination)>,
+    listeners: Vec<(Socket, Destination)>,
     connections: HashMap<Ports, Connection>,
     packets: VecDeque<Vec<u8>>,
     port: u32,
@@ -180,7 +182,7 @@ impl Device {
             let l = TcpListener::bind((Ipv4Addr::LOCALHOST, host))
                 .with_context(|| format!("bind forwarding listener 127.0.0.1:{host}"))?;
             l.set_nonblocking(true)?;
-            listeners.push((l, guest));
+            listeners.push((l.into(), guest));
         }
         let now = Instant::now();
         Ok(Self {
@@ -206,6 +208,13 @@ impl Device {
             next_poll: now,
         })
     }
+    pub fn serve_kwtty(&mut self, listener: UnixListener) -> Result<()> {
+        listener.set_nonblocking(true)?;
+        self.listeners
+            .push((listener.into(), Destination::GuestVsock(1022)));
+        Ok(())
+    }
+
     pub fn mount(&self, index: usize) -> Option<(&str, bool)> {
         self.exports.get(index).map(|e| (e.guest.as_str(), e.ro))
     }

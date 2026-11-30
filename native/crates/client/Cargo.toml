@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[package]
+name = "unkernel-client"
+edition = "2024"
+version = "0.1.0"
+license = "GPL-2.0-or-later"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { workspace = true, features = ["net"] }
+unkernel-vsock = { path = "../vsock" }
