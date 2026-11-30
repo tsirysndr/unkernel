@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[package]
+name = "unkernel-runtime"
+edition = "2024"
+version = "0.1.0"
+license = "GPL-2.0-or-later"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+getrandom.workspace = true
+tokio.workspace = true
+wasmparser.workspace = true
+wasmtime.workspace = true
+unkernel-console.workspace = true
+unkernel-disk.workspace = true
+unkernel-kernel.workspace = true
+unkernel-net.workspace = true

@@ -3,7 +3,7 @@
 
 # Native kernel host
 
-The optional `unkernel-native` CLI runs single-CPU and SMP kernels with Wasmtime on
+The optional `unkernel` CLI runs single-CPU and SMP kernels with Wasmtime on
 a 64-bit Unix host. Build it with Rust and Cargo. Preparing kernels also
 requires Binaryen's `wasm-opt` on PATH. Node and JSPI are only needed by the
 JavaScript host.
@@ -13,7 +13,7 @@ the kernel Wasm and the root filesystem image:
 
 ```sh
 cargo build --release --locked
-runner=target/release/unkernel-native
+runner=target/release/unkernel
 
 # Alpine Linux
 "$runner" boot vendor/build/bundle/unkernel.wasm vendor/build/distro/alpine.erofs
@@ -57,6 +57,18 @@ through `--initrd FILE`, `--append 'ARGS'` and repeatable `--disk PATH[:ro]`.
 `run` accepts the same managed backends and defaults to offline.
 
 ## Architecture
+
+The Cargo workspace builds one executable, `unkernel`. The CLI resolves boot
+presets and owns the session lifetime. Its libraries are shared by all guest
+ports.
+
+| Crate | Responsibility |
+| --- | --- |
+| `unkernel-runtime` | Wasmtime instances, SMP, scheduler, guest JIT and host imports |
+| `unkernel-kernel` | Prepare kernel Wasm with Binaryen and export the scheduler’s unwind memory |
+| `unkernel-disk` | Raw image I/O and the in-memory write overlay for `--snapshot` |
+| `unkernel-net` | QEMU and gvproxy supervision, Unix sockets and Ethernet framing |
+| `unkernel-console` | Host terminal mode, dimensions and scripted input |
 
 ```mermaid
 flowchart TD
