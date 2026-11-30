@@ -46,7 +46,7 @@ kernel’s bundled template, or `vendor/build/disk/kwdata.kwsparse.gz`, in
 that order. Later boots reuse the file. Add `--snapshot` to discard that
 session’s writes on exit.
 
-Pass `--net user` to run networking inside the Rust process. Guests
+Networking starts inside the Rust process by default (`--net user`). Guests
 get IPv4 over Ethernet, DHCP (`10.0.2.15/24`), a gateway at `10.0.2.2`,
 and DNS forwarding at `10.0.2.3`. TCP and UDP to the gateway reach host
 loopback. External ping uses the host’s unprivileged ICMP datagram socket
