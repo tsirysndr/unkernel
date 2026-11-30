@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+mod assets;
 mod preset;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
@@ -146,7 +147,7 @@ async fn run(options: Run) -> Result<u8> {
         .then(unkernel_runtime::stats::JitStats::default);
     let jit_enabled = options.jit;
     let session = async {
-        let path = options.kernel.clone();
+        let path = assets::local(options.kernel.clone())?;
         let start = Instant::now();
         let mut load = tokio::task::spawn_blocking(move || load_kernel(path));
         let kernel = loop {
@@ -300,8 +301,14 @@ fn main() -> Result<std::process::ExitCode> {
 }
 
 async fn command() -> Result<std::process::ExitCode> {
-    let result = match Cli::parse().command {
+    let cli = if std::env::args_os().len() == 1 {
+        Cli::parse_from(["unkernel", "boot"])
+    } else {
+        Cli::parse()
+    };
+    let result = match cli.command {
         Command::Prepare { kernel, output } => {
+            let kernel = assets::local(kernel)?;
             if output.exists() {
                 ensure!(
                     fs::canonicalize(&kernel)? != fs::canonicalize(&output)?,
@@ -319,6 +326,7 @@ async fn command() -> Result<std::process::ExitCode> {
             0
         }
         Command::Precompile { kernel } => {
+            let kernel = assets::local(kernel)?;
             let path = preset::prepare_for_boot(kernel)?;
             eprintln!(
                 "Compiling or loading cached native code for {}...",
