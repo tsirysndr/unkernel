@@ -60,7 +60,7 @@ def devices():
     parts = "abcdefghijklmnop"
     for unit in range(4):
         for i, p in enumerate(parts):
-            minor = unit * 16 + i
+            minor = unit * 64 + i  # DISKMINOR uses MAXPARTITIONSUNIT
             node(f"kwd{unit}{p}", "block", 4, minor, 0o640, OPERATOR)
             node(f"rkwd{unit}{p}", "char", 13, minor, 0o640, OPERATOR)
             node(f"vnd{unit}{p}", "block", 14, minor, 0o640, OPERATOR)
