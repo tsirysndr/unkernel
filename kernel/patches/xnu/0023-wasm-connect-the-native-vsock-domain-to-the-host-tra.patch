@@ -1,0 +1,306 @@
+From 3f80cf87cabbf5eccdfbc1055ff202a96e4db71b Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Tue, 1 Dec 2026 01:34:40 +0300
+Subject: [PATCH] wasm: connect the native vsock domain to the host transport
+
+---
+ bsd/conf/Makefile      |   4 +
+ bsd/conf/files.wasm    |   1 +
+ bsd/dev/wasm/kwvsock.c | 240 +++++++++++++++++++++++++++++++++++++++++
+ bsd/kern/bsd_init.c    |   2 +
+ 4 files changed, 247 insertions(+)
+ create mode 100644 bsd/dev/wasm/kwvsock.c
+
+diff --git a/bsd/conf/Makefile b/bsd/conf/Makefile
+index d36be52..c8c5a02 100644
+--- a/bsd/conf/Makefile
++++ b/bsd/conf/Makefile
+@@ -17,6 +17,10 @@ MASTERCONFDIR = $(SRCROOT)/config
+ DOCONFDEPS = $(addprefix $(MASTERCONFDIR)/, MASTER MASTER.$(DOCONF_ARCH_CONFIG_LC)) \
+ 	$(addprefix $(SOURCE)/, Makefile.template Makefile.$(DOCONF_ARCH_CONFIG_LC) files files.$(DOCONF_ARCH_CONFIG_LC))
+ 
++ifeq ($(CURRENT_MACHINE_CONFIG_LC),wasm)
++DOCONFDEPS += $(addprefix $(SOURCE)/, Makefile.wasm files.wasm)
++endif
++
+ ifneq (,$(wildcard $(MASTERCONFDIR)/MASTER.$(DOCONF_ARCH_CONFIG_LC).$(CURRENT_MACHINE_CONFIG_LC)))
+ DOCONFDEPS += $(MASTERCONFDIR)/MASTER.$(DOCONF_ARCH_CONFIG_LC).$(CURRENT_MACHINE_CONFIG_LC)
+ endif
+diff --git a/bsd/conf/files.wasm b/bsd/conf/files.wasm
+index 6105191..3114bcf 100644
+--- a/bsd/conf/files.wasm
++++ b/bsd/conf/files.wasm
+@@ -21,3 +21,4 @@ bsd/dev/wasm/kw_kc.c		standard
+ bsd/dev/wasm/kw_amfi.c		standard
+ bsd/dev/wasm/kw_sandbox.c		standard
+ bsd/dev/wasm/kw_sysctl.c		standard
++bsd/dev/wasm/kwvsock.c		standard
+diff --git a/bsd/dev/wasm/kwvsock.c b/bsd/dev/wasm/kwvsock.c
+new file mode 100644
+index 0000000..46dae8c
+--- /dev/null
++++ b/bsd/dev/wasm/kwvsock.c
+@@ -0,0 +1,240 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Tsiry Sandratraina. */
++
++/* The socket domain owns connections and credit accounting. Only the CPU 0
++ * worker touches host queues; callbacks may run with a socket lock held. */
++#include <sys/param.h>
++#include <sys/errno.h>
++#include <sys/socket.h>
++#include <sys/kpi_mbuf.h>
++#include <sys/vsock_transport.h>
++#include <kern/locks.h>
++#include <kern/thread.h>
++#include <kern/processor.h>
++#include <kern/sched_prim.h>
++#include <kern/cpu_number.h>
++#include <os/atomic_private.h>
++#include <libkern/libkern.h>
++
++#define IMPORT(n) __attribute__((import_module("unkernel"), import_name(#n)))
++#define CID 3
++#define CHUNK 16384
++#define SLOTS 256
++
++enum { REQUEST = 1, RESPONSE, RESET, SHUTDOWN, DATA, CREDIT, ASK_CREDIT };
++struct header {
++	uint64_t src, dst;
++	uint32_t sport, dport, len;
++	uint16_t type, op;
++	uint32_t flags, window, consumed;
++} __attribute__((packed));
++_Static_assert(sizeof(struct header) == 44, "virtio-vsock header");
++
++int wasm_driver_vsock_init(uint32_t, uint32_t) IMPORT(wasm_driver_vsock_init);
++int wasm_driver_vsock_send(const struct header *, const void *, uint32_t) IMPORT(wasm_driver_vsock_send);
++int wasm_driver_vsock_recv(void *, uint32_t) IMPORT(wasm_driver_vsock_recv);
++int wasm_driver_vsock_rx_len(void) IMPORT(wasm_driver_vsock_rx_len);
++extern void kw_irq_establish(int, void (*)(void *), void *);
++extern processor_t cpu_to_processor(int);
++extern processor_t thread_bind(processor_t);
++void kwvsock_init(void);
++
++static struct {
++	struct header h;
++	char data[CHUNK];
++} rx;
++static char tx[CHUNK];
++struct message {
++	struct header h;
++	mbuf_t payload;
++	size_t length, offset;
++};
++static struct message queue[SLOTS];
++static unsigned head, count;
++static LCK_GRP_DECLARE(group, "kwvsock");
++static LCK_MTX_DECLARE(lock, &group);
++static uint32_t pending;
++
++static void
++kick(void *arg)
++{
++	os_atomic_store(&pending, 1, release);
++	thread_wakeup(&pending);
++}
++
++static int
++get_cid(void *provider, uint32_t *cid)
++{
++	*cid = CID;
++	return 0;
++}
++
++static int
++socket_ref(void *provider)
++{
++	return 0;
++}
++
++static int
++kwvsock_send(void *provider, struct vsock_address src, struct vsock_address dst,
++    enum vsock_operation op, uint32_t window, uint32_t consumed, mbuf_t m)
++{
++	struct header h = { .src = src.cid, .dst = dst.cid, .sport = src.port,
++		.dport = dst.port, .type = 1, .window = window, .consumed = consumed };
++	int error = EINVAL;
++	if (dst.cid != VMADDR_CID_HOST) {
++		error = ENETUNREACH;
++		goto drop;
++	}
++	switch (op) {
++	case VSOCK_REQUEST: h.op = REQUEST; break;
++	case VSOCK_RESPONSE: h.op = RESPONSE; break;
++	case VSOCK_RESET: h.op = RESET; break;
++	case VSOCK_CREDIT_REQUEST: h.op = ASK_CREDIT; break;
++	case VSOCK_CREDIT_UPDATE: h.op = CREDIT; break;
++	case VSOCK_SHUTDOWN: h.op = SHUTDOWN; h.flags = 3; break;
++	case VSOCK_SHUTDOWN_SEND: h.op = SHUTDOWN; h.flags = 2; break;
++	case VSOCK_SHUTDOWN_RECEIVE: h.op = SHUTDOWN; h.flags = 1; break;
++	case VSOCK_PAYLOAD: h.op = DATA; break;
++	default: goto drop;
++	}
++	lck_mtx_lock(&lock);
++	if (count == SLOTS) {
++		lck_mtx_unlock(&lock);
++		error = ENOBUFS;
++		goto drop;
++	}
++	queue[(head + count) % SLOTS] = (struct message){ .h = h,
++		.payload = m, .length = m ? mbuf_pkthdr_len(m) : 0 };
++	count++;
++	lck_mtx_unlock(&lock);
++	kick(NULL);
++	return 0;
++drop:
++	if (m)
++		mbuf_freem_list(m);
++	return error;
++}
++
++static struct vsock_transport transport = {
++	.provider = &queue, .get_cid = get_cid, .attach_socket = socket_ref,
++	.detach_socket = socket_ref, .put_message = kwvsock_send,
++};
++
++static void
++transmit(void)
++{
++	for (;;) {
++		lck_mtx_lock(&lock);
++		if (count == 0) {
++			lck_mtx_unlock(&lock);
++			return;
++		}
++		/* Producers only append. The worker owns the head until it is sent. */
++		struct message *p = &queue[head];
++		lck_mtx_unlock(&lock);
++		uint32_t n = (uint32_t)MIN(CHUNK, p->length - p->offset);
++		p->h.len = n;
++		if (n && mbuf_copydata(p->payload, p->offset, n, tx))
++			panic("kwvsock: inconsistent mbuf length");
++		int ret = wasm_driver_vsock_send(&p->h, tx, n);
++		if (ret == -11)
++			return; /* IRQ 6 wakes us when the host has room. */
++		if (ret != 0)
++			panic("kwvsock: host rejected packet (%d)", ret);
++		p->offset += n;
++		if (p->offset != p->length)
++			continue;
++		if (p->payload)
++			mbuf_freem_list(p->payload);
++		lck_mtx_lock(&lock);
++		head = (head + 1) % SLOTS;
++		count--;
++		lck_mtx_unlock(&lock);
++	}
++}
++
++static void
++receive(void)
++{
++	int n;
++	while ((n = wasm_driver_vsock_rx_len()) > 0) {
++		if (n < (int)sizeof(rx.h) || n > (int)sizeof(rx)) {
++			wasm_driver_vsock_recv(NULL, 0);
++			continue;
++		}
++		if (wasm_driver_vsock_recv(&rx, sizeof(rx)) != n ||
++		    rx.h.src != VMADDR_CID_HOST || rx.h.dst != CID ||
++		    rx.h.type != 1 || rx.h.len != n - sizeof(rx.h) ||
++		    (rx.h.op != DATA && rx.h.len))
++			continue;
++		mbuf_t m = NULL;
++		enum vsock_operation op;
++		switch (rx.h.op) {
++		case REQUEST: op = VSOCK_REQUEST; break;
++		case RESPONSE: op = VSOCK_RESPONSE; break;
++		case RESET: op = VSOCK_RESET; break;
++		case CREDIT: op = VSOCK_CREDIT_UPDATE; break;
++		case ASK_CREDIT: op = VSOCK_CREDIT_REQUEST; break;
++		case SHUTDOWN:
++			switch (rx.h.flags) {
++			case 1: op = VSOCK_SHUTDOWN_RECEIVE; break;
++			case 2: op = VSOCK_SHUTDOWN_SEND; break;
++			case 3: op = VSOCK_SHUTDOWN; break;
++			default: continue;
++			}
++			break;
++		case DATA:
++			if (!rx.h.len)
++				continue;
++			if (mbuf_allocpacket(MBUF_WAITOK, rx.h.len, NULL, &m) ||
++			    mbuf_copyback(m, 0, rx.h.len, rx.data, MBUF_WAITOK)) {
++				if (m)
++					mbuf_freem(m);
++				struct vsock_address local = { CID, rx.h.dport };
++				struct vsock_address peer = { VMADDR_CID_HOST, rx.h.sport };
++				kwvsock_send(NULL, local, peer, VSOCK_RESET, 0, 0, NULL);
++				op = VSOCK_RESET;
++				m = NULL;
++				break;
++			}
++			op = VSOCK_PAYLOAD;
++			break;
++		default: continue;
++		}
++		vsock_put_message((struct vsock_address){ VMADDR_CID_HOST, rx.h.sport },
++		    (struct vsock_address){ CID, rx.h.dport }, op, rx.h.window, rx.h.consumed, m);
++	}
++}
++
++static void
++worker(void *param, wait_result_t wr)
++{
++#if KW_SMP
++	thread_bind(cpu_to_processor(0));
++	if (cpu_number() != 0)
++		thread_block(worker);
++#endif
++	for (;;) {
++		receive();
++		transmit();
++		assert_wait(&pending, THREAD_UNINT);
++		if (os_atomic_xchg(&pending, 0, acquire))
++			clear_wait(current_thread(), THREAD_AWAKENED);
++		thread_block(THREAD_CONTINUE_NULL);
++	}
++}
++
++void
++kwvsock_init(void)
++{
++	if (wasm_driver_vsock_init(CID, sizeof(rx)) < 0)
++		return;
++	thread_t th;
++	if (kernel_thread_start(worker, NULL, &th) != KERN_SUCCESS)
++		panic("kwvsock: cannot start device thread");
++	thread_deallocate(th);
++	kw_irq_establish(6, kick, NULL);
++	if (vsock_add_transport(&transport))
++		panic("kwvsock: transport already registered");
++}
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 3282d9c..4d6979a 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -146,6 +146,7 @@
+ #include <net/if_ether.h>               /* for ether_family_init() */
+ #if __wasm__
+ extern void kwnet_init(void);
++extern void kwvsock_init(void);
+ extern void kw_cpus_start(void);
+ #endif
+ #include <net/if_gif.h>                 /* for gif_init() */
+@@ -852,6 +853,7 @@ bsd_init(void)
+ #if __wasm__
+ 	/* The host's network as en0 (bsd/dev/wasm/kwnet.c). */
+ 	kwnet_init();
++	kwvsock_init();
+ #if KW_SMP
+ 	/* The other CPUs (osfmk/wasm/cpu.c). */
+ 	kw_cpus_start();
+-- 
+2.53.0
+
