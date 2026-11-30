@@ -7,6 +7,7 @@ mod jit;
 use unkernel_kernel as prepare;
 mod ram;
 mod smp;
+pub mod stats;
 use ram::Ram;
 mod scheduler;
 use unkernel_console as session;
@@ -37,6 +38,7 @@ pub struct GuestConfig {
     pub skip_embedded_initrd: bool,
     pub disk: Vec<String>,
     pub jit: bool,
+    pub stats: Option<stats::JitStats>,
     pub snapshot: bool,
     pub data: Option<PathBuf>,
     pub data_template: Option<PathBuf>,
@@ -398,6 +400,7 @@ pub fn boot(
         input_delay,
         skip_embedded_initrd,
         disk: images,
+        stats,
         jit,
     } = options;
     let mut embedded_initrd = &[][..];
@@ -473,7 +476,7 @@ pub fn boot(
     let mut store = Store::new(
         engine,
         Host {
-            jit: jit::Jit::new(jit),
+            jit: jit::Jit::new(jit, stats, 0),
             args,
             console_size: size.or_else(session::terminal_size).unwrap_or(0),
             rx,

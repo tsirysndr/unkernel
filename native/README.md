@@ -133,6 +133,11 @@ Wasmtime retains instances for the lifetime of the store, each CPU admits up
 to 4096 distinct regions or 16 MiB of module input. Once either limit is
 reached, uncached regions use the interpreter.
 
+Add `--stats` to `boot` or `run` for per-CPU guest JIT counters on stderr.
+`installed` counts successful table installations, including `reused` cache
+hits. `live` and `peak_live` count occupied guest slots. `install_ms` covers
+all installation attempts, including compilation, cache hits and failures.
+
 Run
 `cargo test --locked` with Binaryen installed for the scheduler regression
 test.
