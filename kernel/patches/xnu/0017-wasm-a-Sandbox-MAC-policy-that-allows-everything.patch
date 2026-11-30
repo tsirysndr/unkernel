@@ -1,0 +1,115 @@
+From 0e334c0beb44d477c6df2aa3c40280b6c2dcae87 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 08:11:55 +0300
+Subject: [PATCH] wasm: a "Sandbox" MAC policy that allows everything
+
+The sandbox syscalls (libsystem_sandbox's __sandbox_ms: sandbox_init,
+sandbox_check and the rest) failed with ENOPOLICY, there being no
+policy of that name, and launchd took that for a denial of every Mach
+lookup it checks ("Sandbox restriction" in its log, for every process);
+configd, which could then not find its own services, crashed at start,
+so no mDNSResponder and no name resolution through libinfo. kw_sandbox.c
+registers the policy with a syscall handler that succeeds and allows,
+as nothing is enforced on this machine (kw_amfi.c).
+---
+ bsd/conf/files.wasm       |  1 +
+ bsd/dev/wasm/kw_kexts.c   |  2 ++
+ bsd/dev/wasm/kw_sandbox.c | 57 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 60 insertions(+)
+ create mode 100644 bsd/dev/wasm/kw_sandbox.c
+
+diff --git a/bsd/conf/files.wasm b/bsd/conf/files.wasm
+index 487cd3c..af6ef12 100644
+--- a/bsd/conf/files.wasm
++++ b/bsd/conf/files.wasm
+@@ -19,3 +19,4 @@ bsd/dev/wasm/kwblk.c		standard
+ bsd/dev/wasm/kwnet.c		standard
+ bsd/dev/wasm/kw_kc.c		standard
+ bsd/dev/wasm/kw_amfi.c		standard
++bsd/dev/wasm/kw_sandbox.c		standard
+diff --git a/bsd/dev/wasm/kw_kexts.c b/bsd/dev/wasm/kw_kexts.c
+index 81e5ea1..bb12269 100644
+--- a/bsd/dev/wasm/kw_kexts.c
++++ b/bsd/dev/wasm/kw_kexts.c
+@@ -13,6 +13,7 @@
+ extern kern_return_t pthread_start(kmod_info_t *ki, void *d);
+ extern int kw_hfs_start(void);
+ extern void kw_amfi_init(void);
++extern void kw_sandbox_init(void);
+ void kw_kexts_start(void);
+ void kw_kexts_start_vfs(void);
+ 
+@@ -34,6 +35,7 @@ void
+ kw_kexts_start(void)
+ {
+ 	kw_amfi_init();         /* AMFI's interface (kw_amfi.c) */
++	kw_sandbox_init();      /* the "Sandbox" MAC policy (kw_sandbox.c) */
+ 	(void)pthread_start(NULL, NULL);
+ }
+ 
+diff --git a/bsd/dev/wasm/kw_sandbox.c b/bsd/dev/wasm/kw_sandbox.c
+new file mode 100644
+index 0000000..7ecbcf3
+--- /dev/null
++++ b/bsd/dev/wasm/kw_sandbox.c
+@@ -0,0 +1,57 @@
++/*
++ * SPDX-License-Identifier: APSL-2.0
++ * Copyright (C) 2026 Tsiry Sandratraina
++ *
++ * A "Sandbox" MAC policy in place of Sandbox.kext (closed): the sandbox
++ * syscalls (libsystem_sandbox's __sandbox_ms: sandbox_init, sandbox_check
++ * and the rest) all succeed and allow. Without a policy of that name
++ * __mac_syscall fails with ENOPOLICY, which launchd takes for a denial of
++ * every Mach lookup it checks (its log: "Sandbox restriction"), and
++ * configd, whose own services it then cannot find, crashes at start.
++ * Nothing is enforced, as the AMFI interface (kw_amfi.c).
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <security/mac_policy.h>
++
++void kw_sandbox_init(void);
++
++static int
++kw_sandbox_syscall(struct proc *p __unused, int call __unused, user_addr_t arg __unused)
++{
++	/*
++	 * 0: sandbox_init (a profile to apply), 2: sandbox_check (allowed is
++	 * 0, in the zeroed result the caller passes), and the others: a
++	 * container path, extensions, root translation. All succeed; no
++	 * result is written, so the callers' zeroed buffers stay empty.
++	 */
++	return 0;
++}
++
++static const struct mac_policy_ops kw_sandbox_ops = {
++	.mpo_policy_syscall = kw_sandbox_syscall,
++};
++
++static struct mac_policy_conf kw_sandbox_conf = {
++	.mpc_name = "Sandbox",
++	.mpc_fullname = "Seatbelt sandbox policy (unkernel's stand-in)",
++	.mpc_labelnames = NULL,
++	.mpc_labelname_count = 0,
++	.mpc_ops = &kw_sandbox_ops,
++	.mpc_loadtime_flags = 0,
++	.mpc_field_off = NULL,
++	.mpc_runtime_flags = 0,
++};
++
++void
++kw_sandbox_init(void)
++{
++	static mac_policy_handle_t handle;
++	int err = mac_policy_register(&kw_sandbox_conf, &handle, NULL);
++
++	if (err != 0) {
++		printf("kw_sandbox: mac_policy_register: %d\n", err);
++	}
++}
+-- 
+2.53.0
+

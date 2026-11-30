@@ -47,6 +47,10 @@ starts them:
   - `bsd/dev/wasm/kw_amfi.c` is AMFI. It answers entitlement queries from
     the signature's XML and misses every trust-cache query. Nothing is
     enforced.
+  - `bsd/dev/wasm/kw_sandbox.c` is the "Sandbox" MAC policy: every
+    sandbox syscall (sandbox_init, sandbox_check, ...) succeeds and
+    allows. Without one they fail with ENOPOLICY, which launchd takes for
+    a denial of the Mach lookups it checks, and configd crashes at start.
   - `iokit/Kernel/KWPlatformExpert.cpp` is the platform driver. It matches
     `unkernel,wasm`, brings the CPU up, publishes IORTC, and its
     haltRestart calls the host's exit.
