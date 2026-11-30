@@ -63,8 +63,10 @@ where permitted. Use `--net-mtu N` to set the user network MTU (576–1500).
 With user or Wisp networking, add `--forward 8080:80` to reach a guest TCP
 service at `127.0.0.1:8080` on the host. The guest service must listen on
 `10.0.2.15:80` or `0.0.0.0:80`. Repeat the flag for additional ports.
-With a kwvsock-enabled Linux kernel and `--net none`, the same flag connects
-to the guest’s loopback through kwtty. This also works for loopback-only services.
+With `--net none`, the same flag forwards over vsock to `127.0.0.1:80` inside
+the guest. Linux uses kwtty. FreeBSD, NetBSD, OpenBSD and XNU use kwforward,
+which their multi-user image builds install and start at boot. Older disks
+need the guest helper and its startup entry to use this mode.
 
 Use `--mount ./src:/mnt/src` to share a host directory with a Linux guest
 that includes kwvsock, 9P2000.L and kwbox. The rebuilt FreeBSD kernels also
