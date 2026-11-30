@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Copyright (c) 2026 Tsiry Sandratraina. */
+#include <sys/socket.h>
 #include <sys/vsock.h>
 
 #include <err.h>
@@ -37,9 +38,13 @@ main(int argc, char **argv)
 	int fd = socket(AF_VSOCK, SOCK_STREAM, 0);
 	if (fd < 0)
 		err(1, "socket");
-	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != -1 ||
-	    errno != ECONNREFUSED)
-		errx(1, "expected ECONNREFUSED");
+#ifdef __APPLE__
+	const int refused = EAGAIN; /* XNU reports a reset during connect as EAGAIN. */
+#else
+	const int refused = ECONNREFUSED;
+#endif
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != -1 || errno != refused)
+		errx(1, "expected a refused connection");
 	close(fd);
 
 	if (argc > 1) {
