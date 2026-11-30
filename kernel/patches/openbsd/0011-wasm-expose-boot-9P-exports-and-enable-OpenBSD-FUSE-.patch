@@ -1,0 +1,151 @@
+From a71d03eb11ab6087480ba6b8d6e7fd7b1c40ba15 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 22:18:41 +0300
+Subject: [PATCH] wasm: expose boot 9P exports and enable OpenBSD FUSE mounts
+
+---
+ sys/arch/wasm/conf/GENERIC   |  2 ++
+ sys/arch/wasm/wasm/conf.c    |  3 +-
+ sys/arch/wasm/wasm/machdep.c | 61 +++++++++++++++++++++++++++++++++++-
+ sys/sys/vsock.h              |  4 +++
+ 4 files changed, 68 insertions(+), 2 deletions(-)
+
+diff --git a/sys/arch/wasm/conf/GENERIC b/sys/arch/wasm/conf/GENERIC
+index 161a65b4..7a619b33 100644
+--- a/sys/arch/wasm/conf/GENERIC
++++ b/sys/arch/wasm/conf/GENERIC
+@@ -12,6 +12,7 @@ option		PTRACE		# ptrace(2) system call
+ option		SYSVMSG		# System V-like message queues
+ option		SYSVSEM		# System V-like semaphores
+ option		SYSVSHM		# System V-like memory sharing
++option		FUSE		# filesystem in userspace
+ option		FFS		# UFS
+ option		FFS2		# UFS2
+ option		UFS_DIRHASH	# hash large directories
+@@ -39,3 +40,4 @@ pseudo-device	tun		# network tunnel
+ pseudo-device	pf		# packet filter
+ pseudo-device	pflog		# pf log if
+ pseudo-device	kstat		# kernel statistics device
++pseudo-device	fuse		# userspace 9P client
+diff --git a/sys/arch/wasm/wasm/conf.c b/sys/arch/wasm/wasm/conf.c
+index 80d005da..53301da3 100644
+--- a/sys/arch/wasm/wasm/conf.c
++++ b/sys/arch/wasm/wasm/conf.c
+@@ -22,6 +22,7 @@ bdev_decl(kwd);
+ cdev_decl(kwd);
+ #include "vnd.h"
+ #include "rd.h"
++#include "fuse.h"
+ 
+ struct bdevsw	bdevsw[] =
+ {
+@@ -150,7 +151,7 @@ struct cdevsw	cdevsw[] =
+ 	cdev_notdef(),			/* 89 */
+ 	cdev_disk_init(1,diskmap),	/* 90: disk mapper */
+ 	cdev_notdef(),			/* 91 */
+-	cdev_notdef(),			/* 92 */
++	cdev_fuse_init(NFUSE,fuse),	/* 92: fuse */
+ 	cdev_tun_init(NTUN,tap),	/* 93: Ethernet network tunnel */
+ 	cdev_notdef(),			/* 94 */
+ 	cdev_notdef(),			/* 95 */
+diff --git a/sys/arch/wasm/wasm/machdep.c b/sys/arch/wasm/wasm/machdep.c
+index af257c6e..73dc6ecd 100644
+--- a/sys/arch/wasm/wasm/machdep.c
++++ b/sys/arch/wasm/wasm/machdep.c
+@@ -22,6 +22,8 @@
+ #include <sys/sysctl.h>
+ #include <sys/syscallargs.h>
+ #include <sys/user.h>
++#include <sys/task.h>
++#include <sys/vsock.h>
+ 
+ #include <uvm/uvm_extern.h>
+ 
+@@ -274,11 +276,68 @@ cpu_idle_cycle(void)
+ 	wasm_poll_irqs();
+ }
+ 
++struct kw9p_query {
++	int selector;
++	int value;
++	int result;
++	char path[MAXPATHLEN + 1];	/* access mode followed by the mount point */
++};
++
++int wasm_driver_9p_mount(unsigned, char *, unsigned)
++    __attribute__((import_module("unkernel"), import_name("wasm_driver_9p_mount")));
++void wasm_driver_9p_status(int)
++    __attribute__((import_module("unkernel"), import_name("wasm_driver_9p_status")));
++
++static void
++kw9p_query(void *arg)
++{
++	struct kw9p_query *q = arg;
++
++	if (q->selector == KW9P_STATUS)
++		wasm_driver_9p_status(q->value);
++	else {
++		q->result = wasm_driver_9p_mount(q->value, q->path + 1, MAXPATHLEN);
++		q->path[0] = q->result ? 'r' : 'w';
++	}
++}
++
+ int
+ cpu_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp,
+     size_t newlen, struct proc *p)
+ {
+-	return EOPNOTSUPP;
++	struct kw9p_query q = {0};
++	struct task task;
++
++	if (namelen != 2 || (name[0] != KW9P_EXPORT && name[0] != KW9P_STATUS))
++		return EOPNOTSUPP;
++	q.selector = name[0];
++	q.value = name[1];
++	if (q.value < 0 || q.value == INT_MAX)
++		return EINVAL;
++	if (q.selector == KW9P_STATUS) {
++		int value;
++		if (!newp || newlen != sizeof(value))
++			return EINVAL;
++		if (copyin(newp, &value, sizeof(value)))
++			return EFAULT;
++		if (value != 1 && value != -1)
++			return EINVAL;
++		q.value = (q.value + 1) * value;
++	} else if (newp)
++		return EPERM;
++
++	if (CPU_IS_PRIMARY(curcpu()))
++		kw9p_query(&q);
++	else {
++		task_set(&task, kw9p_query, &q);
++		task_add(systq, &task);
++		taskq_barrier(systq);
++	}
++	if (q.selector == KW9P_STATUS)
++		return 0;
++	if (q.result < 0)
++		return q.result == -2 ? ENOENT : EINVAL;
++	return sysctl_rdstring(oldp, oldlenp, NULL, q.path);
+ }
+ 
+ int	waittime = -1;
+diff --git a/sys/sys/vsock.h b/sys/sys/vsock.h
+index b125918a..987cf9c9 100644
+--- a/sys/sys/vsock.h
++++ b/sys/sys/vsock.h
+@@ -12,6 +12,10 @@
+ #define VMADDR_PORT_ANY ((uint32_t)-1)
+ #define VMADDR_CID_HOST 2U
+ 
++/* CTL_MACHDEP selectors of the wasm port for boot-time exports. */
++#define KW9P_EXPORT 0x3950
++#define KW9P_STATUS 0x3951
++
+ struct sockaddr_vm {
+ 	uint8_t svm_len;
+ 	sa_family_t svm_family;
+-- 
+2.53.0
+

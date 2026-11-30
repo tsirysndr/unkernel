@@ -44,6 +44,7 @@ def devices():
     node("stderr", "char", 22, 2, 0o666)
     for i in range(64):
         node(f"fd/{i}", "char", 22, i, 0o666)
+    node("fuse0", "char", 92, 0, 0o600)
     node("bpf", "char", 23, 0, 0o600)
     for i in range(4):
         node(f"tun{i}", "char", 40, i, 0o600)

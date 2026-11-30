@@ -14,6 +14,7 @@
 #                               and openbsd-mp32.wasm
 #   kernel/openbsd.sh rootfs    vendor/build/openbsd/root.fs: FFS image of the base set's
 #                               /bin and /sbin (static), for rd0
+#   kernel/openbsd.sh kw9p      build the OpenBSD/arm64 guest 9P mount helper
 #   kernel/openbsd.sh image     vendor/build/openbsd/openbsd.img: FFS disk of the base set
 #   kernel/openbsd.sh all       src, tools, kernel, rootfs, image
 #   kernel/openbsd.sh run [ARGS]  boot single-user from root.fs on the SDK host
@@ -150,15 +151,37 @@ kernel_args() {
 	fi
 }
 
+fetch_set() {
+	archive=$1
+	if [ ! -f "$archive" ] || [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" != "$3" ]; then
+		curl -fL -o "$archive.tmp" "$2"
+		[ "$(shasum -a 256 "$archive.tmp" | cut -d' ' -f1)" = "$3" ] ||
+			{ echo "$archive: checksum mismatch" >&2; exit 1; }
+		mv "$archive.tmp" "$archive"
+	fi
+}
+
 fetch_base() {
 	mkdir -p "$out"
 	set=$out/base80.tgz
-	if [ ! -f "$set" ] || [ "$(shasum -a 256 "$set" | cut -d' ' -f1)" != "$BASE_SHA256" ]; then
-		curl -fL -o "$set.tmp" "$BASE_URL"
-		[ "$(shasum -a 256 "$set.tmp" | cut -d' ' -f1)" = "$BASE_SHA256" ] ||
-			{ echo "base80.tgz: checksum mismatch" >&2; exit 1; }
-		mv "$set.tmp" "$set"
-	fi
+	fetch_set "$set" "$BASE_URL" "$BASE_SHA256"
+}
+
+do_kw9p() {
+	fetch_base
+	# Development headers are in comp; the guest's shared libraries and
+	# startup objects come from the same base set as its root filesystem.
+	fetch_set "$out/comp80.tgz" "${COMP_URL:-${BASE_URL%/*}/comp80.tgz}" \
+	    7552eaf6ee6c607a3fb174e0a77efcd40aa6c62540884069cf2dffc7b8c0c10d
+	sysroot=$out/kw9p-sysroot
+	mkdir -p "$sysroot"
+	tar xzf "$out/comp80.tgz" -C "$sysroot" ./usr/include
+	tar xzf "$set" -C "$sysroot" ./usr/lib/crt0.o ./usr/lib/crtbegin.o ./usr/lib/crtend.o \
+	    ./usr/lib/libfuse.so.4.0 ./usr/lib/libc.so.104.0
+	cp "$src/sys/sys/vsock.h" "$sysroot/usr/include/sys/vsock.h"
+	"$LLVM_BIN/clang" --target=aarch64-unknown-openbsd --sysroot="$sysroot" \
+	    -O2 -Wall -Werror -fuse-ld=lld -nodefaultlibs "$root/guest/openbsd/mount_kw9p.c" \
+	    -Wl,-l:libfuse.so.4.0,-l:libc.so.104.0 -o "$out/mount_kw9p"
 }
 
 # An FFS2 image of STAGE (SIZE), with owners, modes and device nodes from
@@ -204,7 +227,7 @@ do_rootfs() {
 # macOS an APFS sparse image; elsewhere the file system is case-sensitive
 # already, so a directory of $out).
 do_image() {
-	fetch_base
+	do_kw9p
 	if [ "$(uname)" = Darwin ]; then
 		vol=$out/stage.sparseimage
 		mnt=$out/stage
@@ -225,6 +248,10 @@ do_image() {
 	tar xzf "$stage/var/sysmerge/etc.tgz" -C "$stage"
 	chmod -R u+rwX "$stage"
 	rm -rf "$stage/usr/share/relink"
+	mkdir -p "$stage/usr/include/sys"
+	cp "$src/sys/sys/vsock.h" "$stage/usr/include/sys/vsock.h"
+	install -m 755 "$out/mount_kw9p" "$stage/sbin/mount_kw9p"
+	echo /sbin/mount_kw9p >> "$stage/etc/rc.local"
 	echo openbsd > "$stage/etc/myname"
 	cat > "$stage/etc/fstab" <<'FSTAB'
 /dev/kwd0a / ffs rw 1 1
@@ -296,11 +323,12 @@ case "${1:-all}" in
 src) do_src ;;
 tools) do_tools ;;
 kernel) do_kernel ;;
+kw9p) do_kw9p ;;
 rootfs) do_rootfs ;;
 image) do_image ;;
 all) do_src; do_tools; do_kernel; do_rootfs; do_image ;;
 run) shift; do_run "$@" ;;
 boot) shift; do_boot "$@" ;;
 export) do_export ;;
-*) echo "usage: $0 src|tools|kernel|rootfs|image|all|run [ARGS]|boot [ARGS]|export" >&2; exit 2 ;;
+*) echo "usage: $0 src|tools|kernel|kw9p|rootfs|image|all|run [ARGS]|boot [ARGS]|export" >&2; exit 2 ;;
 esac
