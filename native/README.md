@@ -46,14 +46,25 @@ kernel’s bundled template, or `vendor/build/disk/kwdata.kwsparse.gz`, in
 that order. Later boots reuse the file. Add `--snapshot` to discard that
 session’s writes on exit.
 
-Networking starts automatically using `gvproxy` on PATH.
-Use `--net qemu` to select `qemu-system-aarch64` or `--net none` to boot offline.
+Pass `--net user` to run networking inside the Rust process. Guests
+get IPv4 over Ethernet, DHCP (`10.0.2.15/24`), a gateway at `10.0.2.2`,
+and DNS forwarding at `10.0.2.3`. TCP and UDP to the gateway reach host
+loopback. External ping uses the host’s unprivileged ICMP datagram socket
+where permitted. Use `--net-mtu N` to set the user network MTU (576–1500).
+
+| Option | What it uses |
+| --- | --- |
+| `--net user` | In-process Rust networking |
+| `--net-wisp URL` | A Wisp v1 relay at a `ws://` or `wss://` URL. The Rust client opens a WebSocket per TCP or UDP flow. Guest DNS returns synthetic IPv4 addresses and the relay resolves names. UDP requires relay support. |
+| `--net gvproxy` or `--net qemu` | A managed `gvproxy` or `qemu-system-aarch64` executable on PATH |
+| `--net none` | Offline boot |
+
 Wasmtime compiles the kernel before starting the network helper and caches
 the native code for later boots. Kernel loading reports progress only if it takes
 ten seconds. To do the first compilation ahead of time, run
 `"$runner" precompile vendor/build/freebsd/freebsd32.wasm` on the boot host.
 Pass the SMP kernel to precompile when using multiple CPUs.
-Each session owns its backend and private socket directory. A supervisor
+Each gvproxy or QEMU session owns its backend and private socket directory. A supervisor
 reaps that backend and removes the directory when the runner exits, including
 after a crash or SIGKILL.
 
@@ -73,7 +84,7 @@ ports.
 | `unkernel-runtime` | Wasmtime instances, SMP, scheduler, guest JIT and host imports |
 | `unkernel-kernel` | Prepare kernel Wasm with Binaryen and export the scheduler’s unwind memory |
 | `unkernel-disk` | Raw image I/O and the in-memory write overlay for `--snapshot` |
-| `unkernel-net` | QEMU and gvproxy supervision, Unix sockets and Ethernet framing |
+| `unkernel-net` | User-mode networking, Wisp, managed backends and Ethernet framing |
 | `unkernel-console` | Host terminal mode, dimensions and scripted input |
 
 ```mermaid
