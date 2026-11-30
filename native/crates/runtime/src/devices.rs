@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 use anyhow::{Context, Result, ensure};
-use std::fs::File;
-use std::os::unix::fs::FileExt;
+use unkernel_disk::Disk;
 
 use crate::ram::Ram;
 
@@ -17,36 +16,26 @@ pub fn put(b: &mut Ram<'_>, p: usize, data: &[u8]) -> Result<()> {
     b.put(p, data)
 }
 
-pub struct Disk {
-    pub file: File,
-    pub size: u64,
-    pub readonly: bool,
-}
-
-pub fn block_submit(b: &mut Ram<'_>, disks: &[Disk], p: usize) -> Result<i32> {
+pub fn block_submit(b: &mut Ram<'_>, disks: &mut [Disk], p: usize) -> Result<i32> {
     ensure!(p <= b.len().saturating_sub(32), "invalid kwblk request");
-    let Some(disk) = disks.get(read32(b, p)? as usize) else {
+    let Some(disk) = disks.get_mut(read32(b, p)? as usize) else {
         return Ok(-19);
     };
     let op = read32(b, p + 4)?;
     if op == 2 {
-        return Ok(if disk.readonly || disk.file.sync_data().is_ok() {
-            0
-        } else {
-            -5
-        });
+        return Ok(if disk.flush().is_ok() { 0 } else { -5 });
     }
     if op > 1 {
         return Ok(-95);
     }
-    if op == 1 && disk.readonly {
+    if op == 1 && disk.readonly() {
         return Ok(-30);
     }
     let Some(mut off) = read64(b, p + 8)?.checked_mul(512) else {
         return Ok(-5);
     };
     let bytes = read64(b, p + 16)?;
-    if off.checked_add(bytes).is_none_or(|end| end > disk.size) {
+    if off.checked_add(bytes).is_none_or(|end| end > disk.size()) {
         return Ok(-5);
     }
     let mut segments = Vec::new();
@@ -69,10 +58,10 @@ pub fn block_submit(b: &mut Ram<'_>, disks: &[Disk], p: usize) -> Result<i32> {
         let n = seg.len();
         let result = if op == 0 {
             match &mut *b {
-                Ram::Private(ram) => disk.file.read_exact_at(&mut ram[seg], off),
+                Ram::Private(ram) => disk.read(&mut ram[seg], off),
                 Ram::Shared(_) => {
                     let mut tmp = vec![0; n];
-                    let result = disk.file.read_exact_at(&mut tmp, off);
+                    let result = disk.read(&mut tmp, off);
                     if result.is_ok() {
                         b.put(seg.start, &tmp)?
                     }
@@ -80,7 +69,7 @@ pub fn block_submit(b: &mut Ram<'_>, disks: &[Disk], p: usize) -> Result<i32> {
                 }
             }
         } else {
-            disk.file.write_all_at(&b.bytes(seg.start, n)?, off)
+            disk.write(&b.bytes(seg.start, n)?, off)
         };
         if result.is_err() {
             return Ok(-5);
