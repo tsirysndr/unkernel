@@ -207,7 +207,10 @@ look around).
     as a trust cache would.
   - Exec never asks taskgated about an image (`process_signature`). AMFI
     would have marked the signature CS_SIGNED; without that, every exec
-    waits on taskgated, taskgated's own exec included.
+    waits on taskgated, taskgated's own exec included. An image with a
+    signature blob is marked CS_SIGNED | CS_VALID there instead, as
+    `csproc_get_blob` (csops: a process's entitlements, which
+    SecTaskLoadEntitlements must get, or securityd aborts) requires.
   - Static Mach-O executables are allowed.
   - Audit is configured in (launchd needs `setaudit`).
 
@@ -246,9 +249,19 @@ functions, as `if_fake.c` builds one. The host's stack has fixed
 addresses (js.md, Network), so launchd's `com.unkernel.network` job runs
 `/usr/libexec/kw-network` (`kernel/tools/xnu-root/libexec`): en0 is
 10.0.2.15/24, the default route 10.0.2.2, `/etc/resolv.conf` names
-10.0.2.3; there is no configd or DHCP client. `ping 10.0.2.2`, `dig` and
-`nslookup` work; `getaddrinfo` (so `ping example.com`) goes through
-libinfo to mDNSResponder, which is not running (open). Device switch
+10.0.2.3; there is no DHCP client. configd runs, from its preferences
+(`xnu-root/Library/Preferences/SystemConfiguration/preferences.plist`:
+one manual service on en0; without them it makes a DHCP set and its
+IPMonitor removes the default route) and only the network's plug-ins
+(the built-in ones and IPConfiguration; PrinterNotifications crashed
+it). Its IPConfiguration and InterfaceNamer wait for IOKit network
+interfaces, which en0 is not, so kw-network publishes the service's
+state (IPv4, DNS, en0's link) in the dynamic store once configd
+answers; IPMonitor then publishes the DNS configuration (`scutil
+--dns`) that libinfo and mDNSResponder resolve with. mDNSResponder
+needs securityd at start (SecKeychainAddCallback: -50 without it) and
+securityd the Security framework's bundle on disk and its own
+entitlements (csops: CS_SIGNED, below); both are in the image. Device switch
 entries kexts register are retyped (`cdevsw_add`, `bdevsw_add`): the
 SDK's macros put `enodev()` in every slot, and `mmread`/`mmwrite` take
 the three arguments the switch passes.
@@ -393,8 +406,9 @@ Boot args (`osfmk/wasm/trap.c`, `intr.c`):
   (`OSMemberFunctionCast`) trap on wasm when run: `IOServicePM::
   gatedSerialize` (ioreg, `top`) takes the padding arguments now;
   `idleTimerExpired` and `settleTimerExpired` do not yet.
-- Names resolve with `dig` and `nslookup`, not through libinfo (no
-  mDNSResponder).
+- securityd (for mDNSResponder) is young: it runs from the image's
+  Security framework bundle and the MDS databases it builds at first
+  start; the system keychain and `/var/db/SystemKey` are not copied.
 - The kext CPU runs without the JIT (`kw_set_jit`): the host's slots
   are one CPU's per instance.
 - `MEM` is 2048 by default: XNU sizes its kmem ranges from the memory

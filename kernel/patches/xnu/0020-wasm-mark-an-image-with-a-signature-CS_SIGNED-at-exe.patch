@@ -1,0 +1,42 @@
+From cfb907cec3a3e5871b28b8878fb520e94194f610 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 10:31:18 +0300
+Subject: [PATCH] wasm: mark an image with a signature CS_SIGNED at exec, as
+ AMFI would
+
+csproc_get_blob finds a process's signature blob only with CS_SIGNED,
+which AMFI sets on validation and nothing set here: csops failed with
+EBADEXEC for every process's entitlements (CS_OPS_DER_ENTITLEMENTS_BLOB),
+and securityd, whose SecTaskLoadEntitlements must get its own, aborted
+at start. process_signature marks an image whose text vnode has a blob
+CS_SIGNED | CS_VALID where it skips taskgated.
+---
+ bsd/kern/kern_exec.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 0951ff1..14b5be3 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7896,8 +7896,17 @@ process_signature(proc_t p, struct image_params *imgp)
+ 	/*
+ 	 * No AMFI (bsd/dev/wasm/kw_amfi.c) marks validated signatures
+ 	 * CS_SIGNED, so every exec would ask taskgated, taskgated's own
+-	 * included, and deadlock. Nothing enforces signatures here: skip it.
++	 * included, and deadlock. Nothing enforces signatures here: skip it,
++	 * and mark an image with a signature CS_SIGNED as AMFI would, so that
++	 * csproc_get_blob finds it (csops: the entitlements, which
++	 * SecTaskLoadEntitlements must get, or securityd aborts at start).
+ 	 */
++	if (p->p_textvp != NULLVP &&
++	    ubc_cs_blob_get(p->p_textvp, -1, -1, p->p_textoff) != NULL) {
++		proc_lock(p);
++		proc_csflags_set(p, CS_SIGNED | CS_VALID);
++		proc_unlock(p);
++	}
+ 	error = 0;
+ 	goto done;
+ #endif /* __wasm__ */
+-- 
+2.53.0
+
