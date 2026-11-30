@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 pub mod ethernet;
+mod user;
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
@@ -17,6 +18,8 @@ use std::{
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
 pub enum Backend {
+    /// In-process IPv4 NAT with DHCP and DNS.
+    User,
     Qemu,
     Gvproxy,
     None,
@@ -24,12 +27,25 @@ pub enum Backend {
 
 // The supervisor owns the backend and its files. Its stdin is a private
 // lifetime pipe: the OS closes it even if the runner aborts or gets SIGKILL.
-pub struct Network(Child);
+pub enum Network {
+    Managed(ManagedNetwork),
+    User(tokio::task::JoinHandle<()>),
+}
 
-impl Drop for Network {
+pub struct ManagedNetwork(Child);
+
+impl Drop for ManagedNetwork {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
         let _ = self.0.wait();
+    }
+}
+
+impl Drop for Network {
+    fn drop(&mut self) {
+        if let Self::User(task) = self {
+            task.abort();
+        }
     }
 }
 
@@ -37,6 +53,29 @@ pub async fn connect(
     backend: Backend,
     external: Option<&Path>,
 ) -> Result<(Option<Network>, Option<UnixStream>)> {
+    connect_with_options(backend, external, None, None).await
+}
+
+pub async fn connect_with_options(
+    backend: Backend,
+    external: Option<&Path>,
+    wisp: Option<&str>,
+    mtu: Option<u16>,
+) -> Result<(Option<Network>, Option<UnixStream>)> {
+    if let Some(mtu) = mtu {
+        anyhow::ensure!(
+            (576..=1500).contains(&mtu),
+            "MTU must be between 576 and 1500"
+        );
+        anyhow::ensure!(
+            external.is_none() && (wisp.is_some() || backend == Backend::User),
+            "--net-mtu requires user or Wisp networking"
+        );
+    }
+    if wisp.is_some() || backend == Backend::User {
+        let (task, stream) = user::start(wisp, mtu.unwrap_or(1500))?;
+        return Ok((Some(Network::User(task)), Some(stream)));
+    }
     if let Some(path) = external {
         return Ok((
             None,
@@ -54,23 +93,20 @@ pub async fn connect(
         .stdout(Stdio::piped())
         .spawn()
         .context("start network supervisor")?;
-    let mut network = Network(child);
+    let mut network = ManagedNetwork(child);
+    let child = &mut network.0;
     let mut line = String::new();
-    let pipe = network
-        .0
-        .stdout
-        .take()
-        .context("missing supervisor output")?;
+    let pipe = child.stdout.take().context("missing supervisor output")?;
     let count = io::BufReader::new(pipe).read_line(&mut line)?;
     anyhow::ensure!(count != 0, "{backend:?} supervisor failed to start");
     let path = PathBuf::from(line.trim_end());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(status) = network.0.try_wait()? {
+        if let Some(status) = child.try_wait()? {
             bail!("{backend:?} exited during network startup ({status})");
         }
         match UnixStream::connect(&path) {
-            Ok(stream) => return Ok((Some(network), Some(stream))),
+            Ok(stream) => return Ok((Some(Network::Managed(network)), Some(stream))),
             Err(e)
                 if matches!(
                     e.kind(),
@@ -85,7 +121,10 @@ pub async fn connect(
 }
 
 pub fn supervise(backend: Backend) -> Result<()> {
-    anyhow::ensure!(backend != Backend::None, "missing managed backend");
+    anyhow::ensure!(
+        matches!(backend, Backend::Gvproxy | Backend::Qemu),
+        "missing managed backend"
+    );
     // A short path fits sockaddr_un even on hosts with long TMPDIR names.
     let dir = tempfile::Builder::new()
         .prefix("unkernel-net-")
@@ -135,7 +174,7 @@ pub fn supervise(backend: Backend) -> Result<()> {
                 .arg(format!("unix://{}", path.display()));
             cmd
         }
-        Backend::None => unreachable!(),
+        Backend::None | Backend::User => unreachable!(),
     };
     let mut child = cmd
         .stdin(Stdio::null())
