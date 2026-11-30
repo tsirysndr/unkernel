@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 pub mod ethernet;
+mod tailnet;
 mod user;
+pub use tailnet::Tailnet;
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
@@ -29,6 +31,7 @@ pub enum Backend {
 // lifetime pipe: the OS closes it even if the runner aborts or gets SIGKILL.
 pub enum Network {
     Managed(ManagedNetwork),
+    Tailnet(TailnetProcess),
     User(tokio::task::JoinHandle<()>),
 }
 
@@ -37,6 +40,15 @@ pub struct ManagedNetwork(Child);
 impl Drop for ManagedNetwork {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+pub struct TailnetProcess(Child);
+
+impl Drop for TailnetProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
@@ -53,13 +65,14 @@ pub async fn connect(
     backend: Backend,
     external: Option<&Path>,
 ) -> Result<(Option<Network>, Option<UnixStream>)> {
-    connect_with_options(backend, external, None, None).await
+    connect_with_options(backend, external, None, &Tailnet::default(), None).await
 }
 
 pub async fn connect_with_options(
     backend: Backend,
     external: Option<&Path>,
     wisp: Option<&str>,
+    tailnet: &Tailnet,
     mtu: Option<u16>,
 ) -> Result<(Option<Network>, Option<UnixStream>)> {
     if let Some(mtu) = mtu {
@@ -68,9 +81,13 @@ pub async fn connect_with_options(
             "MTU must be between 576 and 1500"
         );
         anyhow::ensure!(
-            external.is_none() && (wisp.is_some() || backend == Backend::User),
-            "--net-mtu requires user or Wisp networking"
+            external.is_none() && (tailnet.enabled() || wisp.is_some() || backend == Backend::User),
+            "--net-mtu requires user, Wisp or Tailscale networking"
         );
+    }
+    if tailnet.enabled() {
+        let (child, stream) = tailnet.start(wisp, mtu).await?;
+        return Ok((Some(Network::Tailnet(child)), Some(stream)));
     }
     if wisp.is_some() || backend == Backend::User {
         let (task, stream) = user::start(wisp, mtu.unwrap_or(1500))?;
