@@ -13,3 +13,4 @@ tmp/
 /gleam/build/
 /purescript/.spago/
 /purescript/output/
+/target/

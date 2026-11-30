@@ -239,6 +239,8 @@ kernel panic, 254 wasm trap, 255 fatal error. The CLI is built on the
 mounts](#mount-host-files) and `--forward` its
 [`vm.connect()`](#talk-over-vsock).
 
+An optional [native Rust CLI](native/README.md) embeds Wasmtime and Tokio for single-CPU and SMP kernels.
+
 ## 🔍 How it works
 
 Most "Linux in the browser" projects take one of three approaches:
