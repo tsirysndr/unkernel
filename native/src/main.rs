@@ -42,6 +42,9 @@ enum Command {
 
 #[derive(clap::Args, Default)]
 pub struct SessionOptions {
+    /// Print per-CPU guest JIT counters on exit.
+    #[arg(long)]
+    pub stats: bool,
     /// Keep guest disk writes in memory until exit.
     #[arg(long)]
     pub snapshot: bool,
@@ -104,6 +107,11 @@ async fn run(options: Run) -> Result<u8> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let timeout = options.session.timeout;
+    let stats = options
+        .session
+        .stats
+        .then(unkernel_runtime::stats::JitStats::default);
+    let jit_enabled = options.jit;
     let session = async {
         let path = options.kernel.clone();
         let start = Instant::now();
@@ -130,6 +138,7 @@ async fn run(options: Run) -> Result<u8> {
             skip_embedded_initrd: options.skip_embedded_initrd,
             disk: options.disk,
             jit: options.jit,
+            stats: stats.clone(),
             snapshot: options.session.snapshot,
             data: options.session.data,
             data_template: options.session.data_template,
@@ -139,13 +148,35 @@ async fn run(options: Run) -> Result<u8> {
         };
         tokio::task::spawn_blocking(move || boot(guest, kernel, stream)).await?
     };
-    tokio::select! {
+    let result = tokio::select! {
         code = session => code,
         _ = tokio::time::sleep(Duration::from_secs(timeout)), if timeout != 0 => Ok(124),
         _ = term.recv() => Ok(143),
         _ = interrupt.recv() => Ok(130),
         _ = hangup.recv() => Ok(129),
+    };
+    if let Some(report) = stats {
+        for (cpu, s) in report.snapshot() {
+            let state = if !jit_enabled {
+                "disabled"
+            } else if !s.requested && s.installed == 0 && s.failed == 0 {
+                "unused"
+            } else {
+                "enabled"
+            };
+            eprintln!(
+                "[jit cpu{cpu}] {state} installed={} reused={} failed={} freed={} live={} peak_live={} install_ms={:.2}",
+                s.installed,
+                s.reused,
+                s.failed,
+                s.freed,
+                s.live,
+                s.peak_live,
+                s.install_time.as_secs_f64() * 1000.0
+            );
+        }
     }
+    result
 }
 
 fn main() -> Result<std::process::ExitCode> {
