@@ -171,9 +171,14 @@ mkdir -p "$mnt/System/Library/xpc" "$mnt/System/Library/LaunchDaemons"
 cp "$cfg/LaunchDaemons/"*.plist "$mnt/System/Library/LaunchDaemons/"
 # The network job's script (en0 at the host stack's fixed addresses).
 cp -p "$cfg/libexec/kw-network" "$mnt/usr/libexec/kw-network"
-# configd's plugins (IPMonitor publishes the DNS configuration libinfo and
-# mDNSResponder resolve with, from the store the network job fills).
+# configd's plugins, and its network preferences: one manual service on
+# en0 at the host stack's addresses, which IPConfiguration applies and
+# IPMonitor publishes (the DNS configuration libinfo and mDNSResponder
+# resolve with). Without them configd runs DHCP on en0 and takes the
+# address away.
 cp -Rp /System/Library/SystemConfiguration "$mnt/System/Library/" 2>/dev/null || true
+mkdir -p "$mnt/Library/Preferences/SystemConfiguration"
+cp "$cfg/Library/Preferences/SystemConfiguration/preferences.plist" "$mnt/Library/Preferences/SystemConfiguration/"
 for l in $(grep -v '^#' "$cfg/daemons"); do
 	cp "/System/Library/LaunchDaemons/$l.plist" "$mnt/System/Library/LaunchDaemons/" 2>/dev/null || true
 done
