@@ -65,6 +65,19 @@ synchronous positional I/O through the kwblk protocol. The Ethernet option
 four-byte big-endian length followed by the Ethernet payload). The user
 supplies the network backend and its subnet.
 
+For a backend with the gateway and DNS server expected by the XNU image,
+run this in a separate terminal. QEMU supplies only the Ethernet backend.
+
+```sh
+qemu-system-aarch64 -machine none -nodefaults -display none -monitor none -serial none \
+  -netdev user,id=outside \
+  -netdev stream,id=inside,server=on,addr.type=unix,addr.path="$PWD/vendor/build/native/net.sock" \
+  -netdev hubport,id=wan,hubid=0,netdev=outside \
+  -netdev hubport,id=lan,hubid=0,netdev=inside
+```
+
+Pass `--net-socket "$PWD/vendor/build/native/net.sock"` to `run`.
+
 ## Multiple CPUs
 
 Prepare the SMP build of the selected kernel and pass the desired CPU count
