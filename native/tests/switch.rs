@@ -39,6 +39,10 @@ fn interleaved_kernel_stacks() {
 }
 
 fn run(wat: &str, cpus: u32) {
+    run_with_args(wat, cpus, &[]);
+}
+
+fn run_with_args(wat: &str, cpus: u32, args: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("switch.wat");
     let output = dir.path().join("switch.wasm");
@@ -59,6 +63,7 @@ fn run(wat: &str, cpus: u32) {
             .arg("run")
             .arg(output)
             .args(["--mem", "4", "--cpus", &cpus.to_string()])
+            .args(args)
             .stdin(Stdio::null())
             .status()
             .unwrap()
@@ -98,4 +103,69 @@ fn concurrent_guest_cpus() {
         (loop $park (br $park))))"#,
         2,
     );
+}
+
+/// The same slot can be recompiled before kwemu frees it. A failed install
+/// must leave the current function callable, and free must recover the stub.
+#[test]
+fn guest_jit_slot_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("region.wat");
+    let output = dir.path().join("region.wasm");
+    fs::write(
+        &input,
+        r#"(module
+      (import "env" "memory" (memory 1))
+      (import "env" "table" (table 2 funcref))
+      (func (export "f") (param i64 i64 i64 i64) (result i64)
+        (i64.load (i32.const 256))))"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("wasm-opt")
+            .arg(&input)
+            .arg("-o")
+            .arg(&output)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bytes = fs::read(output).unwrap();
+    let data = bytes
+        .iter()
+        .map(|b| format!("\\{b:02x}"))
+        .collect::<String>();
+    let kernel = format!(
+        r#"(module
+      (type $region (func (param i64 i64 i64 i64) (result i64)))
+      (import "env" "memory" (memory 1))
+      (import "unkernel" "kw_host_jit_caps" (func $caps (result i32)))
+      (import "unkernel" "kw_host_jit_compile" (func $compile (param i64 i64 i32 i32) (result i32)))
+      (import "unkernel" "kw_host_jit_free" (func $free (param i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (global (export "wasm_host_irqs") i32 (i32.const 0))
+      (table (export "__indirect_function_table") 2 funcref)
+      (elem (i32.const 1) $stub)
+      (data (i32.const 512) "{data}")
+      (func $stub (type $region) (param i64 i64 i64 i64) (result i64) (i64.const 7))
+      (func $check (param i32) (if (i32.eqz (local.get 0)) (then unreachable)))
+      (func $call (result i64) (call_indirect (type $region)
+         (i64.const 0) (i64.const 0) (i64.const 0) (i64.const 0) (i32.const 1)))
+      (func $install (param i64) (result i32)
+         (call $compile (local.get 0) (i64.const {len}) (i32.const 1) (i32.const 0)))
+      (func (export "ret_from_fork") (param i64 i64) unreachable)
+      (func (export "_start")
+         (call $check (i32.eq (call $caps) (i32.const 51)))
+         (i64.store (i32.const 256) (i64.const 42))
+         (call $check (i32.eqz (call $install (i64.const 512))))
+         (call $check (i64.eq (call $call) (i64.const 42)))
+         (call $check (i32.eqz (call $install (i64.const 512))))
+         (call $check (i32.lt_s (call $install (i64.const 0)) (i32.const 0)))
+         (call $check (i64.eq (call $call) (i64.const 42)))
+         (call $free (i32.const 1))
+         (call $check (i64.eq (call $call) (i64.const 7)))
+         (call $exit (i32.const 0))))"#,
+        len = bytes.len()
+    );
+    run_with_args(&kernel, 1, &["--jit"]);
 }
