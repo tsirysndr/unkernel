@@ -28,19 +28,11 @@ const IDLE: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(15);
 const MAX_FLOWS: usize = 1024;
 
-pub fn start(wisp: Option<&str>, mtu: u16) -> Result<(tokio::task::JoinHandle<()>, UnixStream)> {
-    if let Some(url) = wisp {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        let req = url.into_client_request().context("invalid Wisp URL")?;
-        anyhow::ensure!(
-            matches!(req.uri().scheme_str(), Some("ws" | "wss")) && req.uri().host().is_some(),
-            "expected ws:// or wss:// Wisp endpoint"
-        );
-    }
+pub fn start(wisp: &[String], mtu: u16) -> Result<(tokio::task::JoinHandle<()>, UnixStream)> {
     let (guest, host) = UnixStream::pair()?;
     host.set_nonblocking(true)?;
     let host = tokio::net::UnixStream::from_std(host)?;
-    let endpoint = wisp.map(wisp::Client::new).map(Arc::new);
+    let endpoint = (!wisp.is_empty()).then(|| Arc::new(wisp::Client::new(wisp.to_vec())));
     let task = tokio::spawn(async move {
         if let Err(e) = run(host, endpoint, mtu).await {
             eprintln!("user networking: {e:#}");

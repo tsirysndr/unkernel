@@ -44,9 +44,9 @@ enum Command {
 pub struct SessionOptions {
     #[command(flatten)]
     pub tailnet: network::Tailnet,
-    /// Route guest TCP and UDP through a Wisp v1 WebSocket relay.
+    /// Route guest TCP and UDP through a Wisp v1 WebSocket relay. Repeat to race relays.
     #[arg(long, value_name = "URL", conflicts_with = "net")]
-    pub net_wisp: Option<String>,
+    pub net_wisp: Vec<String>,
     /// Set the IPv4 user network and DHCP interface MTU (576–1500).
     #[arg(long, value_parser = clap::value_parser!(u16).range(576..=1500))]
     pub net_mtu: Option<u16>,
@@ -139,7 +139,7 @@ async fn run(options: Run) -> Result<u8> {
                 network::Backend::None
             }),
             options.net_socket.as_deref(),
-            options.session.net_wisp.as_deref(),
+            &options.session.net_wisp,
             &options.session.tailnet,
             options.session.net_mtu,
         )
