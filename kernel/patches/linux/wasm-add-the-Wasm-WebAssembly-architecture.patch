@@ -185,7 +185,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/irq.h              |   59 ++
  arch/wasm/include/asm/irq_work.h         |   15 +
  arch/wasm/include/asm/irqflags.h         |   98 ++
- arch/wasm/include/asm/kw_emu.h           |  246 +++++
+ arch/wasm/include/asm/kw_emu.h           |  264 +++++
  arch/wasm/include/asm/kwcpu.h            |   23 +
  arch/wasm/include/asm/kwprof.h           |  106 ++
  arch/wasm/include/asm/linkage.h          |   15 +
@@ -269,7 +269,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10441 insertions(+)
+ 106 files changed, 10459 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -1473,7 +1473,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/kw_emu.h
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,264 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Contract between the wasm Linux kernel (arch side) and the guest CPU
@@ -1556,7 +1556,7 @@ new file mode 100644
 +extern "C" {
 +#endif
 +
-+#define KW_ABI_VERSION 4
++#define KW_ABI_VERSION 5
 +
 +/*
 + * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
@@ -1577,6 +1577,9 @@ new file mode 100644
 +	uint32_t _pad;
 +	uint64_t tpidr_el0;
 +	uint64_t v[32][2] __attribute__((aligned(16)));
++	uint64_t tpidrro_el0; /* TPIDRRO_EL0, read-only from EL0 (Darwin's
++				 thread pointer); 0 for kernels that do not use it */
++	uint64_t _pad2;
 +} __attribute__((aligned(16)));
 +
 +enum kw_event_kind {
@@ -1683,6 +1686,13 @@ new file mode 100644
 +#define KW_ISA_SHA512	(1ULL << 6)	/* SHA512H, SHA512H2, SHA512SU0/1 (HWCAP_SHA512);
 +					   needs KW_ISA_SHA2: kw_set_isa drops it without */
 +#define KW_ISA_SHA3	(1ULL << 7)	/* EOR3, BCAX, RAX1, XAR (HWCAP_SHA3) */
++#define KW_ISA_PAUTH	(1ULL << 8)	/* pointer authentication (FEAT_PAuth) with
++					   no key: PAC* leave the pointer as it is,
++					   AUT* always succeed (Darwin's arm64e) */
++#define KW_ISA_LRCPC	(1ULL << 9)	/* LDAPR, LDAPRB, LDAPRH (HWCAP_LRCPC) */
++#define KW_ISA_TBI	(1ULL << 10)	/* Top Byte Ignore: data addresses' bits 63..56
++					   are not translated (TCR_EL1.TBI0); a fault
++					   reports the address without them */
 +
 +/* The KW_ISA_* features this kwemu build implements. */
 +uint64_t kw_isa_supported(void);
@@ -1703,6 +1713,14 @@ new file mode 100644
 + * all decoded code. Call it before the first kw_run on the new instance.
 + */
 +void kw_host_reset(struct kw_cpu *cpu);
++
++/*
++ * Whether this CPU compiles with the JIT tier (below), when one is built in:
++ * a second struct kw_cpu on the same host (a kernel that runs guest code of
++ * its own on another one) must not, since the host's slots belong to one
++ * CPU per instance. Compiled and decoded code is dropped. On by default.
++ */
++void kw_set_jit(struct kw_cpu *cpu, uint32_t on);
 +
 +/*
 + * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
