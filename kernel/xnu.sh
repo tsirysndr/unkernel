@@ -247,6 +247,8 @@ do_boot() {
 		# The SMP kernel (KW_SMP=1 kernel/xnu.sh kernel) on N CPUs.
 		kernel_wasm=$out/obj-smp/RELEASE_ARM64_WASM/kernel.wasm
 		cpus="--cpus $CPUS"
+		# A secondary is a new instance of the module: longer than the 1 s default.
+		bootargs="$bootargs cpu_boot_timeout_secs=60"
 	fi
 	# shellcheck disable=SC2086
 	exec node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \

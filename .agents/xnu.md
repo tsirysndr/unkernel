@@ -244,6 +244,66 @@ entries kexts register are retyped (`cdevsw_add`, `bdevsw_add`): the
 SDK's macros put `enodev()` in every slot, and `mmread`/`mmwrite` take
 the three arguments the switch passes.
 
+## SMP
+
+`KW_SMP=1 kernel/xnu.sh kernel` builds the SMP kernel apart
+(`vendor/build/xnu/obj-smp`: `-matomics`, shared memory, kwemu's SMP
+build, 128-bit atomics under a lock, `kwkexts-smp.a`), and `CPUS=N
+kernel/xnu.sh boot` runs it on N module instances of one memory (js.md).
+One instance is one CPU: its wasm globals hold the current thread and
+`struct kw_pcpu` (`osfmk/wasm/kw_machdep.h`: kwemu, DAIF, cpu_data, the
+IRQ word, the idle state, the user pmap, the kext CPU, `in_user` and the
+TLB request counters). `ml_parse_cpu_topology` (cpu.c) takes the count
+from `wasm_cpu_count` (`cpus=N` caps it) before the zone and per-CPU
+areas are sized; `kw_cpus_start` (bsd_init) starts the secondaries with
+`wasm_cpu_start(cpu, idle)`, whose instance enters `kw_secondary_entry`
+and runs its idle thread.
+
+- Threads and stacks: a thread's wasm stack belongs to the host thread
+  that made it (cswitch.c). A fresh start binds the thread to that CPU
+  (`KW_TH_STAYS`, `bound_processor`) until a continuation drops the
+  stack; `thread_bind_internal` (sched_prim.c) keeps a thread with a
+  parked stack where it is whatever is asked, and `machine_stack_handoff`
+  frees the old thread (`kw_stack_handed_off`). `machine_set_current_thread`
+  gives the thread this CPU's cpu_data and per-CPU base (cpu_number()
+  and PERCPU_GET go through the thread) and checks that no other CPU
+  runs it (`kw_on_cpu`).
+- Interrupts: a secondary's host serves only the clock, random,
+  `fd_write`, yield, exit, the switch and the JIT; everything else (the
+  disks, the network, the console's reads, poll) runs on CPU 0: kwblk and
+  kwnet hand requests from other CPUs to their threads, which are bound
+  to CPU 0. IPIs are bits 24 and up of the target's IRQ word with
+  `memory.atomic.notify`; a secondary idles in `memory.atomic.wait32`
+  on its word (intr.c), CPU 0 in the host's poll. `cause_ast_check`,
+  `machine_signal_idle` and `machine_signal_idle_deferred` all send one:
+  the scheduler's deferred wake (CONFIG_SCHED_DEFERRED_AST) is not
+  optional, a no-op there stalls a woken thread until the next timer.
+- The pmap (pmap.c) has one spin lock (preemption off while held, as the
+  attribute functions are called with the page queues lock held in spin
+  mode) over the tables, the PV lists and the page attributes, recursive;
+  nothing blocks under it: table pages and PV entries come from a
+  reserve the wrappers fill first (`kw_tables_reserve`), and a body
+  that runs out returns `KERN_RESOURCE_SHORTAGE` for the wrapper to fill
+  and retry (`kw_tables_short`). A user pmap change asks the other CPUs
+  running it in user mode to flush (`kw_flush`: `tlb_req`, acknowledged
+  at their next user entry, trap.c). The user loop's fault path takes the
+  lock with interrupts on.
+- The kext CPU is one per CPU (`kw_pcpu()->kcpu`), made when a kext first
+  runs there, on the tables CPU 0 built.
+- Found on the way, each a cross-CPU corruption that looked like
+  something else: the port's `hw_lck_ticket_reserve_orig_allow_invalid`
+  (stubs.c) took tickets by 1 where the fast path takes them by
+  `HW_LCK_TICKET_LOCK_INCREMENT` (2 with CONFIG_PV_TICKET), so two
+  waiters matched one ticket; the console buffer (pe_wasm.c) and the
+  WASI scratch (wasi.c) were shared without a lock; LLVM's longjmp
+  argument block (libc.c) was one for all CPUs; the per-CPU page queue
+  heads (`vm_page_init_local_q`) were aligned to the cache line the
+  port reports (16) where packed pointers need 64; and the hang dump
+  took locks from the switch path.
+- Bring-up checks that stay, cheap: `hw_lock_unlock` of a lock the
+  thread does not hold panics (locks.c), as does a thread set current on
+  two CPUs (cswitch.c).
+
 ## Milestones
 
 As of 2026-11-29 on one CPU, an M-series Mac host with 1 GiB of guest
@@ -266,6 +326,10 @@ memory:
   mounts about 2 minutes in, launchd boots to the login prompt in about
   6 minutes, `mount` shows `/dev/disk1s1 on / (apfs, local, journaled)`,
   a file written and synced reads back, `sudo -n id` is root.
+- SMP (2026-11-30, `CPUS=2 ROOT=apfs`): both CPUs come up
+  (`hw.ncpu: 2`, `hw.activecpu: 2`), launchd boots to the login prompt
+  in about 6 minutes, two `yes` processes run in parallel (one CPU each,
+  `ps`), background jobs, ping and dig work.
 
 ## Running
 
@@ -273,14 +337,16 @@ memory:
 kernel/xnu.sh all                  # sources, kernel, image
 kernel/xnu.sh boot                 # multi-user to a console login: mac, no password
 kernel/xnu.sh boot --append "kw_trace=2 kw_hang=60"
+KW_SMP=1 kernel/xnu.sh kernel && CPUS=2 ROOT=apfs kernel/xnu.sh boot   # two CPUs
 ```
 
 Boot args (`osfmk/wasm/trap.c`, `intr.c`):
 
 - `kw_trace=1` logs exceptions. It exhausts Node's heap on long runs.
 - `kw_trace=2` also logs syscalls with their paths.
-- `kw_hang=SECONDS` dumps every thread with its user backtrace that long
-  after boot (`debug=0x8` for the console to carry it).
+- `kw_hang=SECONDS` dumps every thread with its user backtrace, and each
+  processor's state, that long after boot (`debug=0x8` for the console to
+  carry it); from idle or a user return, never from a switch.
 - `kw_ktrace=1` logs every call a kext makes into the kernel, with the
   strings of lookup-like calls; `kw_ktrace_kext=STR` only from kexts whose
   bundle ID contains STR. `kw_ktrace=2` runs kexts one instruction at a
@@ -298,13 +364,17 @@ Boot args (`osfmk/wasm/trap.c`, `intr.c`):
 - sudo is not in macOS's /usr/bin as copied. It is setuid root and not
   readable by an ordinary user, so the image has its configuration but not
   the program.
-- One CPU (`ml_set_max_cpus(1)`). Towards SMP: per-CPU state is held
-  per instance (wasm globals: the current thread and `struct kw_pcpu`,
-  locore.s), and `KW_SMP=1 kernel/xnu.sh kernel` builds the SMP kernel
-  (`vendor/build/xnu/obj-smp`: shared memory, wasm atomics, kwemu's SMP
-  build, 128-bit atomics under a lock), which `CPUS=N kernel/xnu.sh boot`
-  loads with `--cpus N`; it boots on one CPU, and the secondaries'
-  bring-up (`kw_secondary_start`) is not written.
+- SMP is young (SMP above): two CPUs boot to login and run processes
+  in parallel; more CPUs, long runs and the kext CPUs under load are
+  untested, and the JIT's host slots are still one CPU's. Seen once in
+  five runs under two `yes` processes: a mutex interlock timeout on both
+  CPUs with the lock word free (`lock_mtx.c`, the MCS handoff); a panic
+  now dumps every thread and processor (debug.c, `kw_dump_threads`) for
+  the next time.
+- `IOWorkLoop::Action`s cast from member functions of fewer arguments
+  (`OSMemberFunctionCast`) trap on wasm when run: `IOServicePM::
+  gatedSerialize` (ioreg, `top`) takes the padding arguments now;
+  `idleTimerExpired` and `settleTimerExpired` do not yet.
 - Names resolve with `dig` and `nslookup`, not through libinfo (no
   mDNSResponder).
 - The kext CPU runs without the JIT (`kw_set_jit`): the host's slots

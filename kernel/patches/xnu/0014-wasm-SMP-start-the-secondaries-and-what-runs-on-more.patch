@@ -1,0 +1,2685 @@
+From d7e82481fc7959a92910e61245d538bcaec451ae Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 04:13:33 +0300
+Subject: [PATCH] wasm: SMP: start the secondaries, and what runs on more than
+ one CPU
+
+The SMP kernel (KW_SMP) now brings its secondaries up and runs on them:
+CPUS=2 boots the APFS root to a login, hw.ncpu is 2, two processes run
+in parallel, one CPU each, with the network up. The UP kernel is as
+before.
+
+The CPUs: ml_parse_cpu_topology takes the count from the host before
+the zone and per-CPU areas are sized; kw_cpus_start (bsd_init) starts
+each secondary through wasm_cpu_start, whose instance enters
+kw_secondary_entry with its idle thread, its cpu_data in the per-CPU
+area, and its own kext CPU made when a kext first runs there. A
+secondary's host serves only the clock, random, writes, yield, exit,
+the switch and the JIT: kwblk and kwnet hand requests from other CPUs
+to their threads, bound to CPU 0. IPIs are bits of the target's IRQ
+word with memory.atomic.notify; a secondary idles in
+memory.atomic.wait32 on it. cause_ast_check, machine_signal_idle and
+machine_signal_idle_deferred all send one: the scheduler's deferred
+wake is not optional.
+
+Threads: a thread's wasm stack belongs to the host thread that made it
+(cswitch.c). A fresh start binds the thread to its CPU until a
+continuation drops the stack; thread_bind_internal keeps a thread with
+a parked stack where it is whatever is asked; machine_stack_handoff
+frees the old thread; machine_set_current_thread gives the thread this
+CPU's cpu_data and per-CPU base and checks that no other CPU runs it.
+
+The pmap: one spin lock (preemption off while held, as the attribute
+functions are called under the page queues lock in spin mode) over
+the tables, the PV lists and the page attributes; nothing blocks
+under it, table pages and PV entries come from a reserve the wrappers
+fill first, and a body that runs out is retried. A user pmap change
+asks the other CPUs running it in user mode to flush.
+
+Found on the way, each a cross-CPU corruption that looked like
+something else: the port's hw_lck_ticket_reserve_orig_allow_invalid
+took tickets by 1 where the fast path takes them by
+HW_LCK_TICKET_LOCK_INCREMENT, so two waiters matched one ticket; the
+console buffer and the WASI scratch were shared without a lock; LLVM's
+longjmp argument block was one for all CPUs; the per-CPU page queue
+heads were aligned to the 16-byte cache line the port reports where
+packed pointers need 64; and the hang dump took locks from the switch
+path (it runs from idle or a user return now, prints each processor,
+and a panic prints it too). hw_lock_unlock of a lock the thread does
+not hold panics. IOServicePM::gatedSerialize takes the padding
+arguments of an IOWorkLoop::Action (top, ioreg).
+---
+ bsd/dev/wasm/kwblk.c              |  98 +++--
+ bsd/dev/wasm/kwnet.c              |  55 ++-
+ bsd/kern/bsd_init.c               |   5 +
+ iokit/Kernel/IOServicePM.cpp      |   4 +
+ iokit/Kernel/IOServicePMPrivate.h |   5 +
+ osfmk/arm/thread.h                |   4 +
+ osfmk/arm64/pcb.c                 |   6 +
+ osfmk/arm64/sleh.c                |   4 +-
+ osfmk/kern/debug.c                |  11 +
+ osfmk/kern/locks.c                |  11 +
+ osfmk/kern/sched_prim.c           |  16 +
+ osfmk/vm/vm_resident.c            |   9 +
+ osfmk/wasm/cpu.c                  | 244 +++++++++++-
+ osfmk/wasm/cswitch.c              | 134 ++++++-
+ osfmk/wasm/intr.c                 | 150 +++++++-
+ osfmk/wasm/kw_kext.c              |   9 +-
+ osfmk/wasm/kw_machdep.h           |  14 +
+ osfmk/wasm/kw_wasm_prefix.h       |   8 +
+ osfmk/wasm/libc.c                 |  11 +-
+ osfmk/wasm/machdep.c              |   6 +-
+ osfmk/wasm/never.c                |   1 -
+ osfmk/wasm/pmap.c                 | 620 ++++++++++++++++++++++++++----
+ osfmk/wasm/stubs.c                |   2 +-
+ osfmk/wasm/trap.c                 |  31 +-
+ osfmk/wasm/wasi.c                 |  24 +-
+ pexpert/wasm/pe_wasm.c            |  50 ++-
+ 26 files changed, 1356 insertions(+), 176 deletions(-)
+
+diff --git a/bsd/dev/wasm/kwblk.c b/bsd/dev/wasm/kwblk.c
+index 9b0bafc..0f26542 100644
+--- a/bsd/dev/wasm/kwblk.c
++++ b/bsd/dev/wasm/kwblk.c
+@@ -29,6 +29,10 @@
+ #include <miscfs/devfs/devfs.h>
+ #include <kern/locks.h>
+ #include <kern/thread.h>
++#include <kern/cpu_number.h>
++#include <kern/processor.h>
++extern processor_t thread_bind(processor_t processor);     /* kern/sched_prim.h, private */
++extern processor_t cpu_to_processor(int cpu);
+ #include <kern/sched_prim.h>
+ #include <libkern/libkern.h>
+ 
+@@ -85,6 +89,7 @@ struct kwblk_slot {
+ 	buf_t s_bp;
+ 	bool s_busy;
+ 	bool s_done;
++	bool s_submit;                  /* for the done thread to submit (another CPU asked) */
+ };
+ 
+ struct kwblk_disk {
+@@ -177,6 +182,32 @@ kwblk_finish(struct kwblk_slot *s)
+ 	}
+ }
+ 
++/*
++ * Submit a slot's request. The host serves CPU 0 only (KW_SMP): from
++ * another CPU the done thread, which stays on CPU 0, submits it.
++ */
++static void
++kwblk_submit(struct kwblk_slot *s)
++{
++	int ret;
++
++#if KW_SMP
++	if (cpu_number() != 0) {
++		lck_mtx_lock(&kwblk_mtx);
++		s->s_submit = true;
++		os_atomic_inc(&kwblk_pending, relaxed);
++		thread_wakeup(&kwblk_pending);
++		lck_mtx_unlock(&kwblk_mtx);
++		return;
++	}
++#endif
++	ret = wasm_driver_block_submit(&s->s_req);
++	if (ret <= 0) {
++		s->s_req.status = ret;
++		kwblk_finish(s);
++	}
++}
++
+ static struct kwblk_slot *
+ kwblk_slot_take(void)
+ {
+@@ -197,6 +228,7 @@ kwblk_slot_take(void)
+ 	}
+ 	s->s_busy = true;
+ 	s->s_done = false;
++	s->s_submit = false;
+ 	s->s_bp = NULL;
+ 	s->s_sync = NULL;
+ 	lck_mtx_unlock(&kwblk_mtx);
+@@ -211,7 +243,7 @@ kwblk_io(int unit, uint64_t sector, uint64_t bytes, uint64_t addr, bool write)
+ {
+ 	struct kwblk_slot *s;
+ 	struct kwblk_req *req;
+-	int status = 0, ret;
++	int status = 0;
+ 
+ 	if (unit < 0 || unit >= kwblk_ndisks) {
+ 		return ENXIO;
+@@ -233,11 +265,7 @@ kwblk_io(int unit, uint64_t sector, uint64_t bytes, uint64_t addr, bool write)
+ 	req->nr_segs = 1;
+ 	req->segs[0].addr = addr;
+ 	req->segs[0].len = bytes;
+-	ret = wasm_driver_block_submit(req);
+-	if (ret <= 0) {
+-		req->status = ret;
+-		kwblk_finish(s);
+-	}
++	kwblk_submit(s);
+ 	lck_mtx_lock(&kwblk_mtx);
+ 	while (status == 0) {
+ 		lck_mtx_sleep(&kwblk_mtx, LCK_SLEEP_DEFAULT, &status, THREAD_UNINT);
+@@ -264,8 +292,17 @@ kwblk_intr(__unused void *arg)
+ }
+ 
+ static void
+-kwblk_done_thread(__unused void *param, __unused wait_result_t wr)
++kwblk_done_thread(void *param, wait_result_t wr)
+ {
++#if KW_SMP
++	/* The host serves CPU 0: stay there (a fresh stack, bound). */
++	if (cpu_number() != 0) {
++		thread_bind(cpu_to_processor(0));
++		thread_block((thread_continue_t)kwblk_done_thread);
++	}
++#endif
++	(void)param;
++	(void)wr;
+ 	for (;;) {
+ 		bool found;
+ 
+@@ -274,7 +311,17 @@ kwblk_done_thread(__unused void *param, __unused wait_result_t wr)
+ 			for (int i = 0; i < KWBLK_QUEUE_DEPTH; i++) {
+ 				struct kwblk_slot *s = &kwblk_slots[i];
+ 
+-				if (s->s_busy && s->s_done) {
++				if (s->s_busy && s->s_submit) {
++					int ret;
++
++					s->s_submit = false;
++					ret = wasm_driver_block_submit(&s->s_req);
++					if (ret <= 0) {
++						s->s_req.status = ret;
++						kwblk_finish(s);
++					}
++					found = true;
++				} else if (s->s_busy && s->s_done) {
+ 					kwblk_finish(s);
+ 					found = true;
+ 				}
+@@ -339,35 +386,32 @@ kwblk_strategy(buf_t bp)
+ 	req->nr_segs = 1;
+ 	req->segs[0].addr = (uint64_t)(uintptr_t)va;
+ 	req->segs[0].len = buf_count(bp);
+-	ret = wasm_driver_block_submit(req);
+-	if (ret <= 0) {
+-		req->status = ret;
+-		kwblk_finish(s);
+-	}
+-	/* else IRQ 3 and kwblk_done_thread */
++	kwblk_submit(s);        /* then IRQ 3 and kwblk_done_thread */
+ }
+ 
+ int
+ kwblk_flush(int unit)
+ {
+-	struct kwblk_req req;
+-	int ret;
++	struct kwblk_slot *s;
++	struct kwblk_req *req;
++	int status = 0;
+ 
+ 	if (!(kwblk_disks[unit].info.flags & KWBLK_F_FLUSH)) {
+ 		return 0;
+ 	}
+-	bzero(&req, __builtin_offsetof(struct kwblk_req, segs));
+-	req.dev = (uint32_t)unit;
+-	req.op = KWBLK_OP_FLUSH;
+-	ret = wasm_driver_block_submit(&req);
+-	if (ret == 1) {
+-		/* Rare (a persistent disk's flush): wait for the host. */
+-		while (os_atomic_load(&req.status, relaxed) == 0 && wasm_driver_block_reap() != &req) {
+-			delay(1000);
+-		}
+-		ret = req.status;
++	s = kwblk_slot_take();
++	s->s_sync = &status;
++	req = &s->s_req;
++	bzero(req, __builtin_offsetof(struct kwblk_req, segs));
++	req->dev = (uint32_t)unit;
++	req->op = KWBLK_OP_FLUSH;
++	kwblk_submit(s);
++	lck_mtx_lock(&kwblk_mtx);
++	while (status == 0) {
++		lck_mtx_sleep(&kwblk_mtx, LCK_SLEEP_DEFAULT, &status, THREAD_UNINT);
+ 	}
+-	return ret < 0 ? -ret : 0;
++	lck_mtx_unlock(&kwblk_mtx);
++	return status > 0 ? 0 : -status;
+ }
+ 
+ static int
+diff --git a/bsd/dev/wasm/kwnet.c b/bsd/dev/wasm/kwnet.c
+index d6c0ca1..9ed4fc9 100644
+--- a/bsd/dev/wasm/kwnet.c
++++ b/bsd/dev/wasm/kwnet.c
+@@ -24,6 +24,10 @@
+ #include <net/kpi_interface.h>
+ #include <kern/locks.h>
+ #include <kern/thread.h>
++#include <kern/cpu_number.h>
++#include <kern/processor.h>
++extern processor_t thread_bind(processor_t processor);     /* kern/sched_prim.h, private */
++extern processor_t cpu_to_processor(int cpu);
+ #include <kern/sched_prim.h>
+ #include <os/atomic_private.h>
+ #include <libkern/libkern.h>
+@@ -50,9 +54,11 @@ static LCK_GRP_DECLARE(kwnet_grp, "kwnet");
+ static LCK_MTX_DECLARE(kwnet_txmtx, &kwnet_grp);
+ static LCK_MTX_DECLARE(kwnet_rxmtx, &kwnet_grp);
+ static uint32_t kwnet_pending;          /* IRQs since the thread last looked */
++static mbuf_t kwnet_txq;                /* frames another CPU hands the thread (KW_SMP) */
++static mbuf_t kwnet_txq_tail;
+ 
+ static errno_t
+-kwnet_output(ifnet_t ifp, mbuf_t m)
++kwnet_send(ifnet_t ifp, mbuf_t m)
+ {
+ 	size_t len = mbuf_pkthdr_len(m);
+ 
+@@ -70,6 +76,29 @@ kwnet_output(ifnet_t ifp, mbuf_t m)
+ 	return 0;
+ }
+ 
++/* The host serves CPU 0 only (KW_SMP): elsewhere the thread, on CPU 0, sends. */
++static errno_t
++kwnet_output(ifnet_t ifp, mbuf_t m)
++{
++#if KW_SMP
++	if (cpu_number() != 0) {
++		lck_mtx_lock(&kwnet_txmtx);
++		mbuf_setnextpkt(m, NULL);
++		if (kwnet_txq == NULL) {
++			kwnet_txq = m;
++		} else {
++			mbuf_setnextpkt(kwnet_txq_tail, m);
++		}
++		kwnet_txq_tail = m;
++		lck_mtx_unlock(&kwnet_txmtx);
++		os_atomic_inc(&kwnet_pending, relaxed);
++		thread_wakeup(&kwnet_pending);
++		return 0;
++	}
++#endif
++	return kwnet_send(ifp, m);
++}
++
+ static errno_t
+ kwnet_ioctl(ifnet_t ifp, unsigned long cmd, void *data)
+ {
+@@ -136,10 +165,32 @@ kwnet_intr(__unused void *arg)
+ }
+ 
+ static void
+-kwnet_rx_thread(__unused void *param, __unused wait_result_t wr)
++kwnet_rx_thread(void *param, wait_result_t wr)
+ {
++#if KW_SMP
++	/* The host serves CPU 0: stay there (a fresh stack, bound). */
++	if (cpu_number() != 0) {
++		thread_bind(cpu_to_processor(0));
++		thread_block((thread_continue_t)kwnet_rx_thread);
++	}
++#endif
++	(void)param;
++	(void)wr;
+ 	for (;;) {
++		mbuf_t q;
++
+ 		kwnet_rx();
++		lck_mtx_lock(&kwnet_txmtx);
++		q = kwnet_txq;
++		kwnet_txq = kwnet_txq_tail = NULL;
++		lck_mtx_unlock(&kwnet_txmtx);
++		while (q != NULL) {
++			mbuf_t next = mbuf_nextpkt(q);
++
++			mbuf_setnextpkt(q, NULL);
++			(void)kwnet_send(kwnet_ifp, q);
++			q = next;
++		}
+ 		lck_mtx_lock(&kwnet_rxmtx);
+ 		if (os_atomic_xchg(&kwnet_pending, 0, relaxed) == 0) {
+ 			lck_mtx_sleep(&kwnet_rxmtx, LCK_SLEEP_UNLOCK, &kwnet_pending, THREAD_UNINT);
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 161f737..22a013d 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -146,6 +146,7 @@
+ #include <net/if_ether.h>               /* for ether_family_init() */
+ #if __wasm__
+ extern void kwnet_init(void);
++extern void kw_cpus_start(void);
+ #endif
+ #include <net/if_gif.h>                 /* for gif_init() */
+ #include <miscfs/devfs/devfsdefs.h>     /* for devfs_kernel_mount() */
+@@ -851,6 +852,10 @@ bsd_init(void)
+ #if __wasm__
+ 	/* The host's network as en0 (bsd/dev/wasm/kwnet.c). */
+ 	kwnet_init();
++#if KW_SMP
++	/* The other CPUs (osfmk/wasm/cpu.c). */
++	kw_cpus_start();
++#endif
+ #endif
+ #endif /* ETHER */
+ 
+diff --git a/iokit/Kernel/IOServicePM.cpp b/iokit/Kernel/IOServicePM.cpp
+index fe88940..bb0b7b2 100644
+--- a/iokit/Kernel/IOServicePM.cpp
++++ b/iokit/Kernel/IOServicePM.cpp
+@@ -9369,7 +9369,11 @@ setPMProperty( OSDictionary * dict, const char * key, uint64_t value )
+ }
+ 
+ IOReturn
++#if defined(__wasm__)
++IOServicePM::gatedSerialize( OSSerialize * s, void *, void *, void * ) const
++#else
+ IOServicePM::gatedSerialize( OSSerialize * s  ) const
++#endif
+ {
+ 	OSDictionary *  dict;
+ 	bool            ok = false;
+diff --git a/iokit/Kernel/IOServicePMPrivate.h b/iokit/Kernel/IOServicePMPrivate.h
+index e3e1a85..e7cf1e5 100644
+--- a/iokit/Kernel/IOServicePMPrivate.h
++++ b/iokit/Kernel/IOServicePMPrivate.h
+@@ -369,7 +369,12 @@ private:
+ 	IOPMActions             PMActions;
+ 
+ // Serialize IOServicePM state for debug output.
++#if defined(__wasm__)
++	/* (Run as an IOWorkLoop::Action, whose five arguments a call must take.) */
++	IOReturn gatedSerialize( OSSerialize * s, void * = NULL, void * = NULL, void * = NULL ) const;
++#else
+ 	IOReturn gatedSerialize( OSSerialize * s ) const;
++#endif
+ 	virtual bool serialize( OSSerialize * s ) const APPLE_KEXT_OVERRIDE;
+ 
+ // PM log and trace
+diff --git a/osfmk/arm/thread.h b/osfmk/arm/thread.h
+index 001603b..0786b23 100644
+--- a/osfmk/arm/thread.h
++++ b/osfmk/arm/thread.h
+@@ -184,6 +184,8 @@ struct machine_thread {
+ #if defined(__wasm__)
+ 	/* osfmk/wasm/cswitch.c and trap.c */
+ 	uint32_t                  kw_flags;
++	int                       kw_stack_cpu;     /* where its wasm stack is parked (SMP) */
++	int                       kw_on_cpu;        /* 1 + the CPU running it, 0 when none (SMP check) */
+ 	thread_continue_t         kw_cont;
+ 	void                     *kw_cont_param;
+ 	int                       kw_cont_wresult;
+@@ -228,6 +230,8 @@ extern void arm_debug_set64(arm_debug_state_t *debug_state);
+ #define KW_TH_FRESH     0x2     /* starts on a fresh wasm stack (thread_continue) */
+ #define KW_TH_CONT      0x4     /* ... running kw_cont instead */
+ #define KW_TH_LOOP      0x8     /* the user loop's setjmp is on its stack */
++#define KW_TH_STAYS     0x10    /* bound to its stack's CPU by cswitch.c (SMP) */
++#define KW_TH_STACKED   0x20    /* has a wasm stack, on CPU kw_stack_cpu, since its start there */
+ extern void kw_stack_attached(thread_t thread);
+ #endif
+ 
+diff --git a/osfmk/arm64/pcb.c b/osfmk/arm64/pcb.c
+index b0b0997..71c66c5 100644
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -836,6 +836,12 @@ machine_stack_handoff(thread_t old,
+ 
+ 	machine_switch_pmap_and_extended_context(old, new);
+ 
++#if defined(__wasm__)
++	{
++		extern void kw_stack_handed_off(thread_t);
++		kw_stack_handed_off(old);       /* osfmk/wasm/cswitch.c */
++	}
++#endif
+ 	machine_set_current_thread(new);
+ 	thread_initialize_kernel_state(new);
+ }
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index b43bc7f..47ac09c 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2555,7 +2555,7 @@ sleh_fiq(arm_saved_state_t *state)
+ 	uint64_t pmcr0 = 0, upmsr = 0;
+ #endif /* MONOTONIC_FIQ */
+ 
+-#if defined(HAS_IPI)
++#if defined(HAS_IPI) && !defined(__wasm__)      /* wasm: IPIs are taken in kw_poll_irqs */
+ 	boolean_t    is_ipi = FALSE;
+ 	uint64_t     ipi_sr = 0;
+ 
+@@ -2603,7 +2603,7 @@ sleh_fiq(arm_saved_state_t *state)
+ 		__builtin_arm_isb(ISB_SY);
+ 		cpu_signal_handler();
+ 	} else
+-#endif /* defined(HAS_IPI) */
++#endif /* defined(HAS_IPI) && !defined(__wasm__) */
+ #if MONOTONIC_FIQ
+ 	if (type == DBG_INTR_TYPE_PMI) {
+ 		INTERRUPT_MASKED_DEBUG_START(mt_fiq, DBG_INTR_TYPE_PMI);
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index 40209e1..497ddd5 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -752,6 +752,17 @@ DebuggerTrapWithState(debugger_op db_op, const char *db_message, const char *db_
+ 			wasi_raw_write("kw_panic: ", 10);
+ 			wasi_raw_write(kw_msg, (size_t)kw_n + 1);
+ 		}
++#if KW_SMP
++		{
++			/* Every thread and processor, once (osfmk/wasm/intr.c): what the other CPU holds. */
++			extern void kw_dump_threads(void);
++			static int kw_dumped;
++
++			if (__atomic_exchange_n(&kw_dumped, 1, __ATOMIC_SEQ_CST) == 0) {
++				kw_dump_threads();
++			}
++		}
++#endif
+ 	}
+ #endif
+ 
+diff --git a/osfmk/kern/locks.c b/osfmk/kern/locks.c
+index 8026f14..23dec86 100644
+--- a/osfmk/kern/locks.c
++++ b/osfmk/kern/locks.c
+@@ -806,6 +806,17 @@ hw_lock_unlock_internal(hw_lock_t lock)
+ 	    LOCK_CORRECTNESS_PANIC()) {
+ 		__hw_lock_unlock_unowned_panic(lock);
+ 	}
++#elif defined(__wasm__) && KW_SMP
++	/* (SMP bring-up: catch the unlock of a lock this thread does not hold.) */
++	if (HW_LOCK_STATE_TO_THREAD(lock->lock_data) != current_thread()) {
++		extern int cpu_number(void);
++		char name[64] = "";
++
++		thread_get_thread_name(current_thread(), name);
++		panic("hw_lock_unlock: lock %p held by %p, unlocked by %p (%s) on CPU %d, kw flags %#x",
++		    lock, (void *)HW_LOCK_STATE_TO_THREAD(lock->lock_data), current_thread(), name,
++		    cpu_number(), current_thread()->machine.kw_flags);
++	}
+ #endif /* DEBUG || DEVELOPMENT */
+ 
+ 	os_atomic_store(&lock->lock_data, 0, release);
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index e48077a..5453e81 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -2061,6 +2061,22 @@ thread_bind_internal(
+ 	KERNEL_DEBUG_CONSTANT(MACHDBG_CODE(DBG_MACH_SCHED, MACH_THREAD_BIND),
+ 	    thread_tid(thread), processor ? processor->cpu_id : ~0ul, 0, 0, 0);
+ 
++#if defined(__wasm__) && KW_SMP
++	/*
++	 * A thread's wasm stack belongs to one CPU's host thread
++	 * (osfmk/wasm/cswitch.c): with one, the thread can only be bound where
++	 * it is, whatever is asked (the VM bind group, a wakeup on a processor),
++	 * until it drops the stack with a continuation.
++	 */
++	{
++		extern int kw_thread_stack_cpu(thread_t);
++		int cpu = kw_thread_stack_cpu(thread);
++
++		if (cpu >= 0 && (processor == PROCESSOR_NULL || processor->cpu_id != cpu)) {
++			processor = processor_array[cpu];
++		}
++	}
++#endif
+ 	prev = thread->bound_processor;
+ 	thread->bound_processor = processor;
+ 
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index b0f3d6b..7976247 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -1821,11 +1821,20 @@ vm_page_init_local_q(unsigned int num_cpus)
+ 		ml_cpu_get_info(&cpu_info);
+ 
+ 		t_local_q = zalloc_percpu_permanent(sizeof(struct vpl),
++#if defined(__wasm__)
++		    /* (The queue head packs its address: at least its alignment.) */
++		    MAX(cpu_info.cache_line_size, VM_PAGE_PACKED_PTR_ALIGNMENT) - 1);
++#else
+ 		    cpu_info.cache_line_size - 1);
++#endif
+ 
+ 		zpercpu_foreach(lq, t_local_q) {
+ 			VPL_LOCK_INIT(lq, &vm_page_lck_grp_local, &vm_page_lck_attr);
+ 			vm_page_queue_init(&lq->vpl_queue);
++			if ((vm_page_queue_entry_t)VM_PAGE_UNPACK_PTR(lq->vpl_queue.next) != &lq->vpl_queue) {
++				panic("vm_page_init_local_q: queue head %p does not pack (cache line %u)",
++				    &lq->vpl_queue, cpu_info.cache_line_size);
++			}
+ 		}
+ 
+ 		/* make the initialization visible to all cores */
+diff --git a/osfmk/wasm/cpu.c b/osfmk/wasm/cpu.c
+index 19f4db8..15ff2ce 100644
+--- a/osfmk/wasm/cpu.c
++++ b/osfmk/wasm/cpu.c
+@@ -35,6 +35,9 @@
+ #include <arm64/proc_reg.h>
+ #include <machine/atomic.h>
+ #include <wasm/kw_machdep.h>
++#include <wasm/kw_emu.h>
++#include <kern/percpu.h>
++#include <kern/kalloc.h>
+ 
+ struct in_addr;
+ struct ether_addr;
+@@ -60,13 +63,33 @@ _Atomic unsigned int cluster_type_num_active_cpus[MAX_CPU_TYPES];
+ int allow_data_exec = 0;
+ int allow_stack_exec = 0;
+ 
+-static ml_topology_cpu_t kw_topology_cpu;
++/*
++ * The CPUs: one, or the host's count (KW_SMP: wasm_cpu_count, --cpus N),
++ * capped by cpus= and KW_MAX_CPUS, in one cluster. The others are
++ * registered and booted from bsd_init (kw_cpus_start), as AppleARMSMP's
++ * boot thread does on a Mac, and run their instance of the module from
++ * kw_secondary_start.
++ */
++static unsigned int kw_ncpus = 1;
++static ml_topology_cpu_t kw_topology_cpus[KW_MAX_CPUS];
+ static ml_topology_cluster_t kw_topology_cluster;
+ static ml_topology_info_t kw_topology_info = {
+ 	.version = CPU_TOPOLOGY_VERSION,
+-	.cpus = &kw_topology_cpu,
++	.cpus = kw_topology_cpus,
+ 	.clusters = &kw_topology_cluster,
+ };
++struct kw_pcpu *kw_pcpus[KW_MAX_CPUS];
++extern uint64_t kw_isa;                 /* kwemu.c */
++unsigned int gFastIPI = 1;              /* cpu_signal: through ml_cpu_signal (HAS_IPI) */
++static void kw_cpu_started(void);
++extern void random_cpu_init(int cpu);
++#if KW_SMP
++static struct kw_pcpu *kw_pcpu_alloc(int cpu);
++unsigned int wasm_cpu_count(void)
++__attribute__((import_module("unkernel"), import_name("wasm_cpu_count")));
++int wasm_cpu_start(int cpu, thread_t idle)
++__attribute__((import_module("unkernel"), import_name("wasm_cpu_start")));
++#endif
+ 
+ #pragma mark per-CPU data
+ 
+@@ -160,8 +183,28 @@ void
+ cpu_start(int cpu)
+ {
+ 	if (cpu == cpu_number()) {
+-		cpu_machine_init();
++		kw_cpu_started();
++		return;
++	}
++#if KW_SMP
++	cpu_data_t *cdp = CpuDataEntries[cpu].cpu_data_vaddr;
++	processor_t processor = PERCPU_GET_RELATIVE(processor, cpu_data, cdp);
++	thread_t first = processor->startup_thread != THREAD_NULL ?
++	    processor->startup_thread : processor->idle_thread;
++
++	if (kw_pcpus[cpu] == NULL) {
++		kw_pcpus[cpu] = kw_pcpu_alloc(cpu);
++	}
++	cdp->cpu_active_thread = first;
++	first->machine.CpuDatap = cdp;
++	first->machine.pcpu_data_base_and_cpu_number = ml_make_pcpu_base_and_cpu_number(
++		(vm_address_t)cdp - __PERCPU_ADDR(cpu_data), cdp->cpu_number);
++	if (wasm_cpu_start(cpu, first) != 0) {
++		panic("cpu_start: the host did not start CPU %d", cpu);
+ 	}
++#else
++	panic("cpu_start(%d): one CPU", cpu);
++#endif
+ }
+ 
+ int
+@@ -170,9 +213,42 @@ cpu_cluster_id(void)
+ 	return 0;
+ }
+ 
++/*
++ * What cpu_machine_init() (osfmk/arm/cpu_common.c) does without IOCPU
++ * (PE_cpu_machine_init wants an IOCPU object as the CPU's id): the CPU is
++ * started, and open to the others' signals.
++ */
++static void
++kw_cpu_started(void)
++{
++	cpu_data_t *cdp = getCpuDatap();
++
++	os_atomic_or(&cdp->cpu_flags, StartedState, relaxed);
++	ml_init_interrupt();
++	os_atomic_andnot(&cdp->cpu_signal, SIGPdisabled, acq_rel);
++}
++
++/* processor_cpu_reinit (a CPU's first thread). */
+ void
+ machine_cpu_reinit(void *machine_param __unused)
+ {
++	kw_cpu_started();
++}
++
++/* A CPU's interrupt and exception stacks (arm): nothing runs on them here. */
++void
++cpu_stack_alloc(cpu_data_t *cdp)
++{
++	vm_offset_t s = 0;
++
++	if (kmem_alloc(kernel_map, &s, 2 * PAGE_SIZE, KMA_ZERO | KMA_KOBJECT | KMA_DATA,
++	    VM_KERN_MEMORY_STACK) != KERN_SUCCESS) {
++		panic("cpu_stack_alloc: no memory");
++	}
++	cdp->intstack_top = s + PAGE_SIZE;
++	cdp->istackptr = (void *)cdp->intstack_top;
++	cdp->excepstack_top = s + 2 * PAGE_SIZE;
++	cdp->excepstackptr = (void *)cdp->excepstack_top;
+ }
+ 
+ void
+@@ -192,20 +268,34 @@ machine_processor_shutdown(thread_t thread __unused, void (*doshutdown)(processo
+ void
+ ml_parse_cpu_topology(void)
+ {
+-	kw_topology_cpu.cpu_id = 0;
+-	kw_topology_cpu.phys_id = 0;
+-	kw_topology_cpu.cluster_id = 0;
+-	kw_topology_cpu.cluster_type = CLUSTER_TYPE_SMP;
++#if KW_SMP
++	unsigned int n = wasm_cpu_count(), want = 0;
++
++	if (PE_parse_boot_argn("cpus", &want, sizeof(want)) && want >= 1 && want < n) {
++		n = want;
++	}
++	if (n > KW_MAX_CPUS) {
++		n = KW_MAX_CPUS;
++	}
++	kw_ncpus = n >= 1 ? n : 1;
++#endif
++	kw_pcpus[0] = kw_pcpu();
++	for (unsigned int i = 0; i < kw_ncpus; i++) {
++		kw_topology_cpus[i].cpu_id = i;
++		kw_topology_cpus[i].phys_id = i;
++		kw_topology_cpus[i].cluster_id = 0;
++		kw_topology_cpus[i].cluster_type = CLUSTER_TYPE_SMP;
++	}
+ 	kw_topology_cluster.cluster_id = 0;
+ 	kw_topology_cluster.cluster_type = CLUSTER_TYPE_SMP;
+-	kw_topology_cluster.num_cpus = 1;
++	kw_topology_cluster.num_cpus = kw_ncpus;
+ 	kw_topology_cluster.first_cpu_id = 0;
+-	kw_topology_cluster.cpu_mask = 1;
+-	kw_topology_info.num_cpus = 1;
+-	kw_topology_info.max_cpu_id = 0;
++	kw_topology_cluster.cpu_mask = (1ULL << kw_ncpus) - 1;
++	kw_topology_info.num_cpus = kw_ncpus;
++	kw_topology_info.max_cpu_id = kw_ncpus - 1;
+ 	kw_topology_info.num_clusters = 1;
+ 	kw_topology_info.max_cluster_id = 0;
+-	kw_topology_info.boot_cpu = &kw_topology_cpu;
++	kw_topology_info.boot_cpu = &kw_topology_cpus[0];
+ 	kw_topology_info.boot_cluster = &kw_topology_cluster;
+ 	kw_topology_info.chip_revision = CPU_VERSION_UNKNOWN;
+ }
+@@ -216,10 +306,17 @@ ml_get_topology_info(void)
+ 	return &kw_topology_info;
+ }
+ 
++/* This instance's CPU number, for files without kw_machdep.h (libc.c). */
++int
++kw_pcpu_cpu(void)
++{
++	return kw_pcpu()->cpu;
++}
++
+ unsigned int
+ ml_get_cpu_count(void)
+ {
+-	return 1;
++	return kw_ncpus;
+ }
+ 
+ unsigned int
+@@ -237,20 +334,20 @@ ml_get_boot_cpu_number(void)
+ int
+ ml_get_max_cpu_number(void)
+ {
+-	return 0;
++	return (int)kw_ncpus - 1;
+ }
+ 
+-/* The device tree's cpu0 has reg 0 (devicetree.c). */
++/* A CPU's physical id is its number (the device tree's cpu0 has reg 0). */
+ int
+ ml_get_cpu_number(uint32_t phys_id)
+ {
+-	return phys_id == 0 ? 0 : -1;
++	return phys_id < kw_ncpus ? (int)phys_id : -1;
+ }
+ 
+ int
+ ml_get_cluster_number(uint32_t phys_id)
+ {
+-	return phys_id == 0 ? 0 : -1;
++	return phys_id < kw_ncpus ? 0 : -1;
+ }
+ 
+ 
+@@ -632,7 +729,7 @@ arm_sme_version(void)
+ unsigned int
+ ml_get_cpu_number_local(void)
+ {
+-	return 0;
++	return getCpuDatap()->cpu_number;
+ }
+ 
+ uint64_t expecting_ipi_wfe_timeout_mt;
+@@ -693,13 +790,118 @@ kdp_set_ip_and_mac_addresses(struct in_addr *ipaddr __unused, struct ether_addr
+ 
+ #pragma mark secondary CPUs
+ 
++#if KW_SMP
++/* A CPU's block: its kwemu CPU, registers, idle state and interrupt word. */
++static struct kw_pcpu *
++kw_pcpu_alloc(int cpu)
++{
++	struct kw_pcpu *p = kalloc_data(sizeof(*p), Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	vm_offset_t a = 0;
++
++	if (kmem_alloc(kernel_map, &a, KW_CPU_SIZE, KMA_ZERO | KMA_KOBJECT | KMA_DATA,
++	    VM_KERN_MEMORY_CPU) != KERN_SUCCESS) {
++		panic("kw_pcpu_alloc: no memory for CPU %d's kwemu", cpu);
++	}
++	p->cpu = cpu;
++	p->daif = DAIF_DEBUGF | DAIF_STANDARD_DISABLE;
++	p->irq_word = &wasm_cpu_irq_words[cpu][0];
++	p->user_regs = kalloc_data(sizeof(struct kw_regs), Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	p->idle_state = kalloc_data(sizeof(arm_saved_state_t), Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	p->kwemu = (struct kw_cpu *)a;
++	kw_cpu_init(p->kwemu);
++	p->kwemu->phys_base = 0;
++	p->kwemu->irq_pending = p->irq_word;
++	p->kwemu->budget = 0;
++	(void)kw_set_isa(p->kwemu, kw_isa);
++	return p;
++}
++
+ /*
+  * Where a secondary CPU's instance starts running C (locore.s,
+- * kw_secondary_entry): on the idle thread's kernel stack, with this
+- * instance's globals unset. The SMP kernel (KW_SMP) brings the CPU up here.
++ * kw_secondary_entry): on its first thread's kernel stack, with this
++ * instance's globals unset. What arm_init_cpu does, then the scheduler.
+  */
+ void
++kw_secondary_start(thread_t first)
++{
++	cpu_data_t *cdp = first->machine.CpuDatap;
++
++	kw_pcpus[cdp->cpu_number]->cdp = cdp;
++	kw_pcpu_set(kw_pcpus[cdp->cpu_number]);
++	machine_set_current_thread(first);
++	cpu_init();
++	cpu_timebase_init(FALSE);
++	PE_init_cpu();
++	cdp->rtcPop = EndOfAllTime;
++	timer_resync_deadlines();
++	secondary_cpu_main(NULL);
++}
++
++/* AppleARMSMP's cpu_boot_thread: register each CPU, which boots it. */
++kern_return_t
++ml_processor_register(ml_processor_info_t *in, processor_t *processor_out,
++    ipi_handler_t *ipi_handler_out __unused, perfmon_interrupt_handler_func *pmi_handler_out __unused)
++{
++	cpu_data_t *cdp;
++	processor_t processor;
++	processor_set_t pset;
++
++	if (in->log_id == 0 || in->log_id >= kw_ncpus) {
++		return KERN_FAILURE;
++	}
++	cdp = cpu_data_alloc(FALSE);
++	cpu_data_init(cdp);
++	cdp->cpu_id = in->cpu_id;
++	cdp->cpu_number = (unsigned short)in->log_id;
++	cpu_data_register(cdp);
++	cdp->cpu_phys_id = in->phys_id;
++	cdp->cpu_cluster_type = CLUSTER_TYPE_SMP;
++	cdp->cpu_cluster_id = 0;
++	cdp->cpu_l2_id = 0;
++	cdp->cpu_l3_id = 0;
++	pset = pset_find(0, processor_pset(master_processor));
++	processor = PERCPU_GET_RELATIVE(processor, cpu_data, cdp);
++	processor_init(processor, cdp->cpu_number, pset);
++	random_cpu_init(cdp->cpu_number);
++	OSIncrementAtomic((SInt32 *)&real_ncpus);
++	os_atomic_or(&cdp->cpu_flags, InitState, relaxed);
++	*processor_out = processor;
++	processor_boot(processor);
++	return KERN_SUCCESS;
++}
++
++void
++kw_cpus_start(void)
++{
++	/* The boot CPU first, as AppleARMSMP does: the others may signal it then. */
++	processor_boot(cpu_to_processor(0));
++	for (unsigned int i = 1; i < kw_ncpus; i++) {
++		ml_processor_info_t info = {};
++		processor_t processor;
++		ipi_handler_t ipi;
++		perfmon_interrupt_handler_func pmi;
++
++		info.cpu_id = (cpu_id_t)(uintptr_t)i;
++		info.phys_id = i;
++		info.log_id = i;
++		info.cluster_id = 0;
++		info.cluster_type = CLUSTER_TYPE_SMP;
++		if (ml_processor_register(&info, &processor, &ipi, &pmi) != KERN_SUCCESS) {
++			panic("kw_cpus_start: CPU %u did not register", i);
++		}
++	}
++	sched_cpu_init_completed();
++	printf("kw_cpus: %u CPUs\n", kw_ncpus);
++}
++#else
++void
+ kw_secondary_start(thread_t idle)
+ {
+-	panic("kw_secondary_start: CPU bring-up is not implemented (idle %p)", idle);
++	panic("kw_secondary_start: one CPU (idle %p)", idle);
++}
++
++void
++kw_cpus_start(void)
++{
+ }
++#endif /* KW_SMP */
+diff --git a/osfmk/wasm/cswitch.c b/osfmk/wasm/cswitch.c
+index 8aba0ef..8c02ab6 100644
+--- a/osfmk/wasm/cswitch.c
++++ b/osfmk/wasm/cswitch.c
+@@ -20,6 +20,7 @@
+ #include <kern/sched_prim.h>
+ #include <kern/misc_protos.h>
+ #include <kern/processor.h>
++#include <kern/percpu.h>
+ #include <arm/cpu_data_internal.h>
+ #include <arm/misc_protos.h>
+ #include <arm/machine_cpu.h>
+@@ -27,6 +28,9 @@
+ #include <wasm/kw_kext.h>
+ #include <wasm/kw_machdep.h>
+ 
++extern void *get_bsdthreadtask_info(thread_t th);
++extern int proc_pid(void *p);
++
+ 
+ extern thread_t kw_arch_switch(thread_t prev, thread_t next, int next_fresh, int prev_dead);
+ uint64_t kw_thread_sp(uint64_t thread);
+@@ -39,15 +43,86 @@ thread_t
+ 	return kw_cur_get();
+ }
+ 
++/*
++ * The thread runs on this CPU from now: its cpu_data and per-CPU base are
++ * this CPU's (arm64's machine_switch_context does the same), as
++ * cpu_number(), getCpuDatap() and PERCPU_GET() go through the thread.
++ */
+ void
+ machine_set_current_thread(thread_t thread)
+ {
++	cpu_data_t *cdp = kw_pcpu()->cdp;
++
++#if KW_SMP
++	/*
++	 * (A bring-up check: one CPU runs a thread at a time. The word is
++	 * cleared when the thread is switched away from, or hands its stack
++	 * off.)
++	 */
++	{
++		int me = kw_pcpu()->cpu + 1;
++		int was = __atomic_exchange_n(&thread->machine.kw_on_cpu, me, __ATOMIC_SEQ_CST);
++
++		if (was != 0 && was != me) {
++			char name[64] = "";
++
++			thread_get_thread_name(thread, name);
++			panic("machine_set_current_thread: thread %p (%s, flags %#x, state %#x, pid %d, bound %d chosen %d last %d runq %d cont %p kw_cont %p started %d sw %u) runs on CPU %d already (its active thread %p), set on CPU %d",
++			    thread, name, thread->machine.kw_flags, thread->state,
++			    get_bsdthreadtask_info(thread) ? proc_pid(get_bsdthreadtask_info(thread)) : -1,
++			    thread->bound_processor ? thread->bound_processor->cpu_id : -1,
++			    thread->chosen_processor ? thread->chosen_processor->cpu_id : -1,
++			    thread->last_processor ? thread->last_processor->cpu_id : -1,
++			    thread_get_runq(thread) ? thread_get_runq(thread)->cpu_id : -1,
++			    (void *)thread->continuation, (void *)thread->machine.kw_cont, thread->started,
++			    thread->c_switch, was - 1, cpu_datap(was - 1)->cpu_active_thread, me - 1);
++		}
++	}
++#endif
++	if (cdp != NULL) {
++		thread->machine.CpuDatap = cdp;
++		/* (The low bits are cpu_number().) */
++		thread->machine.pcpu_data_base_and_cpu_number = ml_make_pcpu_base_and_cpu_number(
++			(vm_address_t)cdp - __PERCPU_ADDR(cpu_data), cdp->cpu_number);
++	}
+ 	kw_cur_set(thread);
+ 	if (thread->machine.CpuDatap != NULL) {
+ 		thread->machine.CpuDatap->cpu_active_thread = thread;
+ 	}
+ }
+ 
++/*
++ * The CPU whose host holds the thread's wasm stack (running here, or
++ * parked), or -1 without one: a bind (sched_prim.c, thread_bind_internal)
++ * can only keep such a thread where it is.
++ */
++int
++kw_thread_stack_cpu(thread_t thread)
++{
++	if (thread->machine.kw_flags & KW_TH_STACKED) {
++		return thread->machine.kw_stack_cpu;
++	}
++	return -1;
++}
++
++/*
++ * machine_stack_handoff (pcb.c): old gave its kernel stack to new and
++ * continues through a continuation, so its wasm stack is dropped with the
++ * switch that follows (Call_continuation): old has no stack of its own.
++ */
++void
++kw_stack_handed_off(thread_t old)
++{
++	old->machine.kw_flags &= ~(KW_TH_PARKED | KW_TH_LOOP | KW_TH_STACKED);
++#if KW_SMP
++	__atomic_store_n(&old->machine.kw_on_cpu, 0, __ATOMIC_SEQ_CST);
++	if (old->machine.kw_flags & KW_TH_STAYS) {
++		old->bound_processor = PROCESSOR_NULL;
++		old->machine.kw_flags &= ~KW_TH_STAYS;
++	}
++#endif
++}
++
+ /* machine_stack_attach (pcb.c): the thread starts in thread_continue(). */
+ void
+ kw_stack_attached(thread_t thread)
+@@ -65,11 +140,22 @@ kw_switch_to(thread_t old, thread_t new, bool old_dead)
+ 	int fresh;
+ 
+ 	if (old_dead) {
+-		old->machine.kw_flags &= ~(KW_TH_PARKED | KW_TH_LOOP);
++		old->machine.kw_flags &= ~(KW_TH_PARKED | KW_TH_LOOP | KW_TH_STACKED);
+ 	} else {
+ 		old->machine.kw_flags |= KW_TH_PARKED;
+ 	}
+ 	if (new->machine.kw_flags & KW_TH_PARKED) {
++#if KW_SMP
++		if (new->machine.kw_stack_cpu != kw_pcpu()->cpu) {
++			char name[64] = "";
++
++			thread_get_thread_name(new, name);
++			panic("kw_switch_to: thread %p (%s, flags %#x, bound %d, state %#x) has its stack on CPU %d, not %d (cpu_number %d)",
++			    new, name, new->machine.kw_flags,
++			    new->bound_processor ? new->bound_processor->cpu_id : -1, new->state,
++			    new->machine.kw_stack_cpu, kw_pcpu()->cpu, cpu_number());
++		}
++#endif
+ 		new->machine.kw_flags &= ~KW_TH_PARKED;
+ 		fresh = 0;
+ 	} else {
+@@ -78,8 +164,34 @@ kw_switch_to(thread_t old, thread_t new, bool old_dead)
+ 			    new, new->machine.kw_flags);
+ 		}
+ 		fresh = 1;
++		/* Its stack is made by this instance's host: it is this CPU's from now. */
++		new->machine.kw_stack_cpu = kw_pcpu()->cpu;
++		new->machine.kw_flags |= KW_TH_STACKED;
+ 	}
+-	kw_hang_check(ml_get_timebase());
++#if KW_SMP
++	/*
++	 * A wasm stack belongs to the host thread that made it: a thread
++	 * started on this CPU (a fresh stack) stays here until it drops the
++	 * stack (a continuation), and is free again then. Bound from its
++	 * start, so that a wakeup before it ever parks lands here too.
++	 */
++	/*
++	 * (This instance's processor, not current_processor(): arm64's
++	 * machine_switch_context zeroed old's CPU word before calling here.)
++	 */
++	if (fresh && new->bound_processor == PROCESSOR_NULL) {
++		new->bound_processor = processor_array[kw_pcpu()->cpu];
++		new->machine.kw_flags |= KW_TH_STAYS;
++	}
++	if (old_dead && (old->machine.kw_flags & KW_TH_STAYS)) {
++		old->bound_processor = PROCESSOR_NULL;
++		old->machine.kw_flags &= ~KW_TH_STAYS;
++	}
++#endif
++	kw_hang_switch();
++#if KW_SMP
++	__atomic_store_n(&old->machine.kw_on_cpu, 0, __ATOMIC_SEQ_CST);
++#endif
+ 	machine_set_current_thread(new);
+ 	return kw_arch_switch(old, new, fresh, old_dead);
+ }
+@@ -107,7 +219,19 @@ Call_continuation(thread_continue_t continuation, void *parameter,
+ 	self->machine.kw_cont = continuation;
+ 	self->machine.kw_cont_param = parameter;
+ 	self->machine.kw_cont_wresult = wresult;
+-	self->machine.kw_flags = KW_TH_CONT | (enable_interrupts ? KW_TH_FRESH : 0);
++	/*
++	 * The fresh stack is this CPU's (after a stack handoff, self may be a
++	 * thread that last had a stack elsewhere): its stack bits say so.
++	 */
++	self->machine.kw_flags = (self->machine.kw_flags & KW_TH_STAYS) | KW_TH_STACKED |
++	    KW_TH_CONT | (enable_interrupts ? KW_TH_FRESH : 0);
++	self->machine.kw_stack_cpu = kw_pcpu()->cpu;
++#if KW_SMP
++	if (self->bound_processor == PROCESSOR_NULL) {
++		self->bound_processor = processor_array[kw_pcpu()->cpu];
++		self->machine.kw_flags |= KW_TH_STAYS;
++	}
++#endif
+ 	(void)kw_arch_switch(self, self, 1, 1);
+ 	__builtin_unreachable();
+ }
+@@ -122,6 +246,8 @@ machine_load_context(thread_t thread)
+ 	if (!(thread->machine.kw_flags & (KW_TH_FRESH | KW_TH_CONT))) {
+ 		panic("machine_load_context: thread %p has no stack", thread);
+ 	}
++	thread->machine.kw_stack_cpu = kw_pcpu()->cpu;
++	thread->machine.kw_flags |= KW_TH_STACKED;
+ 	(void)kw_arch_switch(boot, thread, 1, 1);
+ 	__builtin_unreachable();
+ }
+@@ -238,7 +364,7 @@ kw_thread_start(uint64_t prevp, uint64_t nextp)
+ 	uint32_t flags = self->machine.kw_flags;
+ 
+ 	assert(current_thread() == self);
+-	self->machine.kw_flags = 0;
++	self->machine.kw_flags = flags & (KW_TH_STACKED | KW_TH_STAYS);      /* the stack bits stay */
+ 	if (flags & KW_TH_CONT) {
+ 		thread_continue_t cont = self->machine.kw_cont;
+ 
+diff --git a/osfmk/wasm/intr.c b/osfmk/wasm/intr.c
+index d7ee482..8a24c80 100644
+--- a/osfmk/wasm/intr.c
++++ b/osfmk/wasm/intr.c
+@@ -18,6 +18,7 @@
+ #include <mach/mach_types.h>
+ #include <kern/thread.h>
+ #include <kern/processor.h>
++#include <kern/sched_prim.h>
+ #include <kern/misc_protos.h>
+ #include <kern/timer_queue.h>
+ #include <arm/cpu_data_internal.h>
+@@ -25,15 +26,18 @@
+ #include <arm/rtclock.h>
+ #include <vm/vm_map_xnu.h>
+ #include <mach/arm/thread_status.h>
++#include <arm/cpu_internal.h>
+ #include <wasm/kw_machdep.h>
+ 
+ extern void *get_bsdthreadtask_info(thread_t th);
+-extern pmap_paddr_t pmap_kw_user_pa(pmap_t pmap, vm_map_address_t va, bool write);
++extern pmap_paddr_t pmap_kw_user_pa_nolock(pmap_t pmap, vm_map_address_t va, bool write);
+ extern int proc_pid(void *p);
+ extern void proc_name(int pid, char *buf, int size);
+ 
+ /* A cache line: kwemu polls word 0 at every block end. */
+ volatile uint32_t wasm_host_irqs[128 / sizeof(uint32_t)] __attribute__((aligned(128)));
++/* The other CPUs' words (KW_SMP), a cache line each; IPIs are bits 24 and up. */
++volatile uint32_t wasm_cpu_irq_words[KW_MAX_CPUS][32] __attribute__((aligned(128)));
+ 
+ static struct {
+ 	void (*fn)(void *);
+@@ -158,12 +162,18 @@ kw_poll_irqs(void)
+ 	if (now >= cdp->rtcPop || (cdp->cpu_idle_pop != 0 && now >= cdp->cpu_idle_pop)) {
+ 		rtclock_intr(!own_state);
+ 	}
+-	bits = __atomic_exchange_n(&wasm_host_irqs[0], 0, __ATOMIC_SEQ_CST);
++	bits = __atomic_exchange_n(kw_pcpu()->irq_word, 0, __ATOMIC_SEQ_CST);
+ 	for (int i = 1; i < KW_IPI_BASE; i++) {
+ 		if ((bits & (1u << i)) && kw_irqs[i].fn != NULL) {
+ 			kw_irqs[i].fn(kw_irqs[i].arg);
+ 		}
+ 	}
++#if KW_SMP
++	if (bits >> KW_IPI_BASE) {
++		extern void cpu_signal_handler(void);
++		cpu_signal_handler();
++	}
++#endif
+ 	if (own_state) {
+ 		cdp->cpu_int_state = NULL;
+ 	}
+@@ -183,7 +193,18 @@ machine_idle(void)
+ 
+ 	kw_hang_check(now);
+ 	kw_cons_flush();
+-	if (wasm_host_irqs[0] == 0 && now < cdp->rtcPop) {
++#if KW_SMP
++	if (kw_pcpu()->cpu != 0) {
++		/* A secondary: the host serves only CPU 0's idle; wait on the word. */
++		volatile uint32_t *w = kw_pcpu()->irq_word;
++
++		if (*w == 0 && now < cdp->rtcPop) {
++			(void)__builtin_wasm_memory_atomic_wait32((int32_t *)(uintptr_t)w, 0,
++			    (int64_t)(cdp->rtcPop - now));
++		}
++	} else
++#endif
++	if (*kw_pcpu()->irq_word == 0 && now < cdp->rtcPop) {
+ 		wasi_idle((int64_t)(cdp->rtcPop - now));
+ 	}
+ 	kw_poll_irqs();
+@@ -199,13 +220,26 @@ static uint64_t kw_hang_at;
+ static bool kw_hang_dumped;
+ static uint64_t kw_hang_switches;
+ 
+-static void
++void
+ kw_dump_threads(void)
+ {
+ 	thread_t th;
+ 
+ 	kprintf("kw_hang: %d threads, %llu switches\n", threads_count,
+ 	    (unsigned long long)kw_hang_switches);
++	for (unsigned int i = 0; i < ml_get_cpu_count(); i++) {
++		processor_t pr = processor_array[i];
++		cpu_data_t *cd = cpu_datap((int)i);
++
++		if (pr == NULL || cd == NULL) {
++			continue;
++		}
++		kprintf("  cpu %u: state %d active %p runq %d irq %#x rtcPop %llu now %llu pending_ast %#x\n",
++		    i, pr->state, pr->active_thread, SCHED(processor_runq_count)(pr),
++		    kw_pcpus[i] ? *kw_pcpus[i]->irq_word : 0,
++		    (unsigned long long)cd->rtcPop, (unsigned long long)ml_get_timebase(),
++		    cd->cpu_pending_ast);
++	}
+ 	queue_iterate(&threads, th, thread_t, threads) {
+ 		char name[MAXTHREADNAMESIZE] = "";
+ 
+@@ -213,14 +247,14 @@ kw_dump_threads(void)
+ 		char comm[17] = "";
+ 
+ 		thread_get_thread_name(th, name);
+-		if (p != NULL) {
+-			proc_name(proc_pid(p), comm, sizeof(comm));
+-		}
+-		kprintf("  %p %-20s pid %d %-12s state %#x pri %d event %#llx cont %lu hint %d kw %#x sw %u pc %#llx\n",
++		/* (No proc_name: its locks, from idle on another CPU, could block.) */
++		kprintf("  %p %-20s pid %d %-12s state %#x pri %d event %#llx cont %lu hint %d kw %#x cpu %d bound %d runq %d sw %u pc %#llx\n",
+ 		    th, name, p ? proc_pid(p) : -1, comm, th->state, th->sched_pri,
+ 		    (unsigned long long)th->wait_event,
+ 		    (unsigned long)(uintptr_t)th->continuation, th->block_hint,
+-		    th->machine.kw_flags, th->c_switch,
++		    th->machine.kw_flags, th->machine.kw_stack_cpu,
++		    th->bound_processor ? th->bound_processor->cpu_id : -1,
++		    thread_get_runq(th) ? thread_get_runq(th)->cpu_id : -1, th->c_switch,
+ 		    th->machine.contextData ?
+ 		    (unsigned long long)saved_state64(&th->machine.contextData->ss)->pc : 0ULL);
+ 		if (p != NULL && th->machine.contextData != NULL && th->map != NULL) {
+@@ -229,7 +263,7 @@ kw_dump_threads(void)
+ 
+ 			kprintf("    lr %#llx", (unsigned long long)ss->lr);
+ 			for (int i = 0; i < 12 && fp != 0 && (fp & 7) == 0; i++) {
+-				pmap_paddr_t pa = pmap_kw_user_pa(th->map->pmap, fp, false);
++				pmap_paddr_t pa = pmap_kw_user_pa_nolock(th->map->pmap, fp, false);
+ 				uint64_t *frame;
+ 
+ 				if (pa == 0 || ((pa + 15) & PAGE_MASK) < (pa & PAGE_MASK)) {
+@@ -244,10 +278,16 @@ kw_dump_threads(void)
+ 	}
+ }
+ 
++/* A thread switch: counted only (the dump needs a context that may block). */
+ void
+-kw_hang_check(uint64_t now)
++kw_hang_switch(void)
+ {
+ 	kw_hang_switches++;
++}
++
++void
++kw_hang_check(uint64_t now)
++{
+ 	if (kw_hang_dumped) {
+ 		return;
+ 	}
+@@ -275,7 +315,60 @@ kw_idle(void)
+ void
+ ml_cause_interrupt(void)
+ {
+-	__atomic_fetch_or(&wasm_host_irqs[0], 1u, __ATOMIC_SEQ_CST);
++	__atomic_fetch_or(kw_pcpu()->irq_word, 1u, __ATOMIC_SEQ_CST);
++}
++
++#if KW_SMP
++/* An IPI: a bit on the CPU's word, and a wake if it waits on it. */
++void
++kw_ipi(int cpu)
++{
++	volatile uint32_t *w = kw_pcpus[cpu]->irq_word;
++
++	__atomic_fetch_or(w, 1u << KW_IPI_BASE, __ATOMIC_SEQ_CST);
++	(void)__builtin_wasm_memory_atomic_notify((int32_t *)(uintptr_t)w, 1);
++}
++
++#endif /* KW_SMP */
++
++/*
++ * arm's cpu_signal() (osfmk/arm/cpu_common.c, HAS_IPI) kicks the target
++ * through these: an IPI (KW_SMP); with one CPU there is no one to kick.
++ */
++void
++ml_cpu_signal(unsigned int cpu_id)
++{
++#if KW_SMP
++	kw_ipi((int)cpu_id);
++#else
++	(void)cpu_id;
++#endif
++}
++
++void
++ml_cpu_signal_deferred(unsigned int cpu_id)
++{
++#if KW_SMP
++	kw_ipi((int)cpu_id);
++#else
++	(void)cpu_id;
++#endif
++}
++
++void
++ml_cpu_signal_retract(unsigned int cpu_id __unused)
++{
++}
++
++void
++ml_cpu_signal_deferred_adjust_timer(uint64_t nanosecs __unused)
++{
++}
++
++uint64_t
++ml_cpu_signal_deferred_get_timer(void)
++{
++	return 0;
+ }
+ 
+ void
+@@ -285,13 +378,33 @@ ml_install_interrupt_handler(void *nub __unused, int source __unused, void *targ
+ }
+ 
+ void
+-machine_signal_idle(processor_t processor __unused)
++machine_signal_idle(processor_t processor)
+ {
++#if KW_SMP
++	if (processor != current_processor()) {
++		kw_ipi(processor->cpu_id);
++	}
++#else
++	(void)processor;
++#endif
+ }
+ 
++/*
++ * The scheduler's deferred wake of an idle processor
++ * (CONFIG_SCHED_DEFERRED_AST, sched_ipi_perform): arm64 delays it with a
++ * timer; here an IPI at once, as a stubbed one loses the wakeup until the
++ * processor's next timer.
++ */
+ void
+-machine_signal_idle_deferred(processor_t processor __unused)
++machine_signal_idle_deferred(processor_t processor)
+ {
++#if KW_SMP
++	if (processor != current_processor()) {
++		kw_ipi(processor->cpu_id);
++	}
++#else
++	(void)processor;
++#endif
+ }
+ 
+ void
+@@ -300,6 +413,13 @@ machine_signal_idle_cancel(processor_t processor __unused)
+ }
+ 
+ void
+-cause_ast_check(processor_t processor __unused)
++cause_ast_check(processor_t processor)
+ {
++#if KW_SMP
++	if (processor != current_processor()) {
++		(void)cpu_signal(cpu_datap(processor->cpu_id), SIGPast, NULL, NULL);
++	}
++#else
++	(void)processor;
++#endif
+ }
+diff --git a/osfmk/wasm/kw_kext.c b/osfmk/wasm/kw_kext.c
+index b5b2b68..173f9c7 100644
+--- a/osfmk/wasm/kw_kext.c
++++ b/osfmk/wasm/kw_kext.c
+@@ -80,7 +80,7 @@ extern struct kw_sym __start_kw_syms[], __stop_kw_syms[];
+ #define KW_PTE_A 0x40
+ #define KW_PTE_D 0x80
+ 
+-static struct kw_cpu *kw_kcpu;
++#define kw_kcpu (kw_pcpu()->kcpu)     /* this CPU's kext CPU, made when a kext first runs here */
+ static uint64_t kw_kroot;
+ static uint64_t kw_stub_lo, kw_stub_hi;
+ static const struct kw_sym **kw_stub_sym;
+@@ -318,6 +318,10 @@ kw_kcpu_init(void)
+ 	kw_kcpu->irq_pending = NULL;
+ 	kw_set_isa(kw_kcpu, kw_isa_supported());
+ 	kw_set_jit(kw_kcpu, 0);         /* the JIT's host slots are the user CPU's */
++	if (kw_kroot != 0) {            /* another CPU built the tables */
++		kw_set_pgd(kw_kcpu, kw_kroot);
++		return;
++	}
+ 	{
+ 		vm_size_t pts = round_page(((mem_end >> 21) + 16) * KW_PG);
+ 		vm_offset_t pt = 0;
+@@ -775,6 +779,9 @@ kw_kext_call(void *fn, struct kw_xframe *f, uint32_t stack_bytes)
+ 	uint64_t saved, sp;
+ 	struct kw_regs r;
+ 
++	if (!kw_kcpu && kw_kext_lo != 0) {
++		kw_kcpu_init();         /* this CPU's first kext code (SMP) */
++	}
+ 	if (!kw_kcpu || (uint64_t)(uintptr_t)fn < kw_kext_lo || (uint64_t)(uintptr_t)fn >= kw_kext_hi) {
+ 		/*
+ 		 * Not a kext's code (a user pointer, say, which the plugin's range
+diff --git a/osfmk/wasm/kw_machdep.h b/osfmk/wasm/kw_machdep.h
+index e121293..7406732 100644
+--- a/osfmk/wasm/kw_machdep.h
++++ b/osfmk/wasm/kw_machdep.h
+@@ -32,6 +32,7 @@ void wasi_exit(int code) __attribute__((noreturn));
+ int wasi_random(void *buf, size_t len);
+ void kw_crypto_init(void);
+ void kw_hang_check(uint64_t now);
++void kw_hang_switch(void);
+ void kw_call_fn1(void *fn, void *arg);
+ void kw_call_fn2(void *fn, void *a, void *b);
+ size_t wasi_args(char *buf, size_t len);
+@@ -59,13 +60,21 @@ uint64_t kw_next_deadline(void);
+  * globals, one per instance, so per CPU). CPU 0's is static (machdep.c);
+  * a secondary's comes with its idle thread (cpu.c).
+  */
++#define KW_MAX_CPUS     16
+ struct kw_pcpu {
+ 	struct kw_cpu *kwemu;           /* the user-mode CPU */
+ 	uint32_t daif;                  /* the interrupt mask (machdep.c) */
++	int cpu;                        /* its number */
++	void *cdp;                      /* its cpu_data_t (cswitch.c gives it to each thread run) */
+ 	int64_t last_yield;             /* trap.c */
+ 	void *user_pmap;                /* the pmap in kwemu (pmap.c) */
+ 	struct kw_regs *user_regs;      /* trap.c */
+ 	void *idle_state;               /* intr.c: an arm_saved_state_t */
++	volatile uint32_t *irq_word;    /* its pending interrupts (CPU 0: wasm_host_irqs) */
++	struct kw_cpu *kcpu;            /* the kext CPU (kw_kext.c), once a kext ran here */
++	volatile uint32_t in_user;      /* in kw_run (trap.c): a TLB flush waits for it to leave */
++	volatile uint32_t tlb_req;      /* pmap.c: flushes asked of this CPU... */
++	volatile uint32_t tlb_done;     /* ... and done (trap.c, before user code runs) */
+ };
+ struct kw_pcpu *kw_pcpu(void);
+ void kw_pcpu_set(struct kw_pcpu *p);
+@@ -74,7 +83,11 @@ void kw_cur_set(struct thread *t);
+ #define kw_daif         (kw_pcpu()->daif)
+ #define kw_boot_cpu     (kw_pcpu()->kwemu)
+ #define kw_last_yield   (kw_pcpu()->last_yield)
++extern struct kw_pcpu *kw_pcpus[KW_MAX_CPUS];   /* by CPU number (cpu.c) */
+ void kw_secondary_start(struct thread *idle) __attribute__((noreturn));
++void kw_cpus_start(void);               /* cpu.c: the other CPUs (KW_SMP) */
++void kw_ipi(int cpu);                   /* intr.c: an IPI (KW_SMP) */
++extern volatile uint32_t wasm_cpu_irq_words[KW_MAX_CPUS][32];
+ 
+ /* kwemu.c */
+ void kw_kwemu_init(void);
+@@ -86,6 +99,7 @@ void kw_regs_to_thread(struct thread *th, const struct kw_regs *r);
+ 
+ /* cswitch.c */
+ struct thread *kw_switch(struct thread *old, struct thread *new, int new_fresh, int old_dead);
++int kw_thread_stack_cpu(struct thread *thread);
+ 
+ /* console (pexpert/wasm) */
+ void kw_cons_putc(char c);
+diff --git a/osfmk/wasm/kw_wasm_prefix.h b/osfmk/wasm/kw_wasm_prefix.h
+index 067a2f1..9800f77 100644
+--- a/osfmk/wasm/kw_wasm_prefix.h
++++ b/osfmk/wasm/kw_wasm_prefix.h
+@@ -67,4 +67,12 @@ extern void kw_wsr64(const char *reg, unsigned long long value);
+ #define __builtin_return_address(n)     ((void *)0)
+ #define __builtin_frame_address(n)      ((void *)0)
+ 
++/*
++ * IPIs are the machine's own (osfmk/wasm/intr.c: ml_cpu_signal), not the
++ * platform's IOCPU objects (osfmk/arm/cpu_common.c, cpu_signal_internal).
++ */
++#define HAS_IPI 1
++/* sleh.c's IPI status register bit: the register reads 0 here (machdep.c). */
++#define ARM64_IPISR_IPI_PENDING 1
++
+ #endif /* _WASM_KW_WASM_PREFIX_H_ */
+diff --git a/osfmk/wasm/libc.c b/osfmk/wasm/libc.c
+index c8af031..6c05492 100644
+--- a/osfmk/wasm/libc.c
++++ b/osfmk/wasm/libc.c
+@@ -385,7 +385,12 @@ struct kw_longjmp_args {
+ 	int val;
+ };
+ 
+-static struct kw_longjmp_args kw_longjmp_args;
++/*
++ * The thrown value, read by the catch after the unwind: one per CPU
++ * (KW_SMP: every user return longjmps, trap.c), by the instance's number.
++ */
++static struct kw_longjmp_args kw_longjmp_args[16];      /* KW_MAX_CPUS (kw_machdep.h) */
++extern int kw_pcpu_cpu(void);
+ 
+ void __wasm_setjmp(void *env, uint32_t label, void *func_invocation_id);
+ uint32_t __wasm_setjmp_test(void *env, void *func_invocation_id);
+@@ -411,7 +416,7 @@ __wasm_setjmp_test(void *env, void *func_invocation_id)
+ void
+ __wasm_longjmp(void *env, int val)
+ {
+-	struct kw_longjmp_args *arg = &kw_longjmp_args;
++	struct kw_longjmp_args *arg = &kw_longjmp_args[kw_pcpu_cpu()];
+ 
+ 	arg->env = env;
+ 	arg->val = val != 0 ? val : 1;
+@@ -461,7 +466,7 @@ __atomic_store_16(volatile void *ptr, unsigned __int128 val, int memorder __unus
+ 
+ bool
+ __atomic_compare_exchange_16(volatile void *ptr, void *expected, unsigned __int128 desired,
+-    bool weak __unused, int success __unused, int failure __unused)
++    int success __unused, int failure __unused)
+ {
+ 	volatile unsigned __int128 *p = ptr;
+ 	unsigned __int128 *e = expected;
+diff --git a/osfmk/wasm/machdep.c b/osfmk/wasm/machdep.c
+index 2d9616c..cb6bc5c 100644
+--- a/osfmk/wasm/machdep.c
++++ b/osfmk/wasm/machdep.c
+@@ -75,7 +75,10 @@ extern void machine_startup(boot_args *args) __attribute__((noreturn));
+ void _start(void) __attribute__((noreturn));
+ 
+ /* CPU 0's state (kw_machdep.h): it starts as arm64's does, everything masked. */
+-static struct kw_pcpu kw_pcpu0 = { .daif = DAIF_DEBUGF | DAIF_STANDARD_DISABLE };
++static struct kw_pcpu kw_pcpu0 = {
++	.daif = DAIF_DEBUGF | DAIF_STANDARD_DISABLE,
++	.irq_word = &wasm_host_irqs[0],
++};
+ 
+ void
+ _start(void)
+@@ -90,6 +93,7 @@ _start(void)
+ 
+ 	kw_pcpu0.idle_state = &kw_idle_state0;
+ 	kw_pcpu0.user_regs = &kw_user_regs0;
++	kw_pcpu0.cdp = &BootCpuData;
+ 	kw_pcpu_set(&kw_pcpu0);
+ 
+ 	(void)wasi_args(kw_bootargs, sizeof(kw_bootargs));
+diff --git a/osfmk/wasm/never.c b/osfmk/wasm/never.c
+index 02a3574..56ccc7b 100644
+--- a/osfmk/wasm/never.c
++++ b/osfmk/wasm/never.c
+@@ -18,7 +18,6 @@ extern int strncmp(const char *, const char *, size_t);
+ 	void name(void); \
+ 	void name(void) { panic(#name " on wasm"); }
+ 
+-KW_NEVER(cpu_stack_alloc)
+ KW_NEVER(ml_gpu_stat_update)
+ KW_NEVER(ml_hibernate_active_post)
+ KW_NEVER(ml_hibernate_active_pre)
+diff --git a/osfmk/wasm/pmap.c b/osfmk/wasm/pmap.c
+index 911a8e0..1ac1518 100644
+--- a/osfmk/wasm/pmap.c
++++ b/osfmk/wasm/pmap.c
+@@ -37,6 +37,7 @@
+ #include <kern/kern_types.h>
+ #include <kern/ledger.h>
+ #include <kern/zalloc.h>
++#include <kern/cpu_data.h>
+ #include <kern/zalloc_internal.h>
+ #include <kern/thread.h>
+ #include <kern/misc_protos.h>
+@@ -55,6 +56,67 @@ const pmap_t kernel_pmap = &kernel_pmap_store;
+ 
+ LCK_GRP_DECLARE(pmap_lck_grp, "pmap");
+ 
++/*
++ * One lock for the tables, the PV lists and the page attributes (KW_SMP:
++ * the other CPUs change them too): a spin lock (preemption off while
++ * held), as the attribute functions are called with the page queues lock
++ * held in spin mode; so nothing under it blocks: table pages and PV
++ * entries come from a reserve filled before it (kw_tables_reserve, the
++ * wrappers). Recursive as the entry points call each other
++ * (pmap_page_protect_options disconnects, a nested pmap's destroy). The
++ * user loop's fault path takes it with interrupts on (trap.c). Every
++ * public entry point below is a locked wrapper of its kw_locked_ body.
++ */
++#if KW_SMP
++static thread_t kw_pmap_owner;          /* atomic */
++static int kw_pmap_depth;
++
++static void
++kw_pmap_lock(void)
++{
++	thread_t self = current_thread();
++
++	if (self == THREAD_NULL) {
++		return;         /* early boot, the boot CPU alone */
++	}
++	if (__atomic_load_n(&kw_pmap_owner, __ATOMIC_SEQ_CST) == self) {
++		kw_pmap_depth++;
++		return;
++	}
++	disable_preemption();
++	for (;;) {
++		thread_t none = THREAD_NULL;
++
++		if (__atomic_compare_exchange_n(&kw_pmap_owner, &none, self, false,
++		    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
++			break;
++		}
++	}
++	kw_pmap_depth = 1;
++}
++
++static void
++kw_pmap_unlock(void)
++{
++	if (current_thread() == THREAD_NULL) {
++		return;
++	}
++	if (--kw_pmap_depth == 0) {
++		__atomic_store_n(&kw_pmap_owner, THREAD_NULL, __ATOMIC_SEQ_CST);
++		enable_preemption();
++	}
++}
++#define KW_PMAP_LOCK()          kw_pmap_lock()
++#define KW_PMAP_UNLOCK()        kw_pmap_unlock()
++#else
++#define KW_PMAP_LOCK()          do { } while (0)
++#define KW_PMAP_UNLOCK()        do { } while (0)
++#endif
++
++/* Entry points used in this file before their wrappers (the file's end). */
++bool pmap_kw_fault(pmap_t pmap, vm_map_address_t va, int access);
++pmap_paddr_t pmap_kw_user_pa(pmap_t pmap, vm_map_address_t va, bool write);
++
+ vm_offset_t kw_arena_start, kw_arena_end;
+ vm_offset_t kw_mem_end;
+ 
+@@ -275,6 +337,7 @@ pmap_bootloader_page(ppnum_t pn __unused)
+ 	return FALSE;
+ }
+ 
++/* Under the VM's free-page spin lock: no mutex; one word read. */
+ bool
+ pmap_verify_free(ppnum_t pn)
+ {
+@@ -328,19 +391,61 @@ pmap_ptov(pmap_t pmap __unused, ppnum_t pn)
+  * Page tables are 4 KiB: four to a VM page, which stays wired for good
+  * (tables are reused, not freed back to the VM).
+  */
+-static uint64_t *kw_free_tables;
++static uint64_t *kw_free_tables;        /* the reserve (under the lock) */
++static unsigned int kw_nfree_tables;
++static bool kw_tables_short;            /* a body found the reserve empty (under the lock) */
+ 
++/*
++ * Under the lock: a table from the reserve, or NULL with kw_tables_short
++ * set, for the wrapper to fill the reserve and run the body again.
++ */
+ static tt_entry_t *
+-kw_table_alloc(bool nowait)
++kw_table_alloc(bool nowait __unused)
+ {
+ 	tt_entry_t *t;
+ 
+-	while (kw_free_tables == NULL) {
+-		vm_page_t m = vm_page_grab();
++	if (kw_free_tables == NULL) {
++		kw_tables_short = true;
++		return NULL;
++	}
++	t = (tt_entry_t *)kw_free_tables;
++	kw_free_tables = (uint64_t *)(uintptr_t)*kw_free_tables;
++	kw_nfree_tables--;
++	bzero(t, KW_PGBYTES);
++	return t;
++}
++
++static void
++kw_table_free(tt_entry_t *t)
++{
++	*(uint64_t *)t = (uint64_t)(uintptr_t)kw_free_tables;
++	kw_free_tables = (uint64_t *)t;
++	kw_nfree_tables++;
++}
++
++/*
++ * Without the lock, before a body that makes tables: KW_TABLES_WANT of
++ * them in the reserve (a lookup's worth), from pages grabbed and wired
++ * here, where blocking is allowed (vm_page_wire takes the page queues
++ * lock, which callers of the attribute functions hold while taking
++ * ours). With nowait, false when there is no memory.
++ */
++#define KW_TABLES_WANT  (KW_LEVELS - 1)
++
++static bool
++kw_tables_reserve(bool nowait)
++{
++	for (;;) {
++		vm_page_t m;
++		uint64_t *page;
+ 
++		if (__atomic_load_n(&kw_nfree_tables, __ATOMIC_SEQ_CST) >= KW_TABLES_WANT) {
++			return true;
++		}
++		m = vm_page_grab();
+ 		if (m == VM_PAGE_NULL) {
+ 			if (nowait) {
+-				return NULL;
++				return false;
+ 			}
+ 			VM_PAGE_WAIT();
+ 			continue;
+@@ -348,25 +453,17 @@ kw_table_alloc(bool nowait)
+ 		vm_page_lockspin_queues();
+ 		vm_page_wire(m, VM_KERN_MEMORY_PTE, TRUE);
+ 		vm_page_unlock_queues();
+-		uint64_t *page = (uint64_t *)(uintptr_t)ptoa(VM_PAGE_GET_PHYS_PAGE(m));
++		page = (uint64_t *)(uintptr_t)ptoa(VM_PAGE_GET_PHYS_PAGE(m));
++		KW_PMAP_LOCK();
+ 		for (unsigned int i = 0; i < PAGE_SIZE / KW_PGBYTES; i++) {
+ 			uint64_t *slot = (uint64_t *)((uintptr_t)page + i * KW_PGBYTES);
+ 
+ 			*slot = (uint64_t)(uintptr_t)kw_free_tables;
+ 			kw_free_tables = slot;
++			kw_nfree_tables++;
+ 		}
++		KW_PMAP_UNLOCK();
+ 	}
+-	t = (tt_entry_t *)kw_free_tables;
+-	kw_free_tables = (uint64_t *)(uintptr_t)*kw_free_tables;
+-	bzero(t, KW_PGBYTES);
+-	return t;
+-}
+-
+-static void
+-kw_table_free(tt_entry_t *t)
+-{
+-	*(uint64_t *)t = (uint64_t)(uintptr_t)kw_free_tables;
+-	kw_free_tables = (uint64_t *)t;
+ }
+ 
+ /*
+@@ -430,6 +527,28 @@ kw_tables_free(tt_entry_t *table, int level, pmap_t pmap, vm_map_address_t base)
+ static void
+ kw_flush(pmap_t pmap, vm_map_address_t s, vm_map_address_t e)
+ {
++#if KW_SMP
++	/*
++	 * The other CPUs with pmap loaded flush everything before their next
++	 * user code (trap.c); one in kw_run is kicked and waited for, which
++	 * is short (kwemu polls its word), and one in the kernel is not.
++	 */
++	for (unsigned int k = 0; k < ml_get_cpu_count(); k++) {
++		struct kw_pcpu *p = kw_pcpus[k];
++		uint32_t req;
++
++		if (p == NULL || p == kw_pcpu() || p->kwemu == NULL ||
++		    (p->user_pmap != pmap && pmap->type != PMAP_TYPE_NESTED)) {
++			continue;
++		}
++		req = __atomic_add_fetch(&p->tlb_req, 1, __ATOMIC_SEQ_CST);
++		kw_ipi((int)k);
++		while (__atomic_load_n(&p->in_user, __ATOMIC_SEQ_CST) &&
++		    (int32_t)(__atomic_load_n(&p->tlb_done, __ATOMIC_SEQ_CST) - req) < 0) {
++			continue;
++		}
++	}
++#endif
+ 	if (kw_boot_cpu == NULL || kw_user_pmap == NULL) {
+ 		return;
+ 	}
+@@ -656,11 +775,11 @@ kw_bounce_in(vm_map_address_t va, ppnum_t pn)
+ 	*b = pn;
+ }
+ 
+-kern_return_t
+-pmap_enter_options_addr(pmap_t pmap, vm_map_offset_t v, pmap_paddr_t pa,
++static kern_return_t
++kw_locked_pmap_enter_options_addr(pmap_t pmap, vm_map_offset_t v, pmap_paddr_t pa,
+     vm_prot_t prot, vm_prot_t fault_type, unsigned int flags __unused,
+     boolean_t wired, unsigned int options, void *arg __unused,
+-    pmap_mapping_type_t mapping_type __unused)
++    pmap_mapping_type_t mapping_type __unused, struct kw_pv **pvp)
+ {
+ 	vm_map_address_t va = trunc_page(v);
+ 	pt_entry_t *ptep, pte;
+@@ -690,27 +809,19 @@ pmap_enter_options_addr(pmap_t pmap, vm_map_offset_t v, pmap_paddr_t pa,
+ 
+ 	pg = kw_page(pn);
+ 	if (pg != NULL) {
+-		pv = zalloc_flags(kw_pv_zone,
+-		    (options & PMAP_OPTIONS_NOWAIT) ? Z_NOWAIT : Z_WAITOK);
++		pv = *pvp;              /* the wrapper's; what is left it frees */
+ 		if (pv == NULL) {
+ 			return KERN_RESOURCE_SHORTAGE;
+ 		}
+ 	}
+ 	ptep = kw_pte(pmap, va, true, (options & PMAP_OPTIONS_NOWAIT) != 0);
+ 	if (ptep == NULL) {
+-		if (pv != NULL) {
+-			zfree(kw_pv_zone, pv);
+-		}
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+ 
+ 	if ((ptep[0] & KW_PTE_V) && kw_pte_pn(ptep[0]) == pn) {
+ 		/* The same page: new protection and wiring, bits kept. */
+ 		pte = ptep[0];
+-		if (pv != NULL) {
+-			zfree(kw_pv_zone, pv);
+-			pv = NULL;
+-		}
+ 		if ((pte & KW_PTE_WIRED) && !wired) {
+ 			os_atomic_dec(&pmap->wired_count, relaxed);
+ 		} else if (!(pte & KW_PTE_WIRED) && wired) {
+@@ -725,6 +836,7 @@ pmap_enter_options_addr(pmap_t pmap, vm_map_offset_t v, pmap_paddr_t pa,
+ 		}
+ 		if (pv != NULL) {
+ 			kw_pv_enter(pn, pmap, va, pv);
++			*pvp = NULL;
+ 		}
+ 	}
+ 
+@@ -791,8 +903,8 @@ pmap_enter_addr(pmap_t pmap, vm_map_offset_t v, pmap_paddr_t pa, vm_prot_t prot,
+ 	           wired, 0, NULL, mapping_type);
+ }
+ 
+-void
+-pmap_remove_options(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e, int options __unused)
++static void
++kw_locked_pmap_remove_options(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e, int options __unused)
+ {
+ 	if (pmap == kernel_pmap) {
+ 		for (vm_map_address_t va = trunc_page(s); va < e; va += PAGE_SIZE) {
+@@ -816,8 +928,8 @@ pmap_remove(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e)
+ 	pmap_remove_options(pmap, s, e, 0);
+ }
+ 
+-void
+-pmap_protect_options(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e,
++static void
++kw_locked_pmap_protect_options(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e,
+     vm_prot_t prot, unsigned int options, void *args __unused)
+ {
+ 	if (pmap == kernel_pmap) {
+@@ -881,8 +993,8 @@ kw_each_mapping(ppnum_t pn, void (^fn)(pmap_t, vm_map_address_t, pt_entry_t *))
+ 	}
+ }
+ 
+-unsigned int
+-pmap_disconnect_options(ppnum_t pn, unsigned int options __unused, void *arg __unused)
++static unsigned int
++kw_locked_pmap_disconnect_options(ppnum_t pn, unsigned int options __unused, void *arg __unused)
+ {
+ 	struct kw_page *pg = kw_page(pn);
+ 
+@@ -899,8 +1011,8 @@ pmap_disconnect(ppnum_t pn)
+ 	return pmap_disconnect_options(pn, 0, NULL);
+ }
+ 
+-void
+-pmap_page_protect_options(ppnum_t pn, vm_prot_t prot, unsigned int options, void *arg)
++static void
++kw_locked_pmap_page_protect_options(ppnum_t pn, vm_prot_t prot, unsigned int options, void *arg)
+ {
+ 	if (!(prot & (VM_PROT_READ | VM_PROT_EXECUTE))) {
+ 		(void)pmap_disconnect_options(pn, options, arg);
+@@ -928,8 +1040,8 @@ pmap_page_protect(ppnum_t pn, vm_prot_t prot)
+  * kwemu faulted on va for access (trap.c): if the mapping allows it, set
+  * A (and D for a store) and return true; else vm_fault() must look.
+  */
+-bool
+-pmap_kw_fault(pmap_t pmap, vm_map_address_t va, int access)
++static bool
++kw_locked_pmap_kw_fault(pmap_t pmap, vm_map_address_t va, int access)
+ {
+ 	pt_entry_t *ptep = kw_pte(pmap, trunc_page(va), false, false);
+ 	pt_entry_t pte, need, set;
+@@ -998,8 +1110,8 @@ kw_clear_bits(ppnum_t pn, unsigned int mask)
+ 	});
+ }
+ 
+-unsigned int
+-pmap_get_refmod(ppnum_t pn)
++static unsigned int
++kw_locked_pmap_get_refmod(ppnum_t pn)
+ {
+ 	struct kw_page *pg = kw_page(pn);
+ 
+@@ -1018,8 +1130,8 @@ pmap_is_referenced(ppnum_t pn)
+ 	return (pmap_get_refmod(pn) & VM_MEM_REFERENCED) != 0;
+ }
+ 
+-void
+-pmap_set_modify(ppnum_t pn)
++static void
++kw_locked_pmap_set_modify(ppnum_t pn)
+ {
+ 	struct kw_page *pg = kw_page(pn);
+ 
+@@ -1028,8 +1140,8 @@ pmap_set_modify(ppnum_t pn)
+ 	}
+ }
+ 
+-void
+-pmap_set_reference(ppnum_t pn)
++static void
++kw_locked_pmap_set_reference(ppnum_t pn)
+ {
+ 	struct kw_page *pg = kw_page(pn);
+ 
+@@ -1056,14 +1168,14 @@ pmap_clear_refmod(ppnum_t pn, unsigned int mask)
+ 	kw_clear_bits(pn, mask);
+ }
+ 
+-void
+-pmap_clear_refmod_options(ppnum_t pn, unsigned int mask, unsigned int options __unused, void *arg __unused)
++static void
++kw_locked_pmap_clear_refmod_options(ppnum_t pn, unsigned int mask, unsigned int options __unused, void *arg __unused)
+ {
+ 	kw_clear_bits(pn, mask);
+ }
+ 
+-bool
+-pmap_clear_refmod_range_options(pmap_t pmap, vm_map_address_t start, vm_map_address_t end,
++static bool
++kw_locked_pmap_clear_refmod_range_options(pmap_t pmap, vm_map_address_t start, vm_map_address_t end,
+     unsigned int mask, unsigned int options __unused)
+ {
+ 	if (pmap == kernel_pmap) {
+@@ -1075,8 +1187,8 @@ pmap_clear_refmod_range_options(pmap_t pmap, vm_map_address_t start, vm_map_addr
+ 	return true;
+ }
+ 
+-void
+-pmap_set_noencrypt(ppnum_t pn)
++static void
++kw_locked_pmap_set_noencrypt(ppnum_t pn)
+ {
+ 	struct kw_page *pg = kw_page(pn);
+ 
+@@ -1085,8 +1197,8 @@ pmap_set_noencrypt(ppnum_t pn)
+ 	}
+ }
+ 
+-void
+-pmap_clear_noencrypt(ppnum_t pn)
++static void
++kw_locked_pmap_clear_noencrypt(ppnum_t pn)
+ {
+ 	struct kw_page *pg = kw_page(pn);
+ 
+@@ -1095,8 +1207,8 @@ pmap_clear_noencrypt(ppnum_t pn)
+ 	}
+ }
+ 
+-boolean_t
+-pmap_is_noencrypt(ppnum_t pn)
++static boolean_t
++kw_locked_pmap_is_noencrypt(ppnum_t pn)
+ {
+ 	struct kw_page *pg = kw_page(pn);
+ 
+@@ -1115,8 +1227,8 @@ pmap_unlock_phys_page(ppnum_t pn __unused)
+ 
+ #pragma mark pmaps
+ 
+-pmap_t
+-pmap_create_options(ledger_t ledger, vm_map_size_t size, unsigned int flags)
++static pmap_t
++kw_locked_pmap_create_options(ledger_t ledger, vm_map_size_t size, unsigned int flags)
+ {
+ 	pmap_t p;
+ 
+@@ -1124,7 +1236,15 @@ pmap_create_options(ledger_t ledger, vm_map_size_t size, unsigned int flags)
+ 		return PMAP_NULL;
+ 	}
+ 	p = zalloc_flags(kw_pmap_zone, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+-	p->tte = kw_table_alloc(false);
++	for (;;) {
++		(void)kw_tables_reserve(false);
++		KW_PMAP_LOCK();
++		p->tte = kw_table_alloc(false);
++		KW_PMAP_UNLOCK();
++		if (p->tte != NULL) {
++			break;
++		}
++	}
+ 	p->ttep = (pmap_paddr_t)(uintptr_t)p->tte;
+ 	p->min = MACH_VM_MIN_ADDRESS;
+ 	p->max = MACH_VM_MAX_ADDRESS;
+@@ -1147,8 +1267,8 @@ pmap_reference(pmap_t pmap)
+ 	}
+ }
+ 
+-void
+-pmap_destroy(pmap_t pmap)
++static void
++kw_locked_pmap_destroy(pmap_t pmap)
+ {
+ 	if (pmap == PMAP_NULL || pmap == kernel_pmap) {
+ 		return;
+@@ -1184,8 +1304,8 @@ pmap_require(pmap_t pmap)
+ 	}
+ }
+ 
+-boolean_t
+-pmap_is_empty(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end)
++static boolean_t
++kw_locked_pmap_is_empty(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end)
+ {
+ 	__block bool empty = true;
+ 
+@@ -1198,8 +1318,8 @@ pmap_is_empty(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end)
+ 	return empty;
+ }
+ 
+-void
+-pmap_change_wiring(pmap_t pmap, vm_map_offset_t v, boolean_t wired)
++static void
++kw_locked_pmap_change_wiring(pmap_t pmap, vm_map_offset_t v, boolean_t wired)
+ {
+ 	pt_entry_t *ptep;
+ 
+@@ -1222,8 +1342,8 @@ pmap_change_wiring(pmap_t pmap, vm_map_offset_t v, boolean_t wired)
+ 	}
+ }
+ 
+-ppnum_t
+-pmap_find_phys(pmap_t pmap, addr64_t va)
++static ppnum_t
++kw_locked_pmap_find_phys(pmap_t pmap, addr64_t va)
+ {
+ 	pt_entry_t *ptep;
+ 
+@@ -1268,8 +1388,8 @@ pmap_extract(pmap_t pmap, vm_map_offset_t va)
+  * the mapping must exist and allow the access; A and D are set as for a
+  * fault.
+  */
+-pmap_paddr_t
+-pmap_kw_user_pa(pmap_t pmap, vm_map_address_t va, bool write)
++static pmap_paddr_t
++kw_locked_pmap_kw_user_pa(pmap_t pmap, vm_map_address_t va, bool write)
+ {
+ 	pt_entry_t *ptep = kw_pte(pmap, trunc_page(va), false, false);
+ 
+@@ -1285,8 +1405,8 @@ pmap_kw_user_pa(pmap_t pmap, vm_map_address_t va, bool write)
+ 	return kw_pte_pa(ptep[0]) + (va & PAGE_MASK) - (kw_pte_pa(ptep[0]) & PAGE_MASK);
+ }
+ 
+-mach_vm_size_t
+-pmap_query_resident(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e,
++static mach_vm_size_t
++kw_locked_pmap_query_resident(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e,
+     mach_vm_size_t *compressed_bytes_p)
+ {
+ 	__block mach_vm_size_t resident = 0;
+@@ -1303,8 +1423,8 @@ pmap_query_resident(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e,
+ 	return resident;
+ }
+ 
+-kern_return_t
+-pmap_query_page_info(pmap_t pmap, vm_map_offset_t va, int *disp)
++static kern_return_t
++kw_locked_pmap_query_page_info(pmap_t pmap, vm_map_offset_t va, int *disp)
+ {
+ 	ppnum_t pn = pmap_find_phys(pmap, va);
+ 
+@@ -1348,8 +1468,8 @@ pmap_is_nested(pmap_t pmap)
+  * grand's L1 entries point at subord's L2 tables, made here for the whole
+  * range so that the entries never change afterwards.
+  */
+-kern_return_t
+-pmap_nest(pmap_t grand, pmap_t subord, addr64_t vstart, uint64_t size)
++static kern_return_t
++kw_locked_pmap_nest(pmap_t grand, pmap_t subord, addr64_t vstart, uint64_t size)
+ {
+ 	if ((vstart | size) & (KW_L1_SIZE - 1)) {
+ 		panic("pmap_nest: %#llx+%#llx is not 1 GiB aligned",
+@@ -1369,18 +1489,36 @@ pmap_nest(pmap_t grand, pmap_t subord, addr64_t vstart, uint64_t size)
+ 
+ 		s0 = &subord->tte[KW_LEVEL_INDEX(va, 0)];
+ 		if (!(*s0 & KW_PTE_V)) {
+-			*s0 = kw_pa_pte((uintptr_t)kw_table_alloc(false)) | KW_PTE_V;
++			tt_entry_t *t = kw_table_alloc(false);
++
++			if (t == NULL) {
++				return KERN_RESOURCE_SHORTAGE;
++			}
++			*s0 = kw_pa_pte((uintptr_t)t) | KW_PTE_V;
+ 		}
+ 		sl1 = &KW_TABLE(*s0)[KW_LEVEL_INDEX(va, 1)];
+ 		if (!(*sl1 & KW_PTE_V)) {
+-			*sl1 = kw_pa_pte((uintptr_t)kw_table_alloc(false)) | KW_PTE_V;
++			tt_entry_t *t = kw_table_alloc(false);
++
++			if (t == NULL) {
++				return KERN_RESOURCE_SHORTAGE;
++			}
++			*sl1 = kw_pa_pte((uintptr_t)t) | KW_PTE_V;
+ 		}
+ 		g0 = &grand->tte[KW_LEVEL_INDEX(va, 0)];
+ 		if (!(*g0 & KW_PTE_V)) {
+-			*g0 = kw_pa_pte((uintptr_t)kw_table_alloc(false)) | KW_PTE_V;
++			tt_entry_t *t = kw_table_alloc(false);
++
++			if (t == NULL) {
++				return KERN_RESOURCE_SHORTAGE;
++			}
++			*g0 = kw_pa_pte((uintptr_t)t) | KW_PTE_V;
+ 		}
+ 		gl1 = &KW_TABLE(*g0)[KW_LEVEL_INDEX(va, 1)];
+ 		if (*gl1 & KW_PTE_V) {
++			if (*gl1 == *sl1) {
++				continue;       /* an earlier try's (the wrapper's retry) */
++			}
+ 			panic("pmap_nest: %p has its own tables at %#llx", grand,
+ 			    (unsigned long long)va);
+ 		}
+@@ -1390,8 +1528,8 @@ pmap_nest(pmap_t grand, pmap_t subord, addr64_t vstart, uint64_t size)
+ 	return KERN_SUCCESS;
+ }
+ 
+-kern_return_t
+-pmap_unnest_options(pmap_t grand, addr64_t vaddr, uint64_t size, unsigned int option __unused)
++static kern_return_t
++kw_locked_pmap_unnest_options(pmap_t grand, addr64_t vaddr, uint64_t size, unsigned int option __unused)
+ {
+ 	for (addr64_t va = vaddr & ~(KW_L1_SIZE - 1); va < vaddr + size; va += KW_L1_SIZE) {
+ 		tt_entry_t *g0 = &grand->tte[KW_LEVEL_INDEX(va, 0)];
+@@ -1452,27 +1590,34 @@ pmap_create_commpages(vm_map_address_t *kernel_data_addr, vm_map_address_t *kern
+ }
+ 
+ /* The commpage's leaves are unmanaged (KW_PTE_SW1): no pv, no stats. */
+-static void
++static bool
+ kw_map_commpage(pmap_t pmap, vm_map_address_t va)
+ {
+ 	pt_entry_t *ptep = kw_pte(pmap, va, true, false);
+ 	pt_entry_t pte = kw_pa_pte(kw_commpage_pa) | KW_PTE_V | KW_PTE_U |
+ 	    KW_PTE_R | KW_PTE_A | KW_PTE_SW1;
+ 
++	if (ptep == NULL) {
++		return false;   /* the reserve ran out: the wrapper fills it, again */
++	}
++	if (ptep[0] & KW_PTE_V) {
++		return true;    /* mapped by an earlier try */
++	}
+ 	for (unsigned int i = 0; i < PAGE_RATIO; i++) {
+ 		ptep[i] = pte + kw_pa_pte(i * KW_PGBYTES);
+ 	}
+ 	os_atomic_inc(&pmap->resident_count, relaxed);
++	return true;
+ }
+ 
+-void
+-pmap_insert_commpage(pmap_t pmap)
++static bool
++kw_locked_pmap_insert_commpage(pmap_t pmap)
+ {
+ 	if (kw_commpage_pa == 0) {
+-		return;
++		return true;
+ 	}
+-	kw_map_commpage(pmap, _COMM_PAGE64_BASE_ADDRESS);
+-	kw_map_commpage(pmap, _COMM_PAGE64_RO_ADDRESS);
++	return kw_map_commpage(pmap, _COMM_PAGE64_BASE_ADDRESS) &&
++	       kw_map_commpage(pmap, _COMM_PAGE64_RO_ADDRESS);
+ }
+ 
+ #pragma mark physical pages
+@@ -1698,3 +1843,308 @@ pmap_set_process(pmap_t pmap, int pid, char *procname)
+ 	strlcpy(pmap->pmap_procname, procname, sizeof(pmap->pmap_procname));
+ }
+ #endif
++
++/* The hang dump's lookup (intr.c): lock-free, from idle, best effort. */
++pmap_paddr_t
++pmap_kw_user_pa_nolock(pmap_t pmap, vm_map_address_t va, bool write)
++{
++	return kw_locked_pmap_kw_user_pa(pmap, va, write);
++}
++
++#pragma mark locked entry points
++
++kern_return_t
++pmap_enter_options_addr(pmap_t pmap, vm_map_offset_t v, pmap_paddr_t pa,
++    vm_prot_t prot, vm_prot_t fault_type, unsigned int flags,
++    boolean_t wired, unsigned int options, void *arg,
++    pmap_mapping_type_t mapping_type)
++{
++	bool nowait = (options & PMAP_OPTIONS_NOWAIT) != 0;
++	struct kw_pv *pv = NULL;
++	kern_return_t r;
++
++	if (pmap == kernel_pmap) {
++		/* No tables, no PV entry (the arena's bounce): from early boot on. */
++		KW_PMAP_LOCK();
++		r = kw_locked_pmap_enter_options_addr(pmap, v, pa, prot, fault_type, flags, wired,
++		    options, arg, mapping_type, &pv);
++		KW_PMAP_UNLOCK();
++		return r;
++	}
++	/* What the body may need, made here where blocking is allowed. */
++	if (!(options & PMAP_OPTIONS_NOENTER) && kw_page((ppnum_t)atop(pa)) != NULL) {
++		pv = zalloc_flags(kw_pv_zone, nowait ? Z_NOWAIT : Z_WAITOK);
++		if (pv == NULL) {
++			return KERN_RESOURCE_SHORTAGE;
++		}
++	}
++	for (;;) {
++		bool short_of_tables;
++
++		if (!kw_tables_reserve(nowait)) {
++			r = KERN_RESOURCE_SHORTAGE;
++			break;
++		}
++		KW_PMAP_LOCK();
++		kw_tables_short = false;
++		r = kw_locked_pmap_enter_options_addr(pmap, v, pa, prot, fault_type, flags, wired,
++		    options, arg, mapping_type, &pv);
++		short_of_tables = kw_tables_short;
++		KW_PMAP_UNLOCK();
++		if (r != KERN_RESOURCE_SHORTAGE || !short_of_tables || nowait) {
++			break;
++		}
++	}
++	if (pv != NULL) {
++		zfree(kw_pv_zone, pv);
++	}
++	return r;
++}
++
++void
++pmap_remove_options(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e, int options __unused)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_remove_options(pmap, s, e, options);
++	KW_PMAP_UNLOCK();
++}
++
++void
++pmap_protect_options(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e,
++    vm_prot_t prot, unsigned int options, void *args __unused)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_protect_options(pmap, s, e, prot, options, args);
++	KW_PMAP_UNLOCK();
++}
++
++unsigned int
++pmap_disconnect_options(ppnum_t pn, unsigned int options __unused, void *arg __unused)
++{
++	unsigned int r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_disconnect_options(pn, options, arg);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++void
++pmap_page_protect_options(ppnum_t pn, vm_prot_t prot, unsigned int options, void *arg)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_page_protect_options(pn, prot, options, arg);
++	KW_PMAP_UNLOCK();
++}
++
++bool
++pmap_kw_fault(pmap_t pmap, vm_map_address_t va, int access)
++{
++	bool r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_kw_fault(pmap, va, access);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++unsigned int
++pmap_get_refmod(ppnum_t pn)
++{
++	unsigned int r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_get_refmod(pn);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++void
++pmap_set_modify(ppnum_t pn)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_set_modify(pn);
++	KW_PMAP_UNLOCK();
++}
++
++void
++pmap_set_reference(ppnum_t pn)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_set_reference(pn);
++	KW_PMAP_UNLOCK();
++}
++
++void
++pmap_clear_refmod_options(ppnum_t pn, unsigned int mask, unsigned int options __unused, void *arg __unused)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_clear_refmod_options(pn, mask, options, arg);
++	KW_PMAP_UNLOCK();
++}
++
++bool
++pmap_clear_refmod_range_options(pmap_t pmap, vm_map_address_t start, vm_map_address_t end,
++    unsigned int mask, unsigned int options __unused)
++{
++	bool r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_clear_refmod_range_options(pmap, start, end, mask, options);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++void
++pmap_set_noencrypt(ppnum_t pn)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_set_noencrypt(pn);
++	KW_PMAP_UNLOCK();
++}
++
++void
++pmap_clear_noencrypt(ppnum_t pn)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_clear_noencrypt(pn);
++	KW_PMAP_UNLOCK();
++}
++
++boolean_t
++pmap_is_noencrypt(ppnum_t pn)
++{
++	boolean_t r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_is_noencrypt(pn);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++/* (A fresh pmap, nothing shared yet: no lock, its allocations may wait.) */
++pmap_t
++pmap_create_options(ledger_t ledger, vm_map_size_t size, unsigned int flags)
++{
++	return kw_locked_pmap_create_options(ledger, size, flags);
++}
++
++void
++pmap_destroy(pmap_t pmap)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_destroy(pmap);
++	KW_PMAP_UNLOCK();
++}
++
++boolean_t
++pmap_is_empty(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end)
++{
++	boolean_t r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_is_empty(pmap, start, end);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++void
++pmap_change_wiring(pmap_t pmap, vm_map_offset_t v, boolean_t wired)
++{
++	KW_PMAP_LOCK();
++	kw_locked_pmap_change_wiring(pmap, v, wired);
++	KW_PMAP_UNLOCK();
++}
++
++ppnum_t
++pmap_find_phys(pmap_t pmap, addr64_t va)
++{
++	ppnum_t r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_find_phys(pmap, va);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++pmap_paddr_t
++pmap_kw_user_pa(pmap_t pmap, vm_map_address_t va, bool write)
++{
++	pmap_paddr_t r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_kw_user_pa(pmap, va, write);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++mach_vm_size_t
++pmap_query_resident(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e,
++    mach_vm_size_t *compressed_bytes_p)
++{
++	mach_vm_size_t r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_query_resident(pmap, s, e, compressed_bytes_p);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++kern_return_t
++pmap_query_page_info(pmap_t pmap, vm_map_offset_t va, int *disp)
++{
++	kern_return_t r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_query_page_info(pmap, va, disp);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++kern_return_t
++pmap_nest(pmap_t grand, pmap_t subord, addr64_t vstart, uint64_t size)
++{
++	kern_return_t r;
++
++	for (;;) {
++		bool short_of_tables;
++
++		(void)kw_tables_reserve(false);
++		KW_PMAP_LOCK();
++		kw_tables_short = false;
++		r = kw_locked_pmap_nest(grand, subord, vstart, size);
++		short_of_tables = kw_tables_short;
++		KW_PMAP_UNLOCK();
++		if (r != KERN_RESOURCE_SHORTAGE || !short_of_tables) {
++			return r;
++		}
++	}
++}
++
++kern_return_t
++pmap_unnest_options(pmap_t grand, addr64_t vaddr, uint64_t size, unsigned int option __unused)
++{
++	kern_return_t r;
++
++	KW_PMAP_LOCK();
++	r = kw_locked_pmap_unnest_options(grand, vaddr, size, option);
++	KW_PMAP_UNLOCK();
++	return r;
++}
++
++void
++pmap_insert_commpage(pmap_t pmap)
++{
++	for (;;) {
++		bool done;
++
++		(void)kw_tables_reserve(false);
++		KW_PMAP_LOCK();
++		done = kw_locked_pmap_insert_commpage(pmap);
++		KW_PMAP_UNLOCK();
++		if (done) {
++			return;
++		}
++	}
++}
++
+diff --git a/osfmk/wasm/stubs.c b/osfmk/wasm/stubs.c
+index d504c7f..ffff318 100644
+--- a/osfmk/wasm/stubs.c
++++ b/osfmk/wasm/stubs.c
+@@ -52,7 +52,7 @@ hw_lck_ticket_reserve_orig_allow_invalid(hw_lck_ticket_t *lck)
+ 			return (hw_lck_ticket_t){ 0 };
+ 		}
+ 		n = o;
+-		n.nticket++;
++		n.nticket += HW_LCK_TICKET_LOCK_INCREMENT;      /* 2 with CONFIG_PV_TICKET, as the fast path */
+ 		if (os_atomic_cmpxchgv(&lck->lck_value, o.lck_value, n.lck_value,
+ 		    &o.lck_value, acquire)) {
+ 			return o;
+diff --git a/osfmk/wasm/trap.c b/osfmk/wasm/trap.c
+index caf3c45..0a808e8 100644
+--- a/osfmk/wasm/trap.c
++++ b/osfmk/wasm/trap.c
+@@ -184,6 +184,18 @@ kw_return_to_user(thread_t th)
+ 	assert(get_preemption_level() == 0);
+ }
+ 
++/* The pmap's fault path takes its lock (pmap.c): with interrupts on, as a thread. */
++static bool
++kw_pmap_fault(thread_t th, uint64_t addr, int access)
++{
++	bool ok;
++
++	(void)ml_set_interrupts_enabled(TRUE);
++	ok = pmap_kw_fault(th->map->pmap, addr, access);
++	(void)ml_set_interrupts_enabled(FALSE);
++	return ok;
++}
++
+ static void __attribute__((noinline))
+ kw_user_slice(thread_t th, uint64_t *budget)
+ {
+@@ -214,7 +226,24 @@ kw_user_slice(thread_t th, uint64_t *budget)
+ 	recount_enter_user();
+ #endif
+ 	(void)ml_set_interrupts_enabled(TRUE);
++#if KW_SMP
++	{
++		/* pmap.c's kw_flush: a flush asked while in kw_run is waited for. */
++		struct kw_pcpu *pc = kw_pcpu();
++		uint32_t req;
++
++		__atomic_store_n(&pc->in_user, 1, __ATOMIC_SEQ_CST);
++		req = __atomic_load_n(&pc->tlb_req, __ATOMIC_SEQ_CST);
++		if (req != pc->tlb_done) {
++			kw_flush_tlb_all(cpu);
++			__atomic_store_n(&pc->tlb_done, req, __ATOMIC_SEQ_CST);
++		}
++	}
++#endif
+ 	ev = kw_run(cpu, regs);
++#if KW_SMP
++	__atomic_store_n(&kw_pcpu()->in_user, 0, __ATOMIC_SEQ_CST);
++#endif
+ 	(void)ml_set_interrupts_enabled(FALSE);
+ #if PRECISE_USER_KERNEL_TIME
+ 	recount_leave_user();
+@@ -236,7 +265,7 @@ kw_user_slice(thread_t th, uint64_t *budget)
+ 		    (unsigned long long)cpu->ev.insn);
+ 	}
+ 	/* A mapping that only needs its A or D bit set (arm's fast fault). */
+-	if (ev == KW_EV_FAULT && pmap_kw_fault(th->map->pmap, cpu->ev.addr, cpu->ev.access)) {
++	if (ev == KW_EV_FAULT && kw_pmap_fault(th, cpu->ev.addr, cpu->ev.access)) {
+ 		return;
+ 	}
+ 	if (ev == KW_EV_MISALIGNED && (cpu->ev.addr & 3) != 0 &&
+diff --git a/osfmk/wasm/wasi.c b/osfmk/wasm/wasi.c
+index 3181035..964126b 100644
+--- a/osfmk/wasm/wasi.c
++++ b/osfmk/wasm/wasi.c
+@@ -117,9 +117,13 @@ struct wasi_filestat {
+ _Static_assert(sizeof(struct wasi_filestat) == 64, "wasi layout");
+ 
+ /* Static scratch: below 4 GiB, as all of the kernel image is. */
++/*
++ * Scratch for the host's results: CPU 0's alone (stdin, poll, the boot's
++ * arguments and initrd). What every CPU calls (the clock, writes) keeps
++ * its scratch on the stack.
++ */
+ static struct wasi_iovec wasi_iov;
+ static uint32_t wasi_n32;
+-static uint64_t wasi_time;
+ static struct wasi_subscription wasi_subs[2];
+ static struct wasi_event wasi_events[2];
+ static char wasi_bounce[1024];
+@@ -138,9 +142,11 @@ wasi_ptr(const void *p)
+ static int64_t
+ wasi_clock(uint32_t id)
+ {
+-	if (wasi_clock_time_get(id, 1, wasi_ptr(&wasi_time)))
++	uint64_t t;
++
++	if (wasi_clock_time_get(id, 1, wasi_ptr(&t)))
+ 		return 0;
+-	return (int64_t)wasi_time;
++	return (int64_t)t;
+ }
+ 
+ int64_t
+@@ -159,6 +165,8 @@ static kw_ssize_t
+ wasi_write(uint32_t fd, const char *buf, size_t count)
+ {
+ 	size_t done = 0;
++	struct wasi_iovec iov;
++	uint32_t n32;
+ 
+ 	while (done < count) {
+ 		const char *p = buf + done;
+@@ -169,13 +177,13 @@ wasi_write(uint32_t fd, const char *buf, size_t count)
+ 			memcpy(wasi_bounce, p, n);
+ 			p = wasi_bounce;
+ 		}
+-		wasi_iov.buf = wasi_ptr(p);
+-		wasi_iov.buf_len = (uint32_t)n;
+-		if (wasi_fd_write(fd, wasi_ptr(&wasi_iov), 1, wasi_ptr(&wasi_n32)))
++		iov.buf = wasi_ptr(p);
++		iov.buf_len = (uint32_t)n;
++		if (wasi_fd_write(fd, wasi_ptr(&iov), 1, wasi_ptr(&n32)))
+ 			return done ? (kw_ssize_t)done : -1;
+-		if (wasi_n32 == 0)
++		if (n32 == 0)
+ 			break;
+-		done += wasi_n32;
++		done += n32;
+ 	}
+ 	return (kw_ssize_t)done;
+ }
+diff --git a/pexpert/wasm/pe_wasm.c b/pexpert/wasm/pe_wasm.c
+index 313ec01..a6aa0b6 100644
+--- a/pexpert/wasm/pe_wasm.c
++++ b/pexpert/wasm/pe_wasm.c
+@@ -82,8 +82,32 @@ pe_init_fiq(void)
+ static char kw_cons_buf[512];
+ static unsigned int kw_cons_len;
+ 
+-void
+-kw_cons_flush(void)
++/*
++ * The buffer is one for all CPUs (KW_SMP), and kprintf's and the console
++ * ring's locks are different ones: its own lock, taken without the lock
++ * layer (usable from the first line), barged after a long spin so that a
++ * panic on the holder still prints.
++ */
++static uint32_t kw_cons_lock;
++
++static void
++kw_cons_take(void)
++{
++	for (unsigned int i = 0; __atomic_exchange_n(&kw_cons_lock, 1, __ATOMIC_ACQUIRE) != 0; i++) {
++		if (i > (1u << 24)) {
++			break;
++		}
++	}
++}
++
++static void
++kw_cons_drop(void)
++{
++	__atomic_store_n(&kw_cons_lock, 0, __ATOMIC_RELEASE);
++}
++
++static void
++kw_cons_flush_locked(void)
+ {
+ 	if (kw_cons_len != 0) {
+ 		(void)wasi_console_write(kw_cons_buf, kw_cons_len);
+@@ -91,13 +115,23 @@ kw_cons_flush(void)
+ 	}
+ }
+ 
++void
++kw_cons_flush(void)
++{
++	kw_cons_take();
++	kw_cons_flush_locked();
++	kw_cons_drop();
++}
++
+ void
+ kw_cons_putc(char c)
+ {
++	kw_cons_take();
+ 	kw_cons_buf[kw_cons_len++] = c;
+ 	if (c == '\n' || kw_cons_len == sizeof(kw_cons_buf)) {
+-		kw_cons_flush();
++		kw_cons_flush_locked();
+ 	}
++	kw_cons_drop();
+ }
+ 
+ bool serial_console_enabled = true;
+@@ -133,7 +167,15 @@ int
+ uart_getc(void)
+ {
+ 	if (kw_serial_head == kw_serial_tail) {
+-		ssize_t n = wasi_console_read(kw_serial_buf, sizeof(kw_serial_buf));
++		ssize_t n;
++
++#if KW_SMP
++		/* The host serves CPU 0's console only; its interrupt brings the bytes. */
++		if (kw_pcpu()->cpu != 0) {
++			return -1;
++		}
++#endif
++		n = wasi_console_read(kw_serial_buf, sizeof(kw_serial_buf));
+ 
+ 		if (n <= 0) {
+ 			return -1;
+-- 
+2.53.0
+
