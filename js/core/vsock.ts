@@ -244,6 +244,7 @@ export class VsockDevice {
 		return {
 			// No kernel-managed boot exports on this host.
 			wasm_driver_9p_mount: () => -2,
+			wasm_driver_9p_status: () => {},
 			wasm_driver_vsock_init: (guestCid: number, rxMax: number): number => {
 				this.probed = true;
 				if (!this.enabled) return -ENODEV;

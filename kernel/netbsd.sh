@@ -218,6 +218,7 @@ do_image() {
 	chmod -R u+rwX "$stage"
 	mkdir -p "$stage/usr/include/sys"
 	cp "$src/sys/sys/vsock.h" "$stage/usr/include/sys/vsock.h"
+	install -m 755 "$root/guest/netbsd/kw9p" "$stage/etc/rc.d/kw9p"
 	mkdir -p "$stage/dev/fd" "$stage/dev/pts" "$stage/kern" "$stage/proc"
 	cat >> "$stage/etc/rc.conf" <<'RC'
 

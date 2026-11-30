@@ -1,0 +1,155 @@
+From 15e228d57ac730b99c798d1f07422a5e0cd27ebb Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Mon, 30 Nov 2026 21:47:26 +0300
+Subject: [PATCH] wasm: expose boot 9P exports to the NetBSD mount client
+
+---
+ sys/arch/wasm/conf/files.wasm  |   1 +
+ sys/arch/wasm/conf/majors.wasm |   2 +
+ sys/arch/wasm/dev/kw9p.c       | 110 +++++++++++++++++++++++++++++++++
+ 3 files changed, 113 insertions(+)
+ create mode 100644 sys/arch/wasm/dev/kw9p.c
+
+diff --git a/sys/arch/wasm/conf/files.wasm b/sys/arch/wasm/conf/files.wasm
+index e78de13d..8445c0ff 100644
+--- a/sys/arch/wasm/conf/files.wasm
++++ b/sys/arch/wasm/conf/files.wasm
+@@ -36,6 +36,7 @@ file	arch/wasm/dev/if_kwnet.c		kwnet needs-flag
+ attach	ld at kwbus with ld_kwblk
+ file	arch/wasm/dev/ld_kwblk.c		ld_kwblk
+ 
++file	arch/wasm/dev/kw9p.c
+ file	arch/wasm/dev/kwvsock.c
+ 
+ file	arch/wasm/wasm/copy.c
+diff --git a/sys/arch/wasm/conf/majors.wasm b/sys/arch/wasm/conf/majors.wasm
+index 6d7849af..ce736072 100644
+--- a/sys/arch/wasm/conf/majors.wasm
++++ b/sys/arch/wasm/conf/majors.wasm
+@@ -7,5 +7,7 @@ device-major	bpf		char 11			bpfilter
+ device-major	kwcons		char 26			kwcons
+ device-major	kttcp		char 71			kttcp
+ 
++device-major	kw9p		char 340
++
+ include "conf/majors.std"
+ include "conf/majors.storage"
+diff --git a/sys/arch/wasm/dev/kw9p.c b/sys/arch/wasm/dev/kw9p.c
+new file mode 100644
+index 00000000..b7b733a4
+--- /dev/null
++++ b/sys/arch/wasm/dev/kw9p.c
+@@ -0,0 +1,110 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Tsiry Sandratraina. */
++
++/* Boot exports for the stock mount_9p -c client. Each minor opens a new
++ * connected socket. Its host port selects the root of this connection. */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/cpu.h>
++#include <sys/xcall.h>
++#include <sys/kernel.h>
++#include <sys/file.h>
++#include <sys/filedesc.h>
++#include <sys/socketvar.h>
++#include <sys/sysctl.h>
++#include <sys/vsock.h>
++
++#define EXPORT_PORT 0x50000000U
++static unsigned exports;
++int wasm_driver_9p_mount(unsigned, char *, unsigned)
++    __attribute__((import_module("unkernel"), import_name("wasm_driver_9p_mount")));
++
++void wasm_driver_9p_status(int)
++    __attribute__((import_module("unkernel"), import_name("wasm_driver_9p_status")));
++
++static void
++report_status(void *arg, void *unused)
++{
++	wasm_driver_9p_status(*(int *)arg);
++}
++
++static int
++mount_status(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	int status = 0;
++	node.sysctl_data = &status;
++	int error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (status == 0 || status < -(int)exports || status > (int)exports)
++		return EINVAL;
++	xc_wait(xc_unicast(0, report_status, &status, NULL, cpu_lookup(0)));
++	return 0;
++}
++
++SYSCTL_SETUP(sysctl_kw9p, "host directory exports")
++{
++	const struct sysctlnode *node = NULL;
++	char value[MAXPATHLEN + 1], key[24];
++	int ro;
++
++	while ((ro = wasm_driver_9p_mount(exports, value + 1, sizeof(value) - 1)) >= 0) {
++		if (!node && sysctl_createv(clog, 0, NULL, &node,
++		    CTLFLAG_PERMANENT, CTLTYPE_NODE, "kw9p", NULL, NULL,
++		    0, NULL, 0, CTL_MACHDEP, CTL_CREATE, CTL_EOL))
++			break;
++		snprintf(key, sizeof(key), "fs%u", exports);
++		value[0] = ro ? 'r' : 'w';
++		if (sysctl_createv(clog, 0, &node, NULL,
++		    CTLFLAG_PERMANENT | CTLFLAG_OWNDATA, CTLTYPE_STRING,
++		    key, NULL, NULL, 0, value, strlen(value) + 1,
++		    CTL_CREATE, CTL_EOL))
++			break;
++		exports++;
++	}
++	if (node)
++		sysctl_createv(clog, 0, &node, NULL, CTLFLAG_PERMANENT | CTLFLAG_READWRITE,
++		    CTLTYPE_INT, "status", NULL, mount_status, 0, NULL, 0, CTL_CREATE, CTL_EOL);
++}
++
++static int
++kw9p_open(dev_t dev, int flags, int mode, struct lwp *l)
++{
++	unsigned index = minor(dev);
++	struct sockaddr_vm peer = { .svm_len = sizeof(peer),
++	    .svm_family = AF_VSOCK, .svm_cid = VMADDR_CID_HOST,
++	    .svm_port = EXPORT_PORT + index };
++	file_t *fp;
++	struct socket *so;
++	int fd, error;
++
++	if (index >= exports)
++		return ENXIO;
++	error = fsocreate(AF_VSOCK, &so, SOCK_STREAM, 0, &fd, &fp, NULL);
++	if (error)
++		return error;
++	solock(so);
++	error = soconnect(so, (struct sockaddr *)&peer, l);
++	while (!error && !so->so_error && (so->so_state & SS_ISCONNECTING))
++		error = sowait(so, true, 15 * hz);
++	if (!error)
++		error = so->so_error;
++	sounlock(so);
++	if (error) {
++		fd_abort(l->l_proc, fp, fd);
++		soclose(so);
++		return error;
++	}
++	fd_affix(l->l_proc, fp, fd);
++	l->l_dupfd = fd;
++	return EMOVEFD;
++}
++
++const struct cdevsw kw9p_cdevsw = {
++	.d_open = kw9p_open, .d_close = noclose, .d_read = noread,
++	.d_write = nowrite, .d_ioctl = noioctl, .d_stop = nostop,
++	.d_tty = notty, .d_poll = nopoll, .d_mmap = nommap,
++	.d_kqfilter = nokqfilter, .d_discard = nodiscard, .d_flag = D_OTHER,
++};
+-- 
+2.53.0
+
