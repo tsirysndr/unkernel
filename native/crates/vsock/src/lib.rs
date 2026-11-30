@@ -121,7 +121,7 @@ enum Destination {
 pub enum MountMode {
     Kwtty,
     Kernel,
-    NetbsdRc,
+    GuestRc,
 }
 pub struct Device {
     mount_mode: MountMode,
@@ -155,10 +155,10 @@ impl Device {
                 "duplicate mount {}",
                 m.guest
             );
-            if mount_mode == MountMode::NetbsdRc {
+            if mount_mode == MountMode::GuestRc {
                 ensure!(
                     m.guest.len() < 1024 && !m.guest.chars().any(char::is_control),
-                    "invalid NetBSD mount path {:?}",
+                    "invalid guest mount path {:?}",
                     m.guest
                 );
             }
@@ -214,7 +214,7 @@ impl Device {
             .checked_sub(1)
             .context("missing mount index")?;
         let export = self.exports.get(index).context("unknown mount index")?;
-        ensure!(status > 0, "NetBSD failed to mount {}", export.guest);
+        ensure!(status > 0, "guest failed to mount {}", export.guest);
         self.pending.retain(|&i| i != index);
         Ok(())
     }
@@ -286,13 +286,12 @@ impl Device {
             self.retry_send = true;
             return Ok(-11);
         }
-        // NetBSD's mount_9p attaches with an empty aname. Its device minor
-        // selects a port dedicated to one export (sys/arch/wasm/dev/kw9p.c).
+        // Guest boot helpers select the export by port and attach with an empty name.
         let export = key
             .0
             .checked_sub(0x5000_0000)
             .map(|i| i as usize)
-            .filter(|&i| self.mount_mode == MountMode::NetbsdRc && i < self.exports.len());
+            .filter(|&i| self.mount_mode == MountMode::GuestRc && i < self.exports.len());
         if op == REQUEST
             && (key.0 == 564 || export.is_some())
             && !self.exports.is_empty()
@@ -464,10 +463,10 @@ impl Device {
         }
         let now = Instant::now();
         if !self.pending.is_empty() {
-            if self.mount_mode == MountMode::NetbsdRc {
+            if self.mount_mode == MountMode::GuestRc {
                 ensure!(
                     now < self.deadline,
-                    "timed out waiting for NetBSD to mount {} (the root disk needs /etc/rc.d/kw9p and /dev/puffs)",
+                    "timed out waiting for the guest to mount {} (check the 9P boot helper on the root disk)",
                     self.exports[self.pending[0]].guest
                 );
             } else {
