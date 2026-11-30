@@ -168,5 +168,5 @@ counters when a CPU exits after installing a JIT region. A host timeout or
 signal can end the session before that sample is available.
 
 Run
-`cargo test --locked` with Binaryen installed for the scheduler regression
+`cargo test --release --locked` with Binaryen installed for the scheduler regression
 test.
