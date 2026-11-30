@@ -117,7 +117,14 @@ enum Destination {
     GuestTcp(u16),
     GuestVsock(u32),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MountMode {
+    Kwtty,
+    Kernel,
+    NetbsdRc,
+}
 pub struct Device {
+    mount_mode: MountMode,
     guest: u64,
     ready: bool,
     irq: bool,
@@ -139,7 +146,7 @@ impl Device {
         mounts: Vec<Mount>,
         forwards: &[(u16, u16)],
         raw: &[(u16, u32)],
-        guest_mounts: bool,
+        mount_mode: MountMode,
     ) -> Result<Self> {
         let mut exports = Vec::<Export>::new();
         for m in mounts {
@@ -148,6 +155,13 @@ impl Device {
                 "duplicate mount {}",
                 m.guest
             );
+            if mount_mode == MountMode::NetbsdRc {
+                ensure!(
+                    m.guest.len() < 1024 && !m.guest.chars().any(char::is_control),
+                    "invalid NetBSD mount path {:?}",
+                    m.guest
+                );
+            }
             let root = Dir::open_ambient_dir(&m.host, ambient_authority())
                 .with_context(|| format!("open mount {}", m.host.display()))?;
             exports.push(Export {
@@ -175,7 +189,8 @@ impl Device {
             irq: false,
             retry_send: false,
             max: 0,
-            pending: if guest_mounts {
+            mount_mode,
+            pending: if mount_mode == MountMode::Kernel {
                 VecDeque::new()
             } else {
                 (0..exports.len()).collect()
@@ -193,6 +208,15 @@ impl Device {
     }
     pub fn mount(&self, index: usize) -> Option<(&str, bool)> {
         self.exports.get(index).map(|e| (e.guest.as_str(), e.ro))
+    }
+    pub fn mount_status(&mut self, status: i32) -> Result<()> {
+        let index = (status.unsigned_abs() as usize)
+            .checked_sub(1)
+            .context("missing mount index")?;
+        let export = self.exports.get(index).context("unknown mount index")?;
+        ensure!(status > 0, "NetBSD failed to mount {}", export.guest);
+        self.pending.retain(|&i| i != index);
+        Ok(())
     }
     pub fn init(&mut self, cid: u32, max: u32) -> i32 {
         if cid <= 2 || max <= HEADER as u32 {
@@ -262,13 +286,23 @@ impl Device {
             self.retry_send = true;
             return Ok(-11);
         }
+        // NetBSD's mount_9p attaches with an empty aname. Its device minor
+        // selects a port dedicated to one export (sys/arch/wasm/dev/kw9p.c).
+        let export = key
+            .0
+            .checked_sub(0x5000_0000)
+            .map(|i| i as usize)
+            .filter(|&i| self.mount_mode == MountMode::NetbsdRc && i < self.exports.len());
         if op == REQUEST
-            && key.0 == 564
+            && (key.0 == 564 || export.is_some())
             && !self.exports.is_empty()
             && self.connections.len() < 128
             && !self.connections.contains_key(&key)
         {
-            let mut c = Connection::new(Service::Files(p9::Server::new(self.exports.clone())));
+            let mut c = Connection::new(Service::Files(p9::Server::new(
+                self.exports.clone(),
+                export,
+            )));
             c.connected = true;
             c.credit = u32at(36);
             self.connections.insert(key, c);
@@ -430,14 +464,22 @@ impl Device {
         }
         let now = Instant::now();
         if !self.pending.is_empty() {
-            ensure!(
-                now < self.deadline,
-                "timed out waiting for kwtty to mount {}",
-                self.exports[self.pending[0]].guest
-            );
-            if !self.mount_active && now >= self.retry {
-                self.dial(1022, Service::Mount(self.pending[0]));
-                self.mount_active = true;
+            if self.mount_mode == MountMode::NetbsdRc {
+                ensure!(
+                    now < self.deadline,
+                    "timed out waiting for NetBSD to mount {} (the root disk needs /etc/rc.d/kw9p and /dev/puffs)",
+                    self.exports[self.pending[0]].guest
+                );
+            } else {
+                ensure!(
+                    now < self.deadline,
+                    "timed out waiting for kwtty to mount {}",
+                    self.exports[self.pending[0]].guest
+                );
+                if !self.mount_active && now >= self.retry {
+                    self.dial(1022, Service::Mount(self.pending[0]));
+                    self.mount_active = true;
+                }
             }
         }
         if now < self.next_poll {
