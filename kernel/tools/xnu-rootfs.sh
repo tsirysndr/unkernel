@@ -176,7 +176,14 @@ cp -p "$cfg/libexec/kw-network" "$mnt/usr/libexec/kw-network"
 # IPMonitor publishes (the DNS configuration libinfo and mDNSResponder
 # resolve with). Without them configd runs DHCP on en0 and takes the
 # address away.
-cp -Rp /System/Library/SystemConfiguration "$mnt/System/Library/" 2>/dev/null || true
+# Only the plugins the network needs: the built-in ones (their bundles hold
+# an Info.plist, the code is configd's) and IPConfiguration. Not the Wi-Fi,
+# USB, PPP and sharing ones, nor PrinterNotifications, which crashes
+# configd here (dispatch_async on a NULL queue after its libcups calls).
+mkdir -p "$mnt/System/Library/SystemConfiguration"
+for b in InterfaceNamer IPConfiguration IPMonitor KernelEventMonitor LinkConfiguration PreferencesMonitor QoSMarking; do
+	cp -Rp "/System/Library/SystemConfiguration/$b.bundle" "$mnt/System/Library/SystemConfiguration/" 2>/dev/null || true
+done
 mkdir -p "$mnt/Library/Preferences/SystemConfiguration"
 cp "$cfg/Library/Preferences/SystemConfiguration/preferences.plist" "$mnt/Library/Preferences/SystemConfiguration/"
 for l in $(grep -v '^#' "$cfg/daemons"); do
