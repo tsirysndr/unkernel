@@ -1,0 +1,1055 @@
+From 59f1ef963f5b44c30b1063fc705e99ccac2512ea Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Tue, 1 Dec 2026 02:00:06 +0300
+Subject: [PATCH] wasm: mount host directory exports over 9P and vsock
+
+---
+ bsd/conf/files.wasm    |   1 +
+ bsd/dev/wasm/kw9p.c    | 939 +++++++++++++++++++++++++++++++++++++++++
+ bsd/kern/bsd_init.c    |   4 +
+ bsd/vfs/vfs_conf.c     |  16 +
+ bsd/vfs/vfs_syscalls.c |  12 +
+ 5 files changed, 972 insertions(+)
+ create mode 100644 bsd/dev/wasm/kw9p.c
+
+diff --git a/bsd/conf/files.wasm b/bsd/conf/files.wasm
+index 3114bcf..52d2416 100644
+--- a/bsd/conf/files.wasm
++++ b/bsd/conf/files.wasm
+@@ -22,3 +22,4 @@ bsd/dev/wasm/kw_amfi.c		standard
+ bsd/dev/wasm/kw_sandbox.c		standard
+ bsd/dev/wasm/kw_sysctl.c		standard
+ bsd/dev/wasm/kwvsock.c		standard
++bsd/dev/wasm/kw9p.c		standard
+diff --git a/bsd/dev/wasm/kw9p.c b/bsd/dev/wasm/kw9p.c
+new file mode 100644
+index 0000000..9441c35
+--- /dev/null
++++ b/bsd/dev/wasm/kw9p.c
+@@ -0,0 +1,939 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Tsiry Sandratraina. */
++
++/* One ordered 9P2000.L session per mount. Vnodes own unopened walk fids;
++ * file I/O uses a cloned fid so reading and writing have independent modes. */
++#include <sys/param.h>
++#include <sys/dirent.h>
++#include <sys/errno.h>
++#include <sys/kpi_socket.h>
++#include <sys/mount_internal.h>
++#include <sys/namei.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/mman.h>
++#include <sys/ubc.h>
++#include <sys/systm.h>
++#include <sys/vnode_internal.h>
++#include <sys/vnode_if.h>
++#include <sys/vsock.h>
++#include <vfs/vfs_support.h>
++#include <kern/kalloc.h>
++#include <kern/thread.h>
++#include <kern/processor.h>
++#include <kern/cpu_number.h>
++#include <kern/sched_prim.h>
++#include <kern/locks.h>
++
++enum {
++	Tlopen = 12,
++	Tlcreate = 14,
++	Tsymlink = 16,
++	Treadlink = 22,
++	Tgetattr = 24,
++	Tsetattr = 26,
++	Treaddir = 40,
++	Tfsync = 50,
++	Tlink = 70,
++	Tmkdir = 72,
++	Trenameat = 74,
++	Tunlinkat = 76,
++	Tversion = 100,
++	Tattach = 104,
++	Twalk = 110,
++	Tread = 116,
++	Twrite = 118,
++	Tclunk = 120,
++	Msize = 12288
++};
++struct kw9p_session {
++	socket_t socket;
++	lck_mtx_t lock;
++	vnode_t root;
++	uint32_t fid;
++	uint8_t buf[Msize];
++	size_t pos;
++	bool broken;
++};
++struct node {
++	uint32_t fid;
++};
++static LCK_GRP_DECLARE(group, "kw9p");
++static int (**ops)(void *);
++#define IMPORT(n) __attribute__((import_module("unkernel"), import_name(#n)))
++int wasm_driver_9p_mount(unsigned, char *, unsigned) IMPORT(wasm_driver_9p_mount);
++void wasm_driver_9p_status(int) IMPORT(wasm_driver_9p_status);
++#if KW_SMP
++extern processor_t thread_bind(processor_t);
++extern processor_t cpu_to_processor(int);
++#endif
++extern kern_return_t thread_terminate(thread_t);
++extern int kw9p_mkdir_path(const char *);
++void kw9p_mount_exports(void);
++
++static uint16_t
++get16(const void *p)
++{
++	uint16_t n;
++	memcpy(&n, p, 2);
++	return n;
++}
++static uint32_t
++get32(const void *p)
++{
++	uint32_t n;
++	memcpy(&n, p, 4);
++	return n;
++}
++static uint64_t
++get64(const void *p)
++{
++	uint64_t n;
++	memcpy(&n, p, 8);
++	return n;
++}
++static void
++put(struct kw9p_session *s, const void *p, size_t n)
++{
++	if (s->pos <= Msize && n <= Msize - s->pos) {
++		memcpy(s->buf + s->pos, p, n);
++		s->pos += n;
++	} else {
++		s->pos = Msize + 1;
++	}
++}
++static void
++u16(struct kw9p_session *s, uint16_t n)
++{
++	put(s, &n, 2);
++}
++static void
++u32(struct kw9p_session *s, uint32_t n)
++{
++	put(s, &n, 4);
++}
++static void
++u64(struct kw9p_session *s, uint64_t n)
++{
++	put(s, &n, 8);
++}
++static void
++str(struct kw9p_session *s, const char *p, size_t n)
++{
++	u16(s, n);
++	put(s, p, n);
++}
++static void
++begin(struct kw9p_session *s, uint8_t op)
++{
++	s->pos = 4;
++	put(s, &op, 1);
++	u16(s, op == Tversion ? UINT16_MAX : 0);
++}
++static int
++transfer(struct kw9p_session *s, uint8_t *p, size_t n, bool sending)
++{
++	while (n) {
++		struct iovec iov = {p, n};
++		struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1};
++		size_t done = 0;
++		int e = sending ? sock_send(s->socket, &msg, 0, &done)
++				: sock_receive(s->socket, &msg, 0, &done);
++		if (e || !done)
++			return e ? e : EIO;
++		p += done;
++		n -= done;
++	}
++	return 0;
++}
++static int
++rpc(struct kw9p_session *s, size_t minimum)
++{
++	uint8_t op = s->buf[4];
++	uint16_t tag = get16(s->buf + 5);
++	if (s->broken)
++		return EIO;
++	if (s->pos > Msize)
++		return EMSGSIZE;
++	uint32_t n = s->pos;
++	memcpy(s->buf, &n, 4);
++	if (transfer(s, s->buf, n, true) || transfer(s, s->buf, 7, false))
++		goto broken;
++	n = get32(s->buf);
++	if (n < 7 || n > Msize || get16(s->buf + 5) != tag || transfer(s, s->buf + 7, n - 7, false))
++		goto broken;
++	s->pos = n;
++	if (s->buf[4] == 7 && n == 11) {
++		switch (get32(s->buf + 7)) {
++		case 2:
++			return ENOENT;
++		case 13:
++			return EACCES;
++		case 17:
++			return EEXIST;
++		case 20:
++			return ENOTDIR;
++		case 21:
++			return EISDIR;
++		case 22:
++			return EINVAL;
++		case 28:
++			return ENOSPC;
++		case 30:
++			return EROFS;
++		case 39:
++			return ENOTEMPTY;
++		case 95:
++			return ENOTSUP;
++		case 116:
++			return ESTALE;
++		default:
++			return EIO;
++		}
++	}
++	if (s->buf[4] == op + 1 && n >= minimum)
++		return 0;
++broken:
++	s->broken = true;
++	return EIO;
++}
++static uint32_t
++fid(vnode_t vp)
++{
++	return ((struct node *)vnode_fsnode(vp))->fid;
++}
++static struct kw9p_session *
++session(vnode_t vp)
++{
++	return vfs_fsprivate(vnode_mount(vp));
++}
++static void
++clunk(struct kw9p_session *s, uint32_t id)
++{
++	begin(s, Tclunk);
++	u32(s, id);
++	(void)rpc(s, 7);
++}
++static int
++walk(struct kw9p_session *s, uint32_t from, struct componentname *name, uint32_t *to)
++{
++	if (s->fid == UINT32_MAX - 1)
++		return EMFILE;
++	*to = ++s->fid;
++	begin(s, Twalk);
++	u32(s, from);
++	u32(s, *to);
++	u16(s, name != NULL);
++	if (name)
++		str(s, name->cn_nameptr, name->cn_namelen);
++	int e = rpc(s, name ? 22 : 9);
++	if (!e && get16(s->buf + 7) != (name != NULL))
++		e = EIO;
++	return e;
++}
++static int
++make_node(mount_t mp, vnode_t parent, struct componentname *name, uint32_t id, enum vtype type,
++	  off_t size, vnode_t *vp)
++{
++	struct node *n = kalloc_type(struct node, Z_WAITOK);
++	n->fid = id;
++	struct vnode_fsparam params = {.vnfs_mp = mp,
++				       .vnfs_vtype = type,
++				       .vnfs_filesize = size,
++				       .vnfs_str = "kw9p",
++				       .vnfs_dvp = parent,
++				       .vnfs_fsnode = n,
++				       .vnfs_vops = ops,
++				       .vnfs_markroot = parent == NULL,
++				       .vnfs_cnp = name,
++				       .vnfs_flags = VNFS_NOCACHE};
++	int e = vnode_create(VNCREATE_FLAVOR, VCREATESIZE, &params, vp);
++	if (e)
++		kfree_type(struct node, n);
++	return e;
++}
++static int
++lookup_child(vnode_t parent, struct componentname *name, vnode_t *vp)
++{
++	struct kw9p_session *s = session(parent);
++	uint32_t id;
++	lck_mtx_lock(&s->lock);
++	int e = walk(s, fid(parent), name, &id);
++	uint8_t type = s->buf[9];
++	off_t size = 0;
++	if (!e && !(type & (128 | 2))) {
++		begin(s, Tgetattr);
++		u32(s, id);
++		u64(s, 0x7ff);
++		e = rpc(s, 160);
++		if (e)
++			clunk(s, id);
++		else
++			size = get64(s->buf + 56);
++	}
++	lck_mtx_unlock(&s->lock);
++	if (e)
++		return e;
++	e = make_node(vnode_mount(parent), parent, name, id,
++		      type & 128 ? VDIR
++		      : type & 2 ? VLNK
++				 : VREG,
++		      size, vp);
++	if (e) {
++		lck_mtx_lock(&s->lock);
++		clunk(s, id);
++		lck_mtx_unlock(&s->lock);
++	}
++	return e;
++}
++static int
++lookup9(struct vnop_lookup_args *a)
++{
++	struct componentname *n = a->a_cnp;
++	*a->a_vpp = NULLVP;
++	if (n->cn_flags & ISDOTDOT) {
++		*a->a_vpp = vnode_getparent(a->a_dvp);
++		return *a->a_vpp ? 0 : ENOENT;
++	}
++	if (n->cn_namelen == 1 && n->cn_nameptr[0] == '.') {
++		int e = vnode_get(a->a_dvp);
++		if (!e)
++			*a->a_vpp = a->a_dvp;
++		return e;
++	}
++	int e = lookup_child(a->a_dvp, n, a->a_vpp);
++	if (e == ENOENT && (n->cn_flags & ISLASTCN) &&
++	    (n->cn_nameiop == CREATE || n->cn_nameiop == RENAME))
++		return EJUSTRETURN;
++	return e;
++}
++static int
++getattr9(struct vnop_getattr_args *a)
++{
++	struct kw9p_session *s = session(a->a_vp);
++	struct vnode_attr *va = a->a_vap;
++	lck_mtx_lock(&s->lock);
++	begin(s, Tgetattr);
++	u32(s, fid(a->a_vp));
++	u64(s, 0x7ff);
++	int e = rpc(s, 160);
++	if (!e) {
++		uint8_t *p = s->buf + 28;
++		VATTR_RETURN(va, va_type, vnode_vtype(a->a_vp));
++		VATTR_RETURN(va, va_mode, get32(p) & 07777);
++		VATTR_RETURN(va, va_uid, get32(p + 4));
++		VATTR_RETURN(va, va_gid, get32(p + 8));
++		VATTR_RETURN(va, va_nlink, get64(p + 12));
++		VATTR_RETURN(va, va_fileid, get64(p - 8));
++		VATTR_RETURN(va, va_data_size, get64(p + 28));
++		VATTR_RETURN(va, va_data_alloc, get64(p + 44) * 512);
++		VATTR_RETURN(va, va_iosize, 8192);
++		VATTR_RETURN(va, va_flags, 0);
++		struct timespec t = {get64(p + 52), get64(p + 60)};
++		VATTR_RETURN(va, va_access_time, t);
++		t = (struct timespec){get64(p + 68), get64(p + 76)};
++		VATTR_RETURN(va, va_modify_time, t);
++		t = (struct timespec){get64(p + 84), get64(p + 92)};
++		VATTR_RETURN(va, va_change_time, t);
++	}
++	lck_mtx_unlock(&s->lock);
++	return e;
++}
++static int
++io9(vnode_t vp, uio_t io, bool writing, int flags)
++{
++	struct kw9p_session *s = session(vp);
++	uint32_t id;
++	if (uio_offset(io) < 0)
++		return EINVAL;
++	lck_mtx_lock(&s->lock);
++	int e = walk(s, fid(vp), NULL, &id);
++	if (e)
++		goto done;
++	begin(s, Tlopen);
++	u32(s, id);
++	u32(s, writing ? 1 : 0);
++	e = rpc(s, 24);
++	/* User buffers can fault back into this filesystem. Copy across the
++	 * user boundary without holding the session's RPC lock. */
++	uint8_t *chunk = kalloc_data(8192, Z_WAITOK);
++	while (!e && uio_resid(io) > 0) {
++		uint32_t n = MIN(uio_resid(io), 8192);
++		if (writing) {
++			lck_mtx_unlock(&s->lock);
++			uio_t pending = uio_duplicate(io);
++			if (pending) {
++				e = uiomove((caddr_t)chunk, n, pending);
++				uio_free(pending);
++			} else
++				e = ENOMEM;
++			lck_mtx_lock(&s->lock);
++			if (e)
++				break;
++		}
++		if (writing && (flags & IO_APPEND)) {
++			begin(s, Tgetattr);
++			u32(s, id);
++			u64(s, 0x7ff);
++			e = rpc(s, 160);
++			if (e)
++				break;
++			uio_setoffset(io, get64(s->buf + 56));
++		}
++		begin(s, writing ? Twrite : Tread);
++		u32(s, id);
++		u64(s, uio_offset(io));
++		u32(s, n);
++		if (writing)
++			put(s, chunk, n);
++		e = rpc(s, 11);
++		if (e)
++			break;
++		uint32_t got = get32(s->buf + 7);
++		if (got > n || (writing && !got) || (!writing && got + 11 != s->pos)) {
++			e = EIO;
++			break;
++		}
++		if (writing) {
++			uio_update(io, got);
++			if (uio_offset(io) > ubc_getsize(vp))
++				(void)ubc_setsize(vp, uio_offset(io));
++		} else {
++			if (!got)
++				break;
++			memcpy(chunk, s->buf + 11, got);
++			lck_mtx_unlock(&s->lock);
++			e = uiomove((caddr_t)chunk, got, io);
++			lck_mtx_lock(&s->lock);
++		}
++	}
++	kfree_data(chunk, 8192);
++	clunk(s, id);
++done:
++	lck_mtx_unlock(&s->lock);
++	return e;
++}
++static int
++read9(struct vnop_read_args *a)
++{
++	return io9(a->a_vp, a->a_uio, false, a->a_ioflag);
++}
++static int
++write9(struct vnop_write_args *a)
++{
++	return io9(a->a_vp, a->a_uio, true, a->a_ioflag);
++}
++
++/* The VM calls into the file pager for read-only and copy-on-write mappings. */
++static int
++mmap_check9(struct vnop_mmap_check_args *a)
++{
++	return a->a_flags & PROT_WRITE ? ENODEV : 0;
++}
++static int
++pagein9(struct vnop_pagein_args *a)
++{
++	uio_t io = uio_create(1, a->a_f_offset, UIO_SYSSPACE, UIO_READ);
++	vm_offset_t base;
++	size_t bytes = 0;
++	int e = ENOMEM;
++	if (io && ubc_upl_map(a->a_pl, &base) == KERN_SUCCESS) {
++		base += a->a_pl_offset;
++		e = uio_addiov(io, base, a->a_size);
++		if (!e)
++			e = io9(a->a_vp, io, false, 0);
++		if (!e) {
++			bytes = a->a_size - uio_resid(io);
++			bzero((void *)(base + bytes), a->a_size - bytes);
++		}
++		ubc_upl_unmap(a->a_pl);
++	}
++	if (io)
++		uio_free(io);
++	if (!(a->a_flags & UPL_NOCOMMIT)) {
++		size_t commit = round_page(bytes);
++		if (commit)
++			ubc_upl_commit_range(a->a_pl, a->a_pl_offset, commit,
++					     UPL_COMMIT_CLEAR_DIRTY | UPL_COMMIT_FREE_ON_EMPTY);
++		if (commit < a->a_size)
++			ubc_upl_abort_range(a->a_pl, a->a_pl_offset + commit, a->a_size - commit,
++					    UPL_ABORT_ERROR | UPL_ABORT_FREE_ON_EMPTY);
++	}
++	return e;
++}
++static int
++create_child(vnode_t dir, struct componentname *n, struct vnode_attr *va, bool directory,
++	     vnode_t *vp)
++{
++	struct kw9p_session *s = session(dir);
++	uint32_t id = fid(dir);
++	lck_mtx_lock(&s->lock);
++	int e = directory ? 0 : walk(s, id, NULL, &id);
++	if (!e) {
++		begin(s, directory ? Tmkdir : Tlcreate);
++		u32(s, id);
++		str(s, n->cn_nameptr, n->cn_namelen);
++		if (!directory)
++			u32(s, 1);
++		u32(s, va->va_mode);
++		u32(s, UINT32_MAX);
++		e = rpc(s, 20);
++		if (!directory)
++			clunk(s, id);
++	}
++	lck_mtx_unlock(&s->lock);
++	return e ? e : lookup_child(dir, n, vp);
++}
++static int
++create9(struct vnop_create_args *a)
++{
++	return create_child(a->a_dvp, a->a_cnp, a->a_vap, false, a->a_vpp);
++}
++static int
++mkdir9(struct vnop_mkdir_args *a)
++{
++	return create_child(a->a_dvp, a->a_cnp, a->a_vap, true, a->a_vpp);
++}
++static int
++unlink9(vnode_t vp, struct componentname *n, bool directory)
++{
++	struct kw9p_session *s = session(vp);
++	lck_mtx_lock(&s->lock);
++	begin(s, Tunlinkat);
++	u32(s, fid(vp));
++	str(s, n->cn_nameptr, n->cn_namelen);
++	u32(s, directory ? 512 : 0);
++	int e = rpc(s, 7);
++	lck_mtx_unlock(&s->lock);
++	return e;
++}
++static int
++remove9(struct vnop_remove_args *a)
++{
++	return unlink9(a->a_dvp, a->a_cnp, false);
++}
++static int
++rmdir9(struct vnop_rmdir_args *a)
++{
++	return unlink9(a->a_dvp, a->a_cnp, true);
++}
++static int
++rename9(struct vnop_rename_args *a)
++{
++	struct kw9p_session *s = session(a->a_fdvp);
++	if (s != session(a->a_tdvp))
++		return EXDEV;
++	lck_mtx_lock(&s->lock);
++	begin(s, Trenameat);
++	u32(s, fid(a->a_fdvp));
++	str(s, a->a_fcnp->cn_nameptr, a->a_fcnp->cn_namelen);
++	u32(s, fid(a->a_tdvp));
++	str(s, a->a_tcnp->cn_nameptr, a->a_tcnp->cn_namelen);
++	int e = rpc(s, 7);
++	lck_mtx_unlock(&s->lock);
++	return e;
++}
++static int
++setattr9(struct vnop_setattr_args *a)
++{
++	struct vnode_attr *v = a->a_vap;
++	struct kw9p_session *s = session(a->a_vp);
++	uint32_t mask = 0;
++#define ATTR(bit, field) \
++	if (VATTR_IS_ACTIVE(v, field)) { \
++		mask |= bit; \
++		VATTR_SET_SUPPORTED(v, field); \
++	}
++	ATTR(1, va_mode)
++	ATTR(2, va_uid)
++	ATTR(4, va_gid)
++	ATTR(8, va_data_size)
++	ATTR(16 | 128, va_access_time)
++	ATTR(32 | 256, va_modify_time)
++#undef ATTR
++	if (!mask)
++		return 0;
++	lck_mtx_lock(&s->lock);
++	begin(s, Tsetattr);
++	u32(s, fid(a->a_vp));
++	u32(s, mask);
++	u32(s, mask & 1 ? v->va_mode : 0);
++	u32(s, mask & 2 ? v->va_uid : 0);
++	u32(s, mask & 4 ? v->va_gid : 0);
++	u64(s, mask & 8 ? v->va_data_size : 0);
++	u64(s, mask & 16 ? v->va_access_time.tv_sec : 0);
++	u64(s, mask & 16 ? v->va_access_time.tv_nsec : 0);
++	u64(s, mask & 32 ? v->va_modify_time.tv_sec : 0);
++	u64(s, mask & 32 ? v->va_modify_time.tv_nsec : 0);
++	int e = rpc(s, 7);
++	lck_mtx_unlock(&s->lock);
++	if (!e && (mask & 8))
++		(void)ubc_setsize(a->a_vp, v->va_data_size);
++	return e;
++}
++static int
++readdir9(struct vnop_readdir_args *a)
++{
++	struct kw9p_session *s = session(a->a_vp);
++	uio_t io = a->a_uio;
++	int count = 0;
++	if (a->a_flags & (VNODE_READDIR_EXTENDED | VNODE_READDIR_REQSEEKOFF))
++		return EINVAL;
++	lck_mtx_lock(&s->lock);
++	begin(s, Treaddir);
++	u32(s, fid(a->a_vp));
++	u64(s, uio_offset(io));
++	u32(s, Msize - 11);
++	int e = rpc(s, 11);
++	if (e)
++		goto done;
++	if (get32(s->buf + 7) != s->pos - 11) {
++		e = EIO;
++		goto done;
++	}
++	if (a->a_eofflag)
++		*a->a_eofflag = s->pos == 11;
++	for (size_t pos = 11; pos < s->pos;) {
++		uint8_t *p = s->buf + pos;
++		if (s->pos - pos < 24) {
++			e = EIO;
++			break;
++		}
++		unsigned n = get16(p + 22);
++		if (n > MAXNAMLEN || n > s->pos - pos - 24) {
++			e = EIO;
++			break;
++		}
++		struct dirent d = {.d_fileno = get64(p + 5), .d_type = p[21], .d_namlen = n};
++		memcpy(d.d_name, p + 24, n);
++		d.d_reclen = roundup(offsetof(struct dirent, d_name) + n + 1, 4);
++		if (d.d_reclen > uio_resid(io)) {
++			if (!count)
++				e = EINVAL;
++			break;
++		}
++		e = uiomove((caddr_t)&d, d.d_reclen, io);
++		if (e)
++			break;
++		uio_setoffset(io, get64(p + 13));
++		pos += 24 + n;
++		count++;
++	}
++done:
++	if (a->a_numdirent)
++		*a->a_numdirent = count;
++	lck_mtx_unlock(&s->lock);
++	return e;
++}
++static int
++reclaim(struct vnop_reclaim_args *a)
++{
++	struct node *n = vnode_fsnode(a->a_vp);
++	struct kw9p_session *s = session(a->a_vp);
++	lck_mtx_lock(&s->lock);
++	clunk(s, n->fid);
++	lck_mtx_unlock(&s->lock);
++	vnode_clearfsnode(a->a_vp);
++	kfree_type(struct node, n);
++	return 0;
++}
++static int
++link9(struct vnop_link_args *a)
++{
++	struct kw9p_session *s = session(a->a_tdvp);
++	if (s != session(a->a_vp))
++		return EXDEV;
++	lck_mtx_lock(&s->lock);
++	begin(s, Tlink);
++	u32(s, fid(a->a_tdvp));
++	u32(s, fid(a->a_vp));
++	str(s, a->a_cnp->cn_nameptr, a->a_cnp->cn_namelen);
++	int e = rpc(s, 7);
++	lck_mtx_unlock(&s->lock);
++	return e;
++}
++static int
++symlink9(struct vnop_symlink_args *a)
++{
++	struct kw9p_session *s = session(a->a_dvp);
++	lck_mtx_lock(&s->lock);
++	begin(s, Tsymlink);
++	u32(s, fid(a->a_dvp));
++	str(s, a->a_cnp->cn_nameptr, a->a_cnp->cn_namelen);
++	str(s, a->a_target, strlen(a->a_target));
++	u32(s, UINT32_MAX);
++	int e = rpc(s, 20);
++	lck_mtx_unlock(&s->lock);
++	return e ? e : lookup_child(a->a_dvp, a->a_cnp, a->a_vpp);
++}
++static int
++readlink9(struct vnop_readlink_args *a)
++{
++	struct kw9p_session *s = session(a->a_vp);
++	lck_mtx_lock(&s->lock);
++	begin(s, Treadlink);
++	u32(s, fid(a->a_vp));
++	int e = rpc(s, 9);
++	if (!e) {
++		unsigned n = get16(s->buf + 7);
++		e = n + 9 == s->pos
++			? uiomove((caddr_t)s->buf + 9, MIN(n, uio_resid(a->a_uio)), a->a_uio)
++			: EIO;
++	}
++	lck_mtx_unlock(&s->lock);
++	return e;
++}
++static int
++fsync9(struct vnop_fsync_args *a)
++{
++	struct kw9p_session *s = session(a->a_vp);
++	uint32_t id;
++	lck_mtx_lock(&s->lock);
++	int e = walk(s, fid(a->a_vp), NULL, &id);
++	if (!e) {
++		begin(s, Tlopen);
++		u32(s, id);
++		u32(s, 0);
++		e = rpc(s, 24);
++		if (!e) {
++			begin(s, Tfsync);
++			u32(s, id);
++			u32(s, 0);
++			e = rpc(s, 7);
++		}
++		clunk(s, id);
++	}
++	lck_mtx_unlock(&s->lock);
++	return e;
++}
++static int
++inactive9(struct vnop_inactive_args *a)
++{
++	/* The last mapping can disappear on the pager thread. Let VFS reclaim
++	 * mapped vnodes after that callback unwinds. */
++	if (!vnode_isvroot(a->a_vp) && !ubc_was_mapped(a->a_vp,NULL))
++		vnode_recycle(a->a_vp);
++	return 0;
++}
++static int
++noop(void *a)
++{
++	return 0;
++}
++#define OP(n, fn) {&vnop_##n##_desc, (int (*)(void *))fn}
++static const struct vnodeopv_entry_desc entries[] = {
++    OP(default, vn_default_error),
++    OP(lookup, lookup9),
++    OP(getattr, getattr9),
++    OP(open, noop),
++    OP(close, noop),
++    OP(inactive, inactive9),
++    OP(reclaim, reclaim),
++    OP(read, read9),
++    OP(mmap_check, mmap_check9),
++    OP(pagein, pagein9),
++    OP(pageout, err_pageout),
++    OP(write, write9),
++    OP(create, create9),
++    OP(mkdir, mkdir9),
++    OP(remove, remove9),
++    OP(rmdir, rmdir9),
++    OP(rename, rename9),
++    OP(link, link9),
++    OP(symlink, symlink9),
++    OP(readlink, readlink9),
++    OP(fsync, fsync9),
++    OP(readdir, readdir9),
++    OP(setattr, setattr9),
++    {NULL, NULL},
++};
++const struct vnodeopv_desc kw9p_opv = {&ops, entries};
++
++static int
++mount9(mount_t mp, vnode_t dev, user_addr_t index, vfs_context_t ctx)
++{
++	if (ctx != vfs_context_kernel() || index > INT_MAX)
++		return EPERM;
++	struct kw9p_session *s = kalloc_type(struct kw9p_session, Z_WAITOK | Z_ZERO);
++	lck_mtx_init(&s->lock, &group, LCK_ATTR_NULL);
++	int e = sock_socket(AF_VSOCK, SOCK_STREAM, 0, NULL, NULL, &s->socket);
++	if (e)
++		goto failed;
++	struct sockaddr_vm addr = {.svm_len = sizeof(addr),
++				   .svm_family = AF_VSOCK,
++				   .svm_cid = VMADDR_CID_HOST,
++				   .svm_port = 0x50000000 + (uint32_t)index};
++	e = sock_connect(s->socket, (struct sockaddr *)&addr, 0);
++	if (e)
++		goto failed;
++	begin(s, Tversion);
++	u32(s, Msize);
++	str(s, "9P2000.L", 8);
++	e = rpc(s, 21);
++	if (e)
++		goto failed;
++	if (get32(s->buf + 7) != Msize || get16(s->buf + 11) != 8 ||
++	    memcmp(s->buf + 13, "9P2000.L", 8)) {
++		e = EPROTONOSUPPORT;
++		goto failed;
++	}
++	s->fid = 1;
++	begin(s, Tattach);
++	u32(s, 1);
++	u32(s, UINT32_MAX);
++	str(s, "", 0);
++	str(s, "", 0);
++	u32(s, UINT32_MAX);
++	e = rpc(s, 20);
++	if (e)
++		goto failed;
++	vfs_setfsprivate(mp, s);
++	vfs_getnewfsid(mp);
++	e = make_node(mp, NULL, NULL, 1, VDIR, 0, &s->root);
++	if (e)
++		goto failed;
++	vnode_ref(s->root);
++	vnode_put(s->root);
++	snprintf(vfs_statfs(mp)->f_mntfromname, MAXPATHLEN, "vsock:fs%u", (unsigned)index);
++	return 0;
++failed:
++	vfs_setfsprivate(mp, NULL);
++	if (s->socket)
++		sock_close(s->socket);
++	lck_mtx_destroy(&s->lock, &group);
++	kfree_type(struct kw9p_session, s);
++	return e;
++}
++static int
++unmount9(mount_t mp, int flags, vfs_context_t ctx)
++{
++	struct kw9p_session *s = vfs_fsprivate(mp);
++	int how = flags & MNT_FORCE ? FORCECLOSE : 0;
++	int e = vflush(mp, s->root, how);
++	if (e)
++		return e;
++	if (!how && vnode_isinuse(s->root, 1))
++		return EBUSY;
++	vnode_rele(s->root);
++	e = vflush(mp, NULL, FORCECLOSE);
++	if (e)
++		panic("kw9p: root flush %d", e);
++	sock_close(s->socket);
++	vfs_setfsprivate(mp, NULL);
++	lck_mtx_destroy(&s->lock, &group);
++	kfree_type(struct kw9p_session, s);
++	return 0;
++}
++static int
++root9(mount_t mp, vnode_t *vp, vfs_context_t ctx)
++{
++	struct kw9p_session *s = vfs_fsprivate(mp);
++	int e = vnode_get(s->root);
++	if (!e)
++		*vp = s->root;
++	return e;
++}
++static int
++statfs9(mount_t mp, struct vfs_attr *v, vfs_context_t ctx)
++{
++	struct kw9p_session *s = vfs_fsprivate(mp);
++	lck_mtx_lock(&s->lock);
++	begin(s, 8);
++	u32(s, 1);
++	int e = rpc(s, 67);
++	if (!e) {
++		VFSATTR_RETURN(v, f_bsize, get32(s->buf + 11));
++		VFSATTR_RETURN(v, f_iosize, 8192);
++		VFSATTR_RETURN(v, f_blocks, get64(s->buf + 15));
++		VFSATTR_RETURN(v, f_bfree, get64(s->buf + 23));
++		VFSATTR_RETURN(v, f_bavail, get64(s->buf + 31));
++		VFSATTR_RETURN(v, f_files, get64(s->buf + 39));
++		VFSATTR_RETURN(v, f_ffree, get64(s->buf + 47));
++	}
++	lck_mtx_unlock(&s->lock);
++	return e;
++}
++static int
++init9(struct vfsconf *conf)
++{
++	return 0;
++}
++static int
++sync9(mount_t mp, int mode, vfs_context_t ctx)
++{
++	return 0;
++}
++struct vfsops kw9p_vfsops = {
++    .vfs_init = init9,
++    .vfs_mount = mount9,
++    .vfs_root = root9,
++    .vfs_unmount = unmount9,
++    .vfs_getattr = statfs9,
++    .vfs_sync = sync9,
++};
++static void
++mount_exports_thread(void *arg, wait_result_t result)
++{
++	char path[MAXPATHLEN];
++#if KW_SMP
++	thread_bind(cpu_to_processor(0));
++	if (cpu_number() != 0)
++		thread_block(mount_exports_thread);
++#endif
++	for (unsigned i = 0;; i++) {
++		int ro = wasm_driver_9p_mount(i, path, sizeof(path));
++		if (ro == -2)
++			break;
++		int e = ro < 0 || path[0] != '/' || path[1] == 0 ? EINVAL : 0;
++		for (char *p = path + 1; !e; p++) {
++			if (*p && *p != '/')
++				continue;
++			char save = *p;
++			*p = 0;
++			do {
++				vnode_t vp;
++				e = vnode_lookup(path, 0, &vp, vfs_context_kernel());
++				if (!e) {
++					e = vnode_isdir(vp) ? 0 : ENOTDIR;
++					vnode_put(vp);
++				} else if (e == ENOENT) {
++					e = kw9p_mkdir_path(path);
++				}
++				/* launchd remounts the APFS root writable during boot. */
++				if (e == EROFS && vfs_isrdonly(vnode_mount(rootvnode)))
++					(void)tsleep(&ops, PWAIT, "kw9p root", 10);
++				else
++					break;
++			} while (e == EROFS);
++			if (e == EEXIST)
++				e = 0;
++			*p = save;
++			if (!save)
++				break;
++		}
++		if (!e)
++			e = kernel_mount("kw9p", NULLVP, NULLVP, path, (void *)(uintptr_t)i, 0,
++					 MNT_NOSUID | MNT_NODEV | (ro ? MNT_RDONLY : 0),
++					 KERNEL_MOUNT_NOAUTH, vfs_context_kernel());
++		if (e)
++			printf("kw9p: export %u mount failed (%d)\n", i, e);
++		wasm_driver_9p_status(e ? -(int)(i + 1) : (int)(i + 1));
++		if (e)
++			break;
++	}
++	thread_terminate(current_thread());
++}
++
++void
++kw9p_mount_exports(void)
++{
++	char path[MAXPATHLEN];
++	if (wasm_driver_9p_mount(0, path, sizeof(path)) == -2)
++		return;
++	thread_t thread;
++	if (kernel_thread_start(mount_exports_thread, NULL, &thread) != KERN_SUCCESS) {
++		wasm_driver_9p_status(-1);
++		return;
++	}
++	thread_deallocate(thread);
++}
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 4d6979a..ed90c63 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -147,6 +147,7 @@
+ #if __wasm__
+ extern void kwnet_init(void);
+ extern void kwvsock_init(void);
++extern void kw9p_mount_exports(void);
+ extern void kw_cpus_start(void);
+ #endif
+ #include <net/if_gif.h>                 /* for gif_init() */
+@@ -1035,6 +1036,9 @@ bsd_init(void)
+ 		devfs_kernel_mount(mounthere);
+ 	}
+ #endif /* DEVFS */
++#if __wasm__
++	kw9p_mount_exports();
++#endif
+ 
+ #if CONFIG_BASESYSTEMROOT
+ #if CONFIG_IMAGEBOOT
+diff --git a/bsd/vfs/vfs_conf.c b/bsd/vfs/vfs_conf.c
+index 0e23dd7..24a496a 100644
+--- a/bsd/vfs/vfs_conf.c
++++ b/bsd/vfs/vfs_conf.c
+@@ -112,11 +112,24 @@ enum fs_type_num {
+ 	FT_MOCKFS  = 0x6D6F636B
+ };
+ 
++#if __wasm__
++enum { FT_KW9P = FT_BINDFS + 1 };
++int fstypenumstart = FT_KW9P + 1;
++#else
+ int fstypenumstart = FT_BINDFS + 1;
++#endif
+ /*
+  * Set up the filesystem operations for vnodes.
+  */
++#if __wasm__
++extern struct vfsops kw9p_vfsops;
++extern const struct vnodeopv_desc kw9p_opv;
++#endif
+ static struct vfstable vfstbllist[] = {
++#if __wasm__
++	{ .vfc_vfsops = &kw9p_vfsops, .vfc_name = "kw9p", .vfc_typenum = FT_KW9P,
++	  .vfc_vfsflags = VFC_VFSGENERICARGS | VFC_VFS64BITREADY },
++#endif
+ 	/* Device Filesystem */
+ #if DEVFS
+ #if CONFIG_MACF
+@@ -301,6 +314,9 @@ extern const struct vnodeopv_desc nullfs_vnodeop_opv_desc;
+ extern const struct vnodeopv_desc bindfs_vnodeop_opv_desc;
+ 
+ const struct vnodeopv_desc *vfs_opv_descs[] = {
++#if __wasm__
++	&kw9p_opv,
++#endif
+ 	&dead_vnodeop_opv_desc,
+ #if FIFO && SOCKETS
+ 	&fifo_vnodeop_opv_desc,
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index fe34d1b..7543475 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -10078,6 +10078,18 @@ out:
+ 	return error;
+ }
+ 
++#if __wasm__
++int kw9p_mkdir_path(const char *);
++int
++kw9p_mkdir_path(const char *path)
++{
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_SET(&va, va_mode, 0755);
++	return mkdir1at(vfs_context_kernel(), CAST_USER_ADDR_T(path), &va, AT_FDCWD, UIO_SYSSPACE);
++}
++#endif
++
+ /*
+  * mkdir_extended: Create a directory; with extended security (ACL).
+  *
+-- 
+2.53.0
+
