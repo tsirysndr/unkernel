@@ -5,7 +5,6 @@ mod names;
 mod ssh;
 mod store;
 mod terminals;
-mod ui;
 mod worker;
 pub use worker::Worker;
 
@@ -28,6 +27,9 @@ use tokio::sync::Mutex;
 
 #[derive(clap::Args)]
 pub struct Options {
+    /// Coordinator dashboard URL to show in the machine dashboard sidebar.
+    #[arg(long)]
+    cluster_dashboard: Option<url::Url>,
     /// HTTP listen address.
     #[arg(long, default_value = "127.0.0.1:7781")]
     listen: SocketAddr,
@@ -553,7 +555,26 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
     };
     let state = Arc::new(Mutex::new(Store::open(&db, validate, describe).await?));
     let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    let dashboard = options
+        .cluster_dashboard
+        .map(|url| -> Result<_> {
+            ensure!(
+                matches!(url.scheme(), "http" | "https")
+                    && url.host().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none(),
+                "expected an HTTP(S) dashboard URL"
+            );
+            Ok(url.to_string())
+        })
+        .transpose()?;
     let app = Router::new()
+        .route(
+            "/v1/cluster-dashboard",
+            get(move || async move { Json(dashboard) }),
+        )
         .route("/v1/ssh-node", get(ssh::inventory).post(ssh::admission))
         .route("/v1/ssh-machines/{key}", get(ssh::usage).put(ssh::connect))
         .route("/v1/machines", get(list).post(create))
@@ -569,7 +590,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
         .layer(DefaultBodyLimit::max(worker::MAX_INPUT))
         .layer(middleware::from_fn_with_state(key, auth))
         .with_state(state.clone())
-        .merge(ui::routes());
+        .merge(unkernel_ui::routes("/"));
     let addr = tokio::net::TcpListener::bind(options.listen).await?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;

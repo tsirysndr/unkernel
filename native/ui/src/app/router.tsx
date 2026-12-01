@@ -6,12 +6,15 @@ import {
   createRouter,
   createHashHistory,
 } from "@tanstack/react-router";
+import { ClusterWorkspace } from "../cluster/ClusterWorkspace";
 import { Shell } from "./Shell";
 import { Inventory } from "../machines/Inventory";
 import { NewMachine } from "../machines/NewMachine";
 import { MachineDetails } from "../machines/MachineDetails";
 
-const rootRoute = createRootRoute({ component: Shell });
+const rootRoute = createRootRoute({
+  component: location.pathname === "/cluster" ? ClusterWorkspace : Shell,
+});
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",

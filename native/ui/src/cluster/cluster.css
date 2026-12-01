@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+.cluster-shell nav button {
+  width: 100%;
+  justify-content: flex-start;
+  margin-bottom: 3px;
+  border-color: transparent;
+  background: transparent;
+}
+.cluster-shell nav button[aria-current="page"] {
+  color: var(--accent);
+  background: var(--accent-surface);
+}
+.cluster-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  border: 1px solid var(--line);
+  margin: 24px 0 14px;
+}
+.cluster-metrics div {
+  padding: 18px;
+}
+.cluster-metrics span,
+.cluster-table caption {
+  color: var(--muted);
+  font-size: 12px;
+}
+.cluster-metrics strong {
+  display: block;
+  margin-top: 10px;
+  font-size: 18px;
+}
+.cluster-table {
+  overflow-x: auto;
+  margin-top: 20px;
+}
+.cluster-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.cluster-table th,
+.cluster-table td {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.cluster-table caption {
+  text-align: left;
+  padding-bottom: 10px;
+}
+.cluster-table th {
+  color: var(--muted);
+}

@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Exercise joining a live SSH gateway, durable placement and worker outages."""
 import argparse
+import json
 import os
 import secrets
 import socket
@@ -17,6 +18,20 @@ from api import RUNNER, Server
 from ssh import gateway, ssh
 
 
+def admin(addr, token, path="cluster", paused=None, expected=200):
+    req = urllib.request.Request("http://" + addr + "/v1/admin/" + path,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
+        method="GET" if paused is None else "PUT",
+        data=None if paused is None else json.dumps({"paused": paused}).encode())
+    try:
+        reply = urllib.request.urlopen(req, timeout=5)
+    except urllib.error.HTTPError as error:
+        reply = error
+    with reply:
+        assert reply.status == expected, (reply.status, expected)
+        return json.load(reply) if expected == 200 else None
+
+
 def login(root, port, key):
     result = ssh(root, port, key, "echo HELLO_'CLUSTER'; exit\n")
     assert result.returncode == 0 and "HELLO_CLUSTER" in result.stdout, result.stdout
@@ -26,7 +41,7 @@ def check(root, template):
     primary = Server(root / "primary.sqlite")
     worker = Server(root / "worker.sqlite")
     try:
-        for key in ("alice", "bob", "charlie", "dana", "erin"):
+        for key in ("alice", "bob", "charlie", "dana", "erin", "paused"):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", root / key], check=True)
         with gateway(primary, root, template) as port:
             login(root, port, "alice")
@@ -39,11 +54,30 @@ def check(root, template):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             coord = f"127.0.0.1:{sock.getsockname()[1]}"
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            admin_addr = f"127.0.0.1:{sock.getsockname()[1]}"
+        admin_token = secrets.token_hex(32)
         secret = secrets.token_hex(32)
         edge = root / "edge"
         edge.mkdir()
-        with gateway(primary, root, template, "--coordinator-listen", coord, "--shells-per-minute", "3", "--new-machines-per-hour", "3", cluster_token=secret) as port, gateway(
+        with gateway(primary, root, template, "--admin-listen", admin_addr, "--coordinator-listen", coord, "--shells-per-minute", "3", "--new-machines-per-hour", "3", cluster_token=secret, admin_token=admin_token) as port, gateway(
                 primary, edge, template, "--coordinator", "http://" + coord, "--host-key", root / "host", cluster_token=secret) as edge_port:
+            for credential in (secret, worker.token, primary.token):
+                admin(admin_addr, credential, expected=401)
+                admin(admin_addr, credential, "registrations", True, expected=401)
+            snapshot = admin(admin_addr, admin_token)
+            assert snapshot["registered"] == 2 and len(snapshot["workers"]) == 2
+            assert all(t not in json.dumps(snapshot) for t in (secret, worker.token, primary.token, admin_token))
+            fp = snapshot["placements"][0]["fingerprint"]
+            assert [p["fingerprint"] for p in admin(admin_addr, admin_token, "cluster?fingerprint="+fp)["placements"]] == [fp]
+            admin(admin_addr, admin_token, "registrations", True, expected=204)
+            login(root, edge_port, "alice")
+            assert "new registrations paused" in ssh(root, edge_port, "paused").stdout
+            assert any(e["reason"]=="registrations_paused" for e in admin(admin_addr, admin_token)["events"])
+            with urllib.request.urlopen("http://"+admin_addr+"/") as page:
+                assert page.url.endswith("/cluster") and b"/ui/app.js" in page.read()
+            admin(admin_addr, admin_token, "registrations", False, expected=204)
             req = urllib.request.Request("http://" + coord + "/v1/cluster/place", data=b'"abc"',
                                          headers={"Content-Type": "application/json", "Authorization": "Bearer wrong"})
             try:

@@ -393,6 +393,23 @@ backup mechanism and protect the backup as a credential. A coordinator outage
 blocks new admissions across gateways. Keep coordinator and worker API traffic
 on an encrypted private network or behind HTTPS with trusted certificates.
 
+### Coordinator dashboard
+
+Enable the embedded cluster dashboard on the coordinator with
+`--admin-listen 127.0.0.1:7783` (TOML `admin-listen`). Open
+`http://127.0.0.1:7783/cluster` and enter the generated admin token printed
+at startup. Set a distinct `UNKERNEL_ADMIN_TOKEN` for a stable credential.
+For remote access, use an SSH tunnel or an authenticated private network with HTTPS.
+To add a Cluster link to the machine dashboard, start the machine API with
+`unkernel serve --cluster-dashboard https://admin.example.com/cluster`.
+
+The overview shows registrations against the rolling hourly and total budgets.
+Pause new registrations takes effect across gateways and survives coordinator
+restarts. Existing keys can reconnect. Resume restores the configured budget
+checks. Workers lists registered identities and assigned keys. Capacity is
+shown as unknown until resource reporting is available. Placements and Events
+show up to 100 recent records and support SSH fingerprint prefix searches.
+
 ## Embedded machine console
 
 Run `target/release/unkernel serve` and open `http://127.0.0.1:7781/`.
