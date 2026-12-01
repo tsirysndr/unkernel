@@ -278,6 +278,10 @@ printf 'uname -a\n' | curl -fsS -H "$auth" --data-binary @- "$api/$id/stdin"
 curl -fsS -H "$auth" -X POST "$api/$id/stop"
 ```
 
+Each machine receives a unique generated name, such as `quiet_hopper`. Names
+are saved in SQLite and appear in machine status and the dashboard. API routes
+and CLI commands continue to use the numeric ID.
+
 A definition takes `command` (default `boot`), `args` (an ordered array,
 default empty), and an optional host working directory `cwd`. Pass each CLI
 argument as a JSON string. For example, FreeBSD with two CPUs takes
