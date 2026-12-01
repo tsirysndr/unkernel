@@ -4291,6 +4291,7 @@ dependencies = [
  "unkernel-vsock",
  "wasm-encoder",
  "wasmparser",
+ "ureq",
 ]
 
 [[package]]

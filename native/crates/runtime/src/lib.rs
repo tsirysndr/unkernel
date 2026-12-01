@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+mod branch;
 pub mod checkpoint;
 mod devices;
 use unkernel_net::ethernet;
@@ -61,6 +62,7 @@ pub struct GuestConfig {
 }
 
 enum Event {
+    Branch(branch::Capture),
     Input(Vec<u8>),
     Script(session::script::Action),
     Frame(Vec<u8>),
@@ -105,6 +107,7 @@ pub struct Host {
     checkpoint: checkpoint::Options,
     checkpoint_kernel: [u8; 32],
     save_requested: bool,
+    branch_requested: Option<branch::Capture>,
     profile: Option<profile::Profile>,
     input_mask: u32,
     evdev: VecDeque<[i32; 4]>,
@@ -147,6 +150,7 @@ impl Host {
             checkpoint: Default::default(),
             checkpoint_kernel: [0; 32],
             save_requested: false,
+            branch_requested: None,
             profile: None,
             input_mask: 0,
             evdev: Default::default(),
@@ -181,6 +185,7 @@ impl Host {
     }
     fn event(&mut self, event: Event) -> Result<()> {
         match event {
+            Event::Branch(capture) => self.branch_requested = Some(capture),
             Event::Input(data) => self.input.extend(data),
             Event::Script(session::script::Action::Save) => self.save_requested = true,
             Event::Script(session::script::Action::Events(events)) => {
@@ -664,7 +669,7 @@ pub fn boot(
         jit,
     } = options;
     use sha2::Digest;
-    let checkpoint_kernel = if checkpoint.save.is_some() || checkpoint.restore.is_some() {
+    let checkpoint_kernel = if checkpoint.enabled() {
         sha2::Sha256::digest(&bytes).into()
     } else {
         [0; 32]
@@ -769,7 +774,7 @@ pub fn boot(
         .context("missing RAM import")?;
     if mem_type.is_shared() {
         ensure!(
-            store.data().checkpoint.save.is_none() && store.data().checkpoint.restore.is_none(),
+            !store.data().checkpoint.enabled(),
             "checkpoints require a private-memory kernel"
         );
         let pages = u64::from(mib) * 16;
@@ -810,6 +815,9 @@ pub fn boot(
     }
     if size.is_none() {
         watch_size(tx.clone())?;
+    }
+    if let Some(socket) = store.data_mut().checkpoint.branch_socket.take() {
+        branch::listen(socket, tx.clone())?;
     }
     if store.data().checkpoint.save.is_some() {
         let mut signal =
