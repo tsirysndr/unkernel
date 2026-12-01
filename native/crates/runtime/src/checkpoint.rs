@@ -22,6 +22,13 @@ use wasmtime::{Global, Instance, Memory, Store, Val};
 pub struct Options {
     pub save: Option<PathBuf>,
     pub restore: Option<PathBuf>,
+    pub branch_socket: Option<PathBuf>,
+}
+
+impl Options {
+    pub(crate) fn enabled(&self) -> bool {
+        self.save.is_some() || self.restore.is_some() || self.branch_socket.is_some()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
