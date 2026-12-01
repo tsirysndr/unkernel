@@ -4,7 +4,7 @@ export const systems = ["linux", "freebsd", "netbsd", "openbsd", "xnu"];
 export const networks = ["user", "qemu", "gvproxy", "none"];
 export const distros = ["alpine", "debian", "none"];
 const shared =
-  "tailscale tailscale-authkey tailscale-state tailscale-login-server tailscale-hostname tailscale-accept-routes tailscale-exit-node net-wisp mount no-vsock forward forward-loopback control vsock-forward net-mtu profile profile-root profile-hz profile-insns stats save restore snapshot persist-disks data data-template timeout input input-delay display serial camera sound sound-wav sound-in sound-in-wav size cpus mem net jit".split(
+  "tailscale tailscale-authkey tailscale-state tailscale-login-server tailscale-hostname tailscale-accept-routes tailscale-exit-node net-wisp mount no-vsock forward forward-loopback control vsock-forward net-mtu profile profile-root profile-hz profile-insns stats save restore branchable snapshot persist-disks data data-template timeout input input-delay display serial camera sound sound-wav sound-in sound-in-wav size cpus mem net jit".split(
     " ",
   );
 export const commandOptions: Record<string, string[]> = {

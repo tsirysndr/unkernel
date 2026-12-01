@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useEffect, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { queries, request } from "../shared/client";
 import { useSetAtom } from "jotai";
 import { openConsoleAtom } from "../console/state";
 import {
   Camera,
+  GitBranch,
   Cpu,
   Server,
   Pause,
@@ -17,7 +18,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { machines, machineNumber, isActive } from "./api";
+import { machines, machineNumber, isActive, type Machine } from "./api";
 import { MachineBadge } from "./components/MachineBadge";
 import { MachineEditor } from "./components/MachineEditor";
 import { InventoryLink } from "./components/InventoryLink";
@@ -51,6 +52,16 @@ export function MachineDetails({ id }: { id: string }) {
       )
         openConsole(Number(id));
       if (op === "delete") await navigate({ to: "/" });
+    },
+  });
+  const branch = useMutation({
+    mutationFn: async () =>
+      (await (
+        await request("/" + id + "/branch", { method: "POST" })
+      ).json()) as Machine,
+    onSuccess: async (child) => {
+      await queries.invalidateQueries({ queryKey: machines.queryKey });
+      await navigate({ to: "/machines/$id", params: { id: String(child.id) } });
     },
   });
   const m = info.data?.find((m) => String(m.id) === id);
@@ -125,6 +136,16 @@ export function MachineDetails({ id }: { id: string }) {
               {op}
             </button>
           ))}
+          {["boot", "run"].includes(m.command) && (
+            <button
+              disabled={!m.can_branch || branch.isPending}
+              title="Capture RAM and disk writes from a running guest with live branching enabled"
+              onClick={() => branch.mutate()}
+            >
+              <GitBranch />{" "}
+              {branch.isPending ? "Capturing branch…" : "Branch machine"}
+            </button>
+          )}
           {stopped && (
             <button onClick={() => setDeleting(true)}>
               <Trash2 />
@@ -145,6 +166,7 @@ export function MachineDetails({ id }: { id: string }) {
           <button onClick={() => setDeleting(false)}>Cancel</button>
         </div>
       )}
+      {branch.error && <p role="alert">{branch.error.message}</p>}
       {action.error && <p role="alert">{action.error.message}</p>}
       {section === "overview" ? (
         <section className="overview-panel">
@@ -173,6 +195,23 @@ export function MachineDetails({ id }: { id: string }) {
             </div>
           </div>
           <dl className="runtime-facts">
+            {m.parent_id != null && (
+              <div>
+                <dt>Branched from</dt>
+                <dd>
+                  {info.data?.some((parent) => parent.id === m.parent_id) ? (
+                    <Link
+                      to="/machines/$id"
+                      params={{ id: String(m.parent_id) }}
+                    >
+                      machine-{machineNumber(m.parent_id)}
+                    </Link>
+                  ) : (
+                    "machine-" + machineNumber(m.parent_id)
+                  )}
+                </dd>
+              </div>
+            )}
             <div>
               <dt>Command</dt>
               <dd>{m.command}</dd>
