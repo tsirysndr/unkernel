@@ -40,7 +40,7 @@ struct Settings {
     /// Additional per-OS SSH listeners, e.g. debian=127.0.0.1:2224 (repeatable).
     #[arg(long, value_name = "GUEST=ADDR")]
     guest_listen: Vec<String>,
-    /// Restrict an OS to a registered worker identity (repeatable).
+    /// Allow a registered worker for an OS (repeat to allow additional workers).
     #[arg(long, value_name = "GUEST=WORKER_ID")]
     guest_worker: Vec<String>,
     /// Machine API URL (default http://127.0.0.1:7781). Set UNKERNEL_API_TOKEN for authentication.
@@ -99,7 +99,7 @@ struct Settings {
 pub(super) struct Gateway {
     pub guest_username: bool,
     pub admin_listen: Option<SocketAddr>,
-    pub guest_workers: std::collections::HashMap<String, String>,
+    pub guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
     pub guest_listen: Vec<(String, SocketAddr)>,
     pub coordinator_listen: Option<SocketAddr>,
     pub coordinator: Option<Url>,
@@ -230,9 +230,10 @@ impl Options {
             );
             ensure!(
                 guest_workers
-                    .insert(guest.to_owned(), identity.to_owned())
-                    .is_none(),
-                "duplicate worker pin for {guest}"
+                    .entry(guest.to_owned())
+                    .or_insert_with(std::collections::HashSet::new)
+                    .insert(identity.to_owned()),
+                "duplicate worker pin for {guest}={identity}"
             );
         }
         Ok(Gateway {

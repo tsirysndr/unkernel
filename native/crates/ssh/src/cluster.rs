@@ -11,6 +11,9 @@ use url::Url;
 pub struct Join {
     /// Worker machine API URL reachable from this gateway. Set UNKERNEL_WORKER_TOKEN.
     worker: Url,
+    /// Relative placement weight. New workers default to 1; rejoining preserves the weight unless set.
+    #[arg(long)]
+    weight: Option<std::num::NonZeroU32>,
     /// Same configuration file used by ssh-server.
     #[arg(long)]
     config: Option<PathBuf>,
@@ -102,6 +105,12 @@ impl Join {
                 updated.rows_affected() == 1,
                 "registered machine database identity changed"
             );
+            if url == &worker
+                && let Some(weight) = self.weight
+            {
+                sqlx::query("INSERT INTO ssh_worker_weights(slot,weight) VALUES(?,?) ON CONFLICT(slot) DO UPDATE SET weight=excluded.weight")
+                    .bind(slot).bind(i64::from(weight.get())).execute(&mut *tx).await?;
+            }
             for key in &node.keys {
                 let updated = sqlx::query("INSERT INTO ssh_placements VALUES(?,?) ON CONFLICT(fingerprint) DO UPDATE SET slot=excluded.slot WHERE slot=excluded.slot")
                     .bind(key).bind(slot).execute(&mut *tx).await?;
@@ -118,10 +127,8 @@ impl Join {
 }
 
 impl Backend {
-    fn pinned_worker(&self) -> Option<&str> {
-        self.guest_workers
-            .get(self.quota["guest"].as_str()?)
-            .map(String::as_str)
+    fn pinned_workers(&self) -> Option<&std::collections::HashSet<String>> {
+        self.guest_workers.get(self.quota["guest"].as_str()?)
     }
 
     async fn assigned(self: &Arc<Self>, key: &str) -> Result<Option<Arc<Self>>> {
@@ -131,9 +138,9 @@ impl Backend {
         let Some((slot, identity, api, token)) = row else {
             return Ok(None);
         };
-        if let Some(pin) = self.pinned_worker() {
+        if let Some(pins) = self.pinned_workers() {
             ensure!(
-                identity.as_deref() == Some(pin),
+                identity.as_ref().is_some_and(|id| pins.contains(id)),
                 "existing guest belongs to a different worker than its configured pin"
             );
         }
@@ -172,13 +179,13 @@ impl Backend {
         if self.reserve_first_machine(key, &[]).await? {
             return self.assigned(key).await?.context("missing reserved worker");
         }
-        let workers: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-            "SELECT slot,identity,api,token FROM ssh_workers WHERE ? IS NULL OR identity=?",
-        )
-        .bind(self.pinned_worker())
-        .bind(self.pinned_worker())
-        .fetch_all(self.state.db()?)
-        .await?;
+        let mut workers: Vec<(String, String, String, Option<String>)> =
+            sqlx::query_as("SELECT slot,identity,api,token FROM ssh_workers")
+                .fetch_all(self.state.db()?)
+                .await?;
+        if let Some(pins) = self.pinned_workers() {
+            workers.retain(|(_, identity, _, _)| pins.contains(identity));
+        }
         let probe_count = workers.len();
         let mut probes = tokio::task::JoinSet::new();
         for (slot, id, api, token) in workers {
@@ -249,12 +256,14 @@ impl Backend {
             "resource limit reached: registered machine limit"
         );
 
-        let added = sqlx::query("INSERT INTO ssh_placements(fingerprint,slot)
-            SELECT ?,slot FROM (
-                SELECT 'primary' AS slot WHERE ? IS NULL AND NOT EXISTS(SELECT 1 FROM ssh_workers)
-                UNION ALL SELECT slot FROM ssh_workers WHERE slot IN (SELECT value FROM json_each(?))
-            ) AS candidate ORDER BY (SELECT count(*) FROM ssh_placements p WHERE p.slot=candidate.slot),slot LIMIT 1")
-            .bind(key).bind(self.pinned_worker()).bind(serde_json::to_string(eligible)?).execute(&mut *tx).await?.rows_affected()==1;
+        let added = sqlx::query(RESERVE_PLACEMENT)
+            .bind(key)
+            .bind(self.pinned_workers().is_none())
+            .bind(serde_json::to_string(eligible)?)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 1;
         if added {
             sqlx::query("INSERT INTO ssh_registrations(fingerprint) VALUES(?)")
                 .bind(key)
@@ -263,5 +272,50 @@ impl Backend {
         }
         tx.commit().await?;
         Ok(added)
+    }
+}
+
+const RESERVE_PLACEMENT: &str = "INSERT INTO ssh_placements(fingerprint,slot)
+            SELECT ?,slot FROM (
+                SELECT 'primary' AS slot, 1 AS weight WHERE ? AND NOT EXISTS(SELECT 1 FROM ssh_workers)
+                UNION ALL SELECT w.slot, coalesce(weights.weight,1) FROM ssh_workers w
+                LEFT JOIN ssh_worker_weights weights ON weights.slot=w.slot WHERE w.slot IN (SELECT value FROM json_each(?))
+            ) AS candidate ORDER BY (SELECT count(*) FROM ssh_placements p WHERE p.slot=candidate.slot) * 1.0 / weight,slot LIMIT 1";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn weighted_placement_only_counts_eligible_workers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = State::open(&dir.path().join("gateway.sqlite")).await?;
+        let db = state.db()?;
+        for slot in ["mini", "ubuntu", "offline"] {
+            sqlx::query("INSERT INTO ssh_workers(slot,identity,api) VALUES(?,?,?)")
+                .bind(slot)
+                .bind(slot)
+                .bind(slot)
+                .execute(db)
+                .await?;
+        }
+        sqlx::query("INSERT INTO ssh_worker_weights VALUES('ubuntu',2),('offline',100)")
+            .execute(db)
+            .await?;
+        for key in 0..12 {
+            sqlx::query(RESERVE_PLACEMENT)
+                .bind(key.to_string())
+                .bind(false)
+                .bind(r#"["mini","ubuntu"]"#)
+                .execute(db)
+                .await?;
+        }
+        let counts = sqlx::query_as::<_, (String, i64)>(
+            "SELECT slot,count(*) FROM ssh_placements GROUP BY slot ORDER BY slot",
+        )
+        .fetch_all(db)
+        .await?;
+        assert_eq!(counts, vec![("mini".into(), 4), ("ubuntu".into(), 8)]);
+        Ok(())
     }
 }
