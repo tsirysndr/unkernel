@@ -259,6 +259,14 @@ target/release/unkernel ssh-server
 ssh -p 2222 localhost
 ```
 
+To start from the [example gateway configuration](examples/ssh-gateway.toml), run
+`target/release/unkernel ssh-server --config native/examples/ssh-gateway.toml`.
+TOML keys match the long flag names without the leading `--`. Explicit flags
+override the file, and omitted settings use the gateway defaults. For example,
+`--network=false` overrides `network = true`. Relative host key and database
+paths in TOML resolve from the configuration file's directory. The machine
+API resolves `data-template` on its own host.
+
 The gateway listens on loopback by default. Use `--listen 0.0.0.0:2222` to
 accept remote clients. Use `--api URL` to reach an API on another host. The
 gateway generates an Ed25519 host key under `$XDG_STATE_HOME/unkernel` or
