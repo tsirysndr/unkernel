@@ -140,6 +140,7 @@ pub struct Host {
     net_offload: bool,
     vsock: Option<unkernel_vsock::Device>,
     frames: VecDeque<Vec<u8>>,
+    net_irq_pending: bool,
     eof: bool,
     irq: Option<usize>,
     memory: Option<Memory>,
@@ -187,6 +188,7 @@ impl Host {
             net_offload: false,
             vsock: None,
             frames: Default::default(),
+            net_irq_pending: false,
             irq: None,
             memory: None,
             disks: Vec::new(),
@@ -214,6 +216,7 @@ impl Host {
             Event::Script(session::script::Action::Delay(_)) => {}
             Event::Frame(data) => {
                 if self.frames.len() < 128 {
+                    self.net_irq_pending = true;
                     self.frames.push_back(data)
                 }
             }
@@ -265,11 +268,13 @@ impl Host {
         let bits = (u32::from(!self.evdev.is_empty()) << 5)
             | (u32::from(vsock_ready) << 6)
             | (u32::from(self.resized || !self.input.is_empty()) << 1)
-            | (u32::from(!self.frames.is_empty()) << 2);
+            | (u32::from(self.net_irq_pending) << 2);
         if bits != 0
             && let Some(p) = self.irq
         {
             b.raise(p, bits)?;
+            // NAPI drains the queue after the guest returns from its IRQ handler.
+            self.net_irq_pending = false;
             self.resized = false;
         }
         Ok(())
