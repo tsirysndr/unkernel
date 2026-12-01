@@ -37,7 +37,29 @@ export function Sidebar({
   help: () => void;
   logout: () => void;
 }) {
-  const result = useQuery({ ...machines, enabled: connected, select: newestFirst });
+  const result = useQuery({
+    ...machines,
+    enabled: connected,
+    select: newestFirst,
+  });
+  const [filter, setFilter] = useState("");
+  const terms = filter.trim().toLowerCase().split(/\s+/);
+  const guests = (result.data ?? []).filter((m) => {
+    const meta = m.metadata;
+    const text = [
+      m.name,
+      m.id,
+      m.state,
+      meta && osName(meta),
+      meta?.distro,
+      meta && memory(meta),
+      meta && diskNames(meta),
+      meta && `${meta.cpus} vCPU`,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
   const branch = useBranchMachine();
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -69,7 +91,25 @@ export function Sidebar({
               {!!result.data?.length && (
                 <>
                   <div className="navlabel guests">Guests</div>
-                  {result.data.map((m) => {
+                  <input
+                    type="search"
+                    className="guest-filter"
+                    aria-label="Filter guest machines"
+                    placeholder="Filter guests…"
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && filter) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setFilter("");
+                      }
+                    }}
+                  />
+                  {!guests.length && (
+                    <p className="guest-filter-empty">No matching guests</p>
+                  )}
+                  {guests.map((m) => {
                     const meta = m.metadata;
                     const summary =
                       meta &&
@@ -107,9 +147,7 @@ export function Sidebar({
                                 : "Branching unavailable"
                             }
                             disabled={!m.can_branch || branch.isPending}
-                            onClick={() =>
-                              branch.mutate(m.id)
-                            }
+                            onClick={() => branch.mutate(m.id)}
                           >
                             <GitBranch />
                           </button>

@@ -15,6 +15,7 @@ import {
 import { machines, isActive } from "../machines/api";
 import { paneAtom, addTab, retainTabs } from "./state";
 import { GuestConsole } from "./GuestConsole";
+import { ShellConsole } from "./ShellConsole";
 import { ConsoleDivider } from "./ConsoleDivider";
 
 export function ConsolePane() {
@@ -39,6 +40,13 @@ export function ConsolePane() {
   }, [inventory, setPane]);
   if (!pane) return null;
   const available = inventory?.filter(isActive) ?? [];
+  const shells = available.filter((m) => m.can_open_shell);
+  const selectedMachine = pane.tabs.find(
+    (t) => t.key === pane.selected,
+  )?.machine;
+  const newShellMachine =
+    shells.find((m) => m.id === selectedMachine) ??
+    (shells.length === 1 ? shells[0] : undefined);
   const collapsed = pane.size === "collapsed",
     expanded = pane.size === "expanded";
   return (
@@ -71,25 +79,49 @@ export function ConsolePane() {
               const number =
                 pane.tabs
                   .slice(0, index)
-                  .filter((other) => other.machine === tab.machine).length + 1;
+                  .filter(
+                    (other) =>
+                      other.machine === tab.machine &&
+                      other.shell === tab.shell,
+                  ).length + 1;
+              const label =
+                tab.machine === null
+                  ? "New console"
+                  : (inventory?.find((m) => m.id === tab.machine)?.name ??
+                      "Console") + (tab.shell ? " · shell" : " · boot");
+              const title = label + (number > 1 ? " " + number : "");
               return (
-                <button
-                  key={tab.key}
-                  aria-pressed={pane.selected === tab.key}
-                  onClick={() =>
-                    setPane({
-                      ...pane,
-                      selected: tab.key,
-                      size: expanded ? "expanded" : "normal",
-                    })
-                  }
-                >
-                  {tab.machine === null
-                    ? "New console"
-                    : (inventory?.find((m) => m.id === tab.machine)?.name ??
-                      "Console")}
-                  {number > 1 ? " · " + number : ""}
-                </button>
+                <span className="console-tab" key={tab.key}>
+                  <button
+                    aria-pressed={pane.selected === tab.key}
+                    onClick={() =>
+                      setPane({
+                        ...pane,
+                        selected: tab.key,
+                        size: expanded ? "expanded" : "normal",
+                      })
+                    }
+                  >
+                    {title}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={"Close " + title}
+                    title={"Close " + title}
+                    onClick={() =>
+                      setPane(
+                        (current) =>
+                          current &&
+                          retainTabs(
+                            current,
+                            current.tabs.filter((t) => t.key !== tab.key),
+                          ),
+                      )
+                    }
+                  >
+                    <X />
+                  </button>
+                </span>
               );
             })}
           </div>
@@ -97,13 +129,15 @@ export function ConsolePane() {
             type="button"
             className="add-console-tab"
             aria-label="New console tab"
-            title="New console tab"
+            title={
+              shells.length
+                ? "Open an independent guest shell"
+                : "Independent shells require a running guest with its console service and vsock."
+            }
+            disabled={!shells.length}
             onClick={() =>
               setPane((current) =>
-                addTab(
-                  current,
-                  available.length === 1 ? available[0].id : null,
-                ),
+                addTab(current, newShellMachine?.id ?? null, true),
               )
             }
           >
@@ -127,19 +161,6 @@ export function ConsolePane() {
           >
             {expanded ? <Minimize2 /> : <Maximize2 />}
           </button>
-          <button
-            aria-label="Close console tab"
-            onClick={() =>
-              setPane(
-                retainTabs(
-                  pane,
-                  pane.tabs.filter((tab) => tab.key !== pane.selected),
-                ),
-              )
-            }
-          >
-            <X />
-          </button>
         </div>
       </div>
       <div className="console-sessions" hidden={collapsed}>
@@ -150,7 +171,9 @@ export function ConsolePane() {
             inert={tab.key !== pane.selected}
             aria-hidden={tab.key !== pane.selected}
           >
-            {tab.machine !== null ? (
+            {tab.machine !== null && tab.shell ? (
+              <ShellConsole id={tab.machine} />
+            ) : tab.machine !== null ? (
               <GuestConsole
                 id={tab.machine}
                 active={available.some(
@@ -179,7 +202,7 @@ export function ConsolePane() {
                   <option disabled value="">
                     Select a machine
                   </option>
-                  {available.map((m) => (
+                  {(tab.shell ? shells : available).map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.name}
                     </option>

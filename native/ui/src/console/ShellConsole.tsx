@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tsiry Sandratraina
+import { useEffect, useRef, useState } from "react";
+import { WTerm } from "@wterm/dom";
+import { store, tokenAtom } from "../shared/client";
+
+export function ShellConsole({ id }: { id: number }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let socket: WebSocket | undefined;
+    let closed = false;
+    setMessage("");
+    function send(bytes: Uint8Array) {
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      for (let start = 0; start < bytes.length; start += 65536)
+        socket.send(bytes.slice(start, start + 65536));
+    }
+    const term = new WTerm(host.current!, {
+      autoResize: true,
+      webmcp: false,
+      onData: (text) => send(new TextEncoder().encode(text)),
+      onBinary: send,
+      onResize: (cols, rows) => {
+        if (socket?.readyState === WebSocket.OPEN && cols && rows)
+          socket.send(JSON.stringify({ cols, rows }));
+      },
+    });
+    async function open() {
+      await term.init();
+      if (closed) return;
+      const url = new URL(`/v1/machines/${id}/terminals`, location.href);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      url.search = new URLSearchParams({
+        cols: String(term.cols),
+        rows: String(term.rows),
+      }).toString();
+      const bearer = btoa(store.get(tokenAtom))
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replace(/=+$/, "");
+      socket = new WebSocket(url, ["kwtty", "bearer." + bearer]);
+      socket.binaryType = "arraybuffer";
+      socket.onmessage = (event) => {
+        if (closed) return;
+        if (typeof event.data === "string") setMessage(event.data);
+        else term.write(new Uint8Array(event.data));
+      };
+      socket.onerror = () => {
+        if (!closed) setMessage("Could not connect to the guest shell.");
+      };
+      socket.onclose = () => {
+        if (!closed) setMessage((previous) => previous || "Shell exited.");
+      };
+    }
+    void open().catch((e) => {
+      if (!closed) setMessage(e.message);
+    });
+    return () => {
+      closed = true;
+      socket?.close();
+      term.destroy();
+    };
+  }, [id, attempt]);
+  return (
+    <div className="console">
+      {message && (
+        <p role="status">
+          {message}{" "}
+          <button onClick={() => setAttempt((n) => n + 1)}>Open shell</button>
+        </p>
+      )}
+      <div className="screen" aria-label="Guest shell" ref={host} />
+    </div>
+  );
+}
