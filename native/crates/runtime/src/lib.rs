@@ -814,6 +814,9 @@ pub fn boot(
     if store.data().checkpoint.save.is_some() {
         let mut signal =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+        if let Some(path) = std::env::var_os("UNKERNEL_API_CHECKPOINT_READY") {
+            std::fs::File::create_new(path)?;
+        }
         let sender = tx.clone();
         tokio::spawn(async move {
             loop {
