@@ -63,17 +63,10 @@ fn globals(store: &mut Store<Host>, instance: Instance) -> Vec<(String, Global)>
         .collect()
 }
 
-pub(crate) fn save(
+pub(crate) fn save_globals(
     store: &mut Store<Host>,
     instance: Instance,
-    stack: Memory,
-    entry: Entry,
-    path: &Path,
-) -> Result<()> {
-    let ram = store
-        .data()
-        .memory
-        .context("checkpoint requires private guest RAM")?;
+) -> Result<Vec<(String, u64)>> {
     let mut saved = Vec::new();
     for (name, g) in globals(store, instance) {
         let bits = match g.get(&mut *store) {
@@ -85,6 +78,21 @@ pub(crate) fn save(
         };
         saved.push((name, bits));
     }
+    Ok(saved)
+}
+
+pub(crate) fn save(
+    store: &mut Store<Host>,
+    instance: Instance,
+    stack: Memory,
+    entry: Entry,
+    path: &Path,
+) -> Result<()> {
+    let ram = store
+        .data()
+        .memory
+        .context("checkpoint requires private guest RAM")?;
+    let saved = save_globals(store, instance)?;
     // Parked task stacks are restored to the live scheduler before returning,
     // including when encoding or writing the checkpoint fails.
     let h = store.data_mut();
@@ -113,7 +121,7 @@ pub(crate) fn save(
         for disk in &store.data().disks {
             disk.save_overlay(out)?;
         }
-        Ok(())
+        save_transport(store.data(), out)
     })
 }
 
@@ -185,26 +193,8 @@ pub(crate) fn restore(
     for d in &mut store.data_mut().disks {
         d.restore_overlay(&mut input)?;
     }
-    ensure!(
-        input.read(&mut [0])? == 0,
-        "unexpected checkpoint trailing data"
-    );
-    let globs = globals(store, instance);
-    ensure!(
-        globs.len() == state.globals.len(),
-        "checkpoint global count mismatch"
-    );
-    for ((name, g), (key, bits)) in globs.into_iter().zip(state.globals) {
-        ensure!(name == key, "checkpoint globals mismatch");
-        let value = match g.get(&mut *store) {
-            Val::I32(_) => Val::I32(bits as i32),
-            Val::I64(_) => Val::I64(bits as i64),
-            Val::F32(_) => Val::F32(bits as u32),
-            Val::F64(_) => Val::F64(bits),
-            _ => anyhow::bail!("unsupported checkpoint global {name}"),
-        };
-        g.set(&mut *store, value)?;
-    }
+    restore_transport(store.data_mut(), &mut input)?;
+    restore_globals(store, instance, state.globals)?;
     let h = store.data_mut();
     h.input = state.input;
     h.console_size = state.size;
@@ -232,4 +222,59 @@ pub(crate) fn read_state<T: serde::de::DeserializeOwned>(
     let mut meta = vec![0; len];
     input.read_exact(&mut meta)?;
     Ok(postcard::from_bytes(&meta)?)
+}
+
+pub(crate) fn save_transport(h: &Host, out: &mut impl Write) -> Result<()> {
+    if let Some(device) = &h.vsock {
+        device.save_console_transport(out)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn restore_transport(h: &mut Host, input: &mut impl Read) -> Result<()> {
+    let mut tag = [0; 4];
+    if input.read(&mut tag[..1])? == 0 {
+        h.vsock = None; // Older checkpoints had no vsock device.
+        return Ok(());
+    }
+    input.read_exact(&mut tag[1..])?;
+    ensure!(&tag == b"KTTY", "unknown checkpoint transport");
+    if h.vsock.is_none() {
+        h.vsock = Some(unkernel_vsock::Device::new(
+            vec![],
+            &[],
+            &[],
+            unkernel_vsock::MountMode::Kwtty,
+        )?);
+    }
+    h.vsock.as_mut().unwrap().restore_console_transport(input)?;
+    ensure!(
+        input.read(&mut [0])? == 0,
+        "unexpected checkpoint trailing data"
+    );
+    Ok(())
+}
+
+pub(crate) fn restore_globals(
+    store: &mut Store<Host>,
+    instance: Instance,
+    values: Vec<(String, u64)>,
+) -> Result<()> {
+    let globs = globals(store, instance);
+    ensure!(
+        globs.len() == values.len(),
+        "checkpoint global count mismatch"
+    );
+    for ((name, g), (key, bits)) in globs.into_iter().zip(values) {
+        ensure!(name == key, "checkpoint globals mismatch");
+        let value = match g.get(&mut *store) {
+            Val::I32(_) => Val::I32(bits as i32),
+            Val::I64(_) => Val::I64(bits as i64),
+            Val::F32(_) => Val::F32(bits as u32),
+            Val::F64(_) => Val::F64(bits),
+            _ => anyhow::bail!("unsupported checkpoint global {name}"),
+        };
+        g.set(&mut *store, value)?;
+    }
+    Ok(())
 }

@@ -79,7 +79,12 @@ fn poll(
             put(b, p + 16, &bytes.to_le_bytes())?;
             n += 1;
         }
-        if n != 0 || h.irq.map(|p| b.word(p)).transpose()?.unwrap_or(0) != 0 {
+        if h.smp
+            .as_ref()
+            .is_some_and(|m| m.generic && m.freeze.active())
+            || n != 0
+            || h.irq.map(|p| b.word(p)).transpose()?.unwrap_or(0) != 0
+        {
             put(b, nout, &n.to_le_bytes())?;
             return Ok(0);
         }

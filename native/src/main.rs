@@ -33,6 +33,9 @@ enum Command {
     /// Create a Wasmtime-ready module (requires Binaryen wasm-opt).
     Prepare {
         kernel: PathBuf,
+        /// Instrument a BSD or Darwin SMP kernel for live checkpoints.
+        #[arg(long)]
+        smp_checkpoint: bool,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -505,7 +508,11 @@ async fn command() -> Result<std::process::ExitCode> {
             0
         }
         Command::Exec(options) => options.run()?,
-        Command::Prepare { kernel, output } => {
+        Command::Prepare {
+            kernel,
+            output,
+            smp_checkpoint,
+        } => {
             let kernel = assets::local(kernel)?;
             if output.exists() {
                 ensure!(
@@ -513,7 +520,11 @@ async fn command() -> Result<std::process::ExitCode> {
                     "prepare needs a separate output file"
                 );
             }
-            let prepared = prepare::prepare(&kernel)?;
+            let prepared = if smp_checkpoint {
+                prepare::prepare_smp(&kernel)?
+            } else {
+                prepare::prepare(&kernel)?
+            };
             let parent = output
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
