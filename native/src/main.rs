@@ -3,6 +3,7 @@
 
 mod assets;
 mod branch;
+mod managed;
 mod preset;
 mod session;
 use anyhow::{Result, ensure};
@@ -28,6 +29,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List running managed machines.
+    Ps(managed::Api),
+    /// List every managed machine.
+    #[command(visible_alias = "ls")]
+    List(managed::Api),
+    /// Start a managed machine by name or ID.
+    Start(managed::Target),
+    /// Stop a managed machine by name or ID.
+    Stop(managed::Target),
+    /// Open a new interactive PTY on a managed machine.
+    #[command(visible_alias = "sh")]
+    Shell(managed::Target),
     #[command(hide = true)]
     NetworkHelper { backend: network::Backend },
     /// Create a Wasmtime-ready module (requires Binaryen wasm-opt).
@@ -280,8 +293,11 @@ async fn run(options: Run) -> Result<u8> {
                 }
             }
         };
-        let use_vsock =
-            kernel.imports("wasm_driver_vsock_init") && !options.session.no_vsock && !checkpointing;
+        let api_console =
+            std::env::var_os("UNKERNEL_API_CONSOLE_SOCKET").filter(|_| !options.session.no_vsock);
+        let use_vsock = kernel.imports("wasm_driver_vsock_init")
+            && !options.session.no_vsock
+            && (!checkpointing || api_console.is_some());
         let guest_mounts = kernel.imports("wasm_driver_9p_mount");
         let kwtty = kernel.is_linux();
         anyhow::ensure!(
@@ -341,6 +357,13 @@ async fn run(options: Run) -> Result<u8> {
                     unkernel_runtime::MountMode::Kwtty
                 },
             )?)
+        } else {
+            None
+        };
+        let _api_console = if let Some(path) = api_console.filter(|_| use_vsock) {
+            let (guard, listener) = session::listen(path.into())?;
+            vsock.as_mut().unwrap().serve_kwtty(listener)?;
+            Some(guard)
         } else {
             None
         };
@@ -485,6 +508,26 @@ async fn command() -> Result<std::process::ExitCode> {
                 }
             }
             if ok { 0 } else { 1 }
+        }
+        Command::Ps(api) => {
+            api.list(true)?;
+            0
+        }
+        Command::List(api) => {
+            api.list(false)?;
+            0
+        }
+        Command::Start(target) => {
+            target.action("start")?;
+            0
+        }
+        Command::Stop(target) => {
+            target.action("stop")?;
+            0
+        }
+        Command::Shell(target) => {
+            target.shell().await?;
+            0
         }
         Command::Branch(options) => {
             options.run().await?;
