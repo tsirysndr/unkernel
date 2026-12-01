@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+mod names;
 mod store;
 mod ui;
 mod worker;
@@ -35,6 +36,23 @@ pub struct Options {
     #[arg(long)]
     database: Option<PathBuf>,
 }
+
+#[derive(Clone, Serialize)]
+pub struct GuestMetadata {
+    pub os: Option<&'static str>,
+    pub distro: Option<String>,
+    pub cpus: u32,
+    pub memory_mib: Option<u32>,
+    pub disks: Vec<DiskMetadata>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct DiskMetadata {
+    pub name: String,
+    pub bytes: Option<u64>,
+}
+
+type Describe = fn(Vec<String>, &std::path::Path) -> Option<GuestMetadata>;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +118,15 @@ impl Spec {
     }
     fn argv(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.command.as_str()).chain(self.args.iter().map(String::as_str))
+    }
+    fn metadata(&self, describe: Describe) -> Option<GuestMetadata> {
+        describe(
+            std::iter::once("unkernel")
+                .chain(self.argv())
+                .map(str::to_owned)
+                .collect(),
+            self.cwd.as_deref().unwrap_or(std::path::Path::new(".")),
+        )
     }
     fn validate(&self, validate: Validator) -> Result<Option<PathBuf>, Error> {
         if !matches!(
@@ -282,7 +309,12 @@ async fn replace(
     let mut state = state.lock().await;
     state.available()?;
     let spec = spec.resolve(state.validate)?;
-    let Store { db, machines, .. } = &mut *state;
+    let Store {
+        db,
+        machines,
+        describe,
+        ..
+    } = &mut *state;
     let m = machines.get_mut(&id).ok_or_else(Error::missing)?;
     if m.live.is_some() {
         return Err(Error::conflict("stop the machine before editing it"));
@@ -293,6 +325,7 @@ async fn replace(
         .execute(&*db)
         .await
         .map_err(anyhow::Error::from)?;
+    m.status.metadata = spec.metadata(*describe);
     m.status.command = spec.command.clone();
     m.status.state = "created".into();
     m.status.exit_code = None;
@@ -480,7 +513,7 @@ async fn action(
     Ok(Json(m.status()))
 }
 
-pub async fn serve(options: Options, validate: Validator) -> Result<()> {
+pub async fn serve(options: Options, validate: Validator, describe: Describe) -> Result<()> {
     let token = options.token.or(std::env::var("UNKERNEL_API_TOKEN").ok());
     let generated = token.is_none();
     let token = match token {
@@ -503,7 +536,7 @@ pub async fn serve(options: Options, validate: Validator) -> Result<()> {
             .context("set --database or XDG_STATE_HOME")?
             .join("unkernel/machines.sqlite3"),
     };
-    let state = Arc::new(Mutex::new(Store::open(&db, validate).await?));
+    let state = Arc::new(Mutex::new(Store::open(&db, validate, describe).await?));
     let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     let app = Router::new()
         .route("/v1/machines", get(list).post(create))
