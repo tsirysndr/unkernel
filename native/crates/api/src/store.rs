@@ -10,7 +10,7 @@ use sqlx::{
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{File, OpenOptions},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -79,7 +79,9 @@ impl Machine {
     }
 
     fn spawn(&mut self, locks: &Path) -> Result<()> {
-        let sockets = tempfile::tempdir()?;
+        let sockets = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?;
         let mut worker = Command::new(std::env::current_exe()?);
         worker
             .arg("api-worker")
