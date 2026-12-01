@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (C) 2026 Tsiry Sandratraina -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <path fill="#000" d="M0 0h16v16H0z"/>
+  <path d="m2.5 4 4 4-4 4M9 12h5" fill="none" stroke="#48d597" stroke-width="2"/>
+</svg>
