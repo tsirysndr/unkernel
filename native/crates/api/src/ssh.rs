@@ -30,6 +30,31 @@ pub async fn migrate(db: &SqlitePool) -> Result<()> {
         used INTEGER NOT NULL DEFAULT 0)").execute(db).await?;
     sqlx::raw_sql("CREATE TABLE IF NOT EXISTS ssh_node (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
         INSERT OR IGNORE INTO ssh_node VALUES(1, lower(hex(randomblob(16))));").execute(db).await?;
+    // Existing SSH guests used writable private APFS copies. Leave those files
+    // in place and switch the saved boot definition to the clean XNU image.
+    let mut tx = db.begin().await?;
+    for (id, json) in sqlx::query_as::<_, (i64, String)>(
+        "SELECT machines.id, spec FROM machines JOIN ssh_accounts ON machine_id=machines.id WHERE guest='xnu'",
+    ).fetch_all(&mut *tx).await? {
+        let mut spec: Spec = serde_json::from_str(&json)?;
+        let before = spec.args.len();
+        let mut skip_path = false;
+        spec.args.retain(|arg| {
+            if std::mem::take(&mut skip_path) {
+                return false;
+            }
+            skip_path = arg == "--private-root-copy";
+            !skip_path && arg != "--persist-disks" && !arg.starts_with("--private-root-copy=")
+        });
+        if spec.args.len() != before {
+            sqlx::query("UPDATE machines SET spec=? WHERE id=?")
+                .bind(serde_json::to_string(&spec)?).bind(id).execute(&mut *tx).await?;
+        }
+    }
+    sqlx::query("UPDATE ssh_accounts SET disk_bytes=0 WHERE guest='xnu' AND disk_bytes!=0")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -83,7 +108,7 @@ impl Quota {
                 let size = fs::metadata(&base)
                     .with_context(|| format!("read {} guest disk", base.display()))?
                     .len();
-                Ok((base, size))
+                Ok((base, if os == "xnu" { 0 } else { size }))
             }
             _ => Err(Error::bad("unsupported SSH guest")),
         }
@@ -278,7 +303,6 @@ pub(crate) async fn connect(
         let mut args = vec![
             format!("--cpus={}", q.cpus),
             format!("--mem={}", q.memory_mib),
-            "--persist-disks".into(),
             if q.network {
                 "--net=user"
             } else {
@@ -287,6 +311,9 @@ pub(crate) async fn connect(
             .into(),
         ];
         let (base, size) = q.disk()?;
+        if q.guest != "xnu" {
+            args.push("--persist-disks".into());
+        }
         if matches!(q.guest.as_str(), "alpine" | "debian") {
             args.extend([
                 "--os=linux".into(),
@@ -295,10 +322,10 @@ pub(crate) async fn connect(
                 format!("--data-template={}", base.display()),
             ]);
         } else {
-            args.extend([
-                format!("--os={}", q.guest),
-                format!("--private-root-copy={}", target.display()),
-            ]);
+            args.push(format!("--os={}", q.guest));
+            if q.guest != "xnu" {
+                args.push(format!("--private-root-copy={}", target.display()));
+            }
         }
         if account
             .as_ref()
@@ -335,4 +362,58 @@ pub(crate) async fn connect(
     let machine = machines.get_mut(&id).ok_or_else(Error::missing)?;
     machine.start(db, locks).await?;
     Ok(Json(machine.status()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migrate_only_ssh_xnu_to_ephemeral_disks() -> Result<()> {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::query("CREATE TABLE machines(id INTEGER PRIMARY KEY, spec TEXT NOT NULL)")
+            .execute(&db)
+            .await?;
+        migrate(&db).await?;
+        for (id, guest) in [(1, "xnu"), (2, "freebsd"), (3, "xnu")] {
+            let spec = serde_json::json!({"args": [format!("--os={guest}"), "--persist-disks", "--private-root-copy=/existing.img", "--cpus=4"]});
+            sqlx::query("INSERT INTO machines VALUES(?,?)")
+                .bind(id)
+                .bind(spec.to_string())
+                .execute(&db)
+                .await?;
+            if id < 3 {
+                sqlx::query("INSERT INTO ssh_accounts(fingerprint,machine_id,guest,disk_bytes,daily_seconds) VALUES(?,?,?,4096,3600)")
+                    .bind(guest).bind(id).bind(guest).execute(&db).await?;
+            }
+        }
+        migrate(&db).await?;
+        migrate(&db).await?;
+        for (id, json) in sqlx::query_as::<_, (i64, String)>("SELECT id,spec FROM machines")
+            .fetch_all(&db)
+            .await?
+        {
+            let spec: Spec = serde_json::from_str(&json)?;
+            if id == 1 {
+                assert_eq!(spec.args, ["--os=xnu", "--cpus=4"]);
+            } else {
+                assert!(
+                    spec.args
+                        .iter()
+                        .any(|arg| arg == "--private-root-copy=/existing.img")
+                );
+                assert!(spec.args.iter().any(|arg| arg == "--persist-disks"));
+            }
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT disk_bytes FROM ssh_accounts ORDER BY machine_id")
+                .fetch_all(&db)
+                .await?,
+            [0, 4096]
+        );
+        Ok(())
+    }
 }
