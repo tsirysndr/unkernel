@@ -38,7 +38,9 @@ pub(crate) struct Live {
 
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct Status {
+    pub name: String,
     pub id: i64,
+    pub metadata: Option<crate::GuestMetadata>,
     pub parent_id: Option<i64>,
     pub can_branch: bool,
     pub command: String,
@@ -204,6 +206,7 @@ pub(crate) struct Store {
     pub locks: PathBuf,
     pub machines: BTreeMap<i64, Machine>,
     pub validate: Validator,
+    pub describe: crate::Describe,
     pub closing: bool,
     _owner: File,
 }
@@ -218,7 +221,7 @@ impl Store {
         }
         Ok(())
     }
-    pub async fn open(path: &Path, validate: Validator) -> Result<Self> {
+    pub async fn open(path: &Path, validate: Validator, describe: crate::Describe) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -271,10 +274,11 @@ impl Store {
             .connect_with(SqliteConnectOptions::new().filename(path))
             .await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS machines(id INTEGER PRIMARY KEY AUTOINCREMENT, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER)").execute(&db).await?;
+        crate::names::migrate(&db).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS branches(machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE, parent_id INTEGER NOT NULL, checkpoint TEXT NOT NULL UNIQUE)").execute(&db).await?;
         sqlx::query("UPDATE machines SET state='interrupted',exit_code=NULL WHERE state IN ('running','paused','stopping')").execute(&db).await?;
         let mut machines = BTreeMap::new();
-        for row in sqlx::query("SELECT id,spec,state,exit_code,parent_id,checkpoint FROM machines LEFT JOIN branches ON machine_id=id")
+        for row in sqlx::query("SELECT id,name,spec,state,exit_code,parent_id,checkpoint FROM machines LEFT JOIN branches ON machine_id=id")
             .fetch_all(&db)
             .await?
         {
@@ -285,6 +289,8 @@ impl Store {
                 Machine {
                     checkpoint: row.try_get("checkpoint")?,
                     status: Status {
+                        name: row.try_get("name")?,
+                        metadata: spec.metadata(describe),
                         id,
                         can_branch: false,
                         parent_id: row.try_get("parent_id")?,
@@ -305,6 +311,7 @@ impl Store {
             locks,
             machines,
             validate,
+            describe,
             closing: false,
             _owner: owner,
         })
@@ -333,8 +340,11 @@ impl Store {
                 .await
                 .map_err(anyhow::Error::from)?;
         }
+        let name = crate::names::assign(&mut tx, id).await?;
         tx.commit().await.map_err(anyhow::Error::from)?;
         let status = Status {
+            name,
+            metadata: spec.metadata(self.describe),
             can_branch: branch.is_some(),
             parent_id: branch.map(|(id, _)| id),
             id,
