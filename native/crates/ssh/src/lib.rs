@@ -263,7 +263,11 @@ impl server::Handler for Client {
                         "resource limit reached: disk space" => ("quota_refused", "disk"),
                         "resource limit reached: vCPUs" => ("quota_refused", "cpu"),
                         "resource limit reached: memory" => ("quota_refused", "memory"),
-                        _ => ("shell_failed", "terminal_or_api_error"),
+                        _ => (
+                            "shell_failed",
+                            e.downcast_ref::<terminal::ClaimError>()
+                                .map_or("terminal_or_api_error", |error| error.reason),
+                        ),
                     };
                     trace.event(event, Some(&key), None, Some(reason)).await;
                     let _ = ch
