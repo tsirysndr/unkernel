@@ -1,0 +1,290 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+.page .heading h1,
+.page > h1 {
+  font-size: clamp(26px, 3vw, 38px);
+  font-weight: 550;
+}
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 22px;
+}
+.crumb svg,
+.search-box svg,
+.resource-card svg,
+.node svg,
+.resource-empty svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
+}
+.crumb span {
+  color: #666;
+}
+.resource-tabs {
+  display: flex;
+  gap: 22px;
+  border-bottom: 1px solid var(--line);
+  margin: 22px 0 18px;
+  overflow: auto;
+}
+.resource-tabs button {
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  padding: 9px 0;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.resource-tabs button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.resource-tabs small {
+  font-size: 10px;
+  padding: 1px 5px;
+  background: #222;
+  color: #ddd;
+}
+.resource-tools,
+.card-top,
+.card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.resource-tools {
+  margin: 0 0 20px;
+}
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  padding: 0 10px;
+  width: min(390px, 70%);
+  color: var(--muted);
+}
+.search-box:focus-within {
+  border-color: #aaa;
+}
+.search-box input {
+  min-width: 0;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 8px 0;
+  font-size: 12px;
+  outline: none;
+}
+.view-switch {
+  display: flex;
+}
+.view-switch button {
+  padding: 7px 9px;
+  color: #888;
+  background: #080808;
+}
+.view-switch button + button {
+  border-left: 0;
+}
+.view-switch button[aria-pressed="true"] {
+  background: #242424;
+  color: #fff;
+}
+.resource-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+}
+.resource-card,
+.overview-panel,
+.resource-empty {
+  border: 1px solid var(--line);
+  background: #080808;
+}
+.resource-card {
+  display: block;
+  padding: 18px 18px 0;
+}
+.resource-card:hover {
+  border-color: #888;
+  background: #101010;
+}
+.resource-icon {
+  border: 1px solid #363636;
+  background: #191919;
+  display: grid;
+  place-content: center;
+  width: 34px;
+  height: 34px;
+}
+.resource-card h2 {
+  font-size: 17px;
+  margin: 19px 0;
+  font-weight: 550;
+}
+.resource-card h2 svg {
+  display: inline;
+  vertical-align: middle;
+  color: #888;
+}
+.card-foot {
+  border-top: 1px solid #303030;
+  padding: 10px 0;
+  font-size: 11px;
+  color: #aaa;
+}
+.card-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.card-foot svg {
+  width: 13px;
+}
+.resource-empty {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  padding: 44px 15px;
+}
+.resource-empty > svg {
+  width: 24px;
+  height: 24px;
+  color: #999;
+}
+.resource-empty strong {
+  font-weight: 500;
+  font-size: 15px;
+}
+.topology {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 28px 18px;
+  background-image: radial-gradient(#343434 0.7px, transparent 0.7px);
+  background-size: 10px 10px;
+}
+.topology i {
+  width: clamp(18px, 6vw, 80px);
+  border-top: 1px solid #888;
+}
+.node {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #505050;
+  background: #0b0b0b;
+  padding: 10px 14px;
+}
+.node small,
+.runtime-facts dt {
+  color: #aaa;
+  font-size: 10px;
+}
+.node strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.runtime-facts {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-top: 1px solid var(--line);
+}
+.runtime-facts div {
+  padding: 10px 16px;
+}
+.runtime-facts div + div {
+  border-left: 1px solid var(--line);
+}
+.runtime-facts dd {
+  font-size: 13px;
+  margin-top: 4px;
+}
+@media (max-width: 600px) {
+  .resource-tabs {
+    gap: 10px;
+  }
+  .resource-tabs button {
+    font-size: 11px;
+  }
+  .topology {
+    padding: 20px 8px;
+  }
+  .node {
+    padding: 8px;
+    gap: 5px;
+  }
+  .resource-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.definition-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 16px;
+}
+.definition-fields label {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.definition-fields :is(input, select),
+.definition-args input {
+  min-width: 0;
+  width: 100%;
+}
+.definition-args {
+  margin-top: 20px;
+}
+.definition-args legend {
+  margin-bottom: 8px;
+}
+.definition-args > div,
+.definition-modes {
+  display: flex;
+  gap: 4px;
+}
+.definition-args > div {
+  margin-bottom: 6px;
+}
+.definition-modes button {
+  padding: 4px 10px;
+}
+.definition-modes button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+.definition-json {
+  border: 1px solid var(--line);
+  background: #080808;
+}
+.definition-json .cm-editor {
+  font-size: 13px;
+}
+.definition-json .cm-scroller {
+  font-family: var(--font-mono);
+  min-height: 250px;
+  max-height: 55dvh;
+  overflow: auto;
+}
+.definition-json .cm-gutters {
+  background: #111;
+  border-color: var(--line);
+}
+.definition-json .cm-content {
+  caret-color: var(--accent);
+}
