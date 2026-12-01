@@ -187,7 +187,7 @@ export function ConsolePane() {
                 <select
                   value=""
                   onChange={(e) => {
-                    const machine = Number(e.target.value);
+                    const machine = e.target.value;
                     setPane(
                       (current) =>
                         current && {

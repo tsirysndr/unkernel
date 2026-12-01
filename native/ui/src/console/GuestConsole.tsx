@@ -10,7 +10,7 @@ export function GuestConsole({
   active,
   selected,
 }: {
-  id: number;
+  id: string;
   active: boolean;
   selected: boolean;
 }) {

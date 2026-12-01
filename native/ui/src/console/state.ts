@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { atom } from "jotai";
 
-type ConsoleTab = { key: number; machine: number | null; shell: boolean };
+type ConsoleTab = { key: number; machine: string | null; shell: boolean };
 export type Pane = {
   selected: number;
   tabs: ConsoleTab[];
@@ -13,7 +13,7 @@ export const paneAtom = atom<Pane | null>(null);
 
 export function addTab(
   pane: Pane | null,
-  machine: number | null,
+  machine: string | null,
   shell = false,
 ): Pane {
   const tabs = pane?.tabs ?? [];
@@ -25,7 +25,7 @@ export function addTab(
   };
 }
 
-export const openConsoleAtom = atom(null, (get, set, id: number) => {
+export const openConsoleAtom = atom(null, (get, set, id: string) => {
   const pane = get(paneAtom);
   const current = pane?.tabs.find((t) => t.machine === id && !t.shell);
   if (pane && current) {
