@@ -5369,7 +5369,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "unkernel-client",
+ "unkernel-ui",
  "unkernel-vsock",
+ "url",
 ]
 
 [[package]]
@@ -5492,8 +5494,16 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unkernel-ui",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "unkernel-ui"
+version = "0.1.0"
+dependencies = [
+ "axum",
 ]
 
 [[package]]
