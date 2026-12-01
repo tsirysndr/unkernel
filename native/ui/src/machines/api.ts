@@ -5,6 +5,8 @@ import { request } from "../shared/client";
 
 export type Machine = {
   id: number;
+  parent_id: number | null;
+  can_branch: boolean;
   command: string;
   state: string;
   exit_code: number | null;
