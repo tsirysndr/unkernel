@@ -68,6 +68,8 @@ enum Command {
     Branch(branch::Branch),
     /// Serve the authenticated machine lifecycle REST API.
     Serve(unkernel_api::Options),
+    /// Serve per-key guest shells over SSH using the machine API.
+    SshServer(unkernel_ssh::Options),
     #[command(hide = true)]
     ApiWorker(unkernel_api::Worker),
     /// Boot a prepared kernel.
@@ -534,6 +536,10 @@ async fn command() -> Result<std::process::ExitCode> {
             0
         }
         Command::ApiWorker(worker) => worker.run().await?,
+        Command::SshServer(options) => {
+            unkernel_ssh::serve(options).await?;
+            0
+        }
         Command::Serve(options) => {
             unkernel_api::serve(
                 options,
