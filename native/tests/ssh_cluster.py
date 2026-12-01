@@ -121,7 +121,7 @@ def check(root, template):
                 jobs = [pool.submit(ssh, root, target, key, "echo ADMIT_'OK'; exit\n")
                         for target, key in [(port, "dana"), (edge_port, "erin")]]
                 results = [job.result() for job in jobs]
-            assert sum(r.returncode == 0 and "ADMIT_OK" in r.stdout for r in results) == 1
+            assert sum(r.returncode == 0 and "ADMIT_OK" in r.stdout for r in results) == 1, [r.stdout for r in results]
             assert sum(r.returncode != 0 and "new machine registrations per hour" in r.stdout for r in results) == 1
             loser = "dana" if results[0].returncode else "erin"
             assert len(primary.call("GET")) == 3
@@ -132,6 +132,14 @@ def check(root, template):
             denied = ssh(root, edge_port, loser)
             assert denied.returncode and "registered machine limit" in denied.stdout
             login(root, edge_port, "alice")
+        # A pin to the offline worker must neither place a new guest on the
+        # primary nor reconnect a key to a guest that lives on the primary.
+        with sqlite3.connect(root / "gateway.sqlite") as db:
+            worker_id, = db.execute("SELECT identity FROM ssh_workers WHERE slot != 'primary'").fetchone()
+        with gateway(primary, root, template, "--guest-worker", f"alpine={worker_id}") as port:
+            assert "no reachable worker" in ssh(root, port, "paused").stdout
+            assert ssh(root, port, "alice").returncode != 0
+            assert len(primary.call("GET")) == 3
         # A disconnected gateway must not fall back to its own machine database.
         with gateway(primary, edge, template, "--coordinator", "http://" + coord,
                      "--host-key", root / "host", cluster_token=secret) as edge_port:
