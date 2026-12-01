@@ -19,6 +19,7 @@ import "./cluster.css";
 
 type Worker = { slot: string; identity: string | null; assigned: number };
 type Placement = {
+  guest: string | null;
   fingerprint: string;
   slot: string;
   admitted_at: number | null;
@@ -353,14 +354,16 @@ export function ClusterWorkspace() {
                           <thead>
                             <tr>
                               <th>SSH fingerprint</th>
+                              <th>Guest profile</th>
                               <th>Owning worker</th>
                               <th>Registered</th>
                             </tr>
                           </thead>
                           <tbody>
                             {data.placements.map((p) => (
-                              <tr key={p.fingerprint}>
+                              <tr key={p.fingerprint + ":" + (p.guest ?? "")}>
                                 <td>{p.fingerprint}</td>
+                                <td>{p.guest ?? "Primary"}</td>
                                 <td>{p.slot}</td>
                                 <td>{date(p.admitted_at)}</td>
                               </tr>

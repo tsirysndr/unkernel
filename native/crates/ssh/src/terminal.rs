@@ -4,6 +4,7 @@ use super::Backend;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use russh::{Channel, ChannelMsg, server::Msg};
+use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use tokio_tungstenite::{
     connect_async,
@@ -108,11 +109,28 @@ pub async fn run(
     (rows, cols): (u16, u16),
     trace: &super::Connection,
 ) -> Result<()> {
-    let backend = backend.place(key).await?;
+    let owner = match &backend.guest_scope {
+        Some(guest) => format!(
+            "{:x}",
+            Sha256::digest(format!("unkernel:ssh:{guest}:{key}"))
+        ),
+        None => key.to_owned(),
+    };
+    let backend = backend.place(&owner).await?;
+    if let Some(guest) = &backend.guest_scope {
+        sqlx::query(
+            "INSERT OR IGNORE INTO ssh_guest_owners(owner,fingerprint,guest) VALUES(?,?,?)",
+        )
+        .bind(&owner)
+        .bind(key)
+        .bind(guest)
+        .execute(backend.state.db()?)
+        .await?;
+    }
     let api = backend.clone();
     let id = tokio::task::spawn_blocking({
-        let key = key.to_owned();
-        move || api.claim(&key)
+        let owner = owner.clone();
+        move || api.claim(&owner)
     })
     .await??;
     trace
@@ -134,7 +152,7 @@ pub async fn run(
             let (mut ws, _) = match connect_async(request.clone()).await {
                 Ok(pair) => pair,
                 Err(e) => {
-                    backend.check_state(key).await?;
+                    backend.check_state(&owner).await?;
                     return Err(e.into());
                 }
             };
@@ -144,7 +162,7 @@ pub async fn run(
                     return Ok::<_, anyhow::Error>(ws);
                 }
                 Some(Message::Text(_)) | Some(Message::Close(_)) | None => {
-                    backend.check_state(key).await?;
+                    backend.check_state(&owner).await?;
                     tokio::time::sleep(Duration::from_millis(500)).await
                 }
                 _ => continue,
@@ -166,10 +184,10 @@ pub async fn run(
                 _=>{}
             },
             event=ws.next()=>match event{
-                Some(Err(e))=>{backend.check_state(key).await?;return Err(e.into())},
+                Some(Err(e))=>{backend.check_state(&owner).await?;return Err(e.into())},
                 Some(Ok(Message::Binary(bytes)))=>ch.data_bytes(bytes).await?,
-                Some(Ok(Message::Text(err)))=>{backend.check_state(key).await?;bail!("{err}")},
-                Some(Ok(Message::Close(_)))|None=>{backend.check_state(key).await?;break},
+                Some(Ok(Message::Text(err)))=>{backend.check_state(&owner).await?;bail!("{err}")},
+                Some(Ok(Message::Close(_)))|None=>{backend.check_state(&owner).await?;break},
                 _=>{}
             }
         }
