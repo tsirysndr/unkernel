@@ -19,6 +19,9 @@ pub struct Boot {
     kernel: Option<PathBuf>,
     /// Guest root disk image.
     rootfs: Option<PathBuf>,
+    /// Seed a private writable BSD or XNU root disk from the base image on first boot.
+    #[arg(long, requires = "persist_disks")]
+    private_root_copy: Option<PathBuf>,
     /// Boot a named OS using the project build artifacts.
     #[arg(long, value_enum)]
     os: Option<Os>,
@@ -410,6 +413,10 @@ impl Boot {
             disk.clear();
         }
         let direct_root = info.os == Os::Linux && !base_only && !distro_image(&rootfs)?;
+        ensure!(
+            !direct_root || self.distro.is_none(),
+            "named Linux distro requires a disk labeled kwroot"
+        );
         let mut append = match info.os {
             Os::Linux if direct_root => Some("console=hvc0 root=/dev/wda rw".into()),
             Os::Linux => {
@@ -468,6 +475,33 @@ impl Boot {
                 Some(args)
             }
         };
+        if let Some(copy) = self.private_root_copy {
+            ensure!(
+                info.os != Os::Linux,
+                "Linux distributions use --data for their private disk"
+            );
+            if !copy.try_exists()? {
+                let parent = copy
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let temp = tempfile::NamedTempFile::new_in(parent)?;
+                fs::copy(&rootfs, temp.path())?;
+                temp.as_file().set_permissions(
+                    <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
+                )?;
+                temp.as_file().sync_all()?;
+                match temp.persist_noclobber(&copy) {
+                    Ok(_) => {}
+                    Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            disk[0] = copy
+                .to_str()
+                .context("private root path must be UTF-8")?
+                .into();
+        }
         if let Some(user) = self.user {
             ensure!(
                 !user.is_empty()
@@ -566,6 +600,7 @@ mod tests {
             });
             fs::write(&kernel, module.finish())?;
             let run = Boot {
+                private_root_copy: None,
                 session: Default::default(),
                 kernel: Some(kernel.clone()),
                 rootfs: Some(disk.clone()),
