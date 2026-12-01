@@ -23,7 +23,7 @@ import { useBranchMachine } from "../machines/useBranchMachine";
 import { isActive, machines, type Machine } from "../machines/api";
 
 function newestFirst(guests: Machine[]) {
-  return [...guests].sort((a, b) => b.id - a.id);
+  return [...guests].reverse();
 }
 
 export function Sidebar({
@@ -63,9 +63,9 @@ export function Sidebar({
   const branch = useBranchMachine();
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [deleteId, setDeleteId] = useState<number | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
   const remove = useMutation({
-    mutationFn: (id: number) => request("/" + id, { method: "DELETE" }),
+    mutationFn: (id: string) => request("/" + id, { method: "DELETE" }),
     onSuccess: async (_, id) => {
       dialog.current?.close();
       if (router.state.location.pathname === "/machines/" + id)

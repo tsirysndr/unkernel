@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { WTerm } from "@wterm/dom";
 import { store, tokenAtom } from "../shared/client";
 
-export function ShellConsole({ id }: { id: number }) {
+export function ShellConsole({ id }: { id: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [message, setMessage] = useState("");
