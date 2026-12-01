@@ -19,7 +19,7 @@ pub struct Options {
 
 #[derive(Clone, Copy, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
-enum Guest {
+pub(super) enum Guest {
     Alpine,
     Debian,
     Freebsd,
@@ -34,9 +34,15 @@ struct Settings {
     /// SSH listen address (default 127.0.0.1:2222).
     #[arg(long)]
     listen: Option<SocketAddr>,
+    /// Let supported SSH usernames select the guest OS; other names use the listener profile.
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
+    guest_username: Option<bool>,
     /// Additional per-OS SSH listeners, e.g. debian=127.0.0.1:2224 (repeatable).
     #[arg(long, value_name = "GUEST=ADDR")]
     guest_listen: Vec<String>,
+    /// Restrict an OS to a registered worker identity (repeatable).
+    #[arg(long, value_name = "GUEST=WORKER_ID")]
+    guest_worker: Vec<String>,
     /// Machine API URL (default http://127.0.0.1:7781). Set UNKERNEL_API_TOKEN for authentication.
     #[arg(long)]
     api: Option<Url>,
@@ -91,7 +97,9 @@ struct Settings {
 }
 
 pub(super) struct Gateway {
+    pub guest_username: bool,
     pub admin_listen: Option<SocketAddr>,
+    pub guest_workers: std::collections::HashMap<String, String>,
     pub guest_listen: Vec<(String, SocketAddr)>,
     pub coordinator_listen: Option<SocketAddr>,
     pub coordinator: Option<Url>,
@@ -176,6 +184,11 @@ impl Options {
             admin_listen.is_none() || coordinator.is_none(),
             "run the admin listener on the coordinator host"
         );
+        let guest_username = cli.guest_username.or(file.guest_username).unwrap_or(false);
+        ensure!(
+            !guest_username || coordinator.is_none(),
+            "configure guest-username on the coordinator host"
+        );
         let listeners = if cli.guest_listen.is_empty() {
             file.guest_listen
         } else {
@@ -193,7 +206,38 @@ impl Options {
             guest_listen.is_empty() || coordinator.is_none(),
             "configure guest-listen on the coordinator host"
         );
+        let pins = if cli.guest_worker.is_empty() {
+            file.guest_worker
+        } else {
+            cli.guest_worker
+        };
+        ensure!(
+            pins.is_empty() || coordinator.is_none(),
+            "configure guest-worker on the coordinator host"
+        );
+        let mut guest_workers = std::collections::HashMap::new();
+        for pin in pins {
+            let (guest, identity) = pin
+                .split_once('=')
+                .context("expected GUEST=WORKER_ID in guest-worker")?;
+            Guest::from_str(guest, false).map_err(anyhow::Error::msg)?;
+            ensure!(
+                identity.len() == 32
+                    && identity
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "invalid worker identity"
+            );
+            ensure!(
+                guest_workers
+                    .insert(guest.to_owned(), identity.to_owned())
+                    .is_none(),
+                "duplicate worker pin for {guest}"
+            );
+        }
         Ok(Gateway {
+            guest_username,
+            guest_workers,
             guest_listen,
             admin_listen,
             coordinator,

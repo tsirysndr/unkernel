@@ -22,7 +22,14 @@ def check(root, template):
             for port, guest in [(alpine, "alpine"), (debian, "debian"), (alpine, "alpine")]:
                 result = ssh(root, port, "client", '. /etc/os-release; echo GUEST_"$ID"; exit\n')
                 assert result.returncode == 0 and "GUEST_" + guest in result.stdout, result.stdout
-            assert len(server.call("GET")) == 2
+            ids = {m["id"] for m in server.call("GET")}
+            assert len(ids) == 2
+        with gateway(server, root, template, "--guest-username", "--guest-listen", f"debian=127.0.0.1:{debian}") as shared:
+            for port, user, guest in [(shared, "debian", "debian"), (shared, "alpine", "alpine"),
+                                      (debian, "alpine", "alpine"), (debian, "guest", "debian")]:
+                result = ssh(root, port, "client", '. /etc/os-release; echo GUEST_"$ID"; exit\n', user=user)
+                assert result.returncode == 0 and "GUEST_" + guest in result.stdout, result.stdout
+            assert {m["id"] for m in server.call("GET")} == ids
     finally:
         server.close()
 
