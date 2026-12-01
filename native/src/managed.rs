@@ -18,14 +18,14 @@ pub struct Api {
 }
 #[derive(Args)]
 pub struct Target {
-    /// Machine name or numeric ID.
+    /// Machine name, full ID, or unique ID prefix.
     machine: String,
     #[command(flatten)]
     api: Api,
 }
 #[derive(Deserialize)]
 struct Machine {
-    id: u64,
+    id: String,
     name: String,
     state: String,
 }
@@ -77,22 +77,16 @@ impl Api {
         let machines = self.machines()?;
         println!("ID\tNAME\tSTATE");
         for m in machines.iter().filter(|m| !running || m.state == "running") {
-            println!("{}\t{}\t{}", m.id, m.name, m.state);
+            let short_id = m.id.get(..12).context("invalid machine ID from server")?;
+            println!("{short_id}\t{}\t{}", m.name, m.state);
         }
         Ok(())
     }
 }
 impl Target {
-    fn id(&self) -> Result<u64> {
-        if let Ok(id) = self.machine.parse() {
-            return Ok(id);
-        }
-        self.api
-            .machines()?
-            .into_iter()
-            .find(|m| m.name == self.machine)
-            .map(|m| m.id)
-            .with_context(|| format!("unknown machine {}", self.machine))
+    fn id(&self) -> Result<&str> {
+        validate_selector(&self.machine)?;
+        Ok(&self.machine)
     }
     pub fn action(&self, action: &str) -> Result<()> {
         let m: Machine = serde_json::from_str(
@@ -161,4 +155,15 @@ impl Target {
             }
         }
     }
+}
+
+pub fn validate_selector(selector: &str) -> Result<()> {
+    ensure!(
+        !selector.is_empty()
+            && selector
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+        "expected a machine name or ID"
+    );
+    Ok(())
 }

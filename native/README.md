@@ -223,7 +223,7 @@ shares the saved checkpoint and gets its own disk overlay when started. Branchin
 a running child captures its current state. Each branch owns its checkpoint, so deleting
 its parent is safe. Keep the kernel, initrd and backing images available.
 
-From the CLI, set `UNKERNEL_API_TOKEN` and run `unkernel branch 1`.
+From the CLI, set `UNKERNEL_API_TOKEN` and run `unkernel branch MACHINE`.
 It prints the new machine status, including its ID and `parent_id`.
 Use `--api URL` for a different server. For standalone guests:
 
@@ -308,9 +308,10 @@ printf 'uname -a\n' | curl -fsS -H "$auth" --data-binary @- "$api/$id/stdin"
 curl -fsS -H "$auth" -X POST "$api/$id/stop"
 ```
 
-Each machine receives a unique generated name, such as `quiet_hopper`. Names
-are saved in SQLite and appear in machine status and the dashboard. API routes
-and CLI commands continue to use the numeric ID.
+Each machine receives a stable 64-character hexadecimal ID and a generated name
+such as `quiet_hopper`. The API returns the full ID. `unkernel ls` and
+`unkernel ps` display its first 12 characters. Machine commands and API routes
+accept the displayed ID, the full ID, or the name.
 
 A definition takes `command` (default `boot`), `args` (an ordered array,
 default empty), and an optional host working directory `cwd`. Pass each CLI

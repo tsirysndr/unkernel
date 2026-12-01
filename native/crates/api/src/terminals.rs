@@ -32,7 +32,7 @@ pub(crate) fn authorized(request: &Request, key: &[u8; 32]) -> bool {
     else {
         return false;
     };
-    if request.method() != "GET" || prefix != "/v1/machines" || id.parse::<i64>().is_err() {
+    if request.method() != "GET" || prefix != "/v1/machines" || id.is_empty() {
         return false;
     }
     request
@@ -52,12 +52,13 @@ pub(crate) struct Size {
 
 pub(crate) async fn open(
     State(state): State<App>,
-    Path(id): Path<i64>,
+    Path(selector): Path<String>,
     Query(size): Query<Size>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
     let socket = {
         let store = state.lock().await;
+        let id = store.resolve(&selector)?;
         let m = store.machines.get(&id).ok_or_else(Error::missing)?;
         if m.status.state != "running" {
             return Err(Error::conflict("Machine is not running."));
