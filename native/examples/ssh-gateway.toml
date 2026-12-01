@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+listen = "127.0.0.1:2222"
+api = "http://127.0.0.1:7781"
+guest = "alpine"
+cpus = 1
+daily-seconds = 3600
+network = false
+connections-per-minute = 60
+shells-per-minute = 20
+log-level = "info"
+
+# Omit memory-mib to use the guest's boot profile.
+# memory-mib = 256
+
+# Relative gateway paths resolve from this file's directory.
+# host-key = "state/ssh_host_ed25519_key"
+# gateway-database = "state/ssh-gateway.sqlite3"
+
+# The machine API resolves this path on its own host.
+# data-template = "vendor/build/disk/kwdata.kwsparse.gz"
