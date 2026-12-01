@@ -12,6 +12,7 @@ export function formValues(spec: Definition) {
       : "";
   };
   return {
+    branchable: spec.options?.branchable === true,
     cwd: spec.cwd ?? "",
     os: option("os"),
     distro: option("distro"),
@@ -43,6 +44,10 @@ export function readForm(
     else
       opts[key] =
         key === "cpus" || key === "mem" ? Number(fields[key]) : fields[key];
+  }
+  if (dirty.branchable) {
+    if (fields.branchable) opts.branchable = true;
+    else delete opts.branchable;
   }
   if (dirty.diskWrites) {
     delete opts.snapshot;
@@ -115,6 +120,19 @@ export function DefinitionForm({
                 placeholder="Default"
                 {...register("mem")}
               />
+            </label>
+            <label>
+              Live branching
+              <select
+                {...register("branchable", {
+                  setValueAs: (v) => v === true || v === "true",
+                })}
+              >
+                <option value="false">Disabled</option>
+                <option value="true">
+                  Enabled · offline, 1 interpreter CPU
+                </option>
+              </select>
             </label>
             <label>
               Disk writes
