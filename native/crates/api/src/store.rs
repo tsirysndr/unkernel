@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+
+use crate::{Error, Spec, worker};
+use anyhow::{Context, Result, ensure};
+use sqlx::{
+    Row, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fs::{File, OpenOptions},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    io::AsyncReadExt,
+    process::{Child, Command},
+    sync::mpsc,
+};
+
+pub(crate) type Validator = fn(Vec<String>) -> Result<Option<PathBuf>, String>;
+pub(crate) type Log = Arc<Mutex<VecDeque<u8>>>;
+pub(crate) struct Live {
+    pub child: Child,
+    pub control: mpsc::Sender<worker::Request>,
+    pub drain: tokio::task::JoinHandle<()>,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub(crate) struct Status {
+    pub id: i64,
+    pub command: String,
+    pub state: String,
+    pub exit_code: Option<u8>,
+}
+
+pub(crate) struct Machine {
+    pub status: Status,
+    pub spec: Spec,
+    pub live: Option<Live>,
+    pub log: Log,
+    pub restart: bool,
+}
+
+impl Machine {
+    pub async fn record(&mut self, db: &SqlitePool, state: &str, code: Option<u8>) -> Result<()> {
+        sqlx::query("UPDATE machines SET state=?, exit_code=? WHERE id=?")
+            .bind(state)
+            .bind(code.map(i64::from))
+            .bind(self.status.id)
+            .execute(db)
+            .await?;
+        self.status.state = state.into();
+        self.status.exit_code = code;
+        Ok(())
+    }
+
+    fn spawn(&mut self, locks: &Path) -> Result<()> {
+        let mut worker = Command::new(std::env::current_exe()?);
+        worker
+            .arg("api-worker")
+            .arg("--lock")
+            .arg(locks.join(self.status.id.to_string()))
+            .arg("--")
+            .args(self.spec.argv())
+            .current_dir(self.spec.cwd.as_deref().unwrap_or(Path::new(".")))
+            .process_group(0)
+            .env_remove("UNKERNEL_API_TOKEN")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = worker.spawn()?;
+        let mut output = child.stderr.take().unwrap();
+        let control = worker::control(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        self.log = Log::default();
+        let log = self.log.clone();
+        let drain = tokio::spawn(async move {
+            let mut buf = [0; 8192];
+            while let Ok(n) = output.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let mut log = log.lock().unwrap();
+                let discard = (log.len() + n).saturating_sub(256 * 1024);
+                log.drain(..discard);
+                log.extend(&buf[..n]);
+            }
+        });
+        self.live = Some(Live {
+            child,
+            control,
+            drain,
+        });
+        Ok(())
+    }
+
+    pub async fn start(&mut self, db: &SqlitePool, locks: &Path) -> Result<(), Error> {
+        if self.live.is_some() {
+            return Err(Error::conflict("machine is already active"));
+        }
+        self.record(db, "running", None).await?;
+        if let Err(e) = self.spawn(locks) {
+            self.record(db, "exited", Some(1)).await?;
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    pub async fn refresh(&mut self, db: &SqlitePool, locks: &Path) -> Result<()> {
+        let Some(live) = &mut self.live else {
+            return Ok(());
+        };
+        if let Some(status) = live.child.try_wait()?
+            && live.drain.is_finished()
+        {
+            self.record(db, "exited", Some(worker::code(status)))
+                .await?;
+            self.live = None;
+            if std::mem::take(&mut self.restart) {
+                self.start(db, locks)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.1))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Store {
+    pub db: SqlitePool,
+    pub locks: PathBuf,
+    pub machines: BTreeMap<i64, Machine>,
+    pub validate: Validator,
+    pub closing: bool,
+    _owner: File,
+}
+
+impl Store {
+    pub fn available(&self) -> Result<(), Error> {
+        if self.closing {
+            return Err(Error(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "server is stopping".into(),
+            ));
+        }
+        Ok(())
+    }
+    pub async fn open(path: &Path, validate: Validator) -> Result<Self> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file()
+                && meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.mode() & 0o077 == 0,
+            "machine database must be an owner-only file"
+        );
+        drop(file);
+        let path = path.canonicalize()?;
+        let mut locks = path.as_os_str().to_owned();
+        locks.push(".workers");
+        let locks = PathBuf::from(locks);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&locks)?;
+        let directory = std::fs::symlink_metadata(&locks)?;
+        ensure!(
+            directory.is_dir()
+                && directory.uid() == rustix::process::geteuid().as_raw()
+                && directory.mode() & 0o077 == 0,
+            "worker lock directory must be private and owned by the server user"
+        );
+        // SQLite uses its own locks on the database inode. A separate
+        // ownership lock also works on Unix hosts where flock and fcntl interact.
+        let owner = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(locks.join("server.lock"))?;
+        owner
+            .try_lock()
+            .context("another server owns the machine database")?;
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS machines(id INTEGER PRIMARY KEY AUTOINCREMENT, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER)").execute(&db).await?;
+        sqlx::query("UPDATE machines SET state='interrupted',exit_code=NULL WHERE state IN ('running','paused','stopping')").execute(&db).await?;
+        let mut machines = BTreeMap::new();
+        for row in sqlx::query("SELECT id,spec,state,exit_code FROM machines")
+            .fetch_all(&db)
+            .await?
+        {
+            let spec: Spec = serde_json::from_str(row.try_get("spec")?)?;
+            let id = row.try_get("id")?;
+            machines.insert(
+                id,
+                Machine {
+                    status: Status {
+                        id,
+                        command: spec.command.clone(),
+                        state: row.try_get("state")?,
+                        exit_code: row.try_get::<Option<i64>, _>("exit_code")?.map(|v| v as u8),
+                    },
+                    spec,
+                    live: None,
+                    log: Log::default(),
+                    restart: false,
+                },
+            );
+        }
+        Ok(Self {
+            db,
+            locks,
+            machines,
+            validate,
+            closing: false,
+            _owner: owner,
+        })
+    }
+
+    pub async fn create(&mut self, spec: Spec) -> Result<Status, Error> {
+        self.available()?;
+        let spec = spec.resolve(self.validate)?;
+        let id = sqlx::query("INSERT INTO machines(spec,state) VALUES(?,'created')")
+            .bind(serde_json::to_string(&spec).map_err(anyhow::Error::from)?)
+            .execute(&self.db)
+            .await
+            .map_err(anyhow::Error::from)?
+            .last_insert_rowid();
+        let status = Status {
+            id,
+            command: spec.command.clone(),
+            state: "created".into(),
+            exit_code: None,
+        };
+        self.machines.insert(
+            id,
+            Machine {
+                spec,
+                status: status.clone(),
+                live: None,
+                log: Log::default(),
+                restart: false,
+            },
+        );
+        Ok(status)
+    }
+}

@@ -14,7 +14,7 @@ use wasmparser::{Parser, Payload};
 #[derive(clap::Args)]
 pub struct Boot {
     #[command(flatten)]
-    session: crate::SessionOptions,
+    pub(crate) session: crate::SessionOptions,
     /// Original or Wasmtime-prepared unkernel kernel.
     kernel: Option<PathBuf>,
     /// Guest root disk image.

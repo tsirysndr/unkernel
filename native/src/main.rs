@@ -46,6 +46,10 @@ enum Command {
         socket: PathBuf,
         url: String,
     },
+    /// Serve the authenticated machine lifecycle REST API.
+    Serve(unkernel_api::Options),
+    #[command(hide = true)]
+    ApiWorker(unkernel_api::Worker),
     /// Boot a prepared kernel.
     Run(Run),
 }
@@ -447,6 +451,19 @@ async fn command() -> Result<std::process::ExitCode> {
                 }
             }
             if ok { 0 } else { 1 }
+        }
+        Command::ApiWorker(worker) => worker.run().await?,
+        Command::Serve(options) => {
+            unkernel_api::serve(options, |argv| {
+                let cli = Cli::try_parse_from(argv).map_err(|err| err.to_string())?;
+                Ok(match cli.command {
+                    Command::Boot(boot) => boot.session.save,
+                    Command::Run(run) => run.session.save,
+                    _ => None,
+                })
+            })
+            .await?;
+            0
         }
         Command::Exec(options) => options.run()?,
         Command::Prepare { kernel, output } => {
