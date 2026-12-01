@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+use super::Backend;
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::{SinkExt, StreamExt};
+use russh::{Channel, ChannelMsg, server::Msg};
+use std::{sync::Arc, time::Duration};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+pub fn size(w: u32, h: u32) -> (u16, u16) {
+    let rows = if h == 0 { 24 } else { h.min(65535) as u16 };
+    let cols = if w == 0 { 80 } else { w.min(65535) as u16 };
+    (rows, cols)
+}
+impl Backend {
+    async fn check_state(self: &Arc<Self>, key: &str) -> Result<()> {
+        let api = self.clone();
+        let url = api.api.join(&format!("/v1/ssh-machines/{key}"))?;
+        tokio::task::spawn_blocking(move || {
+            let mut response = api
+                .http
+                .get(url.as_str())
+                .header("Authorization", format!("Bearer {}", api.token))
+                .call()?;
+            ensure!(response.status().is_success(), "machine status unavailable");
+            let usage: serde_json::Value = response.body_mut().read_json()?;
+            ensure!(
+                usage["remaining_seconds"].as_i64() != Some(0),
+                "resource limit reached: daily running time"
+            );
+            ensure!(usage["state"] == "running", "machine is no longer running");
+            Ok(())
+        })
+        .await?
+    }
+    fn claim(&self, key: &str) -> Result<String> {
+        let url = self.api.join(&format!("/v1/ssh-machines/{key}"))?;
+        let mut reply = self
+            .http
+            .put(url.as_str())
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_json(&self.quota)?;
+        let status = reply.status();
+        let body: serde_json::Value = reply.body_mut().read_json()?;
+        ensure!(
+            status.is_success(),
+            "{}",
+            body["error"].as_str().unwrap_or("machine API unavailable")
+        );
+        Ok(body["id"]
+            .as_str()
+            .context("machine API omitted ID")?
+            .into())
+    }
+}
+pub async fn run(
+    ch: &mut Channel<Msg>,
+    backend: Arc<Backend>,
+    key: String,
+    (rows, cols): (u16, u16),
+) -> Result<()> {
+    let api = backend.clone();
+    let id = tokio::task::spawn_blocking({
+        let key = key.clone();
+        move || api.claim(&key)
+    })
+    .await??;
+    let mut url = backend.api.join(&format!(
+        "/v1/machines/{id}/terminals?rows={rows}&cols={cols}"
+    ))?;
+    url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+        .unwrap();
+    let mut request = url.as_str().into_client_request()?;
+    request.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {}", backend.token).parse()?,
+    );
+    // The worker and the guest's PTY service start after the machine is admitted.
+    let mut ws = tokio::time::timeout(Duration::from_secs(180), async {
+        loop {
+            let (mut ws, _) = match connect_async(request.clone()).await {
+                Ok(pair) => pair,
+                Err(e) => {
+                    backend.check_state(&key).await?;
+                    return Err(e.into());
+                }
+            };
+            match ws.next().await.transpose()? {
+                Some(Message::Binary(bytes)) => {
+                    ch.data_bytes(bytes).await?;
+                    return Ok::<_, anyhow::Error>(ws);
+                }
+                Some(Message::Text(_)) | Some(Message::Close(_)) | None => {
+                    backend.check_state(&key).await?;
+                    tokio::time::sleep(Duration::from_millis(500)).await
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .context("guest shell did not become ready")??;
+    loop {
+        tokio::select! {
+            event=ch.wait()=>match event{
+                Some(ChannelMsg::Data{data})=>ws.send(Message::Binary(data)).await?,
+                Some(ChannelMsg::WindowChange{col_width,row_height,..})=>{let (rows,cols)=size(col_width,row_height);ws.send(Message::Text(serde_json::json!({"rows":rows,"cols":cols}).to_string().into())).await?;},
+                Some(ChannelMsg::Eof)=>ws.send(Message::Binary(vec![4].into())).await?,
+                Some(ChannelMsg::Close)|None=>break,
+                _=>{}
+            },
+            event=ws.next()=>match event{
+                Some(Err(e))=>{backend.check_state(&key).await?;return Err(e.into())},
+                Some(Ok(Message::Binary(bytes)))=>ch.data_bytes(bytes).await?,
+                Some(Ok(Message::Text(err)))=>{backend.check_state(&key).await?;bail!("{err}")},
+                Some(Ok(Message::Close(_)))|None=>{backend.check_state(&key).await?;break},
+                _=>{}
+            }
+        }
+    }
+    Ok(())
+}
