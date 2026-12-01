@@ -3,6 +3,7 @@
 
 mod branch;
 pub mod checkpoint;
+mod checkpoint_smp;
 mod devices;
 use unkernel_net::ethernet;
 mod jit;
@@ -107,6 +108,8 @@ pub struct Host {
     checkpoint: checkpoint::Options,
     checkpoint_kernel: [u8; 32],
     save_requested: bool,
+    park_requested: bool,
+    resume_smp: bool,
     branch_requested: Option<branch::Capture>,
     profile: Option<profile::Profile>,
     input_mask: u32,
@@ -150,6 +153,8 @@ impl Host {
             checkpoint: Default::default(),
             checkpoint_kernel: [0; 32],
             save_requested: false,
+            park_requested: false,
+            resume_smp: false,
             branch_requested: None,
             profile: None,
             input_mask: 0,
@@ -226,6 +231,14 @@ impl Host {
         }
         while let Ok(event) = self.rx.try_recv() {
             self.event(event)?
+        }
+        if self.smp.is_some()
+            && !self.park_requested
+            && (self.branch_requested.is_some()
+                || (self.save_requested && self.checkpoint.save.is_some()))
+        {
+            b.raise(self.irq.context("missing snapshot IRQ word")?, 1 << 8)?;
+            self.park_requested = true;
         }
         while let Some(path) = self.captures.pop_front() {
             if let Some(fb) = &self.framebuffer {
@@ -347,6 +360,12 @@ fn dispatch(
             "wasm_cpu_start" => {
                 smp::start(h, params[0].unwrap_i32(), params[1].unwrap_i64())? as i64
             }
+            "wasm_snapshot_point" => checkpoint_smp::point(
+                h,
+                b,
+                params[0].unwrap_i32(),
+                usize::try_from(params[1].unwrap_i64())?,
+            ),
             "wasm_stack_drop" => {
                 h.scheduler.drop_stack(params[0].unwrap_i64());
                 0
@@ -608,7 +627,20 @@ pub fn load_kernel(path: PathBuf) -> Result<CompiledKernel> {
 }
 pub fn load_for_session(path: PathBuf, checkpoint: bool) -> Result<CompiledKernel> {
     let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-    let bytes = if checkpoint {
+    let mut shared = false;
+    if checkpoint {
+        for item in wasmparser::Parser::new(0).parse_all(&bytes) {
+            if let wasmparser::Payload::ImportSection(section) = item? {
+                for import in section.into_imports() {
+                    if let wasmparser::TypeRef::Memory(m) = import?.ty {
+                        shared |= m.shared;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    let bytes = if checkpoint && !shared {
         prepare::checkpoint_module(&bytes)?
     } else {
         bytes
@@ -774,8 +806,13 @@ pub fn boot(
         .context("missing RAM import")?;
     if mem_type.is_shared() {
         ensure!(
-            !store.data().checkpoint.enabled(),
-            "checkpoints require a private-memory kernel"
+            !store.data().checkpoint.enabled()
+                || (module.get_export("kw_resume").is_some()
+                    && module.get_export("kw_secondary_resume").is_some()
+                    && module
+                        .imports()
+                        .any(|i| i.module() == "unkernel" && i.name() == "wasm_snapshot_point")),
+            "SMP checkpointing requires a guest kernel with the CPU park and resume protocol"
         );
         let pages = u64::from(mib) * 16;
         ensure!(
@@ -830,7 +867,7 @@ pub fn boot(
             loop {
                 tokio::select! {
                     _=sender.tx.closed()=>break,
-                    Some(_)=signal.recv()=> if sender.tx.send(Event::Script(session::script::Action::Save)).await.is_err(){break}
+                    Some(_)=signal.recv()=> { if sender.tx.send(Event::Script(session::script::Action::Save)).await.is_err(){break} let _ = sender.wake.notify(2); }
                 }
             }
         });
