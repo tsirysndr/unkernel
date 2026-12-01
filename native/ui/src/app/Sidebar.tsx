@@ -172,6 +172,7 @@ export function Sidebar({
       </div>
       <dialog
         ref={dialog}
+        className="delete-dialog"
         aria-labelledby="sidebar-delete-title"
         onClose={() => setDeleteId(null)}
       >
@@ -180,7 +181,7 @@ export function Sidebar({
           {result.data?.find((m) => m.id === deleteId)?.name ?? "machine"}?
         </h2>
         {remove.isError && <p role="alert">{remove.error.message}</p>}
-        <div className="flex gap-2 mt-5">
+        <div className="delete-dialog-actions">
           <button autoFocus onClick={() => dialog.current?.close()}>
             Cancel
           </button>
