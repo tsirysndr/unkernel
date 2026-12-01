@@ -46,7 +46,13 @@ pub(crate) struct Status {
     pub exit_code: Option<u8>,
 }
 
+pub(crate) enum BranchSource {
+    Live(PathBuf),
+    Checkpoint(PathBuf),
+}
+
 pub(crate) struct Machine {
+    checkpoint: Option<String>,
     pub status: Status,
     pub spec: Spec,
     pub live: Option<Live>,
@@ -56,13 +62,40 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
+    pub fn branch_source(&self) -> Option<BranchSource> {
+        match self.status.state.as_str() {
+            "running" => {
+                let socket = self.live.as_ref()?.sockets.path().join("branch.sock");
+                socket.exists().then_some(BranchSource::Live(socket))
+            }
+            "created" if matches!(self.spec.command.as_str(), "boot" | "run") => {
+                let checkpoint = self.checkpoint.as_deref()?;
+                let mut args = self
+                    .spec
+                    .args
+                    .iter()
+                    .map(String::as_str)
+                    .take_while(|arg| *arg != "--");
+                let mut uses_checkpoint = false;
+                while let Some(arg) = args.next() {
+                    if arg == "--restore" {
+                        uses_checkpoint = args.next() == Some(checkpoint);
+                        break;
+                    }
+                    if let Some(path) = arg.strip_prefix("--restore=") {
+                        uses_checkpoint = path == checkpoint;
+                        break;
+                    }
+                }
+                let path = PathBuf::from(checkpoint);
+                (uses_checkpoint && path.is_file()).then_some(BranchSource::Checkpoint(path))
+            }
+            _ => None,
+        }
+    }
     pub fn status(&self) -> Status {
         let mut status = self.status.clone();
-        status.can_branch = status.state == "running"
-            && self
-                .live
-                .as_ref()
-                .is_some_and(|live| live.sockets.path().join("branch.sock").exists());
+        status.can_branch = self.branch_source().is_some();
         status
     }
 
@@ -241,7 +274,7 @@ impl Store {
         sqlx::query("CREATE TABLE IF NOT EXISTS branches(machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE, parent_id INTEGER NOT NULL, checkpoint TEXT NOT NULL UNIQUE)").execute(&db).await?;
         sqlx::query("UPDATE machines SET state='interrupted',exit_code=NULL WHERE state IN ('running','paused','stopping')").execute(&db).await?;
         let mut machines = BTreeMap::new();
-        for row in sqlx::query("SELECT id,spec,state,exit_code,parent_id FROM machines LEFT JOIN branches ON machine_id=id")
+        for row in sqlx::query("SELECT id,spec,state,exit_code,parent_id,checkpoint FROM machines LEFT JOIN branches ON machine_id=id")
             .fetch_all(&db)
             .await?
         {
@@ -250,6 +283,7 @@ impl Store {
             machines.insert(
                 id,
                 Machine {
+                    checkpoint: row.try_get("checkpoint")?,
                     status: Status {
                         id,
                         can_branch: false,
@@ -301,7 +335,7 @@ impl Store {
         }
         tx.commit().await.map_err(anyhow::Error::from)?;
         let status = Status {
-            can_branch: false,
+            can_branch: branch.is_some(),
             parent_id: branch.map(|(id, _)| id),
             id,
             command: spec.command.clone(),
@@ -312,6 +346,7 @@ impl Store {
             id,
             Machine {
                 spec,
+                checkpoint: branch.map(|(_, path)| path.to_owned()),
                 status: status.clone(),
                 live: None,
                 log: Log::default(),
