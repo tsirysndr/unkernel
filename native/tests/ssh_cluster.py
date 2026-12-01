@@ -94,7 +94,7 @@ def check(root, template):
             # Previous sessions used the default bucket; exercise a new identity below.
             assert not (edge / "gateway.sqlite").exists()
             worker.close()
-            assert ssh(root, port, "bob").returncode != 0
+            assert "worker is unavailable" in ssh(root, port, "bob").stdout
             with ThreadPoolExecutor(2) as pool:
                 jobs = [pool.submit(ssh, root, target, "charlie", "echo NEW_'READY'; exit\n") for target in (port, edge_port)]
                 for job in jobs:
@@ -137,7 +137,7 @@ def check(root, template):
         with sqlite3.connect(root / "gateway.sqlite") as db:
             worker_id, = db.execute("SELECT identity FROM ssh_workers WHERE slot != 'primary'").fetchone()
         with gateway(primary, root, template, "--guest-worker", f"alpine={worker_id}") as port:
-            assert "no reachable worker" in ssh(root, port, "paused").stdout
+            assert "worker is unavailable" in ssh(root, port, "paused").stdout
             assert ssh(root, port, "alice").returncode != 0
             assert len(primary.call("GET")) == 3
         # A disconnected gateway must not fall back to its own machine database.

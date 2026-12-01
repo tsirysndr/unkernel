@@ -178,6 +178,7 @@ impl Backend {
         .bind(self.pinned_worker())
         .fetch_all(self.state.db()?)
         .await?;
+        let probe_count = workers.len();
         let mut probes = tokio::task::JoinSet::new();
         for (slot, id, api, token) in workers {
             let quota = self.quota.clone();
@@ -187,22 +188,30 @@ impl Backend {
                 let actual: String = client()
                     .post(url.as_str())
                     .header("Authorization", format!("Bearer {token}"))
-                    .send_json(&quota)?
+                    .send_json(&quota)
+                    .map_err(super::worker_error)?
                     .body_mut()
                     .read_json()?;
                 ensure!(actual == id, "worker database identity mismatch");
                 Ok(slot)
             });
         }
+        let mut unavailable = 0;
         let mut eligible = Vec::new();
         while let Some(result) = probes.join_next().await {
             match result? {
                 Ok(slot) => eligible.push(slot),
-                Err(error) => tracing::debug!(%error,"worker admission probe failed"),
+                Err(error) => {
+                    unavailable += usize::from(error.to_string() == super::WORKER_UNAVAILABLE);
+                    tracing::debug!(%error,"worker admission probe failed");
+                }
             }
         }
         if self.reserve_first_machine(key, &eligible).await? {
             return self.assigned(key).await?.context("missing reserved worker");
+        }
+        if probe_count > 0 && unavailable == probe_count {
+            bail!(super::WORKER_UNAVAILABLE);
         }
         bail!("resource limit reached: no reachable worker can admit this guest")
     }
