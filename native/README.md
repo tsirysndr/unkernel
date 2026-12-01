@@ -191,6 +191,69 @@ parked task stacks, memory and dirty disk pages. This mode supports a
 console and local block disks. Network connections, vsock, media devices,
 SMP and guest JIT require further checkpoint support.
 
+## Machine REST API
+
+Start the Tokio/Axum server with the release binary. By default it binds to
+`127.0.0.1:7781` and prints a new 256-bit bearer token once on stderr. Supply
+`UNKERNEL_API_TOKEN` or `--token` for a stable token. The token grants the
+same host file and guest access as the account running the CLI. Use a TLS
+reverse proxy or an SSH tunnel for remote access.
+
+```sh
+target/release/unkernel serve
+# Or use a stable token, a different port and an explicit database
+UNKERNEL_API_TOKEN="$TOKEN" target/release/unkernel serve \
+  --listen 127.0.0.1:8081 --database ~/.local/state/unkernel/lab.sqlite3
+```
+
+In another terminal, set `TOKEN` to the server's token. This example starts
+Alpine with the default kernel and root disk. The ID comes from the create
+response.
+
+```sh
+api=http://127.0.0.1:7781/v1/machines
+auth="Authorization: Bearer $TOKEN"
+id=$(curl -fsS -H "$auth" --json '{"command":"boot","args":["--net","none"]}' "$api" | jq -r .id)
+curl -fsS -H "$auth" -X POST "$api/$id/start"
+curl -fsS -H "$auth" "$api/$id/logs"
+printf 'uname -a\n' | curl -fsS -H "$auth" --data-binary @- "$api/$id/stdin"
+curl -fsS -H "$auth" -X POST "$api/$id/stop"
+```
+
+A definition takes `command` (default `boot`), `args` (an ordered array,
+default empty), and an optional host working directory `cwd`. Pass each CLI
+argument as a JSON string. For example, FreeBSD with two CPUs takes
+`{"options":{"os":"freebsd","cpus":2}}`. In `options`, use long CLI names,
+`true` for switches, and arrays for repeated options. The saved configuration
+expands these into arguments before the explicit `args` list. A prepared kernel can use
+`{"command":"run","args":["kernel.wasm","--disk","root.img","--mem","512"]}`.
+The server uses the CLI's argument parser and stores the resolved working
+directory so relative paths remain valid across server restarts. `prepare`,
+`precompile`, `exec`, and `fetch` can also run as managed processes. For
+`exec` and `fetch`, supply the guest's existing `--socket` as on the CLI.
+
+| Request | Result |
+| --- | --- |
+| `POST /v1/machines` | Create a definition and return its ID (201). An empty JSON object selects the boot defaults. |
+| `GET /v1/machines`, `GET /v1/machines/{id}` | List machines or inspect lifecycle state and last exit code. |
+| `GET /v1/machines/{id}/config` | Read the saved arguments and working directory. |
+| `PUT /v1/machines/{id}`, `DELETE /v1/machines/{id}` | Replace or remove an inactive definition. Guest disk and checkpoint files are retained. |
+| `POST /v1/machines/{id}/start` | Launch the saved command. Running means the host process has been launched. Guest readiness appears in its logs. |
+| `POST /v1/machines/{id}/pause`, `resume` | Suspend or continue the guest process group. |
+| `POST /v1/machines/{id}/stop`, `restart` | Terminate the current run. Restart launches a fresh run of the saved definition after the old one exits. Poll status for completion. For an orderly guest filesystem shutdown, send its power-off command through stdin. |
+| `POST /v1/machines/{id}/checkpoint` | Request capture at the next safe context switch for a guest launched with `--save FILE`. Wait for the completion message in the logs. A definition using `--restore FILE` resumes it. |
+| `POST /v1/machines/{id}/stdin`, `eof` | Queue raw stdin bytes (up to 64 KiB per request) or close stdin. |
+| `GET /v1/machines/{id}/logs` | Read the latest 256 KiB of combined output for the current or last run. Logs live in memory and reset at the next launch. |
+
+Every endpoint requires `Authorization: Bearer TOKEN`. Conflicting lifecycle
+operations return 409. SQLite stores the definitions (including any secret
+arguments), state and exit codes in an owner-only file at
+`$XDG_STATE_HOME/unkernel/machines.sqlite3`, defaulting to
+`~/.local/state/unkernel/machines.sqlite3`. One server owns a database at a
+time. A clean shutdown stops its guests. If the server dies, workers stop
+their guests when the control connection closes, and the next server reports
+previously active definitions as `interrupted`.
+
 ## Architecture
 
 The Cargo workspace builds one executable, `unkernel`. The CLI resolves boot
@@ -199,6 +262,7 @@ ports.
 
 | Crate | Responsibility |
 | --- | --- |
+| `unkernel-api` | Authenticated HTTP lifecycle management, SQLx/SQLite registry and guest process supervision |
 | `unkernel-runtime` | Wasmtime instances, SMP, scheduler, guest JIT and host imports |
 | `unkernel-kernel` | Prepare kernel Wasm with Binaryen and export the scheduler’s unwind memory |
 | `unkernel-disk` | Raw image I/O and the in-memory write overlay for `--snapshot` |
