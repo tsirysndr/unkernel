@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+use super::{Backend, Options, State, default_path};
+use anyhow::{Context, Result, bail, ensure};
+use clap::Args;
+use serde::Deserialize;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use url::Url;
+
+#[derive(Args)]
+pub struct Join {
+    /// Worker machine API URL reachable from this gateway. Set UNKERNEL_WORKER_TOKEN.
+    worker: Url,
+    /// Same configuration file used by ssh-server.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Override the gateway's primary machine API.
+    #[arg(long)]
+    api: Option<Url>,
+    /// Override the gateway SQLite database path.
+    #[arg(long)]
+    gateway_database: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct Inventory {
+    id: String,
+    keys: Vec<String>,
+}
+
+fn client() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .new_agent()
+}
+
+fn inventory(api: &Url, token: &str) -> Result<Inventory> {
+    ensure!(
+        matches!(api.scheme(), "http" | "https")
+            && api.host().is_some()
+            && api.username().is_empty()
+            && api.password().is_none()
+            && api.path() == "/"
+            && api.query().is_none()
+            && api.fragment().is_none(),
+        "expected an HTTP(S) API origin"
+    );
+    Ok(client()
+        .get(api.join("/v1/ssh-node")?.as_str())
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .context("read worker identity and existing SSH accounts; check API version and token")?
+        .body_mut()
+        .read_json()?)
+}
+
+impl Join {
+    pub async fn run(self) -> Result<()> {
+        let config = Options::from_file(self.config).resolve()?;
+        ensure!(
+            config.coordinator.is_none(),
+            "run join on the coordinator host with its gateway config"
+        );
+        let primary = self.api.unwrap_or(config.api);
+        let path = self
+            .gateway_database
+            .or(config.gateway_database)
+            .map(Ok)
+            .unwrap_or_else(|| default_path("ssh-gateway.sqlite3"))?;
+        let db = State::open(&path).await?;
+        let worker = self.worker;
+        let primary_token = std::env::var("UNKERNEL_API_TOKEN")
+            .context("set UNKERNEL_API_TOKEN for the primary API")?;
+        let token = std::env::var("UNKERNEL_WORKER_TOKEN")
+            .context("set UNKERNEL_WORKER_TOKEN for the joining API")?;
+        let (home, remote) = tokio::task::spawn_blocking({
+            let (primary, worker, token) = (primary.clone(), worker.clone(), token.clone());
+            move || -> Result<_> {
+                Ok((
+                    inventory(&primary, &primary_token)?,
+                    inventory(&worker, &token)?,
+                ))
+            }
+        })
+        .await??;
+        ensure!(
+            home.id != remote.id,
+            "worker and primary use the same machine database"
+        );
+        let mut tx = db.db()?.begin().await?;
+        for (slot, node, url, secret) in [
+            ("primary", &home, &primary, None),
+            (remote.id.as_str(), &remote, &worker, Some(token.as_str())),
+        ] {
+            let updated = sqlx::query("INSERT INTO ssh_workers(slot,identity,api,token) VALUES(?,?,?,?)
+                ON CONFLICT(slot) DO UPDATE SET api=excluded.api,token=excluded.token WHERE identity=excluded.identity")
+                .bind(slot).bind(&node.id).bind(url.as_str()).bind(secret).execute(&mut *tx).await?;
+            ensure!(
+                updated.rows_affected() == 1,
+                "registered machine database identity changed"
+            );
+            for key in &node.keys {
+                let updated = sqlx::query("INSERT INTO ssh_placements VALUES(?,?) ON CONFLICT(fingerprint) DO UPDATE SET slot=excluded.slot WHERE slot=excluded.slot")
+                    .bind(key).bind(slot).execute(&mut *tx).await?;
+                ensure!(
+                    updated.rows_affected() == 1,
+                    "SSH account already belongs to a different worker"
+                );
+            }
+        }
+        tx.commit().await?;
+        println!("Joined worker {} at {}", remote.id, worker);
+        Ok(())
+    }
+}
+
+impl Backend {
+    async fn assigned(self: &Arc<Self>, key: &str) -> Result<Option<Arc<Self>>> {
+        let row: Option<(String, Option<String>, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT p.slot,w.identity,w.api,w.token FROM ssh_placements p LEFT JOIN ssh_workers w ON w.slot=p.slot WHERE p.fingerprint=?")
+            .bind(key).fetch_optional(self.state.db()?).await?;
+        let Some((slot, identity, api, token)) = row else {
+            return Ok(None);
+        };
+        if identity.is_none() {
+            ensure!(slot == "primary", "assigned worker is missing");
+            return Ok(Some(self.clone()));
+        }
+        let mut backend = (**self).clone();
+        backend.api = api.context("missing worker URL")?.parse()?;
+        backend.node_id = identity;
+        if let Some(token) = token {
+            backend.token = token;
+        }
+        Ok(Some(Arc::new(backend)))
+    }
+
+    pub(super) async fn place(self: &Arc<Self>, key: &str) -> Result<Arc<Self>> {
+        if let State::Remote(remote) = &self.state {
+            let route: super::coordinator::Route =
+                remote.call("place", serde_json::json!(key)).await?;
+            let mut backend = (**self).clone();
+            backend.api = route.api;
+            backend.token = route.token;
+            backend.node_id = route.node_id;
+            backend.quota = route.quota;
+            return Ok(Arc::new(backend));
+        }
+        self.place_local(key).await
+    }
+    pub(super) async fn place_local(self: &Arc<Self>, key: &str) -> Result<Arc<Self>> {
+        if let Some(owner) = self.assigned(key).await? {
+            return Ok(owner);
+        }
+        // A primary-only gateway can reserve immediately. In a cluster, reject
+        // exhausted budgets before sending any capacity probes to the workers.
+        if self.reserve_first_machine(key, &[]).await? {
+            return self.assigned(key).await?.context("missing reserved worker");
+        }
+        let workers: Vec<(String, String, String, Option<String>)> =
+            sqlx::query_as("SELECT slot,identity,api,token FROM ssh_workers")
+                .fetch_all(self.state.db()?)
+                .await?;
+        let mut probes = tokio::task::JoinSet::new();
+        for (slot, id, api, token) in workers {
+            let quota = self.quota.clone();
+            let token = token.unwrap_or_else(|| self.token.clone());
+            probes.spawn_blocking(move || -> Result<String> {
+                let url = Url::parse(&api)?.join("/v1/ssh-node")?;
+                let actual: String = client()
+                    .post(url.as_str())
+                    .header("Authorization", format!("Bearer {token}"))
+                    .send_json(&quota)?
+                    .body_mut()
+                    .read_json()?;
+                ensure!(actual == id, "worker database identity mismatch");
+                Ok(slot)
+            });
+        }
+        let mut eligible = Vec::new();
+        while let Some(result) = probes.join_next().await {
+            match result? {
+                Ok(slot) => eligible.push(slot),
+                Err(error) => tracing::debug!(%error,"worker admission probe failed"),
+            }
+        }
+        if self.reserve_first_machine(key, &eligible).await? {
+            return self.assigned(key).await?.context("missing reserved worker");
+        }
+        bail!("resource limit reached: no reachable worker can admit this guest")
+    }
+
+    async fn reserve_first_machine(&self, key: &str, eligible: &[String]) -> Result<bool> {
+        let mut tx = self.state.db()?.begin_with("BEGIN IMMEDIATE").await?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ssh_placements WHERE fingerprint=?)")
+                .bind(key)
+                .fetch_one(&mut *tx)
+                .await?;
+        if exists {
+            tx.commit().await?;
+            return Ok(true);
+        }
+        let (total, recent): (u32, u32) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM ssh_placements),
+                    (SELECT count(*) FROM ssh_registrations WHERE admitted_at > unixepoch()-3600)",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(
+            recent < self.new_machines_per_hour,
+            "resource limit reached: new machine registrations per hour"
+        );
+        ensure!(
+            total < self.max_registered_machines,
+            "resource limit reached: registered machine limit"
+        );
+
+        let added = sqlx::query("INSERT INTO ssh_placements(fingerprint,slot)
+            SELECT ?,slot FROM (
+                SELECT 'primary' AS slot WHERE NOT EXISTS(SELECT 1 FROM ssh_workers)
+                UNION ALL SELECT slot FROM ssh_workers WHERE slot IN (SELECT value FROM json_each(?))
+            ) AS candidate ORDER BY (SELECT count(*) FROM ssh_placements p WHERE p.slot=candidate.slot),slot LIMIT 1")
+            .bind(key).bind(serde_json::to_string(eligible)?).execute(&mut *tx).await?.rows_affected()==1;
+        if added {
+            sqlx::query("INSERT INTO ssh_registrations(fingerprint) VALUES(?)")
+                .bind(key)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(added)
+    }
+}
