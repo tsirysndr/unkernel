@@ -263,6 +263,7 @@ CHECK_OSABI=no
 CONF
 	mkdir -p "$stage/usr/pkg/etc/pkgin"
 	echo "$PKGIN_URL" > "$stage/usr/pkg/etc/pkgin/repositories.conf"
+	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	cat >> "$stage/root/.profile" <<'PROFILE'
 
 # unkernel (kernel/netbsd.sh image): neofetch at login
@@ -279,23 +280,23 @@ PROFILE
 	install_pkgs
 }
 
-# The packages the image ships (IMAGE_PKGS; empty: none), installed in one
+# Install sudo and optional IMAGE_PKGS in one
 # boot of the fresh image, which writes the disk in place (a network is
 # needed): pkg_add bootstraps pkgin, which installs them. Root's .profile
 # runs neofetch at login.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	[ -n "$IMAGE_PKGS" ] || return 0
+	local packages="sudo $IMAGE_PKGS"
 	local log=$out/pkgs.log
-	echo "image: installing pkgin with pkg_add, then $IMAGE_PKGS with pkgin, in a boot of netbsd.img ($log)"
+	echo "image: installing pkgin with pkg_add, then $packages with pkgin, in a boot of netbsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		$(kernel_args) --initrd none --disk "$out/netbsd.img" \
 		--append "root=ld0a" --distro none --mem 512 \
 		--timeout 1500 --input "root
-pkg_add pkgin && pkgin -y update && pkgin -y install $IMAGE_PKGS && echo KW-PKGS-\"OK\"; shutdown -p now
+pkg_add pkgin && pkgin -y update && pkgin -y install $packages && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
 " --input-delay 90 < /dev/null > "$log" 2>&1) || true
 	# The marker is quoted in the typed (echoed) command, whole in the output.
-	grep -q '^KW-PKGS-OK' "$log" || { echo "image: installing $IMAGE_PKGS failed (see $log)" >&2; exit 1; }
+	grep -q '^KW-PKGS-OK' "$log" || { echo "image: configuring the default console user or installing $packages failed (see $log)" >&2; exit 1; }
 }
 
 # Multi-user from netbsd.img: rc, then getty and login on the console.

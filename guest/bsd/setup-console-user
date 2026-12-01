@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+set -eu
+PATH=/usr/pkg/sbin:/usr/local/sbin:/usr/sbin:/usr/pkg/bin:/usr/local/bin:/usr/bin:/bin
+export PATH
+case $(uname -s) in
+FreeBSD)
+    pw useradd unkernel -m -s /bin/sh -w none
+    sudoers=/usr/local/etc/sudoers
+    ;;
+NetBSD)
+    useradd -m -s /bin/sh unkernel
+    # NetBSD useradd rejects an empty encrypted password. Install the empty
+    # field through pwd_mkdb so the text and binary databases agree.
+    master=$(mktemp /etc/master.passwd.XXXXXXXX)
+    trap 'rm -f "$master"' EXIT
+    sed 's/^unkernel:[^:]*:/unkernel::/' /etc/master.passwd > "$master"
+    pwd_mkdb -p "$master"
+    sudoers=/usr/pkg/etc/sudoers
+    ;;
+OpenBSD)
+    useradd -m -s /bin/sh -p '' unkernel
+    sudoers=/etc/sudoers
+    ;;
+*) exit 1 ;;
+esac
+# Validate the complete policy before replacing the installed file.
+tmp=$(mktemp "${sudoers}.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cat "$sudoers" > "$tmp"
+printf '\nunkernel ALL=(ALL) NOPASSWD: ALL\n' >> "$tmp"
+chmod 0440 "$tmp"
+visudo -cf "$tmp"
+mv -f "$tmp" "$sudoers"
