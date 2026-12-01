@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+use std::{net::SocketAddr, path::PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use clap::{Args, ValueEnum};
+use serde::Deserialize;
+use tracing::level_filters::LevelFilter;
+use url::Url;
+
+#[derive(Args)]
+pub struct Options {
+    /// Read gateway settings from TOML. Explicit flags override the file.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+    #[command(flatten)]
+    settings: Settings,
+}
+
+#[derive(Clone, Copy, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+enum Guest {
+    Alpine,
+    Debian,
+    Freebsd,
+    Netbsd,
+    Openbsd,
+    Xnu,
+}
+
+#[derive(Args, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct Settings {
+    /// SSH listen address (default 127.0.0.1:2222).
+    #[arg(long)]
+    listen: Option<SocketAddr>,
+    /// Machine API URL (default http://127.0.0.1:7781). Set UNKERNEL_API_TOKEN for authentication.
+    #[arg(long)]
+    api: Option<Url>,
+    /// Persistent Ed25519 server key. Generated on first use.
+    #[arg(long)]
+    host_key: Option<PathBuf>,
+    /// Local SQLite database for gateway events and rate limits.
+    #[arg(long)]
+    gateway_database: Option<PathBuf>,
+    /// TCP admissions per minute per peer IP (default 60).
+    #[arg(long)]
+    connections_per_minute: Option<u32>,
+    /// Interactive shell admissions per minute per verified public key (default 20).
+    #[arg(long)]
+    shells_per_minute: Option<u32>,
+    /// Minimum stderr tracing level (default info).
+    #[arg(long)]
+    log_level: Option<String>,
+    /// OS image for new keys (default alpine).
+    #[arg(long, value_enum)]
+    guest: Option<Guest>,
+    /// Guest vCPUs (default 1).
+    #[arg(long)]
+    cpus: Option<u32>,
+    /// Per-key guest RAM in MiB (defaults to the guest's boot profile).
+    #[arg(long)]
+    memory_mib: Option<u32>,
+    /// Running-time allowance in seconds per UTC day (default 3600).
+    #[arg(long)]
+    daily_seconds: Option<u32>,
+    /// Enable user-mode networking in new guests (default false).
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
+    network: Option<bool>,
+    /// Linux writable disk template on the API host (default vendor/build/disk/kwdata.kwsparse.gz).
+    #[arg(long)]
+    data_template: Option<PathBuf>,
+}
+
+pub(super) struct Gateway {
+    pub listen: SocketAddr,
+    pub api: Url,
+    pub host_key: Option<PathBuf>,
+    pub gateway_database: Option<PathBuf>,
+    pub connections_per_minute: u32,
+    pub shells_per_minute: u32,
+    pub log_level: LevelFilter,
+    pub guest: String,
+    pub cpus: u32,
+    pub memory_mib: Option<u32>,
+    pub daily_seconds: u32,
+    pub network: bool,
+    pub data_template: PathBuf,
+}
+
+impl Settings {
+    fn validate(&self) -> Result<()> {
+        for (name, value, max) in [
+            ("cpus", self.cpus, 256),
+            ("connections-per-minute", self.connections_per_minute, 60000),
+            ("shells-per-minute", self.shells_per_minute, 60000),
+            ("daily-seconds", self.daily_seconds, 86400),
+            ("memory-mib", self.memory_mib, u32::MAX),
+        ] {
+            if let Some(n) = value {
+                ensure!((1..=max).contains(&n), "{name} must be between 1 and {max}");
+            }
+        }
+        if let Some(level) = &self.log_level {
+            level.parse::<LevelFilter>().context("invalid log-level")?;
+        }
+        if let Some(api) = &self.api {
+            ensure!(
+                matches!(api.scheme(), "http" | "https"),
+                "expected an HTTP(S) machine API"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Options {
+    pub(super) fn resolve(self) -> Result<Gateway> {
+        let cli = self.settings;
+        cli.validate()?;
+        let mut file = Settings::default();
+        if let Some(path) = self.config {
+            let input = std::fs::read_to_string(&path)
+                .with_context(|| format!("read SSH gateway config {}", path.display()))?;
+            file = toml::from_str(&input)
+                .with_context(|| format!("parse SSH gateway config {}", path.display()))?;
+            file.validate()
+                .with_context(|| format!("invalid SSH gateway config {}", path.display()))?;
+            if let Some(dir) = path.parent() {
+                for value in [&mut file.host_key, &mut file.gateway_database]
+                    .into_iter()
+                    .flatten()
+                {
+                    *value = dir.join(&*value);
+                }
+            }
+        }
+        Ok(Gateway {
+            listen: cli
+                .listen
+                .or(file.listen)
+                .unwrap_or(([127, 0, 0, 1], 2222).into()),
+            api: cli
+                .api
+                .or(file.api)
+                .unwrap_or_else(|| Url::parse("http://127.0.0.1:7781").unwrap()),
+            host_key: cli.host_key.or(file.host_key),
+            gateway_database: cli.gateway_database.or(file.gateway_database),
+            connections_per_minute: cli
+                .connections_per_minute
+                .or(file.connections_per_minute)
+                .unwrap_or(60),
+            shells_per_minute: cli
+                .shells_per_minute
+                .or(file.shells_per_minute)
+                .unwrap_or(20),
+            log_level: cli
+                .log_level
+                .or(file.log_level)
+                .as_deref()
+                .unwrap_or("info")
+                .parse()?,
+            guest: cli
+                .guest
+                .or(file.guest)
+                .unwrap_or(Guest::Alpine)
+                .to_possible_value()
+                .unwrap()
+                .get_name()
+                .to_owned(),
+            cpus: cli.cpus.or(file.cpus).unwrap_or(1),
+            memory_mib: cli.memory_mib.or(file.memory_mib),
+            daily_seconds: cli.daily_seconds.or(file.daily_seconds).unwrap_or(3600),
+            network: cli.network.or(file.network).unwrap_or(false),
+            data_template: cli
+                .data_template
+                .or(file.data_template)
+                .unwrap_or_else(|| "vendor/build/disk/kwdata.kwsparse.gz".into()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        opts: Options,
+    }
+
+    #[test]
+    fn file_and_explicit_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gateway.toml");
+        std::fs::write(
+            &path,
+            "cpus=4\nnetwork=true\nhost-key='host'\ndata-template='api.img'",
+        )
+        .unwrap();
+        let load = |args: &[&str]| {
+            Cli::parse_from(
+                ["ssh-server", "--config", path.to_str().unwrap()]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+            .opts
+            .resolve()
+            .unwrap()
+        };
+        assert!(load(&[]).network);
+        let config = load(&["--cpus", "1", "--network=false"]);
+        assert!(!config.network);
+        assert_eq!(config.cpus, 1);
+        assert_eq!(config.host_key.unwrap(), dir.path().join("host"));
+        assert_eq!(config.data_template, PathBuf::from("api.img"));
+        assert!(
+            Cli::parse_from(["ssh-server", "--network"])
+                .opts
+                .resolve()
+                .unwrap()
+                .network
+        );
+    }
+
+    #[test]
+    fn validate_file_settings() {
+        let load = |input: &str| -> Result<()> {
+            let settings: Settings = toml::from_str(input)?;
+            settings.validate()
+        };
+        load(include_str!("../../../examples/ssh-gateway.toml")).unwrap();
+        for input in [
+            "unknown=true",
+            "cpus=0",
+            "network='true'",
+            "log-level='loud'",
+            "guest='other'",
+            "listen=[",
+        ] {
+            assert!(load(input).is_err(), "{input}");
+        }
+    }
+}

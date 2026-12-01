@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
+mod config;
+pub use config::Options;
 mod state;
 mod terminal;
 use state::{Connection, State};
@@ -11,54 +13,12 @@ use russh::{
     server::{self, Msg, Session},
 };
 use std::{
-    net::SocketAddr,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
-#[derive(clap::Args)]
-pub struct Options {
-    /// SSH listen address.
-    #[arg(long, default_value = "127.0.0.1:2222")]
-    listen: SocketAddr,
-    /// Machine API URL. Supply its bearer token in UNKERNEL_API_TOKEN.
-    #[arg(long, default_value = "http://127.0.0.1:7781")]
-    api: url::Url,
-    /// Persistent Ed25519 server key. Generated on first use.
-    #[arg(long)]
-    host_key: Option<PathBuf>,
-    /// Local SQLite database for gateway events and rate limits.
-    #[arg(long)]
-    gateway_database: Option<PathBuf>,
-    /// TCP connection admissions per minute per peer IP (including unauthenticated connections).
-    #[arg(long, default_value_t=60, value_parser=clap::value_parser!(u32).range(1..=60000))]
-    connections_per_minute: u32,
-    /// Interactive shell admissions per minute per verified public key.
-    #[arg(long, default_value_t=20, value_parser=clap::value_parser!(u32).range(1..=60000))]
-    shells_per_minute: u32,
-    /// Minimum stderr tracing level. SQLite records gateway lifecycle events independently.
-    #[arg(long, default_value = "info")]
-    log_level: tracing::level_filters::LevelFilter,
-    /// OS image for new keys.
-    #[arg(long, default_value="alpine",value_parser=["alpine","debian","freebsd","netbsd","openbsd","xnu"])]
-    guest: String,
-    #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..=256))]
-    cpus: u32,
-    /// Per-key guest RAM in MiB (defaults to the guest's boot profile).
-    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
-    memory_mib: Option<u32>,
-    /// Per-key running-time allowance in seconds per UTC day.
-    #[arg(long,default_value_t=3600,value_parser=clap::value_parser!(u32).range(1..=86400))]
-    daily_seconds: u32,
-    /// Enable user-mode networking in newly provisioned guests.
-    #[arg(long)]
-    network: bool,
-    /// Linux writable disk template on the API host. Its size sets the disk quota.
-    #[arg(long, default_value = "vendor/build/disk/kwdata.kwsparse.gz")]
-    data_template: PathBuf,
-}
 struct Backend {
     api: url::Url,
     token: String,
@@ -95,6 +55,7 @@ fn host_key(path: &Path) -> Result<PrivateKey> {
 }
 pub async fn serve(o: Options) -> Result<()> {
     use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+    let o = o.resolve()?;
     tracing_subscriber::registry()
         .with(Targets::new().with_target("unkernel_ssh", o.log_level))
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
@@ -116,10 +77,6 @@ pub async fn serve(o: Options) -> Result<()> {
         .map(Ok)
         .unwrap_or_else(|| default_path("ssh-gateway.sqlite3"))?;
     let state = State::open(&database).await?;
-    ensure!(
-        matches!(o.api.scheme(), "http" | "https"),
-        "expected an HTTP(S) machine API"
-    );
     let token = std::env::var("UNKERNEL_API_TOKEN")
         .context("set UNKERNEL_API_TOKEN to the machine API token")?;
     let config = Arc::new(server::Config {
