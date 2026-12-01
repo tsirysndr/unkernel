@@ -54,9 +54,9 @@ async fn snapshot(
     .await
     .map_err(internal)?;
     let workers = sqlx::query(
-        "SELECT slot, identity, (SELECT count(*) FROM ssh_placements p WHERE p.slot=w.slot) AS assigned
+        "SELECT w.slot, identity, coalesce(weights.weight,1) AS weight, (SELECT count(*) FROM ssh_placements p WHERE p.slot=w.slot) AS assigned
          FROM (SELECT slot, identity FROM ssh_workers UNION ALL
-               SELECT 'primary', NULL WHERE NOT EXISTS(SELECT 1 FROM ssh_workers)) w ORDER BY slot",
+               SELECT 'primary', NULL WHERE NOT EXISTS(SELECT 1 FROM ssh_workers)) w LEFT JOIN ssh_worker_weights weights ON weights.slot=w.slot ORDER BY w.slot",
     )
     .fetch_all(&mut *tx)
     .await.map_err(internal)?
@@ -64,6 +64,7 @@ async fn snapshot(
     .map(|r| json!({
         "slot": r.get::<String,_>("slot"),
         "identity": r.get::<Option<String>,_>("identity"),
+        "weight": r.get::<i64,_>("weight"),
         "assigned": r.get::<i64,_>("assigned")
     })).collect::<Vec<Value>>();
     let placements = sqlx::query(
