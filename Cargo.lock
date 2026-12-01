@@ -5476,13 +5476,16 @@ name = "unkernel-ssh"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "futures-util",
  "rand 0.10.4",
  "russh",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
+ "subtle",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.29.0",

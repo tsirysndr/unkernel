@@ -70,6 +70,8 @@ enum Command {
     Serve(unkernel_api::Options),
     /// Serve per-key guest shells over SSH using the machine API.
     SshServer(unkernel_ssh::Options),
+    /// Join a worker machine API to this SSH gateway.
+    Join(unkernel_ssh::Join),
     #[command(hide = true)]
     ApiWorker(unkernel_api::Worker),
     /// Boot a prepared kernel.
@@ -536,6 +538,10 @@ async fn command() -> Result<std::process::ExitCode> {
             0
         }
         Command::ApiWorker(worker) => worker.run().await?,
+        Command::Join(options) => {
+            options.run().await?;
+            0
+        }
         Command::SshServer(options) => {
             unkernel_ssh::serve(options).await?;
             0

@@ -554,6 +554,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
     let state = Arc::new(Mutex::new(Store::open(&db, validate, describe).await?));
     let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     let app = Router::new()
+        .route("/v1/ssh-node", get(ssh::inventory).post(ssh::admission))
         .route("/v1/ssh-machines/{key}", get(ssh::usage).put(ssh::connect))
         .route("/v1/machines", get(list).post(create))
         .route(

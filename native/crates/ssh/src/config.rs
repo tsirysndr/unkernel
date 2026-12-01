@@ -37,6 +37,12 @@ struct Settings {
     /// Machine API URL (default http://127.0.0.1:7781). Set UNKERNEL_API_TOKEN for authentication.
     #[arg(long)]
     api: Option<Url>,
+    /// Bind the cluster coordinator HTTP listener on the private network.
+    #[arg(long)]
+    coordinator_listen: Option<SocketAddr>,
+    /// Use an existing coordinator for SSH placement, events and admission.
+    #[arg(long)]
+    coordinator: Option<Url>,
     /// Persistent Ed25519 server key. Generated on first use.
     #[arg(long)]
     host_key: Option<PathBuf>,
@@ -49,6 +55,12 @@ struct Settings {
     /// Interactive shell admissions per minute per verified public key (default 20).
     #[arg(long)]
     shells_per_minute: Option<u32>,
+    /// First-machine admissions per rolling hour across the cluster (default 10; zero pauses registration).
+    #[arg(long)]
+    new_machines_per_hour: Option<u32>,
+    /// Maximum registered machine keys across the cluster (default 100).
+    #[arg(long)]
+    max_registered_machines: Option<u32>,
     /// Minimum stderr tracing level (default info).
     #[arg(long)]
     log_level: Option<String>,
@@ -73,12 +85,16 @@ struct Settings {
 }
 
 pub(super) struct Gateway {
+    pub coordinator_listen: Option<SocketAddr>,
+    pub coordinator: Option<Url>,
     pub listen: SocketAddr,
     pub api: Url,
     pub host_key: Option<PathBuf>,
     pub gateway_database: Option<PathBuf>,
     pub connections_per_minute: u32,
     pub shells_per_minute: u32,
+    pub new_machines_per_hour: u32,
+    pub max_registered_machines: u32,
     pub log_level: LevelFilter,
     pub guest: String,
     pub cpus: u32,
@@ -115,6 +131,12 @@ impl Settings {
 }
 
 impl Options {
+    pub(super) fn from_file(config: Option<PathBuf>) -> Self {
+        Self {
+            config,
+            settings: Settings::default(),
+        }
+    }
     pub(super) fn resolve(self) -> Result<Gateway> {
         let cli = self.settings;
         cli.validate()?;
@@ -135,7 +157,15 @@ impl Options {
                 }
             }
         }
+        let coordinator = cli.coordinator.or(file.coordinator);
+        let coordinator_listen = cli.coordinator_listen.or(file.coordinator_listen);
+        ensure!(
+            coordinator.is_none() || coordinator_listen.is_none(),
+            "choose either coordinator or coordinator-listen"
+        );
         Ok(Gateway {
+            coordinator,
+            coordinator_listen,
             listen: cli
                 .listen
                 .or(file.listen)
@@ -154,6 +184,14 @@ impl Options {
                 .shells_per_minute
                 .or(file.shells_per_minute)
                 .unwrap_or(20),
+            new_machines_per_hour: cli
+                .new_machines_per_hour
+                .or(file.new_machines_per_hour)
+                .unwrap_or(10),
+            max_registered_machines: cli
+                .max_registered_machines
+                .or(file.max_registered_machines)
+                .unwrap_or(100),
             log_level: cli
                 .log_level
                 .or(file.log_level)

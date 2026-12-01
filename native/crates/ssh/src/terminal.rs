@@ -56,11 +56,14 @@ impl Backend {
     }
     fn claim(&self, key: &str) -> Result<String> {
         let url = self.api.join(&format!("/v1/ssh-machines/{key}"))?;
-        let mut reply = self
+        let mut request = self
             .http
             .put(url.as_str())
-            .header("Authorization", format!("Bearer {}", self.token))
-            .send_json(&self.quota)?;
+            .header("Authorization", format!("Bearer {}", self.token));
+        if let Some(id) = &self.node_id {
+            request = request.header("x-unkernel-node", id);
+        }
+        let mut reply = request.send_json(&self.quota)?;
         let status = reply.status();
         if !status.is_success() {
             let (reason, hint) = match status.as_u16() {
@@ -105,6 +108,7 @@ pub async fn run(
     (rows, cols): (u16, u16),
     trace: &super::Connection,
 ) -> Result<()> {
+    let backend = backend.place(key).await?;
     let api = backend.clone();
     let id = tokio::task::spawn_blocking({
         let key = key.to_owned();

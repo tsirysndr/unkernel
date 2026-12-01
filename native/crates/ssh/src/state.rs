@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
@@ -13,7 +13,10 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct State(SqlitePool);
+pub enum State {
+    Local(SqlitePool),
+    Remote(super::coordinator::Remote),
+}
 
 pub struct Connection {
     state: State,
@@ -50,14 +53,28 @@ impl State {
                     .busy_timeout(Duration::from_secs(5)),
             )
             .await?;
-        sqlx::raw_sql("CREATE TABLE IF NOT EXISTS ssh_events (
+        sqlx::raw_sql("CREATE TABLE IF NOT EXISTS ssh_workers (
+            slot TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE, api TEXT NOT NULL UNIQUE, token TEXT);
+            CREATE TABLE IF NOT EXISTS ssh_placements (fingerprint TEXT PRIMARY KEY, slot TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ssh_registrations (
+                fingerprint TEXT PRIMARY KEY, admitted_at INTEGER NOT NULL DEFAULT (unixepoch()));
+            CREATE INDEX IF NOT EXISTS ssh_registrations_time ON ssh_registrations(admitted_at);
+            CREATE INDEX IF NOT EXISTS ssh_placements_slot ON ssh_placements(slot);
+            CREATE TABLE IF NOT EXISTS ssh_events (
             id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL DEFAULT (unixepoch()), connection TEXT NOT NULL,
             peer TEXT NOT NULL, event TEXT NOT NULL, fingerprint TEXT, machine_id TEXT, reason TEXT);
             CREATE INDEX IF NOT EXISTS ssh_events_time ON ssh_events(timestamp);
             CREATE TABLE IF NOT EXISTS ssh_rate_limits (
             scope TEXT NOT NULL, subject TEXT NOT NULL, next_ms REAL NOT NULL, PRIMARY KEY(scope, subject));")
             .execute(&db).await?;
-        Ok(Self(db))
+        Ok(Self::Local(db))
+    }
+
+    pub(super) fn db(&self) -> Result<&SqlitePool> {
+        match self {
+            Self::Local(db) => Ok(db),
+            Self::Remote(_) => anyhow::bail!("local coordinator database required"),
+        }
     }
 
     pub fn connection(&self, peer: SocketAddr) -> Connection {
@@ -71,6 +88,14 @@ impl State {
     // Virtual arrival time implements a token bucket with a full minute of burst.
     // The conditional UPSERT reserves a token atomically across connections and processes.
     pub async fn admit(&self, scope: &str, subject: &str, per_minute: u32) -> Result<bool> {
+        if let Self::Remote(remote) = self {
+            return remote
+                .call(
+                    "admit",
+                    serde_json::json!({"scope":scope,"subject":subject}),
+                )
+                .await;
+        }
         let interval = 60_000.0 / f64::from(per_minute);
         let result = sqlx::query(
             "INSERT INTO ssh_rate_limits(scope,subject,next_ms)
@@ -84,15 +109,18 @@ impl State {
         .bind(interval)
         .bind(interval)
         .bind((f64::from(per_minute) - 1.0) * interval)
-        .execute(&self.0)
+        .execute(self.db()?)
         .await?;
         Ok(result.rows_affected() == 1)
     }
 
     pub async fn prune(&self) -> Result<()> {
-        sqlx::query("DELETE FROM ssh_rate_limits WHERE next_ms <= CAST(unixepoch('subsec')*1000 AS INTEGER)").execute(&self.0).await?;
+        if matches!(self, Self::Remote(_)) {
+            return Ok(());
+        }
+        sqlx::query("DELETE FROM ssh_rate_limits WHERE next_ms <= CAST(unixepoch('subsec')*1000 AS INTEGER)").execute(self.db()?).await?;
         sqlx::query("DELETE FROM ssh_events WHERE timestamp < unixepoch()-604800")
-            .execute(&self.0)
+            .execute(self.db()?)
             .await?;
         Ok(())
     }
@@ -110,9 +138,18 @@ impl Connection {
         } else {
             tracing::info!(connection=%self.id,peer=%self.peer,event,fingerprint=key,machine_id=machine);
         }
-        let result=sqlx::query("INSERT INTO ssh_events(connection,peer,event,fingerprint,machine_id,reason) VALUES(?,?,?,?,?,?)")
-            .bind(&self.id).bind(self.peer.to_string()).bind(event).bind(key).bind(machine).bind(reason)
-            .execute(&self.state.0).await.context("write SSH gateway event");
+        let record = super::coordinator::Event {
+            connection: self.id.clone(),
+            peer: self.peer,
+            event: event.into(),
+            key: key.map(str::to_owned),
+            machine: machine.map(str::to_owned),
+            reason: reason.map(str::to_owned),
+        };
+        let result = match &self.state {
+            State::Remote(remote) => remote.call::<()>("event", serde_json::json!(record)).await,
+            State::Local(db) => record.write(db).await,
+        };
         if let Err(e) = result {
             tracing::error!(error=%e,"gateway event write failed");
         }
