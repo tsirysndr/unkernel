@@ -25,6 +25,7 @@ use std::{
 
 #[derive(Clone)]
 struct Backend {
+    guest_scope: Option<String>,
     node_id: Option<String>,
     api: url::Url,
     token: String,
@@ -98,12 +99,15 @@ pub async fn serve(o: Options) -> Result<()> {
         inactivity_timeout: Some(Duration::from_secs(600)),
         ..Default::default()
     });
-    let memory_mib = o.memory_mib.unwrap_or(match o.guest.as_str() {
-        "freebsd" | "openbsd" => 1024,
-        "xnu" => 2048,
-        _ => 256,
-    });
+    let memory = |guest: &str| {
+        o.memory_mib.unwrap_or(match guest {
+            "freebsd" | "openbsd" => 1024,
+            "xnu" => 2048,
+            _ => 256,
+        })
+    };
     let backend = Arc::new(Backend {
+        guest_scope: None,
         node_id: None,
         state: state.clone(),
         shells_per_minute: o.shells_per_minute,
@@ -114,7 +118,7 @@ pub async fn serve(o: Options) -> Result<()> {
         quota: serde_json::json!({
             "guest": o.guest,
             "cpus": o.cpus,
-            "memory_mib": memory_mib,
+            "memory_mib": memory(&o.guest),
             "daily_seconds": o.daily_seconds,
             "template": o.data_template,
             "network": o.network,
@@ -132,20 +136,52 @@ pub async fn serve(o: Options) -> Result<()> {
     if let Some(addr) = o.coordinator_listen {
         coordinator::listen(addr, backend.clone(), o.connections_per_minute).await?;
     }
-    let listener = tokio::net::TcpListener::bind(o.listen).await?;
-    eprintln!("SSH listening on {}", listener.local_addr()?);
-    tracing::info!(listen=%listener.local_addr()?,connections_per_minute=o.connections_per_minute,shells_per_minute=o.shells_per_minute,"gateway started");
+    let mut listeners = Vec::new();
+    listeners.push((
+        tokio::net::TcpListener::bind(o.listen).await?,
+        backend.clone(),
+    ));
+    for (guest, addr) in o.guest_listen {
+        let mut scoped = (*backend).clone();
+        scoped.guest_scope = (guest != o.guest).then(|| guest.clone());
+        scoped.quota["guest"] = serde_json::json!(guest);
+        scoped.quota["memory_mib"] = serde_json::json!(memory(&guest));
+        listeners.push((tokio::net::TcpListener::bind(addr).await?, Arc::new(scoped)));
+    }
+    eprintln!("SSH listening on {}", listeners[0].0.local_addr()?);
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, (listener, profile)) in listeners.into_iter().enumerate() {
+        tasks.spawn(accept(
+            listener,
+            profile,
+            config.clone(),
+            o.connections_per_minute,
+            index == 0,
+        ));
+    }
+    tasks.join_next().await.context("missing SSH listener")??
+}
+
+async fn accept(
+    listener: tokio::net::TcpListener,
+    backend: Arc<Backend>,
+    config: Arc<server::Config>,
+    connections_per_minute: u32,
+    prune_events: bool,
+) -> Result<()> {
+    let state = backend.state.clone();
+    tracing::info!(listen=%listener.local_addr()?,connections_per_minute,shells_per_minute=backend.shells_per_minute,guest=%backend.quota["guest"],"gateway started");
     let mut cleanup = tokio::time::interval(Duration::from_secs(3600));
     loop {
         let (socket, peer) = tokio::select! {
             accepted=listener.accept()=>accepted?,
-            _=cleanup.tick()=>{
+            _=cleanup.tick(), if prune_events=>{
                 if let Err(error)=state.prune().await {tracing::error!(%error,"gateway database cleanup failed");}
                 continue;
             }
         };
         let ip = peer.ip().to_canonical().to_string();
-        let admitted = match state.admit("ip", &ip, o.connections_per_minute).await {
+        let admitted = match state.admit("ip", &ip, connections_per_minute).await {
             Ok(value) => value,
             Err(error) => {
                 tracing::error!(%error,"peer admission unavailable");
