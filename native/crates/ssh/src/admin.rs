@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+use super::{Backend, coordinator::auth};
+use anyhow::{Result, ensure};
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::StatusCode,
+    middleware,
+    response::{IntoResponse, Redirect},
+    routing::{get, put},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use std::{net::SocketAddr, sync::Arc};
+
+#[derive(Deserialize, Default)]
+struct Filter {
+    #[serde(default)]
+    fingerprint: String,
+}
+#[derive(Deserialize)]
+struct Policy {
+    paused: bool,
+}
+
+fn internal(e: sqlx::Error) -> StatusCode {
+    tracing::error!(error=%e, "cluster dashboard database operation failed");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+async fn snapshot(
+    State(b): State<Arc<Backend>>,
+    Query(filter): Query<Filter>,
+) -> Result<impl IntoResponse, StatusCode> {
+    if filter.fingerprint.len() > 64 || !filter.fingerprint.bytes().all(|v| v.is_ascii_hexdigit()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let prefix = format!("{}%", filter.fingerprint.to_ascii_lowercase());
+    let db = b
+        .state
+        .db()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut tx = db.begin().await.map_err(internal)?;
+    let (registered, recent, paused): (i64, i64, bool) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM ssh_placements),
+        (SELECT count(*) FROM ssh_registrations WHERE admitted_at > unixepoch()-3600),
+        paused FROM ssh_registration_policy WHERE singleton=1",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let workers = sqlx::query(
+        "SELECT slot, identity, (SELECT count(*) FROM ssh_placements p WHERE p.slot=w.slot) AS assigned
+         FROM (SELECT slot, identity FROM ssh_workers UNION ALL
+               SELECT 'primary', NULL WHERE NOT EXISTS(SELECT 1 FROM ssh_workers)) w ORDER BY slot",
+    )
+    .fetch_all(&mut *tx)
+    .await.map_err(internal)?
+    .iter()
+    .map(|r| json!({
+        "slot": r.get::<String,_>("slot"),
+        "identity": r.get::<Option<String>,_>("identity"),
+        "assigned": r.get::<i64,_>("assigned")
+    })).collect::<Vec<Value>>();
+    let placements = sqlx::query(
+        "SELECT p.fingerprint,p.slot,r.admitted_at FROM ssh_placements p
+         LEFT JOIN ssh_registrations r USING(fingerprint) WHERE p.fingerprint LIKE ?
+         ORDER BY r.admitted_at DESC,p.fingerprint LIMIT 100",
+    )
+    .bind(&prefix)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?
+    .iter()
+    .map(|r| {
+        json!({
+            "fingerprint": r.get::<String,_>("fingerprint"),
+            "slot": r.get::<String,_>("slot"),
+            "admitted_at": r.get::<Option<i64>,_>("admitted_at")
+        })
+    })
+    .collect::<Vec<Value>>();
+    let events = sqlx::query(
+        "SELECT timestamp,event,fingerprint,reason FROM ssh_events
+         WHERE ?='%' OR fingerprint LIKE ? ORDER BY id DESC LIMIT 100",
+    )
+    .bind(&prefix)
+    .bind(&prefix)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?
+    .iter()
+    .map(|r| {
+        json!({
+            "timestamp": r.get::<i64,_>("timestamp"),
+            "event": r.get::<String,_>("event"),
+            "fingerprint": r.get::<Option<String>,_>("fingerprint"),
+            "reason": r.get::<Option<String>,_>("reason")
+        })
+    })
+    .collect::<Vec<Value>>();
+    tx.commit().await.map_err(internal)?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(json!({
+            "registered":registered,"recent":recent,"paused":paused,"max_registered":b.max_registered_machines,
+            "hourly_limit":b.new_machines_per_hour,"workers":workers,"placements":placements,"events":events
+        })),
+    ))
+}
+
+async fn policy(
+    State(b): State<Arc<Backend>>,
+    Json(policy): Json<Policy>,
+) -> Result<StatusCode, StatusCode> {
+    sqlx::query("UPDATE ssh_registration_policy SET paused=? WHERE singleton=1")
+        .bind(policy.paused)
+        .execute(
+            b.state
+                .db()
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        )
+        .await
+        .map_err(internal)?;
+    tracing::info!(
+        paused = policy.paused,
+        "updated cluster registration policy"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn listen(addr: SocketAddr, b: Arc<Backend>) -> Result<()> {
+    let supplied = std::env::var("UNKERNEL_ADMIN_TOKEN").ok();
+    let token = supplied.clone().unwrap_or_else(|| {
+        format!(
+            "{:032x}{:032x}",
+            rand::random::<u128>(),
+            rand::random::<u128>()
+        )
+    });
+    ensure!(
+        !token.is_empty() && token.bytes().all(|v| v.is_ascii_graphic()),
+        "invalid admin token"
+    );
+    ensure!(
+        token != b.token && Some(&token) != std::env::var("UNKERNEL_CLUSTER_TOKEN").ok().as_ref(),
+        "use a distinct admin token"
+    );
+    let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    let app = Router::new()
+        .route("/v1/admin/cluster", get(snapshot))
+        .route("/v1/admin/registrations", put(policy))
+        .layer(axum::extract::DefaultBodyLimit::max(1024))
+        .layer(middleware::from_fn_with_state(hash, auth))
+        .with_state(b)
+        .merge(unkernel_ui::routes("/cluster"))
+        .route("/", get(|| async { Redirect::temporary("/cluster") }));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    if supplied.is_none() {
+        eprintln!("Generated cluster admin token: {token}");
+    }
+    eprintln!(
+        "Cluster dashboard listening on http://{}/cluster",
+        listener.local_addr()?
+    );
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, app).await {
+            tracing::error!(%error,"cluster dashboard stopped");
+        }
+    });
+    Ok(())
+}

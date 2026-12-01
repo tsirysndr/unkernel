@@ -26,3 +26,6 @@ log-level = "info"
 # set its coordinator URL. Both read UNKERNEL_CLUSTER_TOKEN.
 # coordinator-listen = "10.0.0.10:7782"
 # coordinator = "http://10.0.0.10:7782"
+
+# Optional coordinator dashboard, authenticated with its own admin token.
+# admin-listen = "127.0.0.1:7783"

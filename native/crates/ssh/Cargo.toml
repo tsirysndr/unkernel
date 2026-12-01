@@ -24,6 +24,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 sha2.workspace = true
 subtle = "2"
+unkernel-ui = { path = "../ui" }

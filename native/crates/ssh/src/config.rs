@@ -40,6 +40,9 @@ struct Settings {
     /// Bind the cluster coordinator HTTP listener on the private network.
     #[arg(long)]
     coordinator_listen: Option<SocketAddr>,
+    /// Serve the cluster admin API and dashboard on a separate listen address.
+    #[arg(long)]
+    admin_listen: Option<SocketAddr>,
     /// Use an existing coordinator for SSH placement, events and admission.
     #[arg(long)]
     coordinator: Option<Url>,
@@ -85,6 +88,7 @@ struct Settings {
 }
 
 pub(super) struct Gateway {
+    pub admin_listen: Option<SocketAddr>,
     pub coordinator_listen: Option<SocketAddr>,
     pub coordinator: Option<Url>,
     pub listen: SocketAddr,
@@ -163,7 +167,13 @@ impl Options {
             coordinator.is_none() || coordinator_listen.is_none(),
             "choose either coordinator or coordinator-listen"
         );
+        let admin_listen = cli.admin_listen.or(file.admin_listen);
+        ensure!(
+            admin_listen.is_none() || coordinator.is_none(),
+            "run the admin listener on the coordinator host"
+        );
         Ok(Gateway {
+            admin_listen,
             coordinator,
             coordinator_listen,
             listen: cli

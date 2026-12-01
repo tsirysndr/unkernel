@@ -5,6 +5,7 @@ import { Link, useRouter } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Cable,
+  Network,
   GitBranch,
   X,
   Keyboard,
@@ -19,7 +20,7 @@ import {
   memory,
   diskNames,
 } from "../machines/components/GuestMetadata";
-import { queries, request } from "../shared/client";
+import { queries, request, store, tokenAtom } from "../shared/client";
 import { useBranchMachine } from "../machines/useBranchMachine";
 import { isActive, machines, type Machine } from "../machines/api";
 
@@ -42,6 +43,18 @@ export function Sidebar({
     ...machines,
     enabled: connected,
     select: newestFirst,
+  });
+  const cluster = useQuery({
+    queryKey: ["cluster-dashboard-url"],
+    enabled: connected,
+    staleTime: Infinity,
+    queryFn: async (): Promise<string | null> => {
+      const response = await fetch("/v1/cluster-dashboard", {
+        headers: { Authorization: "Bearer " + store.get(tokenAtom) },
+        redirect: "error",
+      });
+      return response.ok ? response.json() : null;
+    },
   });
   const [filter, setFilter] = useState("");
   const terms = filter.trim().toLowerCase().split(/\s+/);
@@ -89,6 +102,12 @@ export function Sidebar({
                 <Plus />
                 New machine
               </Link>
+              {cluster.data && (
+                <a href={cluster.data}>
+                  <Network />
+                  Cluster
+                </a>
+              )}
               {!!result.data?.length && (
                 <>
                   <div className="navlabel guests">Guests</div>

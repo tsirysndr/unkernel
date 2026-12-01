@@ -25,7 +25,7 @@ fn asset(content_type: &'static str, body: &'static [u8]) -> MethodRouter {
     })
 }
 
-pub(crate) fn routes() -> Router {
+pub fn routes(index: &'static str) -> Router {
     Router::new()
         .route(
             "/favicon.svg",
@@ -42,7 +42,7 @@ pub(crate) fn routes() -> Router {
             ),
         )
         .route(
-            "/",
+            index,
             asset(
                 "text/html; charset=utf-8",
                 include_bytes!("../../../ui/bundle/index.html"),

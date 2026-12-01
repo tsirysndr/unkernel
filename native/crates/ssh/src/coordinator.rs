@@ -190,7 +190,7 @@ async fn event(
         .map_err(internal)
 }
 
-async fn auth(State(hash): State<[u8; 32]>, req: Request, next: Next) -> Response {
+pub(super) async fn auth(State(hash): State<[u8; 32]>, req: Request, next: Next) -> Response {
     let valid = req
         .headers()
         .get("authorization")
