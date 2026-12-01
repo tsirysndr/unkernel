@@ -345,6 +345,14 @@ share the coordinator's registration budget, worker pool and per-key shell
 rate limit. Enroll external workers once with `unkernel join` and install the
 profiles they should host under their machine API working directory.
 
+With one public IP and SSH port, enable `guest-username = true` on the gateway
+that manages the placement database. Clients can use `ssh debian@ssh.example.com`
+or select `alpine`, `freebsd`, `openbsd`, `netbsd`, or `xnu` the same way.
+Other usernames use the listener’s configured guest. Username and listener
+selection reconnect the same key to the same guest for that OS.
+To restrict an OS to a registered worker, set
+`guest-worker = ["xnu=WORKER_ID"]` using its 32-character database identity.
+
 ### Multiple workers and SSH gateways
 
 Each worker runs `unkernel serve` with its own machine database, guest images

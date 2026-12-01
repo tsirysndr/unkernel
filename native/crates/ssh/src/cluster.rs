@@ -117,6 +117,12 @@ impl Join {
 }
 
 impl Backend {
+    fn pinned_worker(&self) -> Option<&str> {
+        self.guest_workers
+            .get(self.quota["guest"].as_str()?)
+            .map(String::as_str)
+    }
+
     async fn assigned(self: &Arc<Self>, key: &str) -> Result<Option<Arc<Self>>> {
         let row: Option<(String, Option<String>, Option<String>, Option<String>)> =
             sqlx::query_as("SELECT p.slot,w.identity,w.api,w.token FROM ssh_placements p LEFT JOIN ssh_workers w ON w.slot=p.slot WHERE p.fingerprint=?")
@@ -124,6 +130,12 @@ impl Backend {
         let Some((slot, identity, api, token)) = row else {
             return Ok(None);
         };
+        if let Some(pin) = self.pinned_worker() {
+            ensure!(
+                identity.as_deref() == Some(pin),
+                "existing guest belongs to a different worker than its configured pin"
+            );
+        }
         if identity.is_none() {
             ensure!(slot == "primary", "assigned worker is missing");
             return Ok(Some(self.clone()));
@@ -159,10 +171,13 @@ impl Backend {
         if self.reserve_first_machine(key, &[]).await? {
             return self.assigned(key).await?.context("missing reserved worker");
         }
-        let workers: Vec<(String, String, String, Option<String>)> =
-            sqlx::query_as("SELECT slot,identity,api,token FROM ssh_workers")
-                .fetch_all(self.state.db()?)
-                .await?;
+        let workers: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT slot,identity,api,token FROM ssh_workers WHERE ? IS NULL OR identity=?",
+        )
+        .bind(self.pinned_worker())
+        .bind(self.pinned_worker())
+        .fetch_all(self.state.db()?)
+        .await?;
         let mut probes = tokio::task::JoinSet::new();
         for (slot, id, api, token) in workers {
             let quota = self.quota.clone();
@@ -221,10 +236,10 @@ impl Backend {
 
         let added = sqlx::query("INSERT INTO ssh_placements(fingerprint,slot)
             SELECT ?,slot FROM (
-                SELECT 'primary' AS slot WHERE NOT EXISTS(SELECT 1 FROM ssh_workers)
+                SELECT 'primary' AS slot WHERE ? IS NULL AND NOT EXISTS(SELECT 1 FROM ssh_workers)
                 UNION ALL SELECT slot FROM ssh_workers WHERE slot IN (SELECT value FROM json_each(?))
             ) AS candidate ORDER BY (SELECT count(*) FROM ssh_placements p WHERE p.slot=candidate.slot),slot LIMIT 1")
-            .bind(key).bind(serde_json::to_string(eligible)?).execute(&mut *tx).await?.rows_affected()==1;
+            .bind(key).bind(self.pinned_worker()).bind(serde_json::to_string(eligible)?).execute(&mut *tx).await?.rows_affected()==1;
         if added {
             sqlx::query("INSERT INTO ssh_registrations(fingerprint) VALUES(?)")
                 .bind(key)
