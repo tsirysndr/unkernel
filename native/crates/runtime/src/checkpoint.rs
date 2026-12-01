@@ -107,6 +107,22 @@ pub(crate) fn save(
     let meta = postcard::to_allocvec(&state);
     store.data_mut().scheduler.parked = state.parked;
     let meta = meta?;
+    publish(path, b"KWNATIVE\x01", &meta, |out| {
+        out.write_all(ram.data(&*store))?;
+        out.write_all(stack.data(&*store))?;
+        for disk in &store.data().disks {
+            disk.save_overlay(out)?;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn publish(
+    path: &Path,
+    magic: &[u8; 9],
+    meta: &[u8],
+    write: impl FnOnce(&mut GzEncoder<&mut File>) -> Result<()>,
+) -> Result<()> {
     ensure!(
         meta.len() <= 128 << 20,
         "checkpoint task metadata too large"
@@ -117,14 +133,10 @@ pub(crate) fn save(
         .unwrap_or(Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     let mut out = GzEncoder::new(file.as_file_mut(), Compression::fast());
-    out.write_all(b"KWNATIVE\x01")?;
+    out.write_all(magic)?;
     out.write_all(&(meta.len() as u32).to_le_bytes())?;
-    out.write_all(&meta)?;
-    out.write_all(ram.data(&*store))?;
-    out.write_all(stack.data(&*store))?;
-    for disk in &store.data().disks {
-        disk.save_overlay(&mut out)?;
-    }
+    out.write_all(meta)?;
+    write(&mut out)?;
     out.finish()?.sync_all()?;
     file.persist_noclobber(path)?;
     eprintln!("Saved guest checkpoint to {}", path.display());
@@ -142,19 +154,7 @@ pub(crate) fn restore(
         .memory
         .context("restore requires private guest RAM")?;
     let mut input = GzDecoder::new(File::open(path)?);
-    let mut magic = [0; 9];
-    input.read_exact(&mut magic)?;
-    ensure!(
-        &magic == b"KWNATIVE\x01",
-        "unknown native checkpoint format"
-    );
-    let mut len = [0; 4];
-    input.read_exact(&mut len)?;
-    let len = u32::from_le_bytes(len) as usize;
-    ensure!(len <= 128 << 20, "invalid checkpoint metadata length");
-    let mut meta = vec![0; len];
-    input.read_exact(&mut meta)?;
-    let state: State = postcard::from_bytes(&meta)?;
+    let state: State = read_state(&mut input, b"KWNATIVE\x01")?;
     let h = store.data();
     ensure!(
         state.kernel == h.checkpoint_kernel
@@ -216,4 +216,20 @@ pub(crate) fn restore(
     h.scheduler.parked = state.parked;
     h.scheduler.resuming = state.resuming;
     Ok(state.entry)
+}
+
+pub(crate) fn read_state<T: serde::de::DeserializeOwned>(
+    input: &mut impl Read,
+    expected: &[u8; 9],
+) -> Result<T> {
+    let mut magic = [0; 9];
+    input.read_exact(&mut magic)?;
+    ensure!(&magic == expected, "unknown native checkpoint format");
+    let mut len = [0; 4];
+    input.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    ensure!(len <= 128 << 20, "invalid checkpoint metadata length");
+    let mut meta = vec![0; len];
+    input.read_exact(&mut meta)?;
+    Ok(postcard::from_bytes(&meta)?)
 }
