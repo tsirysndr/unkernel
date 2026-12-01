@@ -15,6 +15,8 @@ pub struct Machine {
     pub module: Module,
     pub memory: SharedMemory,
     pub count: u32,
+    pub(crate) generic: bool,
+    pub(crate) freeze: crate::freeze::Rendezvous,
     pub(super) wake: crate::Wake,
     pub result: OnceLock<Result<u8, String>>,
 }
@@ -22,6 +24,7 @@ pub struct Machine {
 impl Machine {
     pub fn stop(&self, result: Result<u8, String>) {
         if self.result.set(result).is_ok() {
+            self.freeze.cancel();
             self.module.engine().increment_epoch();
             let _ = self.wake.notify(1 << 26);
         }
@@ -29,6 +32,14 @@ impl Machine {
 }
 
 pub fn start(h: &mut Host, cpu: i32, idle: i64) -> Result<i32> {
+    start_with_state(h, cpu, idle, None)
+}
+pub(crate) fn start_with_state(
+    h: &mut Host,
+    cpu: i32,
+    idle: i64,
+    state: Option<crate::freeze::Cpu>,
+) -> Result<i32> {
     let machine = h.smp.as_ref().context("CPU start on unshared RAM")?.clone();
     if h.cpu != 0 {
         return Ok(-38);
@@ -46,6 +57,7 @@ pub fn start(h: &mut Host, cpu: i32, idle: i64) -> Result<i32> {
     );
     let mut worker = Host::empty(h.boot);
     worker.cpu = cpu;
+    worker.restore_cpu = state;
     worker.resume_smp = h.resume_smp;
     worker.jit = crate::jit::Jit::new(h.jit.enabled, h.jit.stats.clone(), cpu);
     worker.smp = Some(Arc::clone(&machine));

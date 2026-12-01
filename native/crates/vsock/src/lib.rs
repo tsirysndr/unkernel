@@ -235,6 +235,55 @@ impl Device {
         self.max = (max as usize - HEADER).min(16384);
         0
     }
+    // Host PTYs stay with the parent. Reset their guest endpoints in the child
+    // and continue allocating ports past those used before the checkpoint.
+    pub fn save_console_transport(&self, out: &mut impl Write) -> Result<()> {
+        let mut ports: std::collections::BTreeSet<_> = self.connections.keys().copied().collect();
+        for packet in &self.packets {
+            ports.insert((
+                u32::from_le_bytes(packet[16..20].try_into()?),
+                u32::from_le_bytes(packet[20..24].try_into()?),
+            ));
+        }
+        out.write_all(b"KTTY")?;
+        for value in [
+            self.guest as u32,
+            self.max as u32,
+            self.port,
+            u32::from(self.ready),
+            ports.len().try_into()?,
+        ] {
+            out.write_all(&value.to_le_bytes())?;
+        }
+        for (host, guest) in ports {
+            out.write_all(&host.to_le_bytes())?;
+            out.write_all(&guest.to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    pub fn restore_console_transport(&mut self, input: &mut impl Read) -> Result<()> {
+        let mut word = || -> Result<u32> {
+            let mut bytes = [0; 4];
+            input.read_exact(&mut bytes)?;
+            Ok(u32::from_le_bytes(bytes))
+        };
+        self.guest = word()?.into();
+        self.max = word()? as usize;
+        self.port = word()?;
+        self.ready = word()? != 0;
+        let count = word()?;
+        ensure!(
+            count <= 65536 && self.max <= 16384,
+            "invalid checkpoint vsock state"
+        );
+        for _ in 0..count {
+            let key = (word()?, word()?);
+            self.packet(key, RESET, 0, 0, &[]);
+        }
+        Ok(())
+    }
+
     pub fn take_irq(&mut self) -> bool {
         std::mem::take(&mut self.irq)
     }

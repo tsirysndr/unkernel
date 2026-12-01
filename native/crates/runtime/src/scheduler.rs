@@ -15,7 +15,7 @@ pub(crate) enum Entry {
     Resume,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Parked {
     entry: Entry,
     pub(crate) stack: Vec<u8>,
@@ -53,6 +53,17 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
          fresh: i32,
          dead: i32|
          -> wasmtime::Result<i64> {
+            if fresh == -1 && dead == -1 && prev == 0 && next == 0 {
+                if std::mem::take(&mut c.data_mut().poll_rewind) {
+                    let stop = c.data().scheduler.stop_rewind.clone().unwrap();
+                    stop.call(&mut c, ())?;
+                } else if c.data().smp.as_ref().is_some_and(|m| m.freeze.active()) {
+                    c.data_mut().poll_unwind = true;
+                    let unwind = c.data().scheduler.unwind.clone().unwrap();
+                    unwind.call(&mut c, 0)?;
+                }
+                return Ok(0);
+            }
             let sched = &mut c.data_mut().scheduler;
             if let Some(from) = sched.resuming.take() {
                 sched
@@ -133,7 +144,10 @@ pub fn run(store: &mut Store<Host>, instance: Instance, idle: Option<i64>) -> Re
                 }
             }
         }
-        if store.data().scheduler.resuming.is_some() {
+        if let Some(cpu) = store.data_mut().restore_cpu.take() {
+            entry = cpu.restore(store, instance, stack_mem)?;
+        }
+        if store.data().scheduler.resuming.is_some() || store.data().poll_rewind {
             rewind.call(&mut *store, 0)?;
         }
         match entry {
@@ -146,6 +160,12 @@ pub fn run(store: &mut Store<Host>, instance: Instance, idle: Option<i64>) -> Re
                 .context("missing secondary entry")?
                 .call(&mut *store, idle)?,
             Entry::Fork(a, b) => fork.call(&mut *store, (a, b))?,
+        }
+        if std::mem::take(&mut store.data_mut().poll_unwind) {
+            stop.call(&mut *store, ())?;
+            crate::freeze::point(store, instance, stack_mem, entry, idle)?;
+            store.data_mut().poll_rewind = true;
+            continue;
         }
         let switch = store
             .data_mut()
