@@ -24,3 +24,5 @@ unkernel-client = { path = "../client" }
 unkernel-vsock = { path = "../vsock" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 base64 = "0.22"
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+flate2 = "1"
