@@ -11,6 +11,7 @@ import {
   Layers3,
   LogOut,
   Plus,
+  Search,
 } from "lucide-react";
 import {
   OsIcon,
@@ -91,21 +92,24 @@ export function Sidebar({
               {!!result.data?.length && (
                 <>
                   <div className="navlabel guests">Guests</div>
-                  <input
-                    type="search"
-                    className="guest-filter"
-                    aria-label="Filter guest machines"
-                    placeholder="Filter guests…"
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape" && filter) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setFilter("");
-                      }
-                    }}
-                  />
+                  <div className="guest-filter-field">
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      type="search"
+                      className="guest-filter"
+                      aria-label="Filter guest machines"
+                      placeholder="Filter guests…"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && filter) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setFilter("");
+                        }
+                      }}
+                    />
+                  </div>
                   {!guests.length && (
                     <p className="guest-filter-empty">No matching guests</p>
                   )}
