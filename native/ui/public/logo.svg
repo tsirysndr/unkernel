@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (C) 2026 Tsiry Sandratraina -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="unkernel command prompt">
+  <path fill="#000" d="M0 0h64v64H0z"/>
+  <path d="m11 18 15 14-15 14m21 0h20" fill="none" stroke="#48d597" stroke-width="5"/>
+</svg>
