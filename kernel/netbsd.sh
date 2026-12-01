@@ -228,7 +228,7 @@ do_image() {
 	cp "$src/sys/sys/vsock.h" "$sysroot/usr/include/sys/vsock.h"
 	"$LLVM_BIN/clang" --target=aarch64-unknown-netbsd --sysroot="$sysroot" \
 	    -O2 -Wall -Werror -fuse-ld=lld -nodefaultlibs "$root/guest/src/kwforward.c" \
-	    -L"$stage/lib" -lc -o "$stage/usr/libexec/kwforward"
+	    -L"$stage/usr/lib" -L"$stage/lib" -lutil -lc -o "$stage/usr/libexec/kwforward"
 	install -m 755 "$root/guest/bsd/kwforward" "$stage/etc/rc.d/kwforward"
 	install -m 755 "$root/guest/netbsd/kw9p" "$stage/etc/rc.d/kw9p"
 	mkdir -p "$stage/dev/fd" "$stage/dev/pts" "$stage/kern" "$stage/proc"

@@ -192,7 +192,7 @@ do_image() {
 	chmod -R u+rwX "$stage"
 	cp "$src/sys/sys/vsock.h" "$stage/usr/include/sys/vsock.h"
 	"$LLVM_BIN/clang" --target=aarch64-unknown-freebsd15 --sysroot="$stage" \
-	    -O2 -Wall -Werror -static -fuse-ld=lld "$root/guest/src/kwforward.c" -o "$stage/usr/libexec/kwforward"
+	    -O2 -Wall -Werror -static -fuse-ld=lld "$root/guest/src/kwforward.c" -lutil -o "$stage/usr/libexec/kwforward"
 	install -m 755 "$root/guest/bsd/kwforward" "$stage/etc/rc.d/kwforward"
 	cat >> "$stage/etc/rc.conf" <<'RC'
 # unkernel (kernel/freebsd.sh image)

@@ -177,7 +177,7 @@ do_kw9p() {
 	mkdir -p "$sysroot"
 	tar xzf "$out/comp80.tgz" -C "$sysroot" ./usr/include
 	tar xzf "$set" -C "$sysroot" ./usr/lib/crt0.o ./usr/lib/crtbegin.o ./usr/lib/crtend.o \
-	    ./usr/lib/libfuse.so.4.0 ./usr/lib/libc.so.104.0
+	    ./usr/lib/libfuse.so.4.0 ./usr/lib/libutil.so.22.0 ./usr/lib/libc.so.104.0
 	cp "$src/sys/sys/vsock.h" "$sysroot/usr/include/sys/vsock.h"
 	"$LLVM_BIN/clang" --target=aarch64-unknown-openbsd --sysroot="$sysroot" \
 	    -O2 -Wall -Werror -fuse-ld=lld -nodefaultlibs "$root/guest/openbsd/mount_kw9p.c" \
@@ -252,7 +252,7 @@ do_image() {
 	cp "$src/sys/sys/vsock.h" "$stage/usr/include/sys/vsock.h"
 	"$LLVM_BIN/clang" --target=aarch64-unknown-openbsd --sysroot="$out/kw9p-sysroot" \
 	    -O2 -Wall -Werror -fuse-ld=lld -nodefaultlibs "$root/guest/src/kwforward.c" \
-	    -Wl,-l:libc.so.104.0 -o "$stage/usr/libexec/kwforward"
+	    -Wl,-l:libutil.so.22.0,-l:libc.so.104.0 -o "$stage/usr/libexec/kwforward"
 	echo '/usr/libexec/kwforward </dev/null &' >> "$stage/etc/rc.local"
 	install -m 755 "$out/mount_kw9p" "$stage/sbin/mount_kw9p"
 	echo /sbin/mount_kw9p >> "$stage/etc/rc.local"

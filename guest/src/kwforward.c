@@ -1,30 +1,119 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
-/* BSD and Darwin guest endpoint for --forward over vsock. */
+/* BSD and Darwin guest endpoint for loopback forwarding and login PTYs. */
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/vsock.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#if defined(__FreeBSD__)
+#include <libutil.h>
+#else
+#include <util.h>
+#endif
 
 #include "kwtty-connect.h"
+
+/* Forward one login PTY. Buffer a single input frame while the terminal is
+ * flow-controlled, and keep draining its output during that time. */
+static void login_session(int fd, struct winsize size)
+{
+	unsigned char in[65535], out[HDR + 8192], hdr[HDR];
+	size_t pos = 0, len = 0;
+	int master, status = 0;
+	signal(SIGCHLD, SIG_DFL);
+	pid_t pid = forkpty(&master, NULL, NULL, &size);
+	if (pid < 0)
+		refuse(fd, "cannot allocate guest PTY: %s", strerror(errno));
+	if (pid == 0) {
+		close(fd);
+		signal(SIGPIPE, SIG_DFL);
+		setenv("TERM", "xterm-256color", 1);
+		execl("/usr/bin/login", "login", (char *)NULL);
+		_exit(127);
+	}
+	unsigned char opened[HDR + 14] = { T_OPENED, 0, 14, 0 };
+	put16(opened + HDR, KWTTY_VERSION);
+	put32(opened + HDR + 6, (uint32_t)pid);
+	put32(opened + HDR + 10, NO_PTS);
+	if (fcntl(master, F_SETFL, O_NONBLOCK) < 0 ||
+	    send_all(fd, opened, sizeof(opened), now_ms() + OPEN_MS))
+		goto done;
+	for (;;) {
+		struct pollfd fds[2] = {{fd, pos == len ? POLLIN : 0, 0},
+		    {master, POLLIN | (pos < len ? POLLOUT : 0), 0}};
+		if (poll(fds, 2, -1) < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
+		if (fds[0].revents & POLLIN) {
+			int64_t end = now_ms() + OPEN_MS;
+			if (recv_all(fd, hdr, HDR, end)) break;
+			len = get16(hdr + 2);
+			pos = 0;
+			if (recv_all(fd, in, len, end)) break;
+			if (hdr[0] == 3 && len == 8) {
+				size.ws_row = get16(in);
+				size.ws_col = get16(in + 2);
+				if (ioctl(master, TIOCSWINSZ, &size) < 0) break;
+				len = 0;
+			} else if (hdr[0] != 2) break;
+		}
+		if ((fds[1].revents & POLLOUT) && pos < len) {
+			ssize_t n = write(master, in + pos, len - pos);
+			if (n > 0) pos += n;
+			else if (n < 0 && errno != EINTR && errno != EAGAIN) break;
+		}
+		if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+			ssize_t n = read(master, out + HDR, sizeof(out) - HDR);
+			if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+			if (n <= 0) break;
+			out[0] = 2; out[1] = 0; put16(out + 2, n);
+			if (send_all(fd, out, HDR + n, now_ms() + OPEN_MS)) break;
+		}
+	}
+done:
+	close(master);
+	if (waitpid(pid, &status, WNOHANG) == 0) {
+		kill(pid, SIGHUP);
+		for (int i = 0; i < 20; i++) {
+			if (waitpid(pid, &status, WNOHANG) == pid) goto exited;
+			usleep(50000);
+		}
+		kill(pid, SIGKILL);
+		if (waitpid(pid, &status, 0) < 0) _exit(1);
+	}
+exited:;
+	unsigned char exit_frame[] = {4, 0, 3, 0, WIFSIGNALED(status),
+	    WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status), 0};
+	send_all(fd, exit_frame, sizeof(exit_frame), now_ms() + 2000);
+	_exit(0);
+}
 
 static void serve(int fd)
 {
 	unsigned char header[HDR], body[15];
 	int64_t end = now_ms() + OPEN_MS;
 
-	if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || recv_all(fd, header, sizeof(header), end))
+	if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || recv_all(fd, header, HDR, end))
 		_exit(1);
-	/* A kwtty OPEN with the fixed ten-byte prefix and one CONNECT option. */
-	if (header[0] != T_OPEN || get16(header + 2) != sizeof(body))
-		refuse(fd, "expected a CONNECT request");
-	if (recv_all(fd, body, sizeof(body), end))
-		_exit(1);
-	if (get16(body) != KWTTY_VERSION || (body[10] & 0x7f) != TAG_CONNECT ||
-	    get16(body + 11) != 2 || !get16(body + 13))
-		refuse(fd, "invalid CONNECT request");
-	connect_session(fd, get16(body + 13), FEAT_CONNECT);
+	unsigned int len = get16(header + 2);
+	if (header[0] != T_OPEN || len > sizeof(body) || len < 13)
+		refuse(fd, "expected a loopback connection or a login PTY");
+	if (recv_all(fd, body, len, end)) _exit(1);
+	if (get16(body) != KWTTY_VERSION) refuse(fd, "invalid kwtty version");
+	if (len == 15 && (body[10] & 0x7f) == TAG_CONNECT &&
+	    get16(body + 11) == 2 && get16(body + 13))
+		connect_session(fd, get16(body + 13), FEAT_CONNECT);
+	if (len == 13 && body[10] == 0x87 && get16(body + 11) == 0) {
+		struct winsize size = { .ws_row = get16(body + 2), .ws_col = get16(body + 4) };
+		login_session(fd, size);
+	}
+	refuse(fd, "unsupported guest session request");
 }
 
 int main(void)
