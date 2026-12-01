@@ -59,15 +59,19 @@ impl Backend {
 pub async fn run(
     ch: &mut Channel<Msg>,
     backend: Arc<Backend>,
-    key: String,
+    key: &str,
     (rows, cols): (u16, u16),
+    trace: &super::Connection,
 ) -> Result<()> {
     let api = backend.clone();
     let id = tokio::task::spawn_blocking({
-        let key = key.clone();
+        let key = key.to_owned();
         move || api.claim(&key)
     })
     .await??;
+    trace
+        .event("machine_assigned", Some(key), Some(&id), None)
+        .await;
     let mut url = backend.api.join(&format!(
         "/v1/machines/{id}/terminals?rows={rows}&cols={cols}"
     ))?;
@@ -84,7 +88,7 @@ pub async fn run(
             let (mut ws, _) = match connect_async(request.clone()).await {
                 Ok(pair) => pair,
                 Err(e) => {
-                    backend.check_state(&key).await?;
+                    backend.check_state(key).await?;
                     return Err(e.into());
                 }
             };
@@ -94,7 +98,7 @@ pub async fn run(
                     return Ok::<_, anyhow::Error>(ws);
                 }
                 Some(Message::Text(_)) | Some(Message::Close(_)) | None => {
-                    backend.check_state(&key).await?;
+                    backend.check_state(key).await?;
                     tokio::time::sleep(Duration::from_millis(500)).await
                 }
                 _ => continue,
@@ -103,6 +107,9 @@ pub async fn run(
     })
     .await
     .context("guest shell did not become ready")??;
+    trace
+        .event("shell_opened", Some(key), Some(&id), None)
+        .await;
     loop {
         tokio::select! {
             event=ch.wait()=>match event{
@@ -113,10 +120,10 @@ pub async fn run(
                 _=>{}
             },
             event=ws.next()=>match event{
-                Some(Err(e))=>{backend.check_state(&key).await?;return Err(e.into())},
+                Some(Err(e))=>{backend.check_state(key).await?;return Err(e.into())},
                 Some(Ok(Message::Binary(bytes)))=>ch.data_bytes(bytes).await?,
-                Some(Ok(Message::Text(err)))=>{backend.check_state(&key).await?;bail!("{err}")},
-                Some(Ok(Message::Close(_)))|None=>{backend.check_state(&key).await?;break},
+                Some(Ok(Message::Text(err)))=>{backend.check_state(key).await?;bail!("{err}")},
+                Some(Ok(Message::Close(_)))|None=>{backend.check_state(key).await?;break},
                 _=>{}
             }
         }

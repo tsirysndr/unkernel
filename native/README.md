@@ -296,6 +296,26 @@ guest reuses its allocation. Running time includes boot and time spent
 disconnected or paused. At the daily limit the API stops the guest. The next
 UTC day brings a new allowance.
 
+### Gateway tracing and rate limits
+
+The gateway emits structured events on stderr and records connection, authentication,
+machine assignment, shell, and refusal events in SQLite. The default database is
+`$XDG_STATE_HOME/unkernel/ssh-gateway.sqlite3` (falling back to `~/.local/state/unkernel`).
+Use `--gateway-database FILE` to choose its location and `--log-level warn` to show
+only warnings and errors on stderr. The gateway prunes events older than seven days hourly.
+
+```sh
+sqlite3 ~/.local/state/unkernel/ssh-gateway.sqlite3 \
+  "SELECT datetime(timestamp,'unixepoch'), connection, event, reason FROM ssh_events ORDER BY id DESC LIMIT 20;"
+```
+
+Two token buckets protect admission. `--connections-per-minute` defaults to 60
+TCP connections per peer IP, checked before SSH negotiation. `--shells-per-minute`
+defaults to 20 shell requests per verified key, checked before contacting the machine
+API. Each bucket starts with a full minute of capacity and refills continuously.
+Rate-limit state survives gateway restarts. Behind the example Caddy TCP proxy,
+connections share Caddy's peer-IP bucket. The per-key limit still applies individually.
+
 ## Embedded machine console
 
 Run `target/release/unkernel serve` and open `http://127.0.0.1:7781/`.

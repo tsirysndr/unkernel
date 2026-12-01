@@ -7,6 +7,8 @@ import argparse
 import os
 from pathlib import Path
 import sqlite3
+import socket
+import threading
 import struct
 import subprocess
 import tempfile
@@ -19,15 +21,28 @@ from api import RUNNER, Server
 def gateway(server, root, template, *options):
     command = [RUNNER, "ssh-server", "--listen", "127.0.0.1:0",
                "--api", server.url.removesuffix("/v1/machines"),
+               "--gateway-database", root / "gateway.sqlite",
                "--host-key", root / "host", "--data-template", template, *options]
     with subprocess.Popen(command, stderr=subprocess.PIPE, text=True,
                           env=dict(os.environ, UNKERNEL_API_TOKEN=server.token)) as p:
+        reader = None
         try:
             line = p.stderr.readline()
             assert line.startswith("SSH listening on "), line
+
+            def capture():
+                with (root / "gateway.log").open("a") as log:
+                    for entry in p.stderr:
+                        log.write(entry)
+
+            reader = threading.Thread(target=capture)
+            reader.start()
             yield line.rstrip().rsplit(":", 1)[1]
         finally:
             p.terminate()
+            p.wait(timeout=10)
+            if reader:
+                reader.join()
 
 
 def ssh(root, port, key, command="", user="guest", options=()):
@@ -109,6 +124,46 @@ def check(root, template):
     finally:
         server.close()
 
+def check_gateway(root, template):
+    server = Server(root / "rate-test.sqlite")
+    try:
+        limits = ("--shells-per-minute", "1")
+        # A separate gateway database starts with full buckets.
+        isolated = root / "rate"
+        isolated.mkdir()
+        for name in ("alice", "bob"):
+            (isolated / name).symlink_to(root / name)
+        with gateway(server, isolated, template, *limits) as port:
+            with ThreadPoolExecutor(2) as pool:
+                attempts = list(pool.map(lambda _: ssh(isolated, port, "alice", "echo PRIVATE_'OUTPUT'; exit\n"), range(2)))
+            assert sorted(r.returncode for r in attempts) == [0, 1]
+            assert any("shell rate limit reached" in r.stdout for r in attempts)
+        with gateway(server, isolated, template, *limits) as port:
+            assert "shell rate limit reached" in ssh(isolated, port, "alice").stdout
+            assert ssh(isolated, port, "bob", "exit\n").returncode == 0
+        with sqlite3.connect(isolated / "gateway.sqlite") as db:
+            events = db.execute("SELECT event,reason,fingerprint,machine_id FROM ssh_events").fetchall()
+            assert any(r[:2] == ("rate_limited", "public_key") and r[2] for r in events)
+            assert any(r[0] == "shell_opened" and r[2] and r[3] for r in events)
+        log = (isolated / "gateway.log").read_text()
+        assert "rate_limited" in log and "machine_assigned" in log
+        assert server.token not in log and "PRIVATE_OUTPUT" not in log
+        ip = root / "ip"
+        ip.mkdir()
+        with gateway(server, ip, template, "--connections-per-minute", "1") as port:
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+                assert conn.recv(256).startswith(b"SSH-")
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+                assert conn.recv(256) == b""
+            # Expire the consumed token and confirm that connections work again.
+            with sqlite3.connect(ip / "gateway.sqlite") as db:
+                assert db.execute("SELECT COUNT(*) FROM ssh_events WHERE reason='peer_ip'").fetchone() == (1,)
+                db.execute("UPDATE ssh_rate_limits SET next_ms=0 WHERE scope='ip'")
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+                assert conn.recv(256).startswith(b"SSH-")
+    finally:
+        server.close()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -116,4 +171,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp), args.data_template.resolve())
-    print("Passed key ownership, concurrent admission, disk isolation, host capacity and daily quotas")
+        check_gateway(Path(tmp), args.data_template.resolve())
+    print("Passed SSH ownership, disk isolation, quotas, tracing and persistent IP/key rate limits")
