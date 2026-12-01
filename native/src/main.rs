@@ -489,14 +489,18 @@ async fn command() -> Result<std::process::ExitCode> {
         }
         Command::ApiWorker(worker) => worker.run().await?,
         Command::Serve(options) => {
-            unkernel_api::serve(options, |argv| {
-                let cli = Cli::try_parse_from(argv).map_err(|err| err.to_string())?;
-                Ok(match cli.command {
-                    Command::Boot(boot) => boot.session.save,
-                    Command::Run(run) => run.session.save,
-                    _ => None,
-                })
-            })
+            unkernel_api::serve(
+                options,
+                |argv| {
+                    let cli = Cli::try_parse_from(argv).map_err(|err| err.to_string())?;
+                    Ok(match cli.command {
+                        Command::Boot(boot) => boot.session.save,
+                        Command::Run(run) => run.session.save,
+                        _ => None,
+                    })
+                },
+                preset::describe,
+            )
             .await?;
             0
         }

@@ -50,6 +50,47 @@ enum Os {
     Xnu,
 }
 
+impl Os {
+    fn memory(self) -> u32 {
+        match self {
+            Os::Linux | Os::Netbsd => 256,
+            Os::Freebsd | Os::Openbsd => 1024,
+            Os::Xnu => 2048,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Os::Linux => "Linux",
+            Os::Netbsd => "NetBSD",
+            Os::Freebsd => "FreeBSD",
+            Os::Openbsd => "OpenBSD",
+            Os::Xnu => "XNU",
+        }
+    }
+
+    fn root_disk(self, build: &Path, distro: Option<&str>) -> PathBuf {
+        match self {
+            Os::Linux => {
+                let name = distro.unwrap_or("alpine");
+                let dir = build.join("distro");
+                let erofs = dir.join(format!("{name}.erofs"));
+                let ext4 = dir.join(format!("{name}.ext4"));
+                if !erofs.exists() && ext4.is_file() {
+                    ext4
+                } else {
+                    erofs
+                }
+            }
+            Os::Xnu => build.join("xnu/root-apfs.img"),
+            os => {
+                let name = format!("{os:?}").to_lowercase();
+                build.join(&name).join(format!("{name}.img"))
+            }
+        }
+    }
+}
+
 struct Info {
     os: Os,
     prepared: bool,
@@ -166,6 +207,105 @@ fn distro_image(path: &Path) -> Result<bool> {
     )
 }
 
+// Inspect definitions once when loaded or changed. Never fetch remote images or
+// prepare a kernel just to render the inventory.
+pub fn describe(argv: Vec<String>, cwd: &Path) -> Option<unkernel_api::GuestMetadata> {
+    use clap::Parser as _;
+    use unkernel_api::{DiskMetadata, GuestMetadata};
+    let kernel_os = |kernel: &Path| -> Option<Os> {
+        let path = cwd.join(kernel);
+        let metadata = fs::metadata(&path).ok()?;
+        if !metadata.is_file() || metadata.len() > 128 << 20 {
+            return None;
+        }
+        inspect(&fs::read(path).ok()?).ok().map(|info| info.os)
+    };
+    let disk = |path: &Path| {
+        let remote = unkernel_disk::is_url(path);
+        let raw = path.to_string_lossy();
+        let name = if remote {
+            let url = raw.split(['?', '#']).next().unwrap_or("");
+            url.split_once("://")
+                .and_then(|(_, rest)| rest.split_once('/'))
+                .and_then(|(_, path)| path.rsplit('/').next())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Remote image")
+        } else {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Disk image")
+        };
+        DiskMetadata {
+            name: name.to_owned(),
+            bytes: if remote {
+                None
+            } else {
+                fs::metadata(cwd.join(path))
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len())
+            },
+        }
+    };
+    match crate::Cli::try_parse_from(argv).ok()?.command {
+        crate::Command::Boot(b) => {
+            let os = b.os.or_else(|| match &b.kernel {
+                Some(k) => kernel_os(k),
+                None => Some(Os::Linux),
+            });
+            let distro = if os == Some(Os::Linux) && b.rootfs.is_none() {
+                Some(b.distro.as_deref().unwrap_or("alpine"))
+                    .filter(|d| *d != "none")
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            let mut disks = Vec::new();
+            if b.distro.as_deref() != Some("none") {
+                let root = b.rootfs.or_else(|| {
+                    os.map(|os| os.root_disk(&cwd.join("vendor/build"), b.distro.as_deref()))
+                });
+                if let Some(path) = root {
+                    disks.push(disk(&path));
+                    if os == Some(Os::Xnu) && cwd.join(path.with_file_name("kexts.kwkc")).is_file()
+                    {
+                        disks.push(disk(&path.with_file_name("kexts.kwkc")));
+                    }
+                } else {
+                    disks.push(DiskMetadata {
+                        name: "OS default".into(),
+                        bytes: None,
+                    });
+                }
+            }
+            disks.extend(b.session.data.as_deref().map(disk));
+            Some(GuestMetadata {
+                os: os.map(Os::name),
+                distro,
+                cpus: b.cpus,
+                memory_mib: b.mem.or_else(|| os.map(Os::memory)),
+                disks,
+            })
+        }
+        crate::Command::Run(r) => {
+            let disks = r
+                .disk
+                .iter()
+                .map(|p| disk(Path::new(p.strip_suffix(":ro").unwrap_or(p))))
+                .chain(r.session.data.as_deref().map(disk))
+                .collect();
+            Some(GuestMetadata {
+                os: kernel_os(&r.kernel).map(Os::name),
+                distro: None,
+                cpus: r.cpus,
+                memory_mib: Some(r.mem),
+                disks,
+            })
+        }
+        _ => None,
+    }
+}
+
 impl Boot {
     pub fn resolve(self) -> Result<Run> {
         let build = Path::new("vendor/build");
@@ -207,24 +347,9 @@ impl Boot {
         );
         let base_only = self.distro.as_deref() == Some("none");
         let explicit_disk = self.rootfs.is_some();
-        let mut rootfs = self.rootfs.unwrap_or_else(|| match info.os {
-            Os::Linux => {
-                let name = self.distro.as_deref().unwrap_or("alpine");
-                let dir = build.join("distro");
-                let erofs = dir.join(format!("{name}.erofs"));
-                let ext4 = dir.join(format!("{name}.ext4"));
-                if !erofs.exists() && ext4.is_file() {
-                    ext4
-                } else {
-                    erofs
-                }
-            }
-            Os::Xnu => build.join("xnu/root-apfs.img"),
-            os => {
-                let name = format!("{os:?}").to_lowercase();
-                build.join(&name).join(format!("{name}.img"))
-            }
-        });
+        let mut rootfs = self
+            .rootfs
+            .unwrap_or_else(|| info.os.root_disk(build, self.distro.as_deref()));
         if !base_only && !explicit_disk && !local_first && !rootfs.is_file() {
             rootfs = match info.os {
                 Os::Linux => crate::assets::distro(self.distro.as_deref().unwrap_or("alpine"))?,
@@ -274,8 +399,8 @@ impl Boot {
             disk.clear();
         }
         let direct_root = info.os == Os::Linux && !base_only && !distro_image(&rootfs)?;
-        let (mem, mut append) = match info.os {
-            Os::Linux if direct_root => (256, Some("console=hvc0 root=/dev/wda rw".into())),
+        let mut append = match info.os {
+            Os::Linux if direct_root => Some("console=hvc0 root=/dev/wda rw".into()),
             Os::Linux => {
                 if let Some(image) = disk.first_mut() {
                     image.push_str(":ro");
@@ -297,11 +422,11 @@ impl Boot {
                     );
                     initrd = Some(p);
                 }
-                (256, Some("console=hvc0 rdinit=/init".into()))
+                Some("console=hvc0 rdinit=/init".into())
             }
-            Os::Netbsd => (256, Some("root=ld0a".into())),
-            Os::Freebsd => (1024, Some("vfs.root.mountfrom=ufs:/dev/kwblk0".into())),
-            Os::Openbsd => (1024, None),
+            Os::Netbsd => Some("root=ld0a".into()),
+            Os::Freebsd => Some("vfs.root.mountfrom=ufs:/dev/kwblk0".into()),
+            Os::Openbsd => None,
             Os::Xnu => {
                 let mut args = String::from("fips_mode=64");
                 let mut sidecar = rootfs.as_os_str().to_owned();
@@ -329,7 +454,7 @@ impl Boot {
                 if self.cpus > 1 {
                     args.push_str(" cpu_boot_timeout_secs=60");
                 }
-                (2048, Some(args))
+                Some(args)
             }
         };
         if let Some(user) = self.user {
@@ -365,7 +490,7 @@ impl Boot {
             initrd,
             skip_embedded_initrd: direct_root,
             append,
-            mem: self.mem.unwrap_or(mem),
+            mem: self.mem.unwrap_or_else(|| info.os.memory()),
             cpus: self.cpus,
             jit: self.jit,
             no_jit: false,
