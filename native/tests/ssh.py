@@ -4,6 +4,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import argparse
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -19,10 +20,14 @@ from api import RUNNER, Server
 
 @contextmanager
 def gateway(server, root, template, *options):
-    command = [RUNNER, "ssh-server", "--listen", "127.0.0.1:0",
-               "--api", server.url.removesuffix("/v1/machines"),
-               "--gateway-database", root / "gateway.sqlite",
-               "--host-key", root / "host", "--data-template", template, *options]
+    config = root / "gateway.toml"
+    config.write_text(
+        f'api = {json.dumps(server.url.removesuffix("/v1/machines"))}\n'
+        f'data-template = {json.dumps(str(template))}\n'
+        'gateway-database = "gateway.sqlite"\nhost-key = "host"\n'
+        'listen = "127.0.0.1:2222"\n'
+    )
+    command = [RUNNER, "ssh-server", "--config", config, "--listen", "127.0.0.1:0", *options]
     with subprocess.Popen(command, stderr=subprocess.PIPE, text=True,
                           env=dict(os.environ, UNKERNEL_API_TOKEN=server.token)) as p:
         reader = None
