@@ -248,6 +248,54 @@ unkernel shell MACHINE        # sh is an alias; Ctrl+] detaches
 unkernel stop MACHINE
 ```
 
+## SSH guest access
+
+Start the API and the SSH gateway in separate terminals. Give both processes
+the same `UNKERNEL_API_TOKEN`. The SSH client only needs its own SSH key.
+
+```sh
+target/release/unkernel serve
+target/release/unkernel ssh-server
+ssh -p 2222 localhost
+```
+
+The gateway listens on loopback by default. Use `--listen 0.0.0.0:2222` to
+accept remote clients. Use `--api URL` to reach an API on another host. The
+gateway generates an Ed25519 host key under `$XDG_STATE_HOME/unkernel` or
+`~/.local/state/unkernel`. Supply `--host-key FILE` to choose its location.
+
+For a same-host deployment with Caddy, the [example Caddyfile](examples/caddy/Caddyfile)
+uses `caddy-l4` to forward TCP port 2223 to the gateway on `127.0.0.1:2222`.
+Clients connect with `ssh -p 2223 ssh.example.com` and authenticate directly with unkernel.
+
+The first interactive shell request for a verified public key starts a private
+Alpine Linux machine. All SSH usernames for that key reach the same machine.
+Each connection opens a fresh guest PTY. Disconnecting leaves the guest running.
+A later connection restarts a stopped guest with its saved disk. SQLite stores
+key ownership and daily usage on the API host. The private disk lives beside
+the machine database in its `.workers` directory.
+
+| Gateway option | Default | Applies to new keys |
+| --- | --- | --- |
+| `--guest` | `alpine` | `alpine`, `debian`, `freebsd`, `netbsd`, `openbsd`, or `xnu` |
+| `--cpus` | 1 | Allocated vCPUs |
+| `--memory-mib` | OS boot profile | 256 MiB for Linux and NetBSD, 1024 for FreeBSD and OpenBSD, 2048 for XNU |
+| `--daily-seconds` | 3600 | Running-time allowance per UTC day |
+| `--data-template` | Project `kwdata.kwsparse.gz` | Linux private disk size, 4 GiB with the default template |
+| `--network` | Off | Enable user-mode guest networking |
+
+Provide guest assets on the API host. BSD and XNU get a private writable copy
+of the selected port's root disk, with its original capacity. Their guest
+login prompt appears over SSH. Linux attaches the distro read-only with a
+separate writable data disk.
+
+The API checks available CPUs, memory, disk space, and existing reservations
+before provisioning or restarting an SSH guest. A full host returns
+`resource limit reached` with the limiting resource. Reconnecting to a live
+guest reuses its allocation. Running time includes boot and time spent
+disconnected or paused. At the daily limit the API stops the guest. The next
+UTC day brings a new allowance.
+
 ## Embedded machine console
 
 Run `target/release/unkernel serve` and open `http://127.0.0.1:7781/`.
