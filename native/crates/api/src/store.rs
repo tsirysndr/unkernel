@@ -43,6 +43,7 @@ pub(crate) struct Status {
     pub metadata: Option<crate::GuestMetadata>,
     pub parent_id: Option<i64>,
     pub can_branch: bool,
+    pub can_open_shell: bool,
     pub command: String,
     pub state: String,
     pub exit_code: Option<u8>,
@@ -98,6 +99,11 @@ impl Machine {
     pub fn status(&self) -> Status {
         let mut status = self.status.clone();
         status.can_branch = self.branch_source().is_some();
+        status.can_open_shell = status.state == "running"
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|l| l.sockets.path().join("tty.sock").exists());
         status
     }
 
@@ -127,6 +133,10 @@ impl Machine {
             .current_dir(self.spec.cwd.as_deref().unwrap_or(Path::new(".")))
             .process_group(0)
             .env_remove("UNKERNEL_API_TOKEN")
+            .env(
+                "UNKERNEL_API_CONSOLE_SOCKET",
+                sockets.path().join("tty.sock"),
+            )
             .env(
                 "UNKERNEL_API_BRANCH_SOCKET",
                 sockets.path().join("branch.sock"),
@@ -293,6 +303,7 @@ impl Store {
                         metadata: spec.metadata(describe),
                         id,
                         can_branch: false,
+                        can_open_shell: false,
                         parent_id: row.try_get("parent_id")?,
                         command: spec.command.clone(),
                         state: row.try_get("state")?,
@@ -346,6 +357,7 @@ impl Store {
             name,
             metadata: spec.metadata(self.describe),
             can_branch: branch.is_some(),
+            can_open_shell: false,
             parent_id: branch.map(|(id, _)| id),
             id,
             command: spec.command.clone(),
