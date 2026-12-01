@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+"""Exercise joining a live SSH gateway, durable placement and worker outages."""
+import argparse
+import os
+import secrets
+import socket
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import subprocess
+import tempfile
+import urllib.error
+import urllib.request
+
+from api import RUNNER, Server
+from ssh import gateway, ssh
+
+
+def login(root, port, key):
+    result = ssh(root, port, key, "echo HELLO_'CLUSTER'; exit\n")
+    assert result.returncode == 0 and "HELLO_CLUSTER" in result.stdout, result.stdout
+
+
+def check(root, template):
+    primary = Server(root / "primary.sqlite")
+    worker = Server(root / "worker.sqlite")
+    try:
+        for key in ("alice", "bob", "charlie", "dana", "erin"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", root / key], check=True)
+        with gateway(primary, root, template) as port:
+            login(root, port, "alice")
+            args = [RUNNER, "join", worker.url.removesuffix("/v1/machines"), "--config", root / "gateway.toml"]
+            env = dict(os.environ, UNKERNEL_API_TOKEN=primary.token, UNKERNEL_WORKER_TOKEN=worker.token)
+            for _ in range(2):
+                subprocess.run(args, env=env, check=True)
+            login(root, port, "bob")
+            assert len(primary.call("GET")) == len(worker.call("GET")) == 1
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            coord = f"127.0.0.1:{sock.getsockname()[1]}"
+        secret = secrets.token_hex(32)
+        edge = root / "edge"
+        edge.mkdir()
+        with gateway(primary, root, template, "--coordinator-listen", coord, "--shells-per-minute", "3", "--new-machines-per-hour", "3", cluster_token=secret) as port, gateway(
+                primary, edge, template, "--coordinator", "http://" + coord, "--host-key", root / "host", cluster_token=secret) as edge_port:
+            req = urllib.request.Request("http://" + coord + "/v1/cluster/place", data=b'"abc"',
+                                         headers={"Content-Type": "application/json", "Authorization": "Bearer wrong"})
+            try:
+                urllib.request.urlopen(req, timeout=5)
+                raise AssertionError("coordinator accepted an invalid token")
+            except urllib.error.HTTPError as error:
+                assert error.code == 401
+            with ThreadPoolExecutor(2) as pool:
+                jobs = [pool.submit(ssh, root, target, "bob", "echo EDGE_'READY'; exit\n") for target in (port, edge_port)]
+                for job in jobs:
+                    result = job.result()
+                    assert result.returncode == 0 and "EDGE_READY" in result.stdout, result.stdout
+            assert len(worker.call("GET")) == 1
+            # Previous sessions used the default bucket; exercise a new identity below.
+            assert not (edge / "gateway.sqlite").exists()
+            worker.close()
+            assert ssh(root, port, "bob").returncode != 0
+            with ThreadPoolExecutor(2) as pool:
+                jobs = [pool.submit(ssh, root, target, "charlie", "echo NEW_'READY'; exit\n") for target in (port, edge_port)]
+                for job in jobs:
+                    result = job.result()
+                    assert result.returncode == 0 and "NEW_READY" in result.stdout, result.stdout
+            assert len(primary.call("GET")) == 2
+            login(root, port, "charlie")
+            assert "shell rate limit reached" in ssh(root, edge_port, "charlie").stdout
+            with sqlite3.connect(root / "gateway.sqlite") as db:
+                assert db.execute("select count(*) from ssh_placements").fetchone() == (3,)
+
+                assert db.execute("select count(*) from ssh_registrations").fetchone() == (3,)
+            for target in (port, edge_port):
+                denied = ssh(root, target, "dana")
+                assert denied.returncode and "new machine registrations per hour" in denied.stdout
+            assert len(primary.call("GET")) == 2
+        # Age the rolling window and restart. Two different keys race for one slot.
+        with sqlite3.connect(root / "gateway.sqlite") as db:
+            db.execute("update ssh_registrations set admitted_at=unixepoch()-3601")
+        with gateway(primary, root, template, "--coordinator-listen", coord, "--new-machines-per-hour", "1",
+                     "--max-registered-machines", "4", cluster_token=secret) as port, gateway(
+                primary, edge, template, "--coordinator", "http://" + coord, "--host-key", root / "host", cluster_token=secret) as edge_port:
+            with ThreadPoolExecutor(2) as pool:
+                jobs = [pool.submit(ssh, root, target, key, "echo ADMIT_'OK'; exit\n")
+                        for target, key in [(port, "dana"), (edge_port, "erin")]]
+                results = [job.result() for job in jobs]
+            assert sum(r.returncode == 0 and "ADMIT_OK" in r.stdout for r in results) == 1
+            assert sum(r.returncode != 0 and "new machine registrations per hour" in r.stdout for r in results) == 1
+            loser = "dana" if results[0].returncode else "erin"
+            assert len(primary.call("GET")) == 3
+            with sqlite3.connect(root / "gateway.sqlite") as db:
+                assert db.execute("select count(*) from ssh_placements").fetchone() == (4,)
+                assert db.execute("select count(*) from ssh_registrations").fetchone() == (4,)
+                db.execute("update ssh_registrations set admitted_at=unixepoch()-3601")
+            denied = ssh(root, edge_port, loser)
+            assert denied.returncode and "registered machine limit" in denied.stdout
+            login(root, edge_port, "alice")
+        # A disconnected gateway must not fall back to its own machine database.
+        with gateway(primary, edge, template, "--coordinator", "http://" + coord,
+                     "--host-key", root / "host", cluster_token=secret) as edge_port:
+            assert ssh(root, edge_port, "alice").returncode != 0
+            assert not (edge / "gateway.sqlite").exists()
+    finally:
+        if worker.p.poll() is None:
+            worker.close()
+        primary.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-template", type=Path, default=Path("vendor/build/disk/kwdata.kwsparse.gz"))
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp), args.data_template.resolve())
+    print("Passed SSH worker join, placement, reconnect and outage checks")

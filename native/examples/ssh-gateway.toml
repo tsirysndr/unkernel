@@ -8,6 +8,8 @@ daily-seconds = 3600
 network = false
 connections-per-minute = 60
 shells-per-minute = 20
+new-machines-per-hour = 10
+max-registered-machines = 100
 log-level = "info"
 
 # Omit memory-mib to use the guest's boot profile.
@@ -19,3 +21,8 @@ log-level = "info"
 
 # The machine API resolves this path on its own host.
 # data-template = "vendor/build/disk/kwdata.kwsparse.gz"
+
+# On the coordinator set a private listen address. On an additional gateway
+# set its coordinator URL. Both read UNKERNEL_CLUSTER_TOKEN.
+# coordinator-listen = "10.0.0.10:7782"
+# coordinator = "http://10.0.0.10:7782"
