@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+use super::Backend;
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    extract::{Request, State},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+use subtle::ConstantTimeEq;
+use url::Url;
+
+fn token() -> Result<String> {
+    let value = std::env::var("UNKERNEL_CLUSTER_TOKEN")
+        .context("set UNKERNEL_CLUSTER_TOKEN on each gateway")?;
+    ensure!(
+        !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic()),
+        "invalid cluster token"
+    );
+    Ok(value)
+}
+
+#[derive(Clone)]
+pub struct Remote {
+    url: Url,
+    token: String,
+    http: ureq::Agent,
+}
+
+impl Remote {
+    pub fn new(url: Url) -> Result<Self> {
+        ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.path() == "/"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "expected an HTTP(S) coordinator origin"
+        );
+        Ok(Self {
+            url,
+            token: token()?,
+            http: ureq::Agent::config_builder()
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(15)))
+                .http_status_as_error(false)
+                .build()
+                .new_agent(),
+        })
+    }
+
+    pub async fn call<T: DeserializeOwned + Send + 'static>(
+        &self,
+        operation: &str,
+        body: serde_json::Value,
+    ) -> Result<T> {
+        let remote = self.clone();
+        let url = self.url.join(&format!("/v1/cluster/{operation}"))?;
+        tokio::task::spawn_blocking(move || {
+            let mut response = remote
+                .http
+                .post(url.as_str())
+                .header("Authorization", format!("Bearer {}", remote.token))
+                .send_json(&body)
+                .context("SSH coordinator unavailable")?;
+            if response.status() == 429 {
+                let message = response
+                    .body_mut()
+                    .read_json::<String>()
+                    .unwrap_or_else(|_| {
+                        "resource limit reached: no reachable worker can admit this guest".into()
+                    });
+                anyhow::bail!("{message}");
+            }
+            ensure!(
+                response.status().is_success(),
+                "SSH coordinator returned HTTP {}",
+                response.status()
+            );
+            Ok(response.body_mut().read_json()?)
+        })
+        .await?
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Route {
+    pub api: Url,
+    pub token: String,
+    pub node_id: Option<String>,
+    pub quota: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Event {
+    pub connection: String,
+    pub peer: SocketAddr,
+    pub event: String,
+    pub key: Option<String>,
+    pub machine: Option<String>,
+    pub reason: Option<String>,
+}
+impl Event {
+    pub async fn write(&self, db: &sqlx::SqlitePool) -> Result<()> {
+        sqlx::query("INSERT INTO ssh_events(connection,peer,event,fingerprint,machine_id,reason) VALUES(?,?,?,?,?,?)")
+            .bind(&self.connection).bind(self.peer.to_string()).bind(&self.event).bind(&self.key).bind(&self.machine).bind(&self.reason)
+            .execute(db).await.context("write SSH gateway event")?;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Coordinator {
+    backend: Arc<Backend>,
+    connections: u32,
+}
+#[derive(Deserialize)]
+struct Admission {
+    scope: String,
+    subject: String,
+}
+
+fn internal(e: anyhow::Error) -> StatusCode {
+    tracing::error!(error=%e,"cluster operation failed");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+async fn admit(
+    State(c): State<Coordinator>,
+    Json(a): Json<Admission>,
+) -> Result<Json<bool>, StatusCode> {
+    let limit = match a.scope.as_str() {
+        "ip" => c.connections,
+        "key" => c.backend.shells_per_minute,
+        "ip_notice" => 1,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    c.backend
+        .state
+        .admit(&a.scope, &a.subject, limit)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn place(
+    State(c): State<Coordinator>,
+    Json(key): Json<String>,
+) -> Result<impl IntoResponse, Response> {
+    if key.len() != 64
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
+    let route = c.backend.place_local(&key).await.map_err(|e| {
+        if e.to_string().starts_with("resource limit reached:") {
+            (StatusCode::TOO_MANY_REQUESTS, Json(e.to_string())).into_response()
+        } else {
+            internal(e).into_response()
+        }
+    })?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(Route {
+            api: route.api.clone(),
+            token: route.token.clone(),
+            node_id: route.node_id.clone(),
+            quota: route.quota.clone(),
+        }),
+    ))
+}
+
+async fn event(
+    State(c): State<Coordinator>,
+    Json(event): Json<Event>,
+) -> Result<Json<()>, StatusCode> {
+    event
+        .write(c.backend.state.db().map_err(internal)?)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn auth(State(hash): State<[u8; 32]>, req: Request, next: Next) -> Response {
+    let valid = req
+        .headers()
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .is_some_and(|s| bool::from(hash.ct_eq(&Sha256::digest(s.as_bytes()))));
+    if valid {
+        next.run(req).await
+    } else {
+        StatusCode::UNAUTHORIZED.into_response()
+    }
+}
+
+pub(super) async fn listen(
+    addr: SocketAddr,
+    backend: Arc<Backend>,
+    connections: u32,
+) -> Result<()> {
+    let hash: [u8; 32] = Sha256::digest(token()?.as_bytes()).into();
+    let app = Router::new()
+        .route("/v1/cluster/admit", post(admit))
+        .route("/v1/cluster/place", post(place))
+        .route("/v1/cluster/event", post(event))
+        .layer(axum::extract::DefaultBodyLimit::max(8192))
+        .layer(middleware::from_fn_with_state(hash, auth))
+        .with_state(Coordinator {
+            backend,
+            connections,
+        });
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(listen=%listener.local_addr()?,"cluster coordinator listening");
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, app).await {
+            tracing::error!(%error,"cluster coordinator stopped");
+        }
+    });
+    Ok(())
+}

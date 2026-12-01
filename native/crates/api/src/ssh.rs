@@ -28,7 +28,66 @@ pub async fn migrate(db: &SqlitePool) -> Result<()> {
         fingerprint TEXT PRIMARY KEY, machine_id INTEGER UNIQUE REFERENCES machines(id) ON DELETE SET NULL,
         guest TEXT NOT NULL, disk_bytes INTEGER NOT NULL, daily_seconds INTEGER NOT NULL, day INTEGER NOT NULL DEFAULT 0,
         used INTEGER NOT NULL DEFAULT 0)").execute(db).await?;
+    sqlx::raw_sql("CREATE TABLE IF NOT EXISTS ssh_node (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
+        INSERT OR IGNORE INTO ssh_node VALUES(1, lower(hex(randomblob(16))));").execute(db).await?;
     Ok(())
+}
+
+async fn node_id(store: &Store) -> Result<String, Error> {
+    Ok(sqlx::query_scalar("SELECT id FROM ssh_node")
+        .fetch_one(&store.db)
+        .await
+        .map_err(anyhow::Error::from)?)
+}
+
+pub(crate) async fn inventory(State(app): State<App>) -> Result<Json<serde_json::Value>, Error> {
+    let store = app.lock().await;
+    let keys: Vec<String> = sqlx::query_scalar("SELECT fingerprint FROM ssh_accounts")
+        .fetch_all(&store.db)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(Json(
+        serde_json::json!({"id":node_id(&store).await?, "keys":keys}),
+    ))
+}
+
+pub(crate) async fn admission(
+    State(app): State<App>,
+    Json(q): Json<Quota>,
+) -> Result<Json<String>, Error> {
+    let store = app.lock().await;
+    store.available()?;
+    let (_, bytes) = q.disk()?;
+    capacity(&store, q.cpus, q.memory_mib, bytes).await?;
+    Ok(Json(node_id(&store).await?))
+}
+
+impl Quota {
+    fn disk(&self) -> Result<(PathBuf, u64), Error> {
+        match self.guest.as_str() {
+            "alpine" | "debian" => {
+                let template = self
+                    .template
+                    .canonicalize()
+                    .context("resolve SSH data disk template")?;
+                let size = disk_size(&template)?;
+                Ok((template, size))
+            }
+            os @ ("freebsd" | "openbsd" | "netbsd" | "xnu") => {
+                let name = if os == "xnu" {
+                    "root-apfs.img".into()
+                } else {
+                    format!("{os}.img")
+                };
+                let base = PathBuf::from("vendor/build").join(os).join(name);
+                let size = fs::metadata(&base)
+                    .with_context(|| format!("read {} guest disk", base.display()))?
+                    .len();
+                Ok((base, size))
+            }
+            _ => Err(Error::bad("unsupported SSH guest")),
+        }
+    }
 }
 
 fn full(resource: &str) -> Error {
@@ -164,6 +223,7 @@ async fn capacity(store: &Store, cpus: u32, memory: u32, new_disk: u64) -> Resul
 pub(crate) async fn connect(
     State(app): State<App>,
     Path(key): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(q): Json<Quota>,
 ) -> Result<Json<Status>, Error> {
     if key.len() != 64
@@ -178,6 +238,13 @@ pub(crate) async fn connect(
     }
     let mut store = app.lock().await;
     store.available()?;
+    if let Some(expected) = headers.get("x-unkernel-node") {
+        if expected.as_bytes() != node_id(&store).await?.as_bytes() {
+            return Err(Error::conflict(
+                "worker identity changed; check the machine database",
+            ));
+        }
+    }
     let account = sqlx::query_as::<_, (Option<i64>, i64, String)>(
         "SELECT machine_id,disk_bytes,guest FROM ssh_accounts WHERE fingerprint=?",
     )
@@ -219,38 +286,20 @@ pub(crate) async fn connect(
             }
             .into(),
         ];
-        let size = match q.guest.as_str() {
-            "alpine" | "debian" => {
-                let template = q
-                    .template
-                    .canonicalize()
-                    .context("resolve SSH data disk template")?;
-                args.extend([
-                    "--os=linux".into(),
-                    format!("--distro={}", q.guest),
-                    format!("--data={}", target.display()),
-                    format!("--data-template={}", template.display()),
-                ]);
-                disk_size(&template)?
-            }
-            os @ ("freebsd" | "netbsd" | "openbsd" | "xnu") => {
-                let name = if os == "xnu" {
-                    "root-apfs.img".into()
-                } else {
-                    format!("{os}.img")
-                };
-                let base = PathBuf::from("vendor/build").join(os).join(name);
-                let bytes = fs::metadata(&base)
-                    .with_context(|| format!("read {} guest disk", base.display()))?
-                    .len();
-                args.extend([
-                    format!("--os={os}"),
-                    format!("--private-root-copy={}", target.display()),
-                ]);
-                bytes
-            }
-            _ => return Err(Error::bad("unsupported SSH guest")),
-        };
+        let (base, size) = q.disk()?;
+        if matches!(q.guest.as_str(), "alpine" | "debian") {
+            args.extend([
+                "--os=linux".into(),
+                format!("--distro={}", q.guest),
+                format!("--data={}", target.display()),
+                format!("--data-template={}", base.display()),
+            ]);
+        } else {
+            args.extend([
+                format!("--os={}", q.guest),
+                format!("--private-root-copy={}", target.display()),
+            ]);
+        }
         if account
             .as_ref()
             .is_some_and(|(_, old, guest)| *old as u64 != size || guest != &q.guest)

@@ -19,7 +19,7 @@ from api import RUNNER, Server
 
 
 @contextmanager
-def gateway(server, root, template, *options):
+def gateway(server, root, template, *options, cluster_token=None):
     config = root / "gateway.toml"
     config.write_text(
         f'api = {json.dumps(server.url.removesuffix("/v1/machines"))}\n'
@@ -28,11 +28,15 @@ def gateway(server, root, template, *options):
         'listen = "127.0.0.1:2222"\n'
     )
     command = [RUNNER, "ssh-server", "--config", config, "--listen", "127.0.0.1:0", *options]
-    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True,
-                          env=dict(os.environ, UNKERNEL_API_TOKEN=server.token)) as p:
+    env = dict(os.environ, UNKERNEL_API_TOKEN=server.token)
+    if cluster_token is not None:
+        env["UNKERNEL_CLUSTER_TOKEN"] = cluster_token
+    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, env=env) as p:
         reader = None
         try:
             line = p.stderr.readline()
+            if "cluster coordinator listening" in line:
+                line = p.stderr.readline()
             assert line.startswith("SSH listening on "), line
 
             def capture():

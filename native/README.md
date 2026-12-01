@@ -324,6 +324,75 @@ API. Each bucket starts with a full minute of capacity and refills continuously.
 Rate-limit state survives gateway restarts. Behind the example Caddy TCP proxy,
 connections share Caddy's peer-IP bucket. The per-key limit still applies individually.
 
+First-machine admission defaults to 10 new keys per rolling hour and 100
+registered keys in total. Configure `new-machines-per-hour` and
+`max-registered-machines` on the coordinator (or standalone gateway).
+Setting either limit to zero pauses first registrations. Existing placements
+can reconnect and imported accounts count toward the total without consuming
+the hourly budget.
+
+The gateway reserves one placement and records its admission time in the same
+SQLite write transaction before requesting a private disk from the worker.
+A retry after a failed or interrupted boot uses that reservation. The total
+counts durable placements, including stopped guests, and worker-side capacity
+checks still apply to disk bytes, CPU and RAM.
+
+### Multiple workers and SSH gateways
+
+Each worker runs `unkernel serve` with its own machine database, guest images
+and disks. The SSH coordinator owns the gateway SQLite database. It stores
+worker identities, API credentials, SSH key placements, events and rate limits.
+Additional SSH gateways contact the coordinator over HTTP and connect directly
+to the selected worker for terminal traffic. A TCP load balancer can distribute
+SSH connections across the gateways.
+
+For example, use three hosts on an encrypted private network. Use addresses
+reachable from **all gateways** for every machine API, including the primary.
+Install the selected guest's boot assets at the expected paths on every worker.
+
+1. On the primary host, start its API and coordinator in separate terminals.
+   Set the same `UNKERNEL_API_TOKEN` for both, and set a distinct
+   `UNKERNEL_CLUSTER_TOKEN` on every gateway. Generate a secret once with
+   `openssl rand -hex 32` and distribute it privately.
+
+   ```sh
+   unkernel serve --listen 10.0.0.10:7781
+   unkernel ssh-server --api http://10.0.0.10:7781 --listen 10.0.0.10:2222 --coordinator-listen 10.0.0.10:7782
+   ```
+
+2. On each additional compute host, set its own `UNKERNEL_API_TOKEN` and start
+   its machine API. On the coordinator host, set `UNKERNEL_WORKER_TOKEN` to
+   that worker's token and run `join`. The live gateway picks up the worker
+   immediately. Repeat the join to update its address or credentials.
+
+   ```sh
+   # Compute host
+   unkernel serve --listen 10.0.0.11:7781
+   # Coordinator host, using the coordinator's primary API token
+   unkernel join http://10.0.0.11:7781 --api http://10.0.0.10:7781
+   ```
+
+   When using TOML, pass the coordinator's `--config FILE` to both
+   `ssh-server` and `join` so they use the same API and gateway database.
+
+3. On an additional gateway, set `UNKERNEL_CLUSTER_TOKEN`. For gateways behind
+   the same SSH hostname, provision the same owner-only SSH host key on each.
+
+   ```sh
+   unkernel ssh-server --listen 10.0.0.12:2222 --coordinator http://10.0.0.10:7782 --host-key /secure/ssh_host_ed25519_key
+   ```
+
+The coordinator checks worker capacity for each new key, then atomically records
+a placement on an eligible worker with the fewest assigned keys. Enrolling a
+worker imports existing SSH accounts. Reconnects through any gateway use the
+recorded worker. If that worker goes offline, its guest becomes available again
+when the worker returns with its original machine database and disks.
+
+SQLite has one authoritative host. Back up the gateway database using SQLite's
+backup mechanism and protect the backup as a credential. A coordinator outage
+blocks new admissions across gateways. Keep coordinator and worker API traffic
+on an encrypted private network or behind HTTPS with trusted certificates.
+
 ## Embedded machine console
 
 Run `target/release/unkernel serve` and open `http://127.0.0.1:7781/`.

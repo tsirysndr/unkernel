@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
+mod cluster;
+pub use cluster::Join;
 mod config;
+mod coordinator;
 pub use config::Options;
 mod state;
 mod terminal;
@@ -19,13 +22,17 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone)]
 struct Backend {
+    node_id: Option<String>,
     api: url::Url,
     token: String,
     quota: serde_json::Value,
     http: ureq::Agent,
     state: State,
     shells_per_minute: u32,
+    new_machines_per_hour: u32,
+    max_registered_machines: u32,
 }
 fn host_key(path: &Path) -> Result<PrivateKey> {
     if path.exists() {
@@ -53,6 +60,13 @@ fn host_key(path: &Path) -> Result<PrivateKey> {
         Err(e) => Err(e.into()),
     }
 }
+fn default_path(name: &str) -> Result<PathBuf> {
+    let dir = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state")))
+        .context("set --host-key and --gateway-database")?;
+    Ok(dir.join("unkernel").join(name))
+}
 pub async fn serve(o: Options) -> Result<()> {
     use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
     let o = o.resolve()?;
@@ -61,24 +75,22 @@ pub async fn serve(o: Options) -> Result<()> {
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .try_init()
         .map_err(|e| anyhow::anyhow!("initialize gateway tracing: {e}"))?;
-    let default_path = |name: &str| -> Result<PathBuf> {
-        let dir = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state")))
-            .context("set --host-key and --gateway-database")?;
-        Ok(dir.join("unkernel").join(name))
-    };
     let path = o
         .host_key
         .map(Ok)
         .unwrap_or_else(|| default_path("ssh_host_ed25519_key"))?;
-    let database = o
-        .gateway_database
-        .map(Ok)
-        .unwrap_or_else(|| default_path("ssh-gateway.sqlite3"))?;
-    let state = State::open(&database).await?;
-    let token = std::env::var("UNKERNEL_API_TOKEN")
-        .context("set UNKERNEL_API_TOKEN to the machine API token")?;
+    let (state, token) = match o.coordinator {
+        Some(url) => (State::Remote(coordinator::Remote::new(url)?), String::new()),
+        None => {
+            let database = o
+                .gateway_database
+                .map(Ok)
+                .unwrap_or_else(|| default_path("ssh-gateway.sqlite3"))?;
+            let token = std::env::var("UNKERNEL_API_TOKEN")
+                .context("set UNKERNEL_API_TOKEN to the machine API token")?;
+            (State::open(&database).await?, token)
+        }
+    };
     let config = Arc::new(server::Config {
         methods: (&[MethodKind::PublicKey][..]).into(),
         keys: vec![host_key(&path)?],
@@ -91,8 +103,11 @@ pub async fn serve(o: Options) -> Result<()> {
         _ => 256,
     });
     let backend = Arc::new(Backend {
+        node_id: None,
         state: state.clone(),
         shells_per_minute: o.shells_per_minute,
+        new_machines_per_hour: o.new_machines_per_hour,
+        max_registered_machines: o.max_registered_machines,
         api: o.api,
         token,
         quota: serde_json::json!({
@@ -110,6 +125,9 @@ pub async fn serve(o: Options) -> Result<()> {
             .build()
             .new_agent(),
     });
+    if let Some(addr) = o.coordinator_listen {
+        coordinator::listen(addr, backend.clone(), o.connections_per_minute).await?;
+    }
     let listener = tokio::net::TcpListener::bind(o.listen).await?;
     eprintln!("SSH listening on {}", listener.local_addr()?);
     tracing::info!(listen=%listener.local_addr()?,connections_per_minute=o.connections_per_minute,shells_per_minute=o.shells_per_minute,"gateway started");
@@ -259,6 +277,12 @@ impl server::Handler for Client {
                         "SSH shell rate limit reached" => ("rate_limited", "public_key"),
                         "resource limit reached: daily running time" => {
                             ("quota_refused", "daily_running_time")
+                        }
+                        "resource limit reached: new machine registrations per hour" => {
+                            ("quota_refused", "registration_hour")
+                        }
+                        "resource limit reached: registered machine limit" => {
+                            ("quota_refused", "registration_total")
                         }
                         "resource limit reached: disk space" => ("quota_refused", "disk"),
                         "resource limit reached: vCPUs" => ("quota_refused", "cpu"),
