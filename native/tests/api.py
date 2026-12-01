@@ -177,7 +177,11 @@ def test_live_branch(root):
         server.wait(parent + "/logs", lambda b: b"\nDISK_READY" in b)
         child = server.call("POST", parent + "/branch", status=201)
         assert child["parent_id"] == int(parent[1:]) and child["state"] == "created"
+        assert child["can_branch"]
         child = "/" + str(child["id"])
+        unstarted = server.call("POST", child+"/branch", status=201)
+        assert unstarted["can_branch"] and unstarted["parent_id"] == int(child[1:])
+        unstarted = "/" + str(unstarted["id"])
         server.call("POST", parent+"/stdin", b"v=after; printf XYZ | dd of=/dev/wda bs=1 count=3 2>/dev/null; echo PARENT_'CHANGED'\n")
         server.wait(parent + "/logs", lambda b: b"\nPARENT_CHANGED" in b)
         server.call("POST", child + "/start")
@@ -201,6 +205,17 @@ def test_live_branch(root):
         server.close()
     server = Server(db)
     try:
+        # The never-started branch remains independently branchable after deleting
+        # its ancestors and reopening the registry.
+        assert server.call("GET", unstarted)["can_branch"]
+        leaf = "/" + str(server.call("POST", unstarted+"/branch", status=201)["id"])
+        server.call("DELETE", unstarted, status=204)
+        server.call("POST", leaf+"/start")
+        server.call("POST", leaf+"/stdin", cmd)
+        server.wait(leaf+"/logs", lambda b: b"\nSTATE_before_ABC" in b)
+        server.call("POST", leaf+"/stop")
+        server.wait(leaf, lambda m: m["state"]=="exited")
+        server.call("DELETE", leaf, status=204)
         assert server.call("GET", grandchild)["parent_id"] == int(child[1:])
         server.call("POST", grandchild+"/start")
         server.call("POST", grandchild+"/stdin", cmd)
