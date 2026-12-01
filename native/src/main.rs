@@ -114,13 +114,13 @@ pub struct SessionOptions {
     /// Print per-CPU guest JIT counters on exit.
     #[arg(long)]
     pub stats: bool,
-    /// Enable repeatable live branches (offline single-vCPU interpreter).
+    /// Enable repeatable live branches (offline interpreter; SMP requires guest park/resume support).
     #[arg(long, conflicts_with = "persist_disks")]
     pub branchable: bool,
     /// Save a live native checkpoint on SIGUSR1 or the {save} scripted input token.
     #[arg(long, value_name = "FILE")]
     pub save: Option<PathBuf>,
-    /// Resume an offline single-vCPU checkpoint with the same kernel, root disk and RAM.
+    /// Resume an offline checkpoint with the same kernel, root disk and RAM.
     #[arg(long, value_name = "FILE")]
     pub restore: Option<PathBuf>,
     /// Keep guest disk writes in memory until exit (default).
@@ -240,8 +240,8 @@ async fn run(options: Run) -> Result<u8> {
         let _socket_dir = socket_dir;
         if checkpointing {
             ensure!(
-                options.cpus == 1 && !options.jit && options.session.profile.is_none(),
-                "native checkpoints require one interpreter vCPU"
+                !options.jit && options.session.profile.is_none(),
+                "native checkpoints require interpreter mode without profiling"
             );
             ensure!(
                 options.net.unwrap_or(network::Backend::None) == network::Backend::None

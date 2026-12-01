@@ -12,6 +12,7 @@ pub(crate) enum Entry {
     Start,
     Secondary(i64),
     Fork(i64, i64),
+    Resume,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -90,8 +91,13 @@ pub fn run(store: &mut Store<Host>, instance: Instance, idle: Option<i64>) -> Re
     store.data_mut().scheduler.stop_rewind = Some(stop_rewind);
     let start = instance.get_typed_func::<(), ()>(&mut *store, "_start")?;
     let fork = instance.get_typed_func::<(i64, i64), ()>(&mut *store, "ret_from_fork")?;
+    let secondary_name = if store.data().resume_smp {
+        "kw_secondary_resume"
+    } else {
+        "kw_secondary_entry"
+    };
     let secondary = if idle.is_some() {
-        Some(instance.get_typed_func::<i64, ()>(&mut *store, "kw_secondary_entry")?)
+        Some(instance.get_typed_func::<i64, ()>(&mut *store, secondary_name)?)
     } else {
         None
     };
@@ -101,15 +107,23 @@ pub fn run(store: &mut Store<Host>, instance: Instance, idle: Option<i64>) -> Re
     stack_mem.write(&mut *store, 0, &8u32.to_le_bytes())?;
     stack_mem.write(&mut *store, 4, &limit.to_le_bytes())?;
     if let Some(path) = store.data_mut().checkpoint.restore.take() {
-        entry = crate::checkpoint::restore(store, instance, stack_mem, &path)?;
+        entry = if store.data().smp.is_some() {
+            crate::checkpoint_smp::restore(store.data_mut(), &path)?;
+            Entry::Resume
+        } else {
+            crate::checkpoint::restore(store, instance, stack_mem, &path)?
+        };
     }
     loop {
-        if let Some(branch) = store.data_mut().branch_requested.take() {
+        if store.data().smp.is_none()
+            && let Some(branch) = store.data_mut().branch_requested.take()
+        {
             let result =
                 crate::checkpoint::save(store, instance, stack_mem, entry, &branch.destination);
             let _ = branch.reply.send(result);
         }
-        if std::mem::take(&mut store.data_mut().save_requested)
+        if store.data().smp.is_none()
+            && std::mem::take(&mut store.data_mut().save_requested)
             && let Some(path) = store.data().checkpoint.save.clone()
         {
             match crate::checkpoint::save(store, instance, stack_mem, entry, &path) {
@@ -123,6 +137,9 @@ pub fn run(store: &mut Store<Host>, instance: Instance, idle: Option<i64>) -> Re
             rewind.call(&mut *store, 0)?;
         }
         match entry {
+            Entry::Resume => instance
+                .get_typed_func::<(), ()>(&mut *store, "kw_resume")?
+                .call(&mut *store, ())?,
             Entry::Start => start.call(&mut *store, ())?,
             Entry::Secondary(idle) => secondary
                 .as_ref()
