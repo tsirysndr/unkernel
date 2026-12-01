@@ -136,6 +136,40 @@
   vertical-align: middle;
   color: #888;
 }
+.inventory-os {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.inventory-os svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.guest-specs {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 16px;
+  font-size: 12px;
+}
+.guest-specs > div {
+  display: grid;
+  grid-template-columns: 55px minmax(0, 1fr);
+}
+.guest-specs dt {
+  color: var(--muted);
+}
+.guest-specs dd {
+  overflow-wrap: anywhere;
+}
+.inventory-table {
+  overflow-x: auto;
+}
+.inventory-table th,
+.inventory-table td {
+  white-space: nowrap;
+}
 .card-foot {
   border-top: 1px solid #303030;
   padding: 10px 0;
@@ -168,14 +202,79 @@
 .topology {
   display: flex;
   justify-content: center;
-  align-items: center;
+  align-items: flex-start;
   padding: 28px 18px;
   background-image: radial-gradient(#343434 0.7px, transparent 0.7px);
   background-size: 10px 10px;
 }
-.topology i {
-  width: clamp(18px, 6vw, 80px);
-  border-top: 1px solid #888;
+.topology .node {
+  height: 48px;
+}
+.machine-tree {
+  min-width: 0;
+}
+.machine-tree .node[aria-current="page"] {
+  border-color: var(--accent-border);
+}
+.diagram-branch {
+  margin-left: auto;
+  padding: 4px 8px;
+  gap: 5px;
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+  color: var(--accent);
+  font-size: 12px;
+}
+.diagram-branch:is(:hover, :focus-visible) {
+  border-color: var(--accent);
+}
+.node-link {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
+}
+.node-link:hover strong {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.host-edge {
+  flex: none;
+  width: clamp(12px, 4vw, 58px);
+  height: 48px;
+  color: var(--muted);
+}
+.branch-list {
+  margin-left: 12px;
+}
+.branch-list > li {
+  position: relative;
+  padding: 16px 0 0 24px;
+}
+.branch-edge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 24px;
+  height: 64px;
+  color: var(--accent);
+}
+.topology :is(.host-edge line, .branch-edge path) {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+  animation: relation-flow 1.4s linear infinite;
+}
+@keyframes relation-flow {
+  to {
+    stroke-dashoffset: -8;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .topology :is(.host-edge line, .branch-edge path) {
+    animation: none;
+  }
 }
 .node {
   min-width: 0;
@@ -221,6 +320,14 @@
   }
   .topology {
     padding: 20px 8px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .host-edge {
+    width: 24px;
+    height: 24px;
+    margin-left: 1px;
+    transform: rotate(90deg);
   }
   .node {
     padding: 8px;

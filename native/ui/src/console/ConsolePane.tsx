@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useEffect, useState } from "react";
-import { useAtom, useSetAtom } from "jotai";
+import { useAtom } from "jotai";
 import { useQuery } from "@tanstack/react-query";
 import {
   ChevronDown,
   ChevronUp,
+  Plus,
   Maximize2,
   Minimize2,
   Terminal,
   X,
 } from "lucide-react";
-import { machines, machineNumber, isActive } from "../machines/api";
-import { paneAtom, openConsoleAtom, retainTabs } from "./state";
+import { machines, isActive } from "../machines/api";
+import { paneAtom, addTab, retainTabs } from "./state";
 import { GuestConsole } from "./GuestConsole";
 import { ConsoleDivider } from "./ConsoleDivider";
 
@@ -20,14 +21,16 @@ export function ConsolePane() {
   const [pane, setPane] = useAtom(paneAtom);
   const [height, setHeight] = useState<number>();
   const result = useQuery(machines);
-  const openConsole = useSetAtom(openConsoleAtom);
+
   const inventory = result.data;
   useEffect(() => {
     if (!inventory) return;
     setPane((current) => {
       if (!current) return current;
-      const tabs = current.tabs.filter((id) =>
-        inventory.some((m) => m.id === id && isActive(m)),
+      const tabs = current.tabs.filter(
+        (tab) =>
+          tab.machine === null ||
+          inventory.some((m) => m.id === tab.machine && isActive(m)),
       );
       return tabs.length === current.tabs.length
         ? current
@@ -35,6 +38,7 @@ export function ConsolePane() {
     });
   }, [inventory, setPane]);
   if (!pane) return null;
+  const available = inventory?.filter(isActive) ?? [];
   const collapsed = pane.size === "collapsed",
     expanded = pane.size === "expanded";
   return (
@@ -63,36 +67,50 @@ export function ConsolePane() {
           <Terminal />
           <strong>Console</strong>
           <div className="console-tabs" aria-label="Console tabs">
-            {pane.tabs.map((id) => (
-              <button
-                key={id}
-                aria-pressed={pane.id === id}
-                onClick={() => openConsole(id)}
-              >
-                machine-{machineNumber(id)}
-              </button>
-            ))}
+            {pane.tabs.map((tab, index) => {
+              const number =
+                pane.tabs
+                  .slice(0, index)
+                  .filter((other) => other.machine === tab.machine).length + 1;
+              return (
+                <button
+                  key={tab.key}
+                  aria-pressed={pane.selected === tab.key}
+                  onClick={() =>
+                    setPane({
+                      ...pane,
+                      selected: tab.key,
+                      size: expanded ? "expanded" : "normal",
+                    })
+                  }
+                >
+                  {tab.machine === null
+                    ? "New console"
+                    : (inventory?.find((m) => m.id === tab.machine)?.name ??
+                      "Console")}
+                  {number > 1 ? " · " + number : ""}
+                </button>
+              );
+            })}
           </div>
+          <button
+            type="button"
+            className="add-console-tab"
+            aria-label="New console tab"
+            title="New console tab"
+            onClick={() =>
+              setPane((current) =>
+                addTab(
+                  current,
+                  available.length === 1 ? available[0].id : null,
+                ),
+              )
+            }
+          >
+            <Plus />
+          </button>
         </div>
         <div className="docktools">
-          {inventory?.some((m) => isActive(m) && !pane.tabs.includes(m.id)) && (
-            <select
-              value=""
-              aria-label="Add machine console"
-              onChange={(e) => openConsole(Number(e.target.value))}
-            >
-              <option value="" disabled>
-                + Console
-              </option>
-              {inventory
-                .filter((m) => isActive(m) && !pane.tabs.includes(m.id))
-                .map((m) => (
-                  <option key={m.id} value={m.id}>
-                    machine-{machineNumber(m.id)}
-                  </option>
-                ))}
-            </select>
-          )}
           <button
             aria-label={collapsed ? "Show console" : "Collapse console"}
             onClick={() =>
@@ -115,7 +133,7 @@ export function ConsolePane() {
               setPane(
                 retainTabs(
                   pane,
-                  pane.tabs.filter((id) => id !== pane.id),
+                  pane.tabs.filter((tab) => tab.key !== pane.selected),
                 ),
               )
             }
@@ -125,26 +143,54 @@ export function ConsolePane() {
         </div>
       </div>
       <div className="console-sessions" hidden={collapsed}>
-        {pane.tabs.map((id) => (
+        {pane.tabs.map((tab) => (
           <div
-            key={id}
+            key={tab.key}
             className="console-session"
-            inert={id !== pane.id}
-            aria-hidden={id !== pane.id}
+            inert={tab.key !== pane.selected}
+            aria-hidden={tab.key !== pane.selected}
           >
-            <GuestConsole
-              id={id}
-              active={
-                inventory?.some((m) => m.id === id && m.state === "running") ??
-                false
-              }
-              selected={id === pane.id}
-            />
+            {tab.machine !== null ? (
+              <GuestConsole
+                id={tab.machine}
+                active={available.some(
+                  (m) => m.id === tab.machine && m.state === "running",
+                )}
+                selected={tab.key === pane.selected}
+              />
+            ) : available.length ? (
+              <label className="console-picker">
+                Machine
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const machine = Number(e.target.value);
+                    setPane(
+                      (current) =>
+                        current && {
+                          ...current,
+                          tabs: current.tabs.map((t) =>
+                            t.key === tab.key ? { ...t, machine } : t,
+                          ),
+                        },
+                    );
+                  }}
+                >
+                  <option disabled value="">
+                    Select a machine
+                  </option>
+                  {available.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <p className="empty">Start a machine to open its console.</p>
+            )}
           </div>
         ))}
-        {!pane.tabs.length && (
-          <p className="empty">Start a machine to open its console.</p>
-        )}
       </div>
     </section>
   );

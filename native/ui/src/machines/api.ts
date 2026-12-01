@@ -3,7 +3,16 @@
 import { queryOptions } from "@tanstack/react-query";
 import { request } from "../shared/client";
 
+export type GuestMetadata = {
+  os: string | null;
+  distro: string | null;
+  cpus: number;
+  memory_mib: number | null;
+  disks: { name: string; bytes: number | null }[];
+};
 export type Machine = {
+  name: string;
+  metadata: GuestMetadata | null;
   id: number;
   parent_id: number | null;
   can_branch: boolean;
@@ -18,6 +27,5 @@ export const machines = queryOptions({
   refetchInterval: 1500,
 });
 
-export const machineNumber = (n: number) => String(n).padStart(3, "0");
 export const isActive = (m: Machine) =>
   ["running", "paused", "stopping"].includes(m.state);

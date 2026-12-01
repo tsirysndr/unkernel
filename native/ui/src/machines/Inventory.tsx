@@ -15,8 +15,15 @@ import { useRef, useState } from "react";
 import { atom, useAtom } from "jotai";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { machines, machineNumber } from "./api";
+import { machines } from "./api";
 import { MachineBadge } from "./components/MachineBadge";
+import {
+  OsIcon,
+  osName,
+  memory,
+  diskNames,
+  diskSummary,
+} from "./components/GuestMetadata";
 import "./dashboard.css";
 
 const viewAtom = atom<"cards" | "list">("cards");
@@ -39,9 +46,13 @@ export function Inventory() {
   const shown = rows.filter(
     (m) =>
       matchesGroup(m.state, group) &&
-      [`machine-${machineNumber(m.id)}`, m.command, m.state].some((v) =>
-        v.includes(filter.trim().toLowerCase()),
-      ),
+      [
+        m.name,
+        String(m.id),
+        m.command,
+        m.state,
+        ...(m.metadata ? [osName(m.metadata), diskNames(m.metadata)] : []),
+      ].some((v) => v.toLowerCase().includes(filter.trim().toLowerCase())),
   );
   return (
     <div className="page dashboard">
@@ -135,14 +146,35 @@ export function Inventory() {
               params={{ id: String(m.id) }}
             >
               <div className="card-top">
-                <span className="resource-icon">
-                  <Cpu />
+                <span className="inventory-os">
+                  <span className="resource-icon">
+                    <OsIcon meta={m.metadata} />
+                  </span>
+                  {m.metadata ? osName(m.metadata) : m.command}
                 </span>
                 <MachineBadge state={m.state} />
               </div>
               <h2>
-                machine-{machineNumber(m.id)} <ArrowUpRight />
+                {m.name} <ArrowUpRight />
               </h2>
+              {m.metadata && (
+                <dl className="guest-specs">
+                  <div>
+                    <dt>vCPUs</dt>
+                    <dd>{m.metadata.cpus}</dd>
+                  </div>
+                  <div>
+                    <dt>Memory</dt>
+                    <dd>{memory(m.metadata)}</dd>
+                  </div>
+                  <div>
+                    <dt>Disk</dt>
+                    <dd title={diskNames(m.metadata)}>
+                      {diskSummary(m.metadata)}
+                    </dd>
+                  </div>
+                </dl>
+              )}
               <div className="card-foot">
                 <span>
                   <Terminal />
@@ -154,11 +186,15 @@ export function Inventory() {
           ))}
         </div>
       ) : (
-        <div className="panel">
+        <div className="panel inventory-table">
           <table>
             <thead>
               <tr>
                 <th>Machine</th>
+                <th>OS</th>
+                <th>vCPUs</th>
+                <th>Memory</th>
+                <th>Disk</th>
                 <th>Command</th>
                 <th>State</th>
                 <th>Exit</th>
@@ -169,8 +205,23 @@ export function Inventory() {
                 <tr key={m.id}>
                   <td>
                     <Link to="/machines/$id" params={{ id: String(m.id) }}>
-                      machine-{machineNumber(m.id)} <ArrowUpRight />
+                      {m.name} <ArrowUpRight />
                     </Link>
+                  </td>
+                  <td>
+                    {m.metadata ? (
+                      <span className="inventory-os">
+                        <OsIcon meta={m.metadata} />
+                        {osName(m.metadata)}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td>{m.metadata?.cpus ?? "—"}</td>
+                  <td>{m.metadata ? memory(m.metadata) : "—"}</td>
+                  <td title={m.metadata ? diskNames(m.metadata) : undefined}>
+                    {m.metadata ? diskSummary(m.metadata) : "—"}
                   </td>
                   <td>{m.command}</td>
                   <td>
