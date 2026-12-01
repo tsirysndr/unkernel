@@ -6,7 +6,7 @@ import { machines, type Machine } from "./api";
 
 export function useBranchMachine() {
   return useMutation({
-    mutationFn: async (sourceId: number) =>
+    mutationFn: async (sourceId: string) =>
       (await (
         await request("/" + sourceId + "/branch", { method: "POST" })
       ).json()) as Machine,
