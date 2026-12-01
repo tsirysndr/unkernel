@@ -196,7 +196,7 @@ def test_inventory(root):
         server.close()
 
 
-def test_live_branch(root):
+def test_live_branch(root, cpus=1):
     db = root / "branches.sqlite3"
     disk = root / "shared.img"
     disk.write_bytes(bytes(65536))
@@ -204,10 +204,14 @@ def test_live_branch(root):
     server = Server(db)
     try:
         parent = "/" + str(server.call("POST", body={"options": {
-            "branchable": True, "distro": "none", "data": str(disk)}}, status=201)["id"])
+            "branchable": True, "cpus": cpus, "distro": "none", "data": str(disk)}}, status=201)["id"])
         server.call("POST", parent + "/branch", status=409)
         server.call("POST", parent + "/start")
         server.wait(parent + "/logs", lambda b: b"unkernel base shell" in b)
+        if cpus > 1:
+            # The base initramfs has no taskset. Keep a guest process blocked
+            # on a FIFO, then wake it in the child after both CPUs resume.
+            server.call("POST", parent+"/stdin", b"""mkfifo /tmp/branch-go; (read v </tmp/branch-go; echo "SMP_${v}_$(cat /sys/devices/system/cpu/online)") &\n""")
         server.call("POST", parent + "/stdin", b"v=before; printf ABC | dd of=/dev/wda bs=1 count=3 2>/dev/null && echo DISK_'READY'\n")
         server.wait(parent + "/logs", lambda b: b"\nDISK_READY" in b)
         child = server.call("POST", parent + "/branch", status=201)
@@ -221,6 +225,9 @@ def test_live_branch(root):
         server.wait(parent + "/logs", lambda b: b"\nPARENT_CHANGED" in b)
         server.call("POST", child + "/start")
         cmd = b'echo "STATE_${v}_$(dd if=/dev/wda bs=1 count=3 2>/dev/null)"\n'
+        if cpus > 1:
+            server.call("POST", child+"/stdin", b"echo resumed >/tmp/branch-go\n")
+            server.wait(child+"/logs", lambda b: b"SMP_resumed_0-1" in b)
         server.call("POST", child+"/stdin", cmd)
         server.wait(child+"/logs", lambda b: b"\nSTATE_before_ABC" in b)
         server.call("POST", child+"/stdin", b"v=child; printf DEF | dd of=/dev/wda bs=1 count=3 2>/dev/null; echo CHILD_'CHANGED'\n")
@@ -268,4 +275,7 @@ if __name__ == "__main__":
         test(Path(temp))
         test_live_branch(Path(temp))
         test_inventory(Path(temp))
+        smp_root = Path(temp) / "smp"
+        smp_root.mkdir()
+        test_live_branch(smp_root, cpus=2)
     print("Passed auth, lifecycle, SQLite persistence, checkpoint restore and crash cleanup")

@@ -30,6 +30,7 @@ async fn capture(stream: &mut UnixStream, sender: &InputSender) -> Result<()> {
         .send(Event::Branch(Capture { destination, reply }))
         .await
         .map_err(|_| anyhow::anyhow!("guest exited"))?;
+    sender.wake.notify(2)?;
     done.await?
 }
 
