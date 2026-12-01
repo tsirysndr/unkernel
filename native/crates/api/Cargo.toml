@@ -26,3 +26,5 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 base64 = "0.22"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 flate2 = "1"
+unkernel-ui = { path = "../ui" }
+url = "2"
