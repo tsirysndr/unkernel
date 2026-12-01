@@ -16,6 +16,7 @@ tokio.workspace = true
 wasmparser.workspace = true
 unkernel-console.workspace = true
 unkernel-client = { path = "crates/client" }
+unkernel-api = { path = "crates/api" }
 http-body-util = "0.1"
 hyper = "1"
 unkernel-disk.workspace = true

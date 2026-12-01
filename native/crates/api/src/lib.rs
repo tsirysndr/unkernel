@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+
+mod store;
+mod worker;
+pub use worker::Worker;
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use store::{Status, Store, Validator};
+use subtle::ConstantTimeEq;
+use tokio::sync::Mutex;
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// HTTP listen address.
+    #[arg(long, default_value = "127.0.0.1:7781")]
+    listen: SocketAddr,
+    /// Bearer token (also read from UNKERNEL_API_TOKEN). Generated when omitted.
+    #[arg(long)]
+    token: Option<String>,
+    /// SQLite machine database (defaults to $XDG_STATE_HOME/unkernel/machines.sqlite3).
+    #[arg(long)]
+    database: Option<PathBuf>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Spec {
+    #[serde(default = "boot")]
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    options: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    cwd: Option<PathBuf>,
+}
+fn boot() -> String {
+    "boot".into()
+}
+impl Spec {
+    fn resolve(mut self, validate: Validator) -> Result<Self, Error> {
+        let mut args = Vec::new();
+        for (name, value) in std::mem::take(&mut self.options) {
+            if name.is_empty()
+                || name.starts_with('-')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(Error::bad(
+                    "expected a CLI long option name without leading dashes",
+                ));
+            }
+            let values = match value {
+                serde_json::Value::Array(values) => values,
+                value => vec![value],
+            };
+            for value in values {
+                use serde_json::Value;
+                match value {
+                    Value::Bool(true) => args.push(format!("--{name}")),
+                    Value::String(s) => args.push(format!("--{name}={s}")),
+                    Value::Number(n) => args.push(format!("--{name}={n}")),
+                    _ => {
+                        return Err(Error::bad(
+                            "use true for a switch, a string or number for a value, or an array to repeat an option",
+                        ));
+                    }
+                }
+            }
+        }
+        args.append(&mut self.args);
+        self.args = args;
+        self.validate(validate)?;
+        let cwd = self
+            .cwd
+            .as_deref()
+            .unwrap_or(std::path::Path::new("."))
+            .canonicalize()
+            .map_err(|e| Error::bad(format!("invalid working directory: {e}")))?;
+        if !cwd.is_dir() {
+            return Err(Error::bad("expected a working directory"));
+        }
+        self.cwd = Some(cwd);
+        Ok(self)
+    }
+    fn argv(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.command.as_str()).chain(self.args.iter().map(String::as_str))
+    }
+    fn validate(&self, validate: Validator) -> Result<Option<PathBuf>, Error> {
+        if !matches!(
+            self.command.as_str(),
+            "boot" | "run" | "prepare" | "precompile" | "exec" | "fetch"
+        ) {
+            return Err(Error::bad("unsupported CLI command"));
+        }
+        if self.args.iter().any(|s| s.contains('\0')) {
+            return Err(Error::bad("arguments cannot contain NUL"));
+        }
+        validate(
+            std::iter::once("unkernel")
+                .chain(self.argv())
+                .map(str::to_owned)
+                .collect(),
+        )
+        .map_err(Error::bad)
+    }
+}
+
+pub(crate) struct Error(StatusCode, String);
+impl Error {
+    fn bad(s: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, s.into())
+    }
+    fn conflict(s: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, s.into())
+    }
+    fn missing() -> Self {
+        Self(StatusCode::NOT_FOUND, "unknown machine".into())
+    }
+}
+impl From<anyhow::Error> for Error {
+    fn from(error: anyhow::Error) -> Self {
+        eprintln!("machine API: {error:#}");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "machine operation failed".into(),
+        )
+    }
+}
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({"error":self.1}))).into_response()
+    }
+}
+
+type App = Arc<Mutex<Store>>;
+async fn auth(State(key): State<[u8; 32]>, request: Request, next: Next) -> Response {
+    let allowed = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .is_some_and(|(scheme, token)| {
+            scheme.eq_ignore_ascii_case("bearer")
+                && bool::from(key.ct_eq(&Sha256::digest(token.as_bytes())))
+        });
+    if allowed {
+        // A client disconnect must not cancel an accepted mutation between
+        // its SQLite write and its matching process transition.
+        return tokio::spawn(next.run(request))
+            .await
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+    )
+        .into_response()
+}
+async fn list(State(state): State<App>) -> Json<Vec<Status>> {
+    Json(
+        state
+            .lock()
+            .await
+            .machines
+            .values()
+            .map(|m| m.status.clone())
+            .collect(),
+    )
+}
+async fn create(
+    State(state): State<App>,
+    Json(spec): Json<Spec>,
+) -> Result<impl IntoResponse, Error> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.lock().await.create(spec).await?),
+    ))
+}
+async fn inspect(State(state): State<App>, Path(id): Path<i64>) -> Result<Json<Status>, Error> {
+    Ok(Json(
+        state
+            .lock()
+            .await
+            .machines
+            .get(&id)
+            .ok_or_else(Error::missing)?
+            .status
+            .clone(),
+    ))
+}
+async fn replace(
+    State(state): State<App>,
+    Path(id): Path<i64>,
+    Json(spec): Json<Spec>,
+) -> Result<Json<Status>, Error> {
+    let mut state = state.lock().await;
+    state.available()?;
+    let spec = spec.resolve(state.validate)?;
+    let Store { db, machines, .. } = &mut *state;
+    let m = machines.get_mut(&id).ok_or_else(Error::missing)?;
+    if m.live.is_some() {
+        return Err(Error::conflict("stop the machine before editing it"));
+    }
+    sqlx::query("UPDATE machines SET spec=?,state='created',exit_code=NULL WHERE id=?")
+        .bind(serde_json::to_string(&spec).map_err(anyhow::Error::from)?)
+        .bind(id)
+        .execute(&*db)
+        .await
+        .map_err(anyhow::Error::from)?;
+    m.status.command = spec.command.clone();
+    m.status.state = "created".into();
+    m.status.exit_code = None;
+    m.spec = spec;
+    Ok(Json(m.status.clone()))
+}
+async fn remove(State(state): State<App>, Path(id): Path<i64>) -> Result<StatusCode, Error> {
+    let mut state = state.lock().await;
+    state.available()?;
+    let m = state.machines.get(&id).ok_or_else(Error::missing)?;
+    if m.live.is_some() {
+        return Err(Error::conflict("stop the machine before deleting it"));
+    }
+    sqlx::query("DELETE FROM machines WHERE id=?")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(anyhow::Error::from)?;
+    state.machines.remove(&id);
+    // SQLite AUTOINCREMENT keeps a deleted worker ID from being reused.
+    if let Err(error) = std::fs::remove_file(state.locks.join(id.to_string()))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("remove machine {id} worker lock: {error}");
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn logs(State(state): State<App>, Path(id): Path<i64>) -> Result<Vec<u8>, Error> {
+    let state = state.lock().await;
+    Ok(state
+        .machines
+        .get(&id)
+        .ok_or_else(Error::missing)?
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .collect())
+}
+async fn config(
+    State(state): State<App>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, Error> {
+    let state = state.lock().await;
+    Ok(Json(
+        serde_json::to_value(&state.machines.get(&id).ok_or_else(Error::missing)?.spec)
+            .map_err(anyhow::Error::from)?,
+    ))
+}
+async fn action(
+    State(state): State<App>,
+    Path((id, action)): Path<(i64, String)>,
+    body: Bytes,
+) -> Result<Json<Status>, Error> {
+    let mut state = state.lock().await;
+    state.available()?;
+    let Store {
+        db,
+        locks,
+        machines,
+        validate,
+        ..
+    } = &mut *state;
+    let m = machines.get_mut(&id).ok_or_else(Error::missing)?;
+    m.refresh(db, locks).await?;
+    if action != "stdin" && !body.is_empty() {
+        return Err(Error::bad("action takes an empty body"));
+    }
+    if action == "start" || (action == "restart" && m.live.is_none()) {
+        m.start(db, locks).await?;
+        return Ok(Json(m.status.clone()));
+    }
+    let op = match action.as_str() {
+        "pause" => b'p',
+        "resume" => b'r',
+        "stop" | "restart" => b's',
+        "checkpoint" => b'c',
+        "stdin" => b'i',
+        "eof" => b'e',
+        _ => {
+            return Err(Error(
+                StatusCode::NOT_FOUND,
+                "unknown machine action".into(),
+            ));
+        }
+    };
+    let live = m
+        .live
+        .as_ref()
+        .ok_or_else(|| Error::conflict("machine is inactive"))?;
+    if m.status.state == "stopping"
+        || action == "pause" && m.status.state == "paused"
+        || action == "resume" && m.status.state != "paused"
+    {
+        return Err(Error::conflict("operation conflicts with machine state"));
+    }
+    if action == "checkpoint" {
+        let path = m
+            .spec
+            .validate(*validate)?
+            .ok_or_else(|| Error::conflict("start with --save to enable checkpoints"))?;
+        if m.status.state == "paused"
+            || m.spec
+                .cwd
+                .as_deref()
+                .unwrap_or(std::path::Path::new("."))
+                .join(path)
+                .exists()
+        {
+            return Err(Error::conflict(
+                "checkpoint needs a running machine and a new destination",
+            ));
+        }
+    }
+    worker::request(&live.control, op, body.to_vec())
+        .await
+        .map_err(|e| Error::conflict(e.to_string()))?;
+    let new_state = match action.as_str() {
+        "pause" => Some("paused"),
+        "resume" => Some("running"),
+        "stop" | "restart" => Some("stopping"),
+        _ => None,
+    };
+    if let Some(s) = new_state {
+        m.restart = action == "restart";
+        m.record(db, s, None).await?
+    }
+    Ok(Json(m.status.clone()))
+}
+
+pub async fn serve(options: Options, validate: Validator) -> Result<()> {
+    let token = options.token.or(std::env::var("UNKERNEL_API_TOKEN").ok());
+    let generated = token.is_none();
+    let token = match token {
+        Some(t) => t,
+        None => {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes)?;
+            bytes.iter().map(|b| format!("{b:02x}")).collect()
+        }
+    };
+    ensure!(
+        !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()),
+        "API token must contain visible ASCII characters without spaces"
+    );
+    let db = match options.database {
+        Some(path) => path,
+        None => std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|v| PathBuf::from(v).join(".local/state")))
+            .context("set --database or XDG_STATE_HOME")?
+            .join("unkernel/machines.sqlite3"),
+    };
+    let state = Arc::new(Mutex::new(Store::open(&db, validate).await?));
+    let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    let app = Router::new()
+        .route("/v1/machines", get(list).post(create))
+        .route(
+            "/v1/machines/{id}",
+            get(inspect).put(replace).delete(remove),
+        )
+        .route("/v1/machines/{id}/config", get(config))
+        .route("/v1/machines/{id}/logs", get(logs))
+        .route("/v1/machines/{id}/{action}", post(action))
+        .layer(DefaultBodyLimit::max(worker::MAX_INPUT))
+        .layer(middleware::from_fn_with_state(key, auth))
+        .with_state(state.clone());
+    let addr = tokio::net::TcpListener::bind(options.listen).await?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    if generated {
+        eprintln!("Generated API token: {token}")
+    }
+    eprintln!("Machine API listening on http://{}", addr.local_addr()?);
+    let service = axum::serve(addr, app).into_future();
+    tokio::pin!(service);
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let result = loop {
+        tokio::select! {
+            result = &mut service => break result,
+            _ = term.recv() => break Ok(()),
+            _ = interrupt.recv() => break Ok(()),
+            _ = tick.tick() => {
+                let mut state = state.lock().await;
+                let Store { machines, db, locks, .. } = &mut *state;
+                for machine in machines.values_mut().filter(|machine| machine.live.is_some()) {
+                    if let Err(error) = machine.refresh(db, locks).await {
+                        eprintln!("reap machine {}: {error:#}", machine.status.id);
+                    }
+                }
+            }
+        }
+    };
+    // Serialize shutdown with active handlers. Dropping each control sender
+    // closes its worker pipe and terminates the guest even if it was paused.
+    let mut state = state.lock().await;
+    state.closing = true;
+    let Store { machines, db, .. } = &mut *state;
+    for m in machines.values_mut() {
+        if let Some(live) = m.live.take() {
+            let store::Live {
+                mut child,
+                control,
+                drain,
+            } = live;
+            drop(control);
+            let status = child.wait().await?;
+            let _ = drain.await;
+            m.record(db, "exited", Some(worker::code(status))).await?;
+        }
+    }
+    result?;
+    Ok(())
+}
