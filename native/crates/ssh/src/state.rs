@@ -56,6 +56,7 @@ impl State {
         sqlx::raw_sql("CREATE TABLE IF NOT EXISTS ssh_workers (
             slot TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE, api TEXT NOT NULL UNIQUE, token TEXT);
             CREATE TABLE IF NOT EXISTS ssh_placements (fingerprint TEXT PRIMARY KEY, slot TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ssh_guest_owners(owner TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,guest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_registration_policy (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), paused INTEGER NOT NULL CHECK(paused IN (0,1)));
             INSERT OR IGNORE INTO ssh_registration_policy VALUES(1,0);

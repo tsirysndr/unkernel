@@ -67,8 +67,8 @@ async fn snapshot(
         "assigned": r.get::<i64,_>("assigned")
     })).collect::<Vec<Value>>();
     let placements = sqlx::query(
-        "SELECT p.fingerprint,p.slot,r.admitted_at FROM ssh_placements p
-         LEFT JOIN ssh_registrations r USING(fingerprint) WHERE p.fingerprint LIKE ?
+        "SELECT coalesce(g.fingerprint,p.fingerprint) AS fingerprint,p.slot,r.admitted_at,g.guest FROM ssh_placements p LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint
+         LEFT JOIN ssh_registrations r USING(fingerprint) WHERE coalesce(g.fingerprint,p.fingerprint) LIKE ?
          ORDER BY r.admitted_at DESC,p.fingerprint LIMIT 100",
     )
     .bind(&prefix)
@@ -80,7 +80,8 @@ async fn snapshot(
         json!({
             "fingerprint": r.get::<String,_>("fingerprint"),
             "slot": r.get::<String,_>("slot"),
-            "admitted_at": r.get::<Option<i64>,_>("admitted_at")
+            "guest": r.get::<Option<String>,_>("guest"),
+        "admitted_at": r.get::<Option<i64>,_>("admitted_at")
         })
     })
     .collect::<Vec<Value>>();
