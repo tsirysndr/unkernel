@@ -42,11 +42,17 @@ boots directly from `/dev/wda` read-write. BSD and XNU attach writable root
 disks. For XNU APFS, keep the volume UUID file (`IMAGE.uuid`) and
 `kexts.kwkc` beside the root image.
 
-Pass `--data FILE` to keep Alpine or Debian changes across boots. On first
-use, the runner creates a sparse image from `--data-template FILE`, the
-kernel’s bundled template, or `vendor/build/disk/kwdata.kwsparse.gz`, in
-that order. Later boots reuse the file. Add `--snapshot` to discard that
-session’s writes on exit.
+By default, `boot` and `run` open local disk images read-only on the host.
+Guest writes go into a private memory overlay and disappear when the run exits.
+Use `--persist-disks` to write changes back to writable local images. Disks
+attached with `:ro` stay read-only in the guest. The existing `--snapshot`
+flag explicitly selects the default ephemeral mode.
+
+Pass `--data FILE` to attach an Alpine or Debian data disk. If it is missing,
+the runner seeds it from `--data-template FILE`, the kernel’s bundled template,
+or `vendor/build/disk/kwdata.kwsparse.gz`, in that order. By default the new
+disk is temporary. With `--persist-disks`, the runner creates the named file
+and reuses it across boots.
 
 Networking starts inside the Rust process by default (`--net user`). Guests
 get IPv4 over Ethernet, DHCP (`10.0.2.15/24`), a gateway at `10.0.2.2`,
@@ -191,6 +197,31 @@ parked task stacks, memory and dirty disk pages. This mode supports a
 console and local block disks. Network connections, vsock, media devices,
 SMP and guest JIT require further checkpoint support.
 
+## Embedded machine console
+
+Run `target/release/unkernel serve` and open `http://127.0.0.1:7781/`.
+Enter the server’s bearer token to manage machines and type into the guest
+console in the bottom pane. Each running machine can have its own console tab.
+Shutting down a machine closes its tab and clears its terminal scrollback. Use the two layout buttons at the top right to
+show or hide the sidebar and console. The sidebar lists machine definitions, and the
+status line shows the current input mode. Press `?` for keyboard shortcuts.
+The tab remembers a successful sign-in across reloads. Disconnect clears its
+saved token, as does an authentication rejection from the server.
+
+The Rust executable contains the frontend, wterm parser and dependencies.
+To change the UI, use Bun in `native/ui`, then rebuild the executable:
+
+```sh
+(cd native/ui && bun install --frozen-lockfile && bun run build)
+cargo build --release --locked -p unkernel
+```
+
+The React source groups feature components under `src/access`, `src/machines`
+and `src/console`. The shell, sidebar, router and status line live in `src/app`.
+
+Keep `native/ui/bundle` with source changes so a Cargo-only checkout builds the
+same interface. The embedded dependency notices are available at `/ui/licenses`.
+
 ## Machine REST API
 
 Start the Tokio/Axum server with the release binary. By default it binds to
@@ -243,7 +274,7 @@ directory so relative paths remain valid across server restarts. `prepare`,
 | `POST /v1/machines/{id}/stop`, `restart` | Terminate the current run. Restart launches a fresh run of the saved definition after the old one exits. Poll status for completion. For an orderly guest filesystem shutdown, send its power-off command through stdin. |
 | `POST /v1/machines/{id}/checkpoint` | Request capture at the next safe context switch for a guest launched with `--save FILE`. Wait for the completion message in the logs. A definition using `--restore FILE` resumes it. |
 | `POST /v1/machines/{id}/stdin`, `eof` | Queue raw stdin bytes (up to 64 KiB per request) or close stdin. |
-| `GET /v1/machines/{id}/logs` | Read the latest 256 KiB of combined output for the current or last run. Logs live in memory and reset at the next launch. |
+| `GET /v1/machines/{id}/logs` | Read the latest 256 KiB of combined output for the current or last run. The console follows boot output immediately on start or restart. To follow over HTTP, pass `follow=true`, the last `x-log-run` as `run`, and the next byte `offset`. A caught-up request waits up to 20 seconds for new output. Logs live in memory and reset at the next launch. |
 
 Every endpoint requires `Authorization: Bearer TOKEN`. Conflicting lifecycle
 operations return 409. SQLite stores the definitions (including any secret
@@ -265,7 +296,7 @@ ports.
 | `unkernel-api` | Authenticated HTTP lifecycle management, SQLx/SQLite registry and guest process supervision |
 | `unkernel-runtime` | Wasmtime instances, SMP, scheduler, guest JIT and host imports |
 | `unkernel-kernel` | Prepare kernel Wasm with Binaryen and export the scheduler’s unwind memory |
-| `unkernel-disk` | Raw image I/O and the in-memory write overlay for `--snapshot` |
+| `unkernel-disk` | Raw image I/O and ephemeral write overlays |
 | `unkernel-net` | User-mode networking, Wisp, native Tailscale, managed backends and Ethernet framing |
 | `unkernel-vsock` | Guest vsock streams, kwtty loopback forwarding and host-directory exports over 9P2000.L |
 | `unkernel-client` | Guest process, TCP and HTTP client over a Unix control socket |

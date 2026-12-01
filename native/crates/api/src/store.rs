@@ -22,7 +22,13 @@ use tokio::{
 };
 
 pub(crate) type Validator = fn(Vec<String>) -> Result<Option<PathBuf>, String>;
-pub(crate) type Log = Arc<Mutex<VecDeque<u8>>>;
+#[derive(Default)]
+pub(crate) struct Output {
+    pub run: u64,
+    pub end: u64,
+    pub bytes: VecDeque<u8>,
+}
+pub(crate) type Log = Arc<Mutex<Output>>;
 pub(crate) struct Live {
     pub child: Child,
     pub control: mpsc::Sender<worker::Request>,
@@ -42,6 +48,7 @@ pub(crate) struct Machine {
     pub spec: Spec,
     pub live: Option<Live>,
     pub log: Log,
+    pub log_changed: tokio::sync::watch::Sender<()>,
     pub restart: bool,
 }
 
@@ -72,10 +79,16 @@ impl Machine {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let run = getrandom::u64()?;
         let mut child = worker.spawn()?;
         let mut output = child.stderr.take().unwrap();
         let control = worker::control(child.stdin.take().unwrap(), child.stdout.take().unwrap());
-        self.log = Log::default();
+        self.log = Arc::new(Mutex::new(Output {
+            run,
+            ..Default::default()
+        }));
+        self.log_changed.send_replace(());
+        let changed = self.log_changed.clone();
         let log = self.log.clone();
         let drain = tokio::spawn(async move {
             let mut buf = [0; 8192];
@@ -84,9 +97,12 @@ impl Machine {
                     break;
                 }
                 let mut log = log.lock().unwrap();
-                let discard = (log.len() + n).saturating_sub(256 * 1024);
-                log.drain(..discard);
-                log.extend(&buf[..n]);
+                let discard = (log.bytes.len() + n).saturating_sub(256 * 1024);
+                log.bytes.drain(..discard);
+                log.bytes.extend(&buf[..n]);
+                log.end += n as u64;
+                drop(log);
+                changed.send_replace(());
             }
         });
         self.live = Some(Live {
@@ -221,6 +237,7 @@ impl Store {
                     spec,
                     live: None,
                     log: Log::default(),
+                    log_changed: Default::default(),
                     restart: false,
                 },
             );
@@ -257,6 +274,7 @@ impl Store {
                 status: status.clone(),
                 live: None,
                 log: Log::default(),
+                log_changed: Default::default(),
                 restart: false,
             },
         );
