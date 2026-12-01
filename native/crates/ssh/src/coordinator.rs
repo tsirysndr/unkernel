@@ -70,6 +70,9 @@ impl Remote {
                 .header("Authorization", format!("Bearer {}", remote.token))
                 .send_json(&body)
                 .context("SSH coordinator unavailable")?;
+            if response.status() == 503 {
+                anyhow::bail!(super::WORKER_UNAVAILABLE);
+            }
             if response.status() == 429 {
                 let message = response
                     .body_mut()
@@ -162,7 +165,9 @@ async fn place(
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
     let route = c.backend.place_local(&key).await.map_err(|e| {
-        if e.to_string().starts_with("resource limit reached:") {
+        if e.to_string() == super::WORKER_UNAVAILABLE {
+            (StatusCode::SERVICE_UNAVAILABLE, Json(e.to_string())).into_response()
+        } else if e.to_string().starts_with("resource limit reached:") {
             (StatusCode::TOO_MANY_REQUESTS, Json(e.to_string())).into_response()
         } else {
             internal(e).into_response()

@@ -24,6 +24,18 @@ use std::{
     time::Duration,
 };
 
+const WORKER_UNAVAILABLE: &str = "guest worker is unavailable; try again when it is reachable";
+
+fn worker_error(e: ureq::Error) -> anyhow::Error {
+    match e {
+        ureq::Error::Io(_)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound
+        | ureq::Error::Timeout(_) => anyhow::Error::new(e).context(WORKER_UNAVAILABLE),
+        _ => e.into(),
+    }
+}
+
 #[derive(Clone)]
 struct Backend {
     guest_workers: std::collections::HashMap<String, String>,
@@ -341,6 +353,7 @@ impl server::Handler for Client {
                 Err(e) => {
                     let message = e.to_string();
                     let (event, reason) = match message.as_str() {
+                        WORKER_UNAVAILABLE => ("shell_failed", "worker_unavailable"),
                         "SSH shell rate limit reached" => ("rate_limited", "public_key"),
                         "resource limit reached: daily running time" => {
                             ("quota_refused", "daily_running_time")
