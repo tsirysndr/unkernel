@@ -13,8 +13,8 @@ export type GuestMetadata = {
 export type Machine = {
   name: string;
   metadata: GuestMetadata | null;
-  id: number;
-  parent_id: number | null;
+  id: string;
+  parent_id: string | null;
   can_branch: boolean;
   can_open_shell: boolean;
   command: string;
