@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 mod assets;
+mod branch;
 mod preset;
 mod session;
 use anyhow::{Result, ensure};
@@ -46,6 +47,8 @@ enum Command {
         socket: PathBuf,
         url: String,
     },
+    /// Branch the live RAM and disk state of a running guest.
+    Branch(branch::Branch),
     /// Serve the authenticated machine lifecycle REST API.
     Serve(unkernel_api::Options),
     #[command(hide = true)]
@@ -110,6 +113,9 @@ pub struct SessionOptions {
     /// Print per-CPU guest JIT counters on exit.
     #[arg(long)]
     pub stats: bool,
+    /// Enable repeatable live branches (offline single-vCPU interpreter).
+    #[arg(long, conflicts_with = "persist_disks")]
+    pub branchable: bool,
     /// Save a live native checkpoint on SIGUSR1 or the {save} scripted input token.
     #[arg(long, value_name = "FILE")]
     pub save: Option<PathBuf>,
@@ -210,7 +216,25 @@ async fn run(options: Run) -> Result<u8> {
     let session = async {
         let path = assets::local(options.kernel.clone())?;
         let start = Instant::now();
-        let checkpointing = options.session.save.is_some() || options.session.restore.is_some();
+        let checkpointing = options.session.branchable
+            || options.session.save.is_some()
+            || options.session.restore.is_some();
+        let mut socket_dir = None;
+        let branch_socket = if checkpointing {
+            if let Some(socket) = std::env::var_os("UNKERNEL_API_BRANCH_SOCKET") {
+                Some(PathBuf::from(socket))
+            } else if options.session.branchable {
+                let dir = tempfile::tempdir()?;
+                let socket = dir.path().join("branch.sock");
+                socket_dir = Some(dir);
+                Some(socket)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _socket_dir = socket_dir;
         if checkpointing {
             ensure!(
                 options.cpus == 1 && !options.jit && options.session.profile.is_none(),
@@ -363,6 +387,7 @@ async fn run(options: Run) -> Result<u8> {
             stats: stats.clone(),
             snapshot: !options.session.persist_disks,
             checkpoint: unkernel_runtime::checkpoint::Options {
+                branch_socket,
                 save: options.session.save,
                 restore: options.session.restore,
             },
@@ -454,6 +479,10 @@ async fn command() -> Result<std::process::ExitCode> {
                 }
             }
             if ok { 0 } else { 1 }
+        }
+        Command::Branch(options) => {
+            options.run().await?;
+            0
         }
         Command::ApiWorker(worker) => worker.run().await?,
         Command::Serve(options) => {
