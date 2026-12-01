@@ -59,10 +59,9 @@ binary) is left out. `makefs(8)` is OpenBSD's too, FFS only, with shims
 for `pledge`, `unveil`, `scan_scaled` and `srandom_deterministic`
 (`kernel/tools/openbsd-makefs-compat.*`); the port adds `-F specfile`
 (owners, modes, device nodes and symbolic links, as the host user cannot
-`chown` or `mknod`), and fixes two bugs that OpenBSD's `fsck` and kernel
-caught: the `rdroot` disklabel left `d_nsectors` 0 (the kernel refused
-the disk) and FFS2 superblocks left `fs_cpg` 0 (`fsck` said "CPG OUT OF
-RANGE"). The disks are FFS2 with `rdroot` labels (partition a over the
+`chown` or `mknod`), and sets the geometry the kernel and `fsck_ffs` expect:
+`d_nsectors` in the rdroot label, and `fs_cpg` and the dynamic
+rotational-table format in FFS2 superblocks. The disks are FFS2 with `rdroot` labels (partition a over the
 whole image; `minfree=0`, which `rdroot` requires).
 `kernel/tools/openbsd-spec.py` writes the spec: owners and modes from the
 set's tarballs, and the `/dev` nodes with the arm64 majors.
