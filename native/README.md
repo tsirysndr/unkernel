@@ -205,7 +205,9 @@ checkpoint mode. Once the guest is running, choose **Branch machine**.
 The parent continues after capture. The new machine starts in the
 `created` state. Select **Start** to resume its saved RAM, scheduler and disk
 overlays. Each subsequent start of the child resumes that same branch point.
-The child can itself be branched. Each branch owns its checkpoint, so deleting
+You can branch a child immediately, before its first start. The new branch
+shares the saved checkpoint and gets its own disk overlay when started. Branching
+a running child captures its current state. Each branch owns its checkpoint, so deleting
 its parent is safe. Keep the kernel, initrd and backing images available.
 
 From the CLI, set `UNKERNEL_API_TOKEN` and run `unkernel branch 1`.
@@ -294,7 +296,7 @@ directory so relative paths remain valid across server restarts. `prepare`,
 | `GET /v1/machines`, `GET /v1/machines/{id}` | List machines or inspect lifecycle state and last exit code. |
 | `GET /v1/machines/{id}/config` | Read the saved arguments and working directory. |
 | `PUT /v1/machines/{id}`, `DELETE /v1/machines/{id}` | Replace or remove an inactive definition. Guest disk and checkpoint files are retained. |
-| `POST /v1/machines/{id}/branch` | Capture the running guest at its next scheduler safe point. Returns 201 with the child status and parent ID once the checkpoint and definition are saved. An empty body is required. Check `can_branch` in machine status for readiness. |
+| `POST /v1/machines/{id}/branch` | Capture the running guest at its next scheduler safe point, or branch a newly created child from its saved checkpoint. Returns 201 with the child status and parent ID once the checkpoint and definition are saved. An empty body is required. Check `can_branch` in machine status for readiness. |
 | `POST /v1/machines/{id}/start` | Launch the saved command. Running means the host process has been launched. Guest readiness appears in its logs. |
 | `POST /v1/machines/{id}/pause`, `resume` | Suspend or continue the guest process group. |
 | `POST /v1/machines/{id}/stop`, `restart` | Terminate the current run. Restart launches a fresh run of the saved definition after the old one exits. Poll status for completion. For an orderly guest filesystem shutdown, send its power-off command through stdin. |
