@@ -5,6 +5,7 @@ mod branch;
 pub mod checkpoint;
 mod checkpoint_smp;
 mod devices;
+mod freeze;
 use unkernel_net::ethernet;
 mod jit;
 use unkernel_kernel as prepare;
@@ -110,6 +111,9 @@ pub struct Host {
     save_requested: bool,
     park_requested: bool,
     resume_smp: bool,
+    poll_unwind: bool,
+    poll_rewind: bool,
+    restore_cpu: Option<freeze::Cpu>,
     branch_requested: Option<branch::Capture>,
     profile: Option<profile::Profile>,
     input_mask: u32,
@@ -155,6 +159,9 @@ impl Host {
             save_requested: false,
             park_requested: false,
             resume_smp: false,
+            poll_unwind: false,
+            poll_rewind: false,
+            restore_cpu: None,
             branch_requested: None,
             profile: None,
             input_mask: 0,
@@ -237,7 +244,11 @@ impl Host {
             && (self.branch_requested.is_some()
                 || (self.save_requested && self.checkpoint.save.is_some()))
         {
-            b.raise(self.irq.context("missing snapshot IRQ word")?, 1 << 8)?;
+            if self.smp.as_ref().unwrap().generic {
+                self.smp.as_ref().unwrap().freeze.request();
+            } else {
+                b.raise(self.irq.context("missing snapshot IRQ word")?, 1 << 8)?;
+            }
             self.park_requested = true;
         }
         while let Some(path) = self.captures.pop_front() {
@@ -628,20 +639,31 @@ pub fn load_kernel(path: PathBuf) -> Result<CompiledKernel> {
 pub fn load_for_session(path: PathBuf, checkpoint: bool) -> Result<CompiledKernel> {
     let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
     let mut shared = false;
+    let mut generic = false;
     if checkpoint {
         for item in wasmparser::Parser::new(0).parse_all(&bytes) {
-            if let wasmparser::Payload::ImportSection(section) = item? {
-                for import in section.into_imports() {
-                    if let wasmparser::TypeRef::Memory(m) = import?.ty {
-                        shared |= m.shared;
+            match item? {
+                wasmparser::Payload::ImportSection(section) => {
+                    for import in section.into_imports() {
+                        if let wasmparser::TypeRef::Memory(m) = import?.ty {
+                            shared |= m.shared;
+                        }
                     }
                 }
-                break;
+                wasmparser::Payload::ExportSection(section) => {
+                    for export in section {
+                        generic |= export?.name == prepare::CHECKPOINT_COUNTER;
+                    }
+                    break;
+                }
+                _ => {}
             }
         }
     }
     let bytes = if checkpoint && !shared {
         prepare::checkpoint_module(&bytes)?
+    } else if checkpoint && generic {
+        prepare::smp_checkpoint_module(&bytes)?
     } else {
         bytes
     };
@@ -805,14 +827,17 @@ pub fn boot(
         })
         .context("missing RAM import")?;
     if mem_type.is_shared() {
+        let generic = module.get_export(prepare::CHECKPOINT_COUNTER).is_some()
+            && store.data().checkpoint.enabled();
         ensure!(
-            !store.data().checkpoint.enabled()
+            generic
+                || !store.data().checkpoint.enabled()
                 || (module.get_export("kw_resume").is_some()
                     && module.get_export("kw_secondary_resume").is_some()
                     && module
                         .imports()
                         .any(|i| i.module() == "unkernel" && i.name() == "wasm_snapshot_point")),
-            "SMP checkpointing requires a guest kernel with the CPU park and resume protocol"
+            "SMP checkpointing requires kernel park/resume or a checkpoint-prepared module; boot the original SMP kernel to prepare it"
         );
         let pages = u64::from(mib) * 16;
         ensure!(
@@ -827,6 +852,8 @@ pub fn boot(
             .build()?;
         let memory = wasmtime::SharedMemory::new(engine, ty)?;
         store.data_mut().smp = Some(Arc::new(smp::Machine {
+            generic,
+            freeze: Default::default(),
             module: module.clone(),
             memory,
             count: cpus,
