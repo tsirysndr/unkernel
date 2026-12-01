@@ -88,39 +88,54 @@ export function DefinitionJson({
   change,
 }: {
   initial: string;
-  change: (value: string) => void;
+  change?: (value: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const start = useRef(initial);
+  const doc = change ? start.current : initial;
   useEffect(() => {
     const view = new EditorView({
       parent: host.current!,
       state: EditorState.create({
-        doc: start.current,
+        doc,
         extensions: [
           json(),
-          history(),
+
           lineNumbers(),
           drawSelection(),
-          indentOnInput(),
+
           EditorView.lineWrapping,
           EditorView.theme({}, { dark: true }),
           syntaxHighlighting(colors),
-          autocompletion({ override: [complete] }),
-          keymap.of([...completionKeymap, ...historyKeymap, ...defaultKeymap]),
+          change
+            ? [
+                history(),
+                indentOnInput(),
+                autocompletion({ override: [complete] }),
+                keymap.of([
+                  ...completionKeymap,
+                  ...historyKeymap,
+                  ...defaultKeymap,
+                ]),
+                EditorView.updateListener.of((update) => {
+                  if (update.docChanged) change(update.state.doc.toString());
+                }),
+              ]
+            : [EditorState.readOnly.of(true), EditorView.editable.of(false)],
           EditorView.contentAttributes.of({
-            "aria-label": "Machine definition JSON",
+            "aria-label": change
+              ? "Machine definition JSON"
+              : "Saved machine definition JSON",
+            "aria-readonly": String(!change),
+            tabindex: "0",
             role: "textbox",
             "aria-multiline": "true",
             spellcheck: "false",
-          }),
-          EditorView.updateListener.of((update) => {
-            if (update.docChanged) change(update.state.doc.toString());
           }),
         ],
       }),
     });
     return () => view.destroy();
-  }, [change]);
+  }, [change, doc]);
   return <div className="definition-json" ref={host} />;
 }

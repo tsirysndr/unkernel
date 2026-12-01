@@ -129,9 +129,7 @@ export function DefinitionForm({
                 })}
               >
                 <option value="false">Disabled</option>
-                <option value="true">
-                  Enabled · offline, 1 interpreter CPU
-                </option>
+                <option value="true">Enabled · offline interpreter</option>
               </select>
             </label>
             <label>
