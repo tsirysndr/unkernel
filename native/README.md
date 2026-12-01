@@ -354,6 +354,14 @@ Additional SSH gateways contact the coordinator over HTTP and connect directly
 to the selected worker for terminal traffic. A TCP load balancer can distribute
 SSH connections across the gateways.
 
+A gateway-only host can build the standalone executable with
+`cargo build --release -p unkernel-ssh --bin unkernel-gateway`. It supports
+the same `ssh-server` and `join` commands as the full runner. Set `api` to
+the primary worker's private machine API. Running `join` with that same
+URL registers its identity and imports its existing placements using
+`UNKERNEL_API_TOKEN`. Different addresses for the same guest profile
+share the same per-key machine.
+
 For example, use three hosts on an encrypted private network. Use addresses
 reachable from **all gateways** for every machine API, including the primary.
 Install the selected guest's boot assets at the expected paths on every worker.
