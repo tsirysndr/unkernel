@@ -16,6 +16,7 @@ export type Machine = {
   id: number;
   parent_id: number | null;
   can_branch: boolean;
+  can_open_shell: boolean;
   command: string;
   state: string;
   exit_code: number | null;
