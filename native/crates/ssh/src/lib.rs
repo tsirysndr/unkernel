@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
+mod state;
 mod terminal;
+use state::{Connection, State};
 
 use anyhow::{Context, Result, ensure};
 use russh::{
     Channel, ChannelId, MethodKind,
     keys::{Algorithm, HashAlg, PrivateKey, ssh_key::LineEnding},
-    server::{self, Msg, Server as _, Session},
+    server::{self, Msg, Session},
 };
 use std::{
     net::SocketAddr,
@@ -27,6 +29,18 @@ pub struct Options {
     /// Persistent Ed25519 server key. Generated on first use.
     #[arg(long)]
     host_key: Option<PathBuf>,
+    /// Local SQLite database for gateway events and rate limits.
+    #[arg(long)]
+    gateway_database: Option<PathBuf>,
+    /// TCP connection admissions per minute per peer IP (including unauthenticated connections).
+    #[arg(long, default_value_t=60, value_parser=clap::value_parser!(u32).range(1..=60000))]
+    connections_per_minute: u32,
+    /// Interactive shell admissions per minute per verified public key.
+    #[arg(long, default_value_t=20, value_parser=clap::value_parser!(u32).range(1..=60000))]
+    shells_per_minute: u32,
+    /// Minimum stderr tracing level. SQLite records gateway lifecycle events independently.
+    #[arg(long, default_value = "info")]
+    log_level: tracing::level_filters::LevelFilter,
     /// OS image for new keys.
     #[arg(long, default_value="alpine",value_parser=["alpine","debian","freebsd","netbsd","openbsd","xnu"])]
     guest: String,
@@ -50,6 +64,8 @@ struct Backend {
     token: String,
     quota: serde_json::Value,
     http: ureq::Agent,
+    state: State,
+    shells_per_minute: u32,
 }
 fn host_key(path: &Path) -> Result<PrivateKey> {
     if path.exists() {
@@ -78,16 +94,28 @@ fn host_key(path: &Path) -> Result<PrivateKey> {
     }
 }
 pub async fn serve(o: Options) -> Result<()> {
-    let path = match o.host_key {
-        Some(p) => p,
-        None => {
-            let dir = std::env::var_os("XDG_STATE_HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state")))
-                .context("set --host-key")?;
-            dir.join("unkernel/ssh_host_ed25519_key")
-        }
+    use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+    tracing_subscriber::registry()
+        .with(Targets::new().with_target("unkernel_ssh", o.log_level))
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .try_init()
+        .map_err(|e| anyhow::anyhow!("initialize gateway tracing: {e}"))?;
+    let default_path = |name: &str| -> Result<PathBuf> {
+        let dir = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state")))
+            .context("set --host-key and --gateway-database")?;
+        Ok(dir.join("unkernel").join(name))
     };
+    let path = o
+        .host_key
+        .map(Ok)
+        .unwrap_or_else(|| default_path("ssh_host_ed25519_key"))?;
+    let database = o
+        .gateway_database
+        .map(Ok)
+        .unwrap_or_else(|| default_path("ssh-gateway.sqlite3"))?;
+    let state = State::open(&database).await?;
     ensure!(
         matches!(o.api.scheme(), "http" | "https"),
         "expected an HTTP(S) machine API"
@@ -106,6 +134,8 @@ pub async fn serve(o: Options) -> Result<()> {
         _ => 256,
     });
     let backend = Arc::new(Backend {
+        state: state.clone(),
+        shells_per_minute: o.shells_per_minute,
         api: o.api,
         token,
         quota: serde_json::json!({
@@ -125,23 +155,66 @@ pub async fn serve(o: Options) -> Result<()> {
     });
     let listener = tokio::net::TcpListener::bind(o.listen).await?;
     eprintln!("SSH listening on {}", listener.local_addr()?);
-    Gateway(backend).run_on_socket(config, &listener).await?;
-    Ok(())
-}
-struct Gateway(Arc<Backend>);
-impl server::Server for Gateway {
-    type Handler = Client;
-    fn new_client(&mut self, _: Option<SocketAddr>) -> Client {
-        Client {
-            backend: self.0.clone(),
+    tracing::info!(listen=%listener.local_addr()?,connections_per_minute=o.connections_per_minute,shells_per_minute=o.shells_per_minute,"gateway started");
+    let mut cleanup = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        let (socket, peer) = tokio::select! {
+            accepted=listener.accept()=>accepted?,
+            _=cleanup.tick()=>{
+                if let Err(error)=state.prune().await {tracing::error!(%error,"gateway database cleanup failed");}
+                continue;
+            }
+        };
+        let ip = peer.ip().to_canonical().to_string();
+        let admitted = match state.admit("ip", &ip, o.connections_per_minute).await {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::error!(%error,"peer admission unavailable");
+                continue;
+            }
+        };
+        if !admitted {
+            // Coalesce repeat denials so a single peer cannot flood the event log.
+            if state.admit("ip_notice", &ip, 1).await.unwrap_or(false) {
+                state
+                    .connection(peer)
+                    .event("rate_limited", None, None, Some("peer_ip"))
+                    .await;
+            }
+            continue;
+        }
+        let trace = Arc::new(state.connection(peer));
+        let handler = Client {
+            backend: backend.clone(),
+            trace: trace.clone(),
             key: None,
             channel: None,
             task: None,
             size: (24, 80),
-        }
+        };
+        let config = config.clone();
+        tokio::spawn(async move {
+            trace.event("connected", None, None, None).await;
+            let result = async {
+                if config.nodelay {
+                    socket.set_nodelay(true)?;
+                }
+                server::run_stream(config, socket, handler).await?.await
+            }
+            .await;
+            trace
+                .event(
+                    "disconnected",
+                    None,
+                    None,
+                    result.err().map(|_| "transport_closed"),
+                )
+                .await;
+        });
     }
 }
 struct Client {
+    trace: Arc<Connection>,
     backend: Arc<Backend>,
     key: Option<String>,
     channel: Option<Channel<Msg>>,
@@ -164,6 +237,9 @@ impl server::Handler for Client {
     ) -> Result<server::Auth> {
         let fp = key.public_key.fingerprint(HashAlg::Sha256);
         self.key = Some(fp.as_bytes().iter().map(|b| format!("{b:02x}")).collect());
+        self.trace
+            .event("authenticated", self.key.as_deref(), None, None)
+            .await;
         Ok(server::Auth::Accept)
     }
     async fn channel_open_session(
@@ -201,11 +277,38 @@ impl server::Handler for Client {
         let key = self.key.clone().context("missing authenticated key")?;
         let backend = self.backend.clone();
         let size = self.size;
+        let trace = self.trace.clone();
         s.channel_success(id)?;
         self.task = Some(tokio::spawn(async move {
-            let code = match terminal::run(&mut ch, backend, key, size).await {
-                Ok(()) => 0,
+            let result = async {
+                ensure!(
+                    backend
+                        .state
+                        .admit("key", &key, backend.shells_per_minute)
+                        .await?,
+                    "SSH shell rate limit reached"
+                );
+                terminal::run(&mut ch, backend, &key, size, &trace).await
+            }
+            .await;
+            let code = match result {
+                Ok(()) => {
+                    trace.event("shell_closed", Some(&key), None, None).await;
+                    0
+                }
                 Err(e) => {
+                    let message = e.to_string();
+                    let (event, reason) = match message.as_str() {
+                        "SSH shell rate limit reached" => ("rate_limited", "public_key"),
+                        "resource limit reached: daily running time" => {
+                            ("quota_refused", "daily_running_time")
+                        }
+                        "resource limit reached: disk space" => ("quota_refused", "disk"),
+                        "resource limit reached: vCPUs" => ("quota_refused", "cpu"),
+                        "resource limit reached: memory" => ("quota_refused", "memory"),
+                        _ => ("shell_failed", "terminal_or_api_error"),
+                    };
+                    trace.event(event, Some(&key), None, Some(reason)).await;
                     let _ = ch
                         .data_bytes(format!("unkernel: {e}\r\n").into_bytes())
                         .await;
