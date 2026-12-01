@@ -11,6 +11,7 @@ mod terminal;
 use state::{Connection, State};
 
 use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
 use russh::{
     Channel, ChannelId, MethodKind,
     keys::{Algorithm, HashAlg, PrivateKey, ssh_key::LineEnding},
@@ -25,6 +26,7 @@ use std::{
 
 #[derive(Clone)]
 struct Backend {
+    guest_workers: std::collections::HashMap<String, String>,
     guest_scope: Option<String>,
     node_id: Option<String>,
     api: url::Url,
@@ -107,6 +109,7 @@ pub async fn serve(o: Options) -> Result<()> {
         })
     };
     let backend = Arc::new(Backend {
+        guest_workers: o.guest_workers,
         guest_scope: None,
         node_id: None,
         state: state.clone(),
@@ -136,24 +139,36 @@ pub async fn serve(o: Options) -> Result<()> {
     if let Some(addr) = o.coordinator_listen {
         coordinator::listen(addr, backend.clone(), o.connections_per_minute).await?;
     }
+    // Both entry points use the same owner scope, quota and worker pin.
+    let mut profiles = std::collections::HashMap::new();
+    for guest in config::Guest::value_variants() {
+        let value = guest.to_possible_value().expect("guest has a CLI name");
+        let name = value.get_name();
+        let mut profile = (*backend).clone();
+        profile.guest_scope = (name != o.guest).then(|| name.to_owned());
+        profile.quota["guest"] = serde_json::json!(name);
+        profile.quota["memory_mib"] = serde_json::json!(memory(name));
+        profiles.insert(name.to_owned(), Arc::new(profile));
+    }
     let mut listeners = Vec::new();
     listeners.push((
         tokio::net::TcpListener::bind(o.listen).await?,
         backend.clone(),
     ));
     for (guest, addr) in o.guest_listen {
-        let mut scoped = (*backend).clone();
-        scoped.guest_scope = (guest != o.guest).then(|| guest.clone());
-        scoped.quota["guest"] = serde_json::json!(guest);
-        scoped.quota["memory_mib"] = serde_json::json!(memory(&guest));
-        listeners.push((tokio::net::TcpListener::bind(addr).await?, Arc::new(scoped)));
+        listeners.push((
+            tokio::net::TcpListener::bind(addr).await?,
+            profiles[&guest].clone(),
+        ));
     }
     eprintln!("SSH listening on {}", listeners[0].0.local_addr()?);
+    let username_profiles = o.guest_username.then(|| Arc::new(profiles));
     let mut tasks = tokio::task::JoinSet::new();
     for (index, (listener, profile)) in listeners.into_iter().enumerate() {
         tasks.spawn(accept(
             listener,
             profile,
+            username_profiles.clone(),
             config.clone(),
             o.connections_per_minute,
             index == 0,
@@ -162,9 +177,12 @@ pub async fn serve(o: Options) -> Result<()> {
     tasks.join_next().await.context("missing SSH listener")??
 }
 
+type Profiles = Arc<std::collections::HashMap<String, Arc<Backend>>>;
+
 async fn accept(
     listener: tokio::net::TcpListener,
     backend: Arc<Backend>,
+    username_profiles: Option<Profiles>,
     config: Arc<server::Config>,
     connections_per_minute: u32,
     prune_events: bool,
@@ -200,6 +218,7 @@ async fn accept(
         }
         let trace = Arc::new(state.connection(peer));
         let handler = Client {
+            username_profiles: username_profiles.clone(),
             backend: backend.clone(),
             trace: trace.clone(),
             key: None,
@@ -229,6 +248,7 @@ async fn accept(
     }
 }
 struct Client {
+    username_profiles: Option<Profiles>,
     trace: Arc<Connection>,
     backend: Arc<Backend>,
     key: Option<String>,
@@ -247,9 +267,16 @@ impl server::Handler for Client {
     type Error = anyhow::Error;
     async fn auth_publickey(
         &mut self,
-        _: &str,
+        username: &str,
         key: server::VerifiedPublicKey<'_>,
     ) -> Result<server::Auth> {
+        if let Some(profile) = self
+            .username_profiles
+            .as_ref()
+            .and_then(|profiles| profiles.get(username))
+        {
+            self.backend = profile.clone();
+        }
         let fp = key.public_key.fingerprint(HashAlg::Sha256);
         self.key = Some(fp.as_bytes().iter().map(|b| format!("{b:02x}")).collect());
         self.trace
