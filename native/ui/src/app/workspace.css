@@ -110,6 +110,73 @@
   background: var(--accent-surface);
   box-shadow: inset 2px 0 var(--accent);
 }
+.sidebar-machine > a {
+  min-width: 0;
+}
+.sidebar-machine {
+  position: relative;
+  display: block;
+}
+.sidebar nav .sidebar-machine > a {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 4px 8px;
+}
+.sidebar-machine-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sidebar-machine:is(:hover, :focus-within) .sidebar-machine-name {
+  margin-right: 35px;
+}
+.sidebar-specs {
+  grid-column: 2 / -1;
+  display: grid;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.sidebar-specs > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-machine-actions {
+  position: absolute;
+  right: 3px;
+  top: 6px;
+  background: #101010;
+}
+.sidebar-machine-actions {
+  display: flex;
+  visibility: hidden;
+}
+.sidebar-machine:is(:hover, :focus-within) .sidebar-machine-actions {
+  visibility: visible;
+}
+@media (hover: none) {
+  .sidebar-machine-actions {
+    visibility: visible;
+  }
+}
+.sidebar-machine-actions button {
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  padding: 4px;
+}
+.sidebar-machine-actions button:enabled:hover,
+.sidebar-machine-actions button:focus-visible {
+  color: var(--accent);
+}
+.sidebar-machine-actions button:last-child:enabled:hover {
+  color: var(--error);
+}
+.sidebar-machine > [role="alert"] {
+  grid-column: 1 / -1;
+}
 .sidebar svg,
 .toolbar svg,
 .tabs svg,
@@ -227,6 +294,7 @@ td svg {
 .docktools {
   gap: 2px;
 }
+.add-console-tab,
 .docktools button,
 .panelbar button[aria-label] {
   padding: 4px;
@@ -234,6 +302,7 @@ td svg {
   background: none;
   color: #bcbcbc;
 }
+.add-console-tab:hover,
 .docktools button:hover {
   background: #363636;
 }
@@ -245,8 +314,14 @@ td svg {
   display: flex;
   overflow-x: auto;
 }
-.console-tabs button,
-.docktools select {
+.console-picker {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px;
+}
+.console-tabs button {
   background: transparent;
   color: var(--muted);
   font-size: 11px;

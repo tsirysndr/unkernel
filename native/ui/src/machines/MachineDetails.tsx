@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { queries, request } from "../shared/client";
 import { useSetAtom } from "jotai";
@@ -9,8 +9,6 @@ import { openConsoleAtom } from "../console/state";
 import {
   Camera,
   GitBranch,
-  Cpu,
-  Server,
   Pause,
   Play,
   RotateCcw,
@@ -18,8 +16,10 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { machines, machineNumber, isActive, type Machine } from "./api";
+import { machines, isActive, type Machine } from "./api";
 import { MachineBadge } from "./components/MachineBadge";
+import { useBranchMachine } from "./useBranchMachine";
+import { MachineDiagram } from "./components/MachineDiagram";
 import { MachineEditor } from "./components/MachineEditor";
 import { InventoryLink } from "./components/InventoryLink";
 
@@ -54,16 +54,7 @@ export function MachineDetails({ id }: { id: string }) {
       if (op === "delete") await navigate({ to: "/" });
     },
   });
-  const branch = useMutation({
-    mutationFn: async () =>
-      (await (
-        await request("/" + id + "/branch", { method: "POST" })
-      ).json()) as Machine,
-    onSuccess: async (child) => {
-      await queries.invalidateQueries({ queryKey: machines.queryKey });
-      await navigate({ to: "/machines/$id", params: { id: String(child.id) } });
-    },
-  });
+  const branch = useBranchMachine();
   const m = info.data?.find((m) => String(m.id) === id);
   const live = !!m && isActive(m);
   useEffect(() => {
@@ -92,11 +83,32 @@ export function MachineDetails({ id }: { id: string }) {
           "stop",
           ...(running ? ["checkpoint"] : []),
         ];
+  const branchAction = (source: Machine) =>
+    (source.can_branch ||
+      (branch.isPending && branch.variables === source.id)) && (
+      <button
+        className="diagram-branch"
+        type="button"
+        aria-label={"Branch " + source.name}
+        title={
+          source.state === "created"
+            ? "Create a branch from this checkpoint"
+            : "Create a branch from the current RAM and disk state"
+        }
+        disabled={branch.isPending}
+        onClick={() => branch.mutate(source.id)}
+      >
+        <GitBranch aria-hidden="true" />{" "}
+        {branch.isPending && branch.variables === source.id
+          ? "Branching…"
+          : "Branch"}
+      </button>
+    );
   return (
     <div className="page">
       <InventoryLink />
       <div className="heading">
-        <h1>machine-{machineNumber(m.id)}</h1>
+        <h1>{m.name}</h1>
         <MachineBadge state={m.state} />
       </div>
       <nav className="resource-tabs" aria-label="Machine sections">
@@ -136,16 +148,7 @@ export function MachineDetails({ id }: { id: string }) {
               {op}
             </button>
           ))}
-          {["boot", "run"].includes(m.command) && (
-            <button
-              disabled={!m.can_branch || branch.isPending}
-              title="Capture RAM and disk writes from a running guest with live branching enabled"
-              onClick={() => branch.mutate()}
-            >
-              <GitBranch />{" "}
-              {branch.isPending ? "Capturing branch…" : "Branch machine"}
-            </button>
-          )}
+          {section === "definition" && branchAction(m)}
           {stopped && (
             <button onClick={() => setDeleting(true)}>
               <Trash2 />
@@ -177,41 +180,12 @@ export function MachineDetails({ id }: { id: string }) {
               Open console
             </button>
           </div>
-          <div className="topology">
-            <div className="node">
-              <Server />
-              <div>
-                <small>API host</small>
-                <strong>{location.host}</strong>
-              </div>
-            </div>
-            <i aria-hidden="true" />
-            <div className="node">
-              <Cpu />
-              <div>
-                <small>Managed process</small>
-                <strong>machine-{machineNumber(m.id)}</strong>
-              </div>
-            </div>
-          </div>
+          <MachineDiagram
+            machine={m}
+            inventory={info.data ?? []}
+            branchAction={branchAction}
+          />
           <dl className="runtime-facts">
-            {m.parent_id != null && (
-              <div>
-                <dt>Branched from</dt>
-                <dd>
-                  {info.data?.some((parent) => parent.id === m.parent_id) ? (
-                    <Link
-                      to="/machines/$id"
-                      params={{ id: String(m.parent_id) }}
-                    >
-                      machine-{machineNumber(m.parent_id)}
-                    </Link>
-                  ) : (
-                    "machine-" + machineNumber(m.parent_id)
-                  )}
-                </dd>
-              </div>
-            )}
             <div>
               <dt>Command</dt>
               <dd>{m.command}</dd>
