@@ -187,15 +187,22 @@ XNU requires a local macOS root disk and its sidecars.
 
 ## Live checkpoints
 
-For an offline single-vCPU interpreter guest, start with `boot --save FILE`.
+For an offline interpreter guest, start with `boot --save FILE`.
 Send SIGUSR1 to the runner, or include `{save}` in scripted input. At the
-next guest context switch the runner writes a new compressed checkpoint and
+next safe point the runner writes a new compressed checkpoint and
 continues execution. Each run writes its destination once. Resume with `boot --restore FILE` and the same kernel,
 initrd, disk contents, command line and RAM size. Disk writes use private
 overlays during both runs. Each restore begins from the saved CPU state,
 parked task stacks, memory and dirty disk pages. This mode supports a
-console and local block disks. Network connections, vsock, media devices,
-SMP and guest JIT require further checkpoint support.
+console and local block disks. Network connections, vsock, media devices
+and guest JIT require further checkpoint support.
+
+Linux SMP kernels with the guest park/resume protocol support multi-core
+checkpoints. For example, run `unkernel boot --branchable --cpus 2` and
+restore with the same CPU count. Linux parks runnable tasks and brings
+online CPUs to a consistent point before the host captures shared RAM and
+disk overlays. On restore Linux restarts the secondary CPUs and resumes
+the parked tasks. Other guest kernels need the same protocol for SMP capture.
 
 ### Branch a running machine
 
