@@ -15,6 +15,24 @@ pub fn size(w: u32, h: u32) -> (u16, u16) {
     let cols = if w == 0 { 80 } else { w.min(65535) as u16 };
     (rows, cols)
 }
+#[derive(Debug)]
+pub(super) struct ClaimError {
+    pub reason: &'static str,
+    hint: &'static str,
+    status: u16,
+}
+
+impl std::fmt::Display for ClaimError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "machine API returned HTTP {}: {}",
+            self.status, self.hint
+        )
+    }
+}
+impl std::error::Error for ClaimError {}
+
 impl Backend {
     async fn check_state(self: &Arc<Self>, key: &str) -> Result<()> {
         let api = self.clone();
@@ -44,12 +62,36 @@ impl Backend {
             .header("Authorization", format!("Bearer {}", self.token))
             .send_json(&self.quota)?;
         let status = reply.status();
-        let body: serde_json::Value = reply.body_mut().read_json()?;
-        ensure!(
-            status.is_success(),
-            "{}",
-            body["error"].as_str().unwrap_or("machine API unavailable")
-        );
+        if !status.is_success() {
+            let (reason, hint) = match status.as_u16() {
+                401 | 403 => (
+                    "api_access_denied",
+                    "check that UNKERNEL_API_TOKEN matches the running machine API token",
+                ),
+                404 => (
+                    "ssh_api_missing",
+                    "check the gateway API address and run unkernel serve from a release with SSH machine support",
+                ),
+                _ => {
+                    if let Ok(body) = reply.body_mut().read_json::<serde_json::Value>() {
+                        if let Some(message) = body["error"].as_str() {
+                            bail!("{message}");
+                        }
+                    }
+                    ("api_request_failed", "SSH machine request failed")
+                }
+            };
+            return Err(ClaimError {
+                reason,
+                hint,
+                status: status.as_u16(),
+            }
+            .into());
+        }
+        let body: serde_json::Value = reply
+            .body_mut()
+            .read_json()
+            .context("expected a JSON response from the SSH machine API")?;
         Ok(body["id"]
             .as_str()
             .context("machine API omitted ID")?
