@@ -279,7 +279,10 @@ Clients connect with `ssh -p 2223 ssh.example.com` and authenticate directly wit
 The first interactive shell request for a verified public key starts a private
 Alpine Linux machine. All SSH usernames for that key reach the same machine.
 Each connection opens a fresh guest PTY. Disconnecting leaves the guest running.
-A later connection restarts a stopped guest with its saved disk. SQLite stores
+A later connection restarts a stopped guest. XNU starts each boot from the shared
+read-only root image and keeps writes in a per-boot memory overlay. SSH reconnects
+to a running XNU guest retain those writes. Linux and BSD guests keep their
+private disks across boots. SQLite stores
 key ownership and daily usage on the API host. The private disk lives beside
 the machine database in its `.workers` directory.
 
