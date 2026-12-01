@@ -15,6 +15,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 9] = b"KWNATIVE\x02";
+const HOST_MAGIC: &[u8; 9] = b"KWNATIVE\x03";
 const CHUNK: usize = 1 << 20;
 
 #[derive(Serialize, Deserialize)]
@@ -33,7 +34,12 @@ struct State {
 
 // Called synchronously from wasm_snapshot_point. The guest has claimed every
 // secondary CPU and parked its tasks; RAM contains their restart contexts.
-fn save(h: &Host, ram: &Ram<'_>, path: &Path) -> Result<()> {
+pub(crate) fn save(
+    h: &Host,
+    ram: &Ram<'_>,
+    path: &Path,
+    cpus: Option<&[crate::freeze::Cpu]>,
+) -> Result<()> {
     let m = h.smp.as_ref().context("missing shared memory")?;
     let state = State {
         kernel: h.checkpoint_kernel,
@@ -47,14 +53,19 @@ fn save(h: &Host, ram: &Ram<'_>, path: &Path) -> Result<()> {
         console_size: h.console_size,
         init_pos: h.init_pos,
     };
-    crate::checkpoint::publish(path, MAGIC, &postcard::to_allocvec(&state)?, |out| {
+    let (magic, meta) = if let Some(cpus) = cpus {
+        (HOST_MAGIC, postcard::to_allocvec(&(state, cpus))?)
+    } else {
+        (MAGIC, postcard::to_allocvec(&state)?)
+    };
+    crate::checkpoint::publish(path, magic, &meta, |out| {
         for at in (0..ram.len()).step_by(CHUNK) {
             out.write_all(&ram.bytes(at, CHUNK.min(ram.len() - at))?)?;
         }
         for disk in &h.disks {
             disk.save_overlay(out)?;
         }
-        Ok(())
+        crate::checkpoint::save_transport(h, out)
     })
 }
 
@@ -75,7 +86,7 @@ pub(crate) fn point(h: &mut Host, ram: &Ram<'_>, errno: i32, blocker: usize) -> 
         let result = if errno != 0 {
             Err(refused())
         } else {
-            save(h, ram, &branch.destination)
+            save(h, ram, &branch.destination, None)
         };
         failed = result.is_err();
         let _ = branch.reply.send(result);
@@ -86,7 +97,7 @@ pub(crate) fn point(h: &mut Host, ram: &Ram<'_>, errno: i32, blocker: usize) -> 
         let result = if errno != 0 {
             Err(refused())
         } else {
-            save(h, ram, path)
+            save(h, ram, path, None)
         };
         match result {
             Ok(()) => h.checkpoint.save = None,
@@ -102,7 +113,12 @@ pub(crate) fn point(h: &mut Host, ram: &Ram<'_>, errno: i32, blocker: usize) -> 
 pub(crate) fn restore(h: &mut Host, path: &Path) -> Result<()> {
     let m = h.smp.as_ref().context("missing shared RAM")?;
     let mut input = GzDecoder::new(File::open(path)?);
-    let state: State = crate::checkpoint::read_state(&mut input, MAGIC)?;
+    let (state, cpus): (State, Vec<crate::freeze::Cpu>) = if m.generic {
+        crate::checkpoint::read_state(&mut input, HOST_MAGIC)?
+    } else {
+        (crate::checkpoint::read_state(&mut input, MAGIC)?, vec![])
+    };
+    let generic = m.generic;
     ensure!(
         state.cpus == m.count,
         "checkpoint vCPU count mismatch (saved {}, requested {})",
@@ -133,11 +149,11 @@ pub(crate) fn restore(h: &mut Host, path: &Path) -> Result<()> {
     for disk in &mut h.disks {
         disk.restore_overlay(&mut input)?;
     }
-    ensure!(
-        input.read(&mut buf[..1])? == 0,
-        "unexpected trailing checkpoint data"
-    );
-    ram.set_word(h.irq.context("missing primary IRQ word")?, 0)?;
+
+    if !generic {
+        ram.set_word(h.irq.context("missing primary IRQ word")?, 0)?;
+    }
+    crate::checkpoint::restore_transport(h, &mut input)?;
     h.boot = Instant::now()
         .checked_sub(Duration::from_nanos(state.elapsed_ns))
         .context("invalid guest uptime")?;
@@ -145,6 +161,34 @@ pub(crate) fn restore(h: &mut Host, path: &Path) -> Result<()> {
     h.console_size = state.console_size;
     h.resized = true;
     h.init_pos = state.init_pos;
-    h.resume_smp = true;
+    if generic {
+        ensure!(
+            cpus.iter().filter(|c| c.id == 0).count() == 1,
+            "checkpoint has no unique primary CPU"
+        );
+        let mut ids = std::collections::HashSet::new();
+        ensure!(
+            cpus.iter().all(|cpu| cpu.id >= 0
+                && (cpu.id as u32) < state.cpus
+                && ids.insert(cpu.id)
+                && (cpu.id == 0) == cpu.idle.is_none()),
+            "invalid CPU set in checkpoint"
+        );
+        for cpu in cpus {
+            if cpu.id == 0 {
+                h.restore_cpu = Some(cpu);
+            } else {
+                let idle = cpu
+                    .idle
+                    .context("secondary checkpoint lacks an idle thread")?;
+                ensure!(
+                    crate::smp::start_with_state(h, cpu.id, idle, Some(cpu))? == 0,
+                    "could not restore secondary CPU"
+                );
+            }
+        }
+    } else {
+        h.resume_smp = true;
+    }
     Ok(())
 }

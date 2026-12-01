@@ -10,7 +10,7 @@ const shared =
 export const commandOptions: Record<string, string[]> = {
   boot: [...shared, "os", "distro", "user"],
   run: [...shared, "no-jit", "append", "initrd", "disk", "net-socket"],
-  prepare: ["output"],
+  prepare: ["output", "smp-checkpoint"],
   precompile: [],
   exec: ["socket", "user", "cwd", "pty", "session", "attach"],
   fetch: ["socket"],

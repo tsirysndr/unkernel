@@ -179,13 +179,24 @@ pub fn prepare_for_boot(path: PathBuf) -> Result<PathBuf> {
 }
 
 fn prepared(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
-    let dir = Path::new("vendor/build/native/prepared-v1");
+    cached_prepare(path, bytes, false)
+}
+fn cached_prepare(path: &Path, bytes: &[u8], smp_checkpoint: bool) -> Result<PathBuf> {
+    let dir = Path::new(if smp_checkpoint {
+        "vendor/build/native/checkpoint-smp-v1"
+    } else {
+        "vendor/build/native/prepared-v1"
+    });
     fs::create_dir_all(dir)?;
     let output = dir.join(format!("{:x}.wasm", Sha256::digest(bytes)));
     if !output.is_file() {
         eprintln!("Preparing {} for Wasmtime", path.display());
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        temp.write_all(&prepare::prepare(path)?)?;
+        temp.write_all(&if smp_checkpoint {
+            prepare::prepare_smp(path)?
+        } else {
+            prepare::prepare(path)?
+        })?;
         temp.persist(&output)?;
     }
     Ok(output)
@@ -471,7 +482,15 @@ impl Boot {
                 .push_str(&format!(" kw.user={user}"));
         }
         if !info.prepared {
-            kernel = prepared(&kernel, &bytes)?;
+            kernel = cached_prepare(
+                &kernel,
+                &bytes,
+                info.shared
+                    && info.os != Os::Linux
+                    && (self.session.branchable
+                        || self.session.save.is_some()
+                        || self.session.restore.is_some()),
+            )?;
         }
         let net = self.net.unwrap_or(
             if self.session.branchable
