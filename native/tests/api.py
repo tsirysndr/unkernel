@@ -161,6 +161,41 @@ def test(root):
         assert connection.execute("select count(*) from machines").fetchone() == (0,)
 
 
+def test_inventory(root):
+    db = root / "legacy.sqlite3"
+    image = root / "base.img"
+    image.write_bytes(bytes(8192))
+    spec = {"command":"boot", "args":["--os", "freebsd", "--data", str(image)], "cwd": str(root)}
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE machines(id INTEGER PRIMARY KEY AUTOINCREMENT, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER)")
+        connection.execute("INSERT INTO machines(spec,state) VALUES(?, 'created')", (json.dumps(spec),))
+    db.chmod(0o600)
+    server = Server(db)
+    try:
+        old = server.call("GET", "/1")
+        assert re.fullmatch(r"[a-z]+_[a-z]+", old["name"])
+        meta = old["metadata"]
+        assert (meta["os"], meta["memory_mib"], meta["cpus"]) == ("FreeBSD", 1024, 1)
+        assert meta["disks"] == [{"name":"freebsd.img","bytes":None},{"name":"base.img","bytes":8192}]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            new = list(pool.map(lambda _: server.call("POST", body={}, status=201), range(12)))
+        assert len({m["name"] for m in [old,*new]}) == 13
+        assert new[0]["metadata"]["distro"] == "alpine"
+        run = server.call("PUT", "/1", {"command":"run", "cwd":str(root),
+                          "args":["guest.wasm", "--mem=512", "--cpus", "3", "--disk=base.img:ro",
+                                  "--disk", "https://host.test/disk.raw?signature=secret"]})
+        assert run["name"] == old["name"]
+        assert run["metadata"] == {"os":None, "distro":None, "memory_mib":512, "cpus":3,
+                                  "disks":[{"name":"base.img","bytes":8192},{"name":"disk.raw","bytes":None}]}
+    finally:
+        server.close()
+    server = Server(db)
+    try:
+        assert [(m["id"],m["name"]) for m in server.call("GET")] == sorted((m["id"],m["name"]) for m in [old,*new])
+    finally:
+        server.close()
+
+
 def test_live_branch(root):
     db = root / "branches.sqlite3"
     disk = root / "shared.img"
@@ -232,4 +267,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         test(Path(temp))
         test_live_branch(Path(temp))
+        test_inventory(Path(temp))
     print("Passed auth, lifecycle, SQLite persistence, checkpoint restore and crash cleanup")
