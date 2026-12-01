@@ -228,8 +228,9 @@ requires a new output filename.
 
 Run `target/release/unkernel serve` and open `http://127.0.0.1:7781/`.
 Enter the server’s bearer token to manage machines and type into the guest
-console in the bottom pane. Each running machine can have its own console tab.
-Shutting down a machine closes its tab and clears its terminal scrollback. Use the two layout buttons at the top right to
+console in the bottom pane. Use **+** beside the console tabs to open another view. When multiple
+machines are active, select the machine to attach. Tabs attached to the same
+machine share its guest console. Shutting down a machine closes its tabs. Use the two layout buttons at the top right to
 show or hide the sidebar and console. The sidebar lists machine definitions, and the
 status line shows the current input mode. Press `?` for keyboard shortcuts.
 The tab remembers a successful sign-in across reloads. Disconnect clears its
