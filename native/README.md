@@ -354,7 +354,13 @@ or select `alpine`, `freebsd`, `openbsd`, `netbsd`, or `xnu` the same way.
 Other usernames use the listener’s configured guest. Username and listener
 selection reconnect the same key to the same guest for that OS.
 To restrict an OS to a registered worker, set
-`guest-worker = ["xnu=WORKER_ID"]` using its 32-character database identity.
+`guest-worker = ["xnu=WORKER_ID"]` using its 32-character database identity. Repeat the OS with
+additional worker identities to allow any of them to host new guests.
+
+Use `unkernel join WORKER_URL --weight 2` on the coordinator to give a worker
+twice the placement weight of a default worker. Among eligible workers the
+coordinator minimizes assigned guests divided by weight. Rejoining without
+`--weight` preserves the saved value.
 
 ### Multiple workers and SSH gateways
 

@@ -47,8 +47,8 @@ def check(root, template):
             login(root, port, "alice")
             args = [RUNNER, "join", worker.url.removesuffix("/v1/machines"), "--config", root / "gateway.toml"]
             env = dict(os.environ, UNKERNEL_API_TOKEN=primary.token, UNKERNEL_WORKER_TOKEN=worker.token)
-            for _ in range(2):
-                subprocess.run(args, env=env, check=True)
+            subprocess.run([*args, "--weight", "2"], env=env, check=True)
+            subprocess.run(args, env=env, check=True)
             login(root, port, "bob")
             assert len(primary.call("GET")) == len(worker.call("GET")) == 1
         with socket.socket() as sock:
@@ -67,6 +67,7 @@ def check(root, template):
                 admin(admin_addr, credential, expected=401)
                 admin(admin_addr, credential, "registrations", True, expected=401)
             snapshot = admin(admin_addr, admin_token)
+            assert {w["slot"] == "primary": w["weight"] for w in snapshot["workers"]} == {True: 1, False: 2}
             assert snapshot["registered"] == 2 and len(snapshot["workers"]) == 2
             assert all(t not in json.dumps(snapshot) for t in (secret, worker.token, primary.token, admin_token))
             fp = snapshot["placements"][0]["fingerprint"]
@@ -140,6 +141,13 @@ def check(root, template):
             assert "worker is unavailable" in ssh(root, port, "paused").stdout
             assert ssh(root, port, "alice").returncode != 0
             assert len(primary.call("GET")) == 3
+        with sqlite3.connect(root / "gateway.sqlite") as db:
+            primary_id, = db.execute("SELECT identity FROM ssh_workers WHERE slot='primary'").fetchone()
+        with gateway(primary, root, template, "--guest-worker", f"alpine={worker_id}",
+                     "--guest-worker", f"alpine={primary_id}") as port:
+            login(root, port, "paused")
+            login(root, port, "alice")
+            assert len(primary.call("GET")) == 4
         # A disconnected gateway must not fall back to its own machine database.
         with gateway(primary, edge, template, "--coordinator", "http://" + coord,
                      "--host-key", root / "host", cluster_token=secret) as edge_port:
