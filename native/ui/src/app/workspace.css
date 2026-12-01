@@ -133,12 +133,10 @@
 }
 .sidebar-specs {
   grid-column: 2 / -1;
-  display: grid;
+  min-width: 0;
   font-size: 10px;
   line-height: 1.5;
   color: var(--muted);
-}
-.sidebar-specs > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
