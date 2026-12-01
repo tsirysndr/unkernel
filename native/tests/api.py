@@ -161,7 +161,60 @@ def test(root):
         assert connection.execute("select count(*) from machines").fetchone() == (0,)
 
 
+def test_live_branch(root):
+    db = root / "branches.sqlite3"
+    disk = root / "shared.img"
+    disk.write_bytes(bytes(65536))
+    disk.chmod(0o444)
+    server = Server(db)
+    try:
+        parent = "/" + str(server.call("POST", body={"options": {
+            "branchable": True, "distro": "none", "data": str(disk)}}, status=201)["id"])
+        server.call("POST", parent + "/branch", status=409)
+        server.call("POST", parent + "/start")
+        server.wait(parent + "/logs", lambda b: b"unkernel base shell" in b)
+        server.call("POST", parent + "/stdin", b"v=before; printf ABC | dd of=/dev/wda bs=1 count=3 2>/dev/null && echo DISK_'READY'\n")
+        server.wait(parent + "/logs", lambda b: b"\nDISK_READY" in b)
+        child = server.call("POST", parent + "/branch", status=201)
+        assert child["parent_id"] == int(parent[1:]) and child["state"] == "created"
+        child = "/" + str(child["id"])
+        server.call("POST", parent+"/stdin", b"v=after; printf XYZ | dd of=/dev/wda bs=1 count=3 2>/dev/null; echo PARENT_'CHANGED'\n")
+        server.wait(parent + "/logs", lambda b: b"\nPARENT_CHANGED" in b)
+        server.call("POST", child + "/start")
+        cmd = b'echo "STATE_${v}_$(dd if=/dev/wda bs=1 count=3 2>/dev/null)"\n'
+        server.call("POST", child+"/stdin", cmd)
+        server.wait(child+"/logs", lambda b: b"\nSTATE_before_ABC" in b)
+        server.call("POST", child+"/stdin", b"v=child; printf DEF | dd of=/dev/wda bs=1 count=3 2>/dev/null; echo CHILD_'CHANGED'\n")
+        server.wait(child+"/logs", lambda b: b"\nCHILD_CHANGED" in b)
+        server.call("POST", parent+"/stdin", cmd)
+        server.wait(parent+"/logs", lambda b: b"\nSTATE_after_XYZ" in b)
+        cli = subprocess.run([RUNNER, "branch", child[1:], "--api", server.url.split("/v1/")[0]],
+                             env=dict(os.environ, UNKERNEL_API_TOKEN=server.token),
+                             capture_output=True, check=True, timeout=45)
+        grandchild = "/" + str(json.loads(cli.stdout)["id"])
+        for path in (parent,child):
+            server.call("POST", path+"/stop")
+            server.wait(path, lambda m: m["state"]=="exited")
+            server.call("DELETE", path, status=204)
+        assert not any(disk.read_bytes())
+    finally:
+        server.close()
+    server = Server(db)
+    try:
+        assert server.call("GET", grandchild)["parent_id"] == int(child[1:])
+        server.call("POST", grandchild+"/start")
+        server.call("POST", grandchild+"/stdin", cmd)
+        server.wait(grandchild+"/logs", lambda b: b"\nSTATE_child_DEF" in b)
+        server.call("POST", grandchild+"/stop")
+        server.wait(grandchild, lambda m: m["state"]=="exited")
+        server.call("DELETE", grandchild,status=204)
+        assert not list(Path(str(db)+".workers").glob("branch-*/state.kw"))
+    finally:
+        server.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         test(Path(temp))
+        test_live_branch(Path(temp))
     print("Passed auth, lifecycle, SQLite persistence, checkpoint restore and crash cleanup")

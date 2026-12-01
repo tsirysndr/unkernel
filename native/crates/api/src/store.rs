@@ -30,6 +30,7 @@ pub(crate) struct Output {
 }
 pub(crate) type Log = Arc<Mutex<Output>>;
 pub(crate) struct Live {
+    pub sockets: tempfile::TempDir,
     pub child: Child,
     pub control: mpsc::Sender<worker::Request>,
     pub drain: tokio::task::JoinHandle<()>,
@@ -38,6 +39,8 @@ pub(crate) struct Live {
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct Status {
     pub id: i64,
+    pub parent_id: Option<i64>,
+    pub can_branch: bool,
     pub command: String,
     pub state: String,
     pub exit_code: Option<u8>,
@@ -53,6 +56,16 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
+    pub fn status(&self) -> Status {
+        let mut status = self.status.clone();
+        status.can_branch = status.state == "running"
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|live| live.sockets.path().join("branch.sock").exists());
+        status
+    }
+
     pub async fn record(&mut self, db: &SqlitePool, state: &str, code: Option<u8>) -> Result<()> {
         sqlx::query("UPDATE machines SET state=?, exit_code=? WHERE id=?")
             .bind(state)
@@ -66,6 +79,7 @@ impl Machine {
     }
 
     fn spawn(&mut self, locks: &Path) -> Result<()> {
+        let sockets = tempfile::tempdir()?;
         let mut worker = Command::new(std::env::current_exe()?);
         worker
             .arg("api-worker")
@@ -76,6 +90,10 @@ impl Machine {
             .current_dir(self.spec.cwd.as_deref().unwrap_or(Path::new(".")))
             .process_group(0)
             .env_remove("UNKERNEL_API_TOKEN")
+            .env(
+                "UNKERNEL_API_BRANCH_SOCKET",
+                sockets.path().join("branch.sock"),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -106,6 +124,7 @@ impl Machine {
             }
         });
         self.live = Some(Live {
+            sockets,
             child,
             control,
             drain,
@@ -217,9 +236,10 @@ impl Store {
             .connect_with(SqliteConnectOptions::new().filename(path))
             .await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS machines(id INTEGER PRIMARY KEY AUTOINCREMENT, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER)").execute(&db).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS branches(machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE, parent_id INTEGER NOT NULL, checkpoint TEXT NOT NULL UNIQUE)").execute(&db).await?;
         sqlx::query("UPDATE machines SET state='interrupted',exit_code=NULL WHERE state IN ('running','paused','stopping')").execute(&db).await?;
         let mut machines = BTreeMap::new();
-        for row in sqlx::query("SELECT id,spec,state,exit_code FROM machines")
+        for row in sqlx::query("SELECT id,spec,state,exit_code,parent_id FROM machines LEFT JOIN branches ON machine_id=id")
             .fetch_all(&db)
             .await?
         {
@@ -230,6 +250,8 @@ impl Store {
                 Machine {
                     status: Status {
                         id,
+                        can_branch: false,
+                        parent_id: row.try_get("parent_id")?,
                         command: spec.command.clone(),
                         state: row.try_get("state")?,
                         exit_code: row.try_get::<Option<i64>, _>("exit_code")?.map(|v| v as u8),
@@ -252,16 +274,33 @@ impl Store {
         })
     }
 
-    pub async fn create(&mut self, spec: Spec) -> Result<Status, Error> {
+    pub async fn create(
+        &mut self,
+        spec: Spec,
+        branch: Option<(i64, &str)>,
+    ) -> Result<Status, Error> {
         self.available()?;
         let spec = spec.resolve(self.validate)?;
+        let mut tx = self.db.begin().await.map_err(anyhow::Error::from)?;
         let id = sqlx::query("INSERT INTO machines(spec,state) VALUES(?,'created')")
             .bind(serde_json::to_string(&spec).map_err(anyhow::Error::from)?)
-            .execute(&self.db)
+            .execute(&mut *tx)
             .await
             .map_err(anyhow::Error::from)?
             .last_insert_rowid();
+        if let Some((parent, checkpoint)) = branch {
+            sqlx::query("INSERT INTO branches(machine_id,parent_id,checkpoint) VALUES(?,?,?)")
+                .bind(id)
+                .bind(parent)
+                .bind(checkpoint)
+                .execute(&mut *tx)
+                .await
+                .map_err(anyhow::Error::from)?;
+        }
+        tx.commit().await.map_err(anyhow::Error::from)?;
         let status = Status {
+            can_branch: false,
+            parent_id: branch.map(|(id, _)| id),
             id,
             command: spec.command.clone(),
             state: "created".into(),
