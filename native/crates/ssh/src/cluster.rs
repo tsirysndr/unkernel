@@ -31,7 +31,8 @@ struct Inventory {
 fn client() -> ureq::Agent {
     ureq::Agent::config_builder()
         .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(5)))
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .new_agent()
 }
@@ -197,11 +198,13 @@ impl Backend {
             });
         }
         let mut unavailable = 0;
+        let mut slow = 0;
         let mut eligible = Vec::new();
         while let Some(result) = probes.join_next().await {
             match result? {
                 Ok(slot) => eligible.push(slot),
                 Err(error) => {
+                    slow += usize::from(error.to_string() == super::WORKER_SLOW);
                     unavailable += usize::from(error.to_string() == super::WORKER_UNAVAILABLE);
                     tracing::debug!(%error,"worker admission probe failed");
                 }
@@ -209,6 +212,9 @@ impl Backend {
         }
         if self.reserve_first_machine(key, &eligible).await? {
             return self.assigned(key).await?.context("missing reserved worker");
+        }
+        if slow > 0 && slow + unavailable == probe_count {
+            bail!(super::WORKER_SLOW);
         }
         if probe_count > 0 && unavailable == probe_count {
             bail!(super::WORKER_UNAVAILABLE);
