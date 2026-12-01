@@ -397,6 +397,18 @@ dialog {
 dialog::backdrop {
   background: #000b;
 }
+.delete-dialog {
+  padding: clamp(16px, 5vw, 24px);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.delete-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 20px;
+}
 dialog dl {
   padding: 12px 18px;
 }
