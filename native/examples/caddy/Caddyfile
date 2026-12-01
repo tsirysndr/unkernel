@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+# Requires Caddy with github.com/mholt/caddy-l4.
+{
+	layer4 {
+		:2223 {
+			route {
+				proxy 127.0.0.1:2222
+			}
+		}
+	}
+}
