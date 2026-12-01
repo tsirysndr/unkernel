@@ -56,6 +56,8 @@ pub(crate) enum BranchSource {
 
 pub(crate) struct Machine {
     row_id: i64,
+    ssh_account: bool,
+    next_charge: Option<tokio::time::Instant>,
     checkpoint: Option<String>,
     pub status: Status,
     pub spec: Spec,
@@ -184,6 +186,11 @@ impl Machine {
         if self.live.is_some() {
             return Err(Error::conflict("machine is already active"));
         }
+        if self.ssh_account {
+            crate::ssh::charge(db, self.row_id, 1).await?;
+            self.next_charge =
+                Some(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
+        }
         self.record(db, "running", None).await?;
         if let Err(e) = self.spawn(locks) {
             self.record(db, "exited", Some(1)).await?;
@@ -206,6 +213,21 @@ impl Machine {
                 self.start(db, locks)
                     .await
                     .map_err(|e| anyhow::anyhow!(e.1))?;
+            }
+        } else if let Some(next) = self.next_charge
+            && tokio::time::Instant::now() >= next
+            && self.status.state != "stopping"
+        {
+            let seconds = 1 + next.elapsed().as_secs();
+            if crate::ssh::charge(db, self.row_id, seconds as i64)
+                .await
+                .is_err()
+            {
+                worker::request(&live.control, b's', vec![]).await?;
+                self.restart = false;
+                self.record(db, "stopping", None).await?;
+            } else {
+                self.next_charge = Some(next + std::time::Duration::from_secs(seconds));
             }
         }
         Ok(())
@@ -318,6 +340,7 @@ impl Store {
             .await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS machines(id INTEGER PRIMARY KEY AUTOINCREMENT, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER)").execute(&db).await?;
         crate::names::migrate(&db).await?;
+        crate::ssh::migrate(&db).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS branches(machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE, parent_id INTEGER NOT NULL, checkpoint TEXT NOT NULL UNIQUE)").execute(&db).await?;
         let mut tx = db.begin().await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS machine_ids(row_id INTEGER PRIMARY KEY, public_id TEXT NOT NULL DEFAULT (lower(hex(randomblob(32)))))").execute(&mut *tx).await?;
@@ -330,7 +353,7 @@ impl Store {
         tx.commit().await?;
         sqlx::query("UPDATE machines SET state='interrupted',exit_code=NULL WHERE state IN ('running','paused','stopping')").execute(&db).await?;
         let mut machines = BTreeMap::new();
-        for row in sqlx::query("SELECT id,name,spec,state,exit_code,m.public_id,p.public_id AS parent_public_id,checkpoint FROM machines JOIN machine_ids m ON m.row_id=id LEFT JOIN branches ON machine_id=id LEFT JOIN machine_ids p ON p.row_id=parent_id")
+        for row in sqlx::query("SELECT EXISTS(SELECT 1 FROM ssh_accounts WHERE machine_id=machines.id) AS ssh_account,id,name,spec,state,exit_code,m.public_id,p.public_id AS parent_public_id,checkpoint FROM machines JOIN machine_ids m ON m.row_id=id LEFT JOIN branches ON machine_id=id LEFT JOIN machine_ids p ON p.row_id=parent_id")
             .fetch_all(&db)
             .await?
         {
@@ -340,6 +363,8 @@ impl Store {
                 id,
                 Machine {
                     row_id: id,
+                    ssh_account:row.try_get("ssh_account")?,
+                    next_charge:None,
                     checkpoint: row.try_get("checkpoint")?,
                     status: Status {
                         name: row.try_get("name")?,
@@ -375,6 +400,7 @@ impl Store {
         &mut self,
         spec: Spec,
         branch: Option<(String, i64, &str)>,
+        ssh: Option<(&str, &str, u64, u32)>,
     ) -> Result<Status, Error> {
         self.available()?;
         let spec = spec.resolve(self.validate)?;
@@ -394,6 +420,10 @@ impl Store {
                 .await
                 .map_err(anyhow::Error::from)?;
         }
+        if let Some((key, guest, size, seconds)) = ssh {
+            sqlx::query("INSERT INTO ssh_accounts(fingerprint,machine_id,guest,disk_bytes,daily_seconds) VALUES(?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET machine_id=excluded.machine_id")
+                .bind(key).bind(id).bind(guest).bind(size as i64).bind(seconds).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
+        }
         let public_id = assign_public_id(&mut tx, id).await?;
         let name = crate::names::assign(&mut tx, id).await?;
         tx.commit().await.map_err(anyhow::Error::from)?;
@@ -412,6 +442,8 @@ impl Store {
             id,
             Machine {
                 row_id: id,
+                ssh_account: ssh.is_some(),
+                next_charge: None,
                 spec,
                 checkpoint: branch.map(|(_, _, path)| path.to_owned()),
                 status: status.clone(),
