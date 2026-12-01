@@ -36,14 +36,14 @@ class Server:
         assert line.startswith("Machine API listening on http://127.0.0.1:"), line
         self.url = line.split()[-1] + "/v1/machines"
 
-    def call(self, method, path="", body=None, status=200, token=None):
+    def call(self, method, path="", body=None, status=200, token=None, timeout=12):
         headers = {"Authorization": "Bearer " + (self.token if token is None else token)}
         if isinstance(body, dict):
             headers["Content-Type"] = "application/json"
             body = json.dumps(body).encode()
         req = urllib.request.Request(self.url + path, data=body, headers=headers, method=method)
         try:
-            response = urllib.request.urlopen(req, timeout=12)
+            response = urllib.request.urlopen(req, timeout=timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -208,6 +208,16 @@ def test_live_branch(root, cpus=1):
         server.call("POST", parent + "/branch", status=409)
         server.call("POST", parent + "/start")
         server.wait(parent + "/logs", lambda b: b"unkernel base shell" in b)
+        def managed_cli(command, *args, stdin=None):
+            result = subprocess.run([RUNNER, command, *args, "--api", server.url.removesuffix("/v1/machines")],
+                                    env=dict(os.environ, UNKERNEL_API_TOKEN=server.token),
+                                    input=stdin, capture_output=True, check=True, timeout=30)
+            return result.stdout
+        name = server.call("GET", parent)["name"]
+        assert name.encode() in managed_cli("ps") and name.encode() in managed_cli("ls")
+        assert b"SESSION_OK" in managed_cli("sh", name, stdin=b"echo SESSION_'OK'; exit\n")
+        subprocess.run(["node", Path(__file__).with_name("terminals.mjs"), server.url + parent],
+                       env=dict(os.environ, UNKERNEL_API_TOKEN=server.token), check=True, timeout=60)
         if cpus > 1:
             # The base initramfs has no taskset. Keep a guest process blocked
             # on a FIFO, then wake it in the child after both CPUs resume.
