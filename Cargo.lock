@@ -4289,9 +4289,9 @@ dependencies = [
  "unkernel-net",
  "unkernel-runtime",
  "unkernel-vsock",
+ "ureq",
  "wasm-encoder",
  "wasmparser",
- "ureq",
 ]
 
 [[package]]
@@ -4310,6 +4310,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "unkernel-client",
 ]
 
 [[package]]
