@@ -20,6 +20,7 @@ import { machines, isActive, type Machine } from "./api";
 import { MachineBadge } from "./components/MachineBadge";
 import { useBranchMachine } from "./useBranchMachine";
 import { MachineDiagram } from "./components/MachineDiagram";
+import { DefinitionJson } from "./components/DefinitionJson";
 import { MachineEditor } from "./components/MachineEditor";
 import { InventoryLink } from "./components/InventoryLink";
 
@@ -220,7 +221,7 @@ export function MachineDetails({ id }: { id: string }) {
                 </button>
               )}
             </div>
-            <pre>{JSON.stringify(config.data, null, 2)}</pre>
+            <DefinitionJson initial={JSON.stringify(config.data, null, 2)} />
           </div>
         ))
       )}
