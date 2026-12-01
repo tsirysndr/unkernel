@@ -33,16 +33,17 @@ pub fn open_data(
             &bytes
         }
     };
+    if snapshot {
+        let mut image = tempfile::tempfile()?;
+        unpack_source(source, &mut image)?;
+        return Ok(Disk::from_file(image, false, true)?);
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temp = NamedTempFile::new_in(parent)?;
-    if source.starts_with(&[0x1f, 0x8b]) {
-        unpack(MultiGzDecoder::new(source), temp.as_file_mut())?;
-    } else {
-        unpack(source, temp.as_file_mut())?;
-    }
+    unpack_source(source, temp.as_file_mut())?;
     temp.as_file().sync_all()?;
     match temp.persist_noclobber(path) {
         Ok(_) => {}
@@ -50,6 +51,14 @@ pub fn open_data(
         Err(e) => return Err(e.error.into()),
     }
     Ok(Disk::open(path, false, snapshot)?)
+}
+
+fn unpack_source(source: &[u8], destination: &mut fs::File) -> Result<()> {
+    if source.starts_with(&[0x1f, 0x8b]) {
+        unpack(MultiGzDecoder::new(source), destination)
+    } else {
+        unpack(source, destination)
+    }
 }
 
 // Only indexed blocks are present in the stream. Seeking over the others
@@ -121,6 +130,23 @@ mod tests {
         let mut marker = [0];
         disk.read(&mut marker, 5)?;
         assert_eq!(marker, [7]);
+        Ok(())
+    }
+
+    #[test]
+    fn ephemeral_data_does_not_create_or_modify_the_requested_image() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("data.img");
+        let mut disk = open_data(&path, true, None, Some(&template()))?;
+        disk.write(&[7], 512)?;
+        let mut byte = [0];
+        disk.read(&mut byte, 512)?;
+        assert_eq!(byte, [7]);
+        drop(disk);
+        assert!(!path.exists());
+        fs::write(&path, [42; 1024])?;
+        open_data(&path, true, None, None)?.write(&[7], 512)?;
+        assert_eq!(fs::read(&path)?, [42; 1024]);
         Ok(())
     }
 
