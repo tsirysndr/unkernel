@@ -72,7 +72,8 @@
 // main; an app with `community` enables community first (lazy in the image,
 // .agents/kernel/guest.md), once per guest.
 // An app whose `needs` the page cannot meet (?display=0, ?net=0, ?sound=0, a
-// kernel without the Wayland desktop, a browser without Web Serial) is listed
+// kernel without the Wayland desktop, a browser without Web Serial, fewer
+// CPUs than it needs) is listed
 // but disabled, with why; so is one whose `packages` leave out this boot's
 // distro (?distro=).
 import { createElement } from "react";
@@ -144,6 +145,7 @@ export function unavailable(d: AppDef): string | null {
 	if (d.needs?.net && !KW.config.net) return "needs the network (off with ?net=0)";
 	if (d.needs?.sound && !KW.config.sound) return "needs sound (off with ?sound=0)";
 	if (d.needs?.camera && !KW.config.cam) return "needs the camera (off with ?cam=0)";
+	if (d.needs?.cpus && KW.config.cpus < d.needs.cpus) return `needs ${d.needs.cpus} or more CPUs (Settings, Machine, CPUs; this boot has ${KW.config.cpus})`;
 	if (d.needs?.vk && !KW.config.vk) return `needs guest Vulkan (${KW.config.vkWhy ?? "off in Settings, Display and sound"})`;
 	if (d.needs?.wayland && KW.vm && !ui$().get().wayland.available) return "needs the Wayland desktop: this boot has no kwshm (?shm=0, or a session resumed from before the desktop)";
 	const noSerial = d.needs?.serial ? webSerialBlocker() : undefined;

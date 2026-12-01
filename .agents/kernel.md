@@ -30,9 +30,10 @@ branch `wasm-7.0`); nothing is fetched from that fork. The first two
 patches (the arch panic hook, modpost on Wasm) are his as they were, and
 the arch patch, which keeps about a quarter of its lines from his port,
 names him in a `Co-developed-by` trailer (keep it when rewording that
-patch). The virtio-gpu damage-clip backports keep their upstream author;
-every other patch is Pooya Parsa's (set `user.name` and `user.email` in
-the kernel tree, so new commits are too).
+patch). The virtio-gpu damage-clip backports keep their upstream author,
+the BPF arena patch is Greg Bell's (from unLAB), and every other patch
+is Pooya Parsa's (set `user.name` and `user.email` in the kernel tree,
+so new commits are too).
 
 ```sh
 cd vendor/src/linux-wasm-kernel
@@ -44,9 +45,10 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 ```
 
 - One patch per piece, in this order: generic changes (Joel's two, stock
-  LLVM, the mm changes (`VMALLOC_FLAT`, percpu-km with it, the
-  `folio_ref_add()` skip, `drop_caches()` for callers in the kernel, the
-  fs/zfs hook for a built-in OpenZFS tree), 9p
+  LLVM, the mm changes (`VMALLOC_FLAT`, percpu-km with it, BPF arena
+  maps left out with it, the `folio_ref_add()` skip, `drop_caches()`
+  for callers in the kernel), the fs/zfs hook for a built-in OpenZFS tree,
+  `BPF_CGDEV_ONLY` (a bpf(2) for cgroup device filters only), 9p
   `metatimeout`, the kthread park points, the random vmfork reseed, the
   sched, kthread, workqueue and csd hooks for tasks that stay on their
   CPU, the `cond_resched()` poll, the switch for NET_DEVMEM, the
@@ -461,7 +463,7 @@ the quick loop and never builds SMP.
   `base.cpio` (uncompressed: `--no-gzip` in `bundle_base`), its command
   line and the data disk template in custom sections (`unkernel.initrd`,
   `unkernel.cmdline`, `unkernel.datadisk`), and `unkernel.kernel.smp.kwpatch`, a patch from the
-  UP kernel to the SMP one (`tools/kwdiff.mjs`, 1.3 MiB) that the runtime
+  UP kernel to the SMP one (`tools/kwdiff.mjs`, 2.0 MiB) that the runtime
   applies when asked for more than one CPU (js.md, CPU threads). There is
   no wasm64 bundle. bundle.mjs refuses two kernels that are not the UP and
   SMP builds of one tree: their banners must differ only in `SMP`, kwemu's

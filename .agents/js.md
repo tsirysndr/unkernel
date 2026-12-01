@@ -57,7 +57,11 @@ parts that are easy to get wrong.
   import.meta.url)`, for `fetchDistro()`) themselves. `dist/web.mjs` (not a
   chunk) computes `new URL("./virgl.mjs", import.meta.url)`, no entry
   imports `virgl.mjs` statically (only `createKernel({ gl })` imports it,
-  by that URL), and `dist/virgl.mjs` finds `virgl.wasm` next to itself.
+  by that URL), `dist/web.mjs` computes `new URL("./virgl.wasm",
+  import.meta.url)` too, which it hands to virgl.mjs (`locateFile`) so
+  that bundlers, which copy virgl.mjs as an asset without looking inside,
+  emit virgl.wasm as well, and `dist/virgl.mjs` finds `virgl.wasm` next to
+  itself (for `gl.module` without `gl.wasm`).
 - It inlines the kernel workers (Packaging, below) and the CPU workers
   (`js/node/cpu-entry.ts`, started by `js/node/cpu.ts`, and
   `js/web/web-cpu-entry.ts`, started by `js/web/cpu.ts`; CPU threads,
@@ -887,8 +891,8 @@ parts that are easy to get wrong.
   `unkernel.kernel.smp.kwpatch` last, a patch from its UP kernel to the
   SMP one (`kernel/tools/kwdiff.mjs --remap`: the base's function, global
   and type indices and data addresses renumbered to the target's by
-  `js/core/kremap.ts`, then a bsdiff-style byte diff; 1.37 MB raw, 0.76
-  MB gzip, 0.67 MB brotli, 2026-11-17). With more than one CPU asked
+  `js/core/kremap.ts`, then a bsdiff-style byte diff that takes a far match only when it is
+  clearly longer; 2.14 MB raw, 0.93 MB gzip, 2026-11-30). With more than one CPU asked
   (`cpus`, CLI `--cpus N`), `loadKernelModule({ smp: true })` (and the
   CLI) reads the bundle's bytes (no streaming compile), applies the patch
   (`js/core/kpatch.ts` `smpKernelFromBundle()`: base length and SHA-256,
@@ -1171,7 +1175,8 @@ parts that are easy to get wrong.
 
 - `createKernel({ gl })` (gl.md has the whole path): `prepareGl()`, before
   the boot, makes the renderer's `GlLoader` (the platform's `virgl.mjs`,
-  web entry: `Platform.glModule`, `bundledGlUrl`; or `gl.module`) and, with
+  web entry: `Platform.glModule`, `bundledGlUrl` with `bundledGlWasmUrl`;
+  or `gl.module`, with `gl.wasm`) and, with
   `gpu`, virtio-gpu's `GpuRenderer`; after the boot `startGl()` makes a
   `GlHost` (`vm.gl`) on the thread that owns the VM, in both modes, since
   vsock is served there. It listens on vsock port 1019 (`GL_PORT`) and

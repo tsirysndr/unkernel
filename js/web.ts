@@ -54,10 +54,17 @@ export const bundledKernelUrl: URL = new URL("./unkernel.wasm", import.meta.url)
 
 /**
  * The guest GL renderer (createKernel({ gl: true })): virglrenderer compiled
- * to wasm, an emscripten module with virgl.wasm next to it, both next to
- * this module. Imported only when `gl` asks for it.
+ * to wasm, an emscripten module next to this module. Imported only when
+ * `gl` asks for it.
  */
 export const bundledGlUrl: URL = new URL("./virgl.mjs", import.meta.url);
+
+/**
+ * The GL renderer's wasm (virgl.wasm), next to this module. Named here, not
+ * only by virgl.mjs, so that bundlers emit it too (they copy virgl.mjs as an
+ * asset and do not look inside it); the SDK hands it to the module.
+ */
+export const bundledGlWasmUrl: URL = new URL("./virgl.wasm", import.meta.url);
 
 /**
  * The guest Vulkan renderer's SPIR-V to WGSL translator
@@ -66,7 +73,7 @@ export const bundledGlUrl: URL = new URL("./virgl.mjs", import.meta.url);
  */
 export const bundledVkShaderUrl: URL = new URL("./kwvk-naga.wasm", import.meta.url);
 
-const platform = webPlatform(bundledKernelUrl, bundledGlUrl, {
+const platform = webPlatform(bundledKernelUrl, { module: bundledGlUrl, wasm: bundledGlWasmUrl }, {
 	shaderWasm: bundledVkShaderUrl,
 	load: async () => {
 		const [host, shader] = await Promise.all([import("./core/vk-host.ts"), import("./core/vk-shader.ts")]);

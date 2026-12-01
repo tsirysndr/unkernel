@@ -448,11 +448,13 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
   keeps it), else a tmpfs on `/var/lib/docker`. The runtime is
   `/usr/local/libexec/kw-docker-runtime`: crun after two edits of the
   bundle's config.json, one rule allowing every device (the device
-  cgroup is a BPF program, there is no bpf(2), and crun goes on without
-  it when no rule denies; runc adds rules of its own and fails) and no
-  empty `blockIO` (crun then wants the io controller; cgroup2 has only
-  pids). So containers can open any device node they make, and Docker
-  drops `--memory` with a warning. On the default bridge, `-p` publishes
+  cgroup is a BPF program, the UP kernel has no bpf(2), and crun goes on
+  without it when no rule denies; runc adds rules of its own and fails) and no
+  empty `blockIO` (crun then wants the io controller; the UP kernel's
+  cgroup2 has only pids). So containers can open any device node they
+  make, and Docker drops `--memory` with a warning. The SMP kernel (2 or
+  more CPUs) has a bpf(2) for device filters and the cpuset, cpu and memory controllers
+  (config.md); Docker has not been run on it. On the default bridge, `-p` publishes
   a container port on the Debian guest, where the shell and the page's
   Preview can reach it on loopback. Explicit `--network host` uses the
   guest's network directly. The image uses the legacy `docker build`

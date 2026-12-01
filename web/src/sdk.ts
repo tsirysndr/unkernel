@@ -54,7 +54,7 @@ export { glUrl };
  */
 export { vkShaderUrl };
 
-const platform = webPlatform(kernelUrl, glUrl ?? undefined, vkShaderUrl ? {
+const platform = webPlatform(kernelUrl, glUrl ? { module: glUrl } : undefined, vkShaderUrl ? {
 	shaderWasm: vkShaderUrl,
 	load: async () => {
 		const [host, shader] = await Promise.all([import("../../js/core/vk-host.ts"), import("../../js/core/vk-shader.ts")]);

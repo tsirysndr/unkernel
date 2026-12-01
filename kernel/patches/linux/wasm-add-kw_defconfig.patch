@@ -34,9 +34,9 @@ calls.
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
  arch/wasm/configs/kw_defconfig  | 270 ++++++++++++++++++++++++++++++++
- arch/wasm/configs/kw_smp.config |   4 +
+ arch/wasm/configs/kw_smp.config |  32 ++++
  arch/wasm/configs/kw_zfs.config |   3 +
- 3 files changed, 277 insertions(+)
+ 3 files changed, 305 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
  create mode 100644 arch/wasm/configs/kw_zfs.config
@@ -320,11 +320,39 @@ diff --git a/arch/wasm/configs/kw_smp.config b/arch/wasm/configs/kw_smp.config
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_smp.config
-@@ -0,0 +1,4 @@
+@@ -0,0 +1,32 @@
 +# unkernel SMP build: merged over kw_defconfig (make kw_defconfig kw_smp.config).
 +# One wasm instance per CPU on a shared memory; see arch/wasm/Kconfig, SMP.
 +CONFIG_SMP=y
 +CONFIG_NR_CPUS=16
++
++# A Kubernetes node (k3s refuses to start without cpuset, which needs SMP),
++# so only this kernel pays for it (+128 KB gzip, 8 bytes of struct page per
++# page for MEMCG: 4 MiB at 2 GiB): the cgroup v2 memory, CPU and cpuset
++# controllers with CPU limits; a bpf(2) for runc's device filter only
++# (BPF_CGDEV_ONLY: BPF_SYSCALL and cgroup BPF would cost 330 KB gzip more);
++# keys (the kubelet sets kernel.keys sysctls); a bridge whose traffic
++# iptables sees and what kube-proxy, flannel and the kubelet ask of
++# iptables-nft (the statistic match spreads a service over its endpoints:
++# without it, one service with two fails every rule kube-proxy loads); nft's
++# ct and masq; the conntrack table in /proc/net/nf_conntrack; VXLAN,
++# flannel's default backend across machines
++CONFIG_MEMCG=y
++CONFIG_CGROUP_SCHED=y
++CONFIG_CFS_BANDWIDTH=y
++CONFIG_CPUSETS=y
++CONFIG_BPF_CGDEV_ONLY=y
++CONFIG_KEYS=y
++CONFIG_BRIDGE_NETFILTER=y
++CONFIG_IP_NF_IPTABLES=y
++CONFIG_IP_NF_TARGET_REJECT=y
++CONFIG_NETFILTER_XT_MARK=y
++CONFIG_NETFILTER_XT_MATCH_COMMENT=y
++CONFIG_NETFILTER_XT_MATCH_STATISTIC=y
++CONFIG_NFT_CT=y
++CONFIG_NFT_MASQ=y
++CONFIG_NF_CONNTRACK_PROCFS=y
++CONFIG_VXLAN=y
 diff --git a/arch/wasm/configs/kw_zfs.config b/arch/wasm/configs/kw_zfs.config
 new file mode 100644
 --- /dev/null

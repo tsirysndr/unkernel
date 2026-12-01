@@ -16,8 +16,9 @@
 //                                 the guest GL renderer (gl/wasm/build.sh; UNKERNEL_GL=dir
 //                                 takes another build): the web entry finds it with
 //                                 new URL("./virgl.mjs", import.meta.url) and imports it
-//                                 only for createKernel({ gl }); virgl.mjs finds virgl.wasm
-//                                 next to itself
+//                                 only for createKernel({ gl }), and names virgl.wasm the
+//                                 same way (so bundlers emit it) for virgl.mjs's locateFile;
+//                                 virgl.mjs alone (gl.module) finds virgl.wasm next to itself
 //   vendor/build/vk/kwvk-naga.wasm -> dist/kwvk-naga.wasm
 //                                 the guest Vulkan renderer's SPIR-V translator (vk/naga;
 //                                 UNKERNEL_VK=file takes another): the web entry finds it
@@ -270,8 +271,8 @@ export default defineBuildConfig({
 				codes.set(f, await readFile(path.join(dist, f), "utf8"));
 			for (const c of chunks.filter((f) => f.endsWith(".mjs"))) {
 				const code = await readFile(path.join(dist, "_chunks", c), "utf8");
-				if (code.includes(`new URL("./unkernel.wasm"`) || code.includes(`new URL("./virgl.mjs"`) || code.includes(`new URL("..", import.meta.url)`))
-					throw new Error(`dist/_chunks/${c} resolves unkernel.wasm, virgl.mjs or the package root itself (would resolve inside _chunks/)`);
+				if (code.includes(`new URL("./unkernel.wasm"`) || code.includes(`new URL("./virgl.mjs"`) || code.includes(`new URL("./virgl.wasm"`) || code.includes(`new URL("..", import.meta.url)`))
+					throw new Error(`dist/_chunks/${c} resolves unkernel.wasm, virgl.mjs, virgl.wasm or the package root itself (would resolve inside _chunks/)`);
 			}
 			// The Tailscale client loads only for net.tailscale: no entry, no chunk an entry imports
 			// statically and no inlined worker holds it, and the chunk that does is imported dynamically.
@@ -298,10 +299,13 @@ export default defineBuildConfig({
 			if (!tsChunks.every((f) => f.startsWith("_chunks/")) || ![...codes.values()].some((c) => tsChunks.some((f) => c.includes(`import("./${path.basename(f)}")`))))
 				throw new Error(`the Tailscale client (${tsChunks.join(", ")}) is not a chunk loaded by a dynamic import`);
 			// The GL renderer: located by the web entry itself, never loaded by an entry
-			// until createKernel({ gl }) asks for it (a dynamic import of that URL), and
-			// virgl.mjs finds virgl.wasm next to itself.
+			// until createKernel({ gl }) asks for it (a dynamic import of that URL). The
+			// web entry names virgl.wasm too, so that a bundler that copies virgl.mjs as an
+			// asset emits virgl.wasm as well; virgl.mjs alone (gl.module) finds it next to itself.
 			if (!web.files.get("web.mjs")!.includes(`new URL("./virgl.mjs", import.meta.url)`))
 				throw new Error("dist/web.mjs does not locate virgl.mjs next to itself");
+			if (!web.files.get("web.mjs")!.includes(`new URL("./virgl.wasm", import.meta.url)`))
+				throw new Error("dist/web.mjs does not locate virgl.wasm next to itself (bundlers would not emit it)");
 			for (const entry of ["node.mjs", "web.mjs", "cli.mjs"])
 				for (const [file] of (await reach(entry)).files)
 					if (GL_FILES.includes(path.basename(file))) throw new Error(`dist/${entry} imports ${file} statically; the GL renderer must load only for createKernel({ gl })`);
