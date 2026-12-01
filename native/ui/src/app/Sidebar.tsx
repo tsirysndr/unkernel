@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { Cable, Cpu, Keyboard, Layers3, LogOut, Plus } from "lucide-react";
-import { machines, machineNumber } from "../machines/api";
+import { useRef, useState } from "react";
+import { Link, useRouter } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  Cable,
+  GitBranch,
+  X,
+  Keyboard,
+  Layers3,
+  LogOut,
+  Plus,
+} from "lucide-react";
+import {
+  OsIcon,
+  osName,
+  memory,
+  diskNames,
+  diskSummary,
+} from "../machines/components/GuestMetadata";
+import { queries, request } from "../shared/client";
+import { useBranchMachine } from "../machines/useBranchMachine";
+import { isActive, machines } from "../machines/api";
 
 export function Sidebar({
   close,
@@ -17,6 +35,19 @@ export function Sidebar({
   logout: () => void;
 }) {
   const result = useQuery({ ...machines, enabled: connected });
+  const branch = useBranchMachine();
+  const router = useRouter();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [deleteId, setDeleteId] = useState<number | null>(null);
+  const remove = useMutation({
+    mutationFn: (id: number) => request("/" + id, { method: "DELETE" }),
+    onSuccess: async (_, id) => {
+      dialog.current?.close();
+      if (router.state.location.pathname === "/machines/" + id)
+        await router.navigate({ to: "/" });
+      await queries.invalidateQueries({ queryKey: machines.queryKey });
+    },
+  });
   return (
     <aside id="left-panel" className="sidebar">
       <div className="sidebody" id="sidebody">
@@ -36,19 +67,72 @@ export function Sidebar({
                 <>
                   <div className="navlabel guests">Guests</div>
                   {result.data.map((m) => (
-                    <Link
-                      key={m.id}
-                      to="/machines/$id"
-                      params={{ id: String(m.id) }}
-                      onClick={close}
-                    >
-                      <Cpu />
-                      machine-{machineNumber(m.id)}
-                      <i
-                        className={"navstate " + m.state}
-                        aria-label={m.state}
-                      />
-                    </Link>
+                    <div className="sidebar-machine" key={m.id}>
+                      <Link
+                        to="/machines/$id"
+                        params={{ id: String(m.id) }}
+                        onClick={close}
+                      >
+                        <OsIcon meta={m.metadata} />
+                        <span className="sidebar-machine-name" title={m.name}>
+                          {m.name}
+                        </span>
+                        <i
+                          className={"navstate " + m.state}
+                          aria-label={m.state}
+                        />
+                        {m.metadata && (
+                          <span className="sidebar-specs">
+                            <span>{osName(m.metadata)}</span>
+                            <span>
+                              {m.metadata.cpus} vCPU
+                              {m.metadata.cpus === 1 ? "" : "s"} ·{" "}
+                              {memory(m.metadata)}
+                            </span>
+                            <span title={diskNames(m.metadata)}>
+                              {diskSummary(m.metadata)}
+                            </span>
+                          </span>
+                        )}
+                      </Link>
+                      <div className="sidebar-machine-actions">
+                        <button
+                          type="button"
+                          aria-label={"Branch " + m.name}
+                          title={
+                            m.can_branch
+                              ? "Branch machine"
+                              : "Branching unavailable"
+                          }
+                          disabled={!m.can_branch || branch.isPending}
+                          onClick={() =>
+                            branch.mutate(m.id, { onSuccess: close })
+                          }
+                        >
+                          <GitBranch />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={"Delete " + m.name}
+                          title={
+                            isActive(m)
+                              ? "Stop machine before deleting"
+                              : "Delete machine"
+                          }
+                          disabled={isActive(m) || remove.isPending}
+                          onClick={() => {
+                            remove.reset();
+                            setDeleteId(m.id);
+                            dialog.current?.showModal();
+                          }}
+                        >
+                          <X />
+                        </button>
+                      </div>
+                      {branch.isError && branch.variables === m.id && (
+                        <p role="alert">{branch.error.message}</p>
+                      )}
+                    </div>
                   ))}
                 </>
               )}
@@ -83,6 +167,28 @@ export function Sidebar({
           )}
         </div>
       </div>
+      <dialog
+        ref={dialog}
+        aria-labelledby="sidebar-delete-title"
+        onClose={() => setDeleteId(null)}
+      >
+        <h2 id="sidebar-delete-title">
+          Delete{" "}
+          {result.data?.find((m) => m.id === deleteId)?.name ?? "machine"}?
+        </h2>
+        {remove.isError && <p role="alert">{remove.error.message}</p>}
+        <div className="flex gap-2 mt-5">
+          <button autoFocus onClick={() => dialog.current?.close()}>
+            Cancel
+          </button>
+          <button
+            disabled={deleteId === null || remove.isPending}
+            onClick={() => deleteId !== null && remove.mutate(deleteId)}
+          >
+            Confirm delete
+          </button>
+        </div>
+      </dialog>
     </aside>
   );
 }

@@ -7,7 +7,7 @@ import { PanelLeft, PanelBottom, X } from "lucide-react";
 import { disconnect, tokenAtom } from "../shared/client";
 import { Connect } from "../access/Connect";
 import { ConsolePane } from "../console/ConsolePane";
-import { paneAtom } from "../console/state";
+import { addTab, paneAtom } from "../console/state";
 import { queries } from "../shared/client";
 import { machines, isActive } from "../machines/api";
 import { Sidebar } from "./Sidebar";
@@ -41,7 +41,7 @@ export function Shell() {
     else {
       const id =
         queries.getQueryData(machines.queryKey)?.find(isActive)?.id ?? null;
-      setPane({ id, tabs: id === null ? [] : [id], size: "normal" });
+      setPane(addTab(null, id));
     }
   }
   const dialog = useRef<HTMLDialogElement>(null);
