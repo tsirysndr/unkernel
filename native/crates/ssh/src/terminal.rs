@@ -57,6 +57,21 @@ impl Backend {
     }
     fn claim(&self, key: &str) -> Result<String> {
         let url = self.api.join(&format!("/v1/ssh-machines/{key}"))?;
+        // Bound the read-only check separately: claiming a healthy guest can
+        // take longer because it may copy a private disk and boot a kernel.
+        let probe = self
+            .http
+            .get(url.as_str())
+            .config()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()
+            .map_err(super::worker_error)?;
+        if probe.status().is_server_error() {
+            bail!(super::WORKER_UNAVAILABLE);
+        }
+        drop(probe);
         let mut request = self
             .http
             .put(url.as_str())
@@ -64,7 +79,9 @@ impl Backend {
         if let Some(id) = &self.node_id {
             request = request.header("x-unkernel-node", id);
         }
-        let mut reply = request.send_json(&self.quota)?;
+        let mut reply = request
+            .send_json(&self.quota)
+            .map_err(super::worker_error)?;
         let status = reply.status();
         if !status.is_success() {
             let (reason, hint) = match status.as_u16() {
