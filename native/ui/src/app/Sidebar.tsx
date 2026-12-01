@@ -17,7 +17,6 @@ import {
   osName,
   memory,
   diskNames,
-  diskSummary,
 } from "../machines/components/GuestMetadata";
 import { queries, request } from "../shared/client";
 import { useBranchMachine } from "../machines/useBranchMachine";
@@ -66,74 +65,74 @@ export function Sidebar({
               {!!result.data?.length && (
                 <>
                   <div className="navlabel guests">Guests</div>
-                  {result.data.map((m) => (
-                    <div className="sidebar-machine" key={m.id}>
-                      <Link
-                        to="/machines/$id"
-                        params={{ id: String(m.id) }}
-                        onClick={close}
-                      >
-                        <OsIcon meta={m.metadata} />
-                        <span className="sidebar-machine-name" title={m.name}>
-                          {m.name}
-                        </span>
-                        <i
-                          className={"navstate " + m.state}
-                          aria-label={m.state}
-                        />
-                        {m.metadata && (
-                          <span className="sidebar-specs">
-                            <span>{osName(m.metadata)}</span>
-                            <span>
-                              {m.metadata.cpus} vCPU
-                              {m.metadata.cpus === 1 ? "" : "s"} ·{" "}
-                              {memory(m.metadata)}
-                            </span>
-                            <span title={diskNames(m.metadata)}>
-                              {diskSummary(m.metadata)}
-                            </span>
-                          </span>
+                  {result.data.map((m) => {
+                    const meta = m.metadata;
+                    const summary =
+                      meta &&
+                      [
+                        osName(meta),
+                        meta.cpus + (meta.cpus === 1 ? " vCPU" : " vCPUs"),
+                        memory(meta) + " RAM",
+                        diskNames(meta),
+                      ].join(" · ");
+                    return (
+                      <div className="sidebar-machine" key={m.id}>
+                        <Link
+                          to="/machines/$id"
+                          params={{ id: String(m.id) }}
+                          onClick={close}
+                          title={summary ? m.name + "\n" + summary : m.name}
+                        >
+                          <OsIcon meta={m.metadata} />
+                          <span className="sidebar-machine-name">{m.name}</span>
+                          <i
+                            className={"navstate " + m.state}
+                            aria-label={m.state}
+                          />
+                          {summary && (
+                            <span className="sidebar-specs">{summary}</span>
+                          )}
+                        </Link>
+                        <div className="sidebar-machine-actions">
+                          <button
+                            type="button"
+                            aria-label={"Branch " + m.name}
+                            title={
+                              m.can_branch
+                                ? "Branch machine"
+                                : "Branching unavailable"
+                            }
+                            disabled={!m.can_branch || branch.isPending}
+                            onClick={() =>
+                              branch.mutate(m.id, { onSuccess: close })
+                            }
+                          >
+                            <GitBranch />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={"Delete " + m.name}
+                            title={
+                              isActive(m)
+                                ? "Stop machine before deleting"
+                                : "Delete machine"
+                            }
+                            disabled={isActive(m) || remove.isPending}
+                            onClick={() => {
+                              remove.reset();
+                              setDeleteId(m.id);
+                              dialog.current?.showModal();
+                            }}
+                          >
+                            <X />
+                          </button>
+                        </div>
+                        {branch.isError && branch.variables === m.id && (
+                          <p role="alert">{branch.error.message}</p>
                         )}
-                      </Link>
-                      <div className="sidebar-machine-actions">
-                        <button
-                          type="button"
-                          aria-label={"Branch " + m.name}
-                          title={
-                            m.can_branch
-                              ? "Branch machine"
-                              : "Branching unavailable"
-                          }
-                          disabled={!m.can_branch || branch.isPending}
-                          onClick={() =>
-                            branch.mutate(m.id, { onSuccess: close })
-                          }
-                        >
-                          <GitBranch />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={"Delete " + m.name}
-                          title={
-                            isActive(m)
-                              ? "Stop machine before deleting"
-                              : "Delete machine"
-                          }
-                          disabled={isActive(m) || remove.isPending}
-                          onClick={() => {
-                            remove.reset();
-                            setDeleteId(m.id);
-                            dialog.current?.showModal();
-                          }}
-                        >
-                          <X />
-                        </button>
                       </div>
-                      {branch.isError && branch.variables === m.id && (
-                        <p role="alert">{branch.error.message}</p>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </>
               )}
             </>

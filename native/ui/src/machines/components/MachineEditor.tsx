@@ -11,7 +11,7 @@ import { DefinitionJson } from "./DefinitionJson";
 import { parseDefinition, type Definition } from "./definition";
 
 const initial = JSON.stringify(
-  { command: "boot", options: { os: "linux" } },
+  { command: "boot", options: { os: "linux", branchable: true } },
   null,
   2,
 );
