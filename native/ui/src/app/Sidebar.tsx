@@ -108,7 +108,7 @@ export function Sidebar({
                             }
                             disabled={!m.can_branch || branch.isPending}
                             onClick={() =>
-                              branch.mutate(m.id, { onSuccess: close })
+                              branch.mutate(m.id)
                             }
                           >
                             <GitBranch />
