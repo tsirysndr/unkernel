@@ -36,7 +36,7 @@ pub struct Options {
     database: Option<PathBuf>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Spec {
     #[serde(default = "boot")]
@@ -182,7 +182,7 @@ async fn list(State(state): State<App>) -> Json<Vec<Status>> {
             .await
             .machines
             .values()
-            .map(|m| m.status.clone())
+            .map(|m| m.status())
             .collect(),
     )
 }
@@ -192,9 +192,78 @@ async fn create(
 ) -> Result<impl IntoResponse, Error> {
     Ok((
         StatusCode::CREATED,
-        Json(state.lock().await.create(spec).await?),
+        Json(state.lock().await.create(spec, None).await?),
     ))
 }
+async fn branch(
+    State(state): State<App>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Result<impl IntoResponse, Error> {
+    if !body.is_empty() {
+        return Err(Error::bad("branch takes an empty body"));
+    }
+    let (socket, mut spec, dir) = {
+        let store = state.lock().await;
+        store.available()?;
+        let m = store.machines.get(&id).ok_or_else(Error::missing)?;
+        if m.status.state != "running" {
+            return Err(Error::conflict("branch requires a running guest"));
+        }
+        let live = m
+            .live
+            .as_ref()
+            .ok_or_else(|| Error::conflict("machine is inactive"))?;
+        let socket = live.sockets.path().join("branch.sock");
+        if !socket.exists() {
+            return Err(Error::conflict(
+                "start with --branchable and wait for the guest to boot",
+            ));
+        }
+        let dir = tempfile::Builder::new()
+            .prefix("branch-")
+            .tempdir_in(&store.locks)
+            .map_err(anyhow::Error::from)?;
+        (socket, m.spec.clone(), dir)
+    };
+    let file = dir.path().join("state.kw");
+    tokio::time::timeout(
+        Duration::from_secs(180),
+        unkernel_client::branch::capture(&socket, &file),
+    )
+    .await
+    .map_err(|_| Error::conflict("timed out waiting for a checkpoint"))?
+    .map_err(|e| Error::conflict(format!("{e:#}")))?;
+    let path = file
+        .to_str()
+        .ok_or_else(|| Error::bad("checkpoint path must be UTF-8"))?;
+    // A restored guest resumes the captured input queue. Do not replay the
+    // parent's launch script or reuse its one-shot checkpoint destination.
+    let mut args = vec![format!("--restore={path}")];
+    let mut source = spec.args.into_iter();
+    while let Some(arg) = source.next() {
+        if arg == "--" {
+            args.push(arg);
+            args.extend(source);
+            break;
+        }
+        let (name, value) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+        if matches!(name, "--restore" | "--save" | "--input" | "--input-delay") {
+            if value.is_none() {
+                source.next();
+            }
+        } else {
+            args.push(arg);
+        }
+    }
+    spec.args = args;
+    let status = state.lock().await.create(spec, Some((id, path))).await?;
+    let _ = dir.keep();
+    Ok((StatusCode::CREATED, Json(status)))
+}
+
 async fn inspect(State(state): State<App>, Path(id): Path<i64>) -> Result<Json<Status>, Error> {
     Ok(Json(
         state
@@ -203,8 +272,7 @@ async fn inspect(State(state): State<App>, Path(id): Path<i64>) -> Result<Json<S
             .machines
             .get(&id)
             .ok_or_else(Error::missing)?
-            .status
-            .clone(),
+            .status(),
     ))
 }
 async fn replace(
@@ -230,7 +298,7 @@ async fn replace(
     m.status.state = "created".into();
     m.status.exit_code = None;
     m.spec = spec;
-    Ok(Json(m.status.clone()))
+    Ok(Json(m.status()))
 }
 async fn remove(State(state): State<App>, Path(id): Path<i64>) -> Result<StatusCode, Error> {
     let mut state = state.lock().await;
@@ -239,12 +307,27 @@ async fn remove(State(state): State<App>, Path(id): Path<i64>) -> Result<StatusC
     if m.live.is_some() {
         return Err(Error::conflict("stop the machine before deleting it"));
     }
+    let checkpoint: Option<String> =
+        sqlx::query_scalar("SELECT checkpoint FROM branches WHERE machine_id=?")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(anyhow::Error::from)?;
     sqlx::query("DELETE FROM machines WHERE id=?")
         .bind(id)
         .execute(&state.db)
         .await
         .map_err(anyhow::Error::from)?;
     state.machines.remove(&id);
+    if let Some(checkpoint) = checkpoint {
+        let checkpoint = PathBuf::from(checkpoint);
+        if let Err(error) = std::fs::remove_file(&checkpoint) {
+            eprintln!("remove branch checkpoint: {error}");
+        }
+        if let Some(dir) = checkpoint.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
     // SQLite AUTOINCREMENT keeps a deleted worker ID from being reused.
     if let Err(error) = std::fs::remove_file(state.locks.join(id.to_string()))
         && error.kind() != std::io::ErrorKind::NotFound
@@ -338,7 +421,7 @@ async fn action(
     }
     if action == "start" || (action == "restart" && m.live.is_none()) {
         m.start(db, locks).await?;
-        return Ok(Json(m.status.clone()));
+        return Ok(Json(m.status()));
     }
     let op = match action.as_str() {
         "pause" => b'p',
@@ -395,7 +478,7 @@ async fn action(
         m.restart = action == "restart";
         m.record(db, s, None).await?
     }
-    Ok(Json(m.status.clone()))
+    Ok(Json(m.status()))
 }
 
 pub async fn serve(options: Options, validate: Validator) -> Result<()> {
@@ -429,6 +512,7 @@ pub async fn serve(options: Options, validate: Validator) -> Result<()> {
             "/v1/machines/{id}",
             get(inspect).put(replace).delete(remove),
         )
+        .route("/v1/machines/{id}/branch", post(branch))
         .route("/v1/machines/{id}/config", get(config))
         .route("/v1/machines/{id}/logs", get(logs))
         .route("/v1/machines/{id}/{action}", post(action))
@@ -473,6 +557,7 @@ pub async fn serve(options: Options, validate: Validator) -> Result<()> {
                 mut child,
                 control,
                 drain,
+                sockets: _sockets,
             } = live;
             drop(control);
             let status = child.wait().await?;
