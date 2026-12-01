@@ -39,9 +39,9 @@ pub(crate) struct Live {
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct Status {
     pub name: String,
-    pub id: i64,
+    pub id: String,
     pub metadata: Option<crate::GuestMetadata>,
-    pub parent_id: Option<i64>,
+    pub parent_id: Option<String>,
     pub can_branch: bool,
     pub can_open_shell: bool,
     pub command: String,
@@ -55,6 +55,7 @@ pub(crate) enum BranchSource {
 }
 
 pub(crate) struct Machine {
+    row_id: i64,
     checkpoint: Option<String>,
     pub status: Status,
     pub spec: Spec,
@@ -111,7 +112,7 @@ impl Machine {
         sqlx::query("UPDATE machines SET state=?, exit_code=? WHERE id=?")
             .bind(state)
             .bind(code.map(i64::from))
-            .bind(self.status.id)
+            .bind(self.row_id)
             .execute(db)
             .await?;
         self.status.state = state.into();
@@ -127,7 +128,7 @@ impl Machine {
         worker
             .arg("api-worker")
             .arg("--lock")
-            .arg(locks.join(self.status.id.to_string()))
+            .arg(locks.join(self.row_id.to_string()))
             .arg("--")
             .args(self.spec.argv())
             .current_dir(self.spec.cwd.as_deref().unwrap_or(Path::new(".")))
@@ -221,7 +222,39 @@ pub(crate) struct Store {
     _owner: File,
 }
 
+async fn assign_public_id(db: &mut sqlx::SqliteConnection, row_id: i64) -> Result<String> {
+    loop {
+        let id = sqlx::query_scalar("INSERT INTO machine_ids(row_id) VALUES(?) ON CONFLICT(substr(public_id,1,12)) DO NOTHING RETURNING public_id")
+            .bind(row_id).fetch_optional(&mut *db).await?;
+        if let Some(id) = id {
+            return Ok(id);
+        }
+    }
+}
+
 impl Store {
+    pub fn resolve(&self, selector: &str) -> Result<i64, Error> {
+        // Short decimal selectors from older clients still refer to SQLite row IDs.
+        if selector.len() < 12
+            && let Ok(id) = selector.parse()
+        {
+            return self
+                .machines
+                .get(&id)
+                .map(|m| m.row_id)
+                .ok_or_else(Error::missing);
+        }
+        let mut matches = self
+            .machines
+            .values()
+            .filter(|m| m.status.name == selector || m.status.id.starts_with(selector));
+        let machine = matches.next().ok_or_else(Error::missing)?;
+        if matches.next().is_some() {
+            return Err(Error::conflict("ambiguous machine ID prefix"));
+        }
+        Ok(machine.row_id)
+    }
+
     pub fn available(&self) -> Result<(), Error> {
         if self.closing {
             return Err(Error(
@@ -286,9 +319,18 @@ impl Store {
         sqlx::query("CREATE TABLE IF NOT EXISTS machines(id INTEGER PRIMARY KEY AUTOINCREMENT, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER)").execute(&db).await?;
         crate::names::migrate(&db).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS branches(machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE, parent_id INTEGER NOT NULL, checkpoint TEXT NOT NULL UNIQUE)").execute(&db).await?;
+        let mut tx = db.begin().await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS machine_ids(row_id INTEGER PRIMARY KEY, public_id TEXT NOT NULL DEFAULT (lower(hex(randomblob(32)))))").execute(&mut *tx).await?;
+        sqlx::query("CREATE UNIQUE INDEX IF NOT EXISTS machine_short_ids ON machine_ids(substr(public_id,1,12))").execute(&mut *tx).await?;
+        // A branch keeps its parent's identity even after the parent is deleted.
+        for id in sqlx::query_scalar("SELECT id FROM machines UNION SELECT parent_id FROM branches EXCEPT SELECT row_id FROM machine_ids")
+            .fetch_all(&mut *tx).await? {
+            assign_public_id(&mut tx, id).await?;
+        }
+        tx.commit().await?;
         sqlx::query("UPDATE machines SET state='interrupted',exit_code=NULL WHERE state IN ('running','paused','stopping')").execute(&db).await?;
         let mut machines = BTreeMap::new();
-        for row in sqlx::query("SELECT id,name,spec,state,exit_code,parent_id,checkpoint FROM machines LEFT JOIN branches ON machine_id=id")
+        for row in sqlx::query("SELECT id,name,spec,state,exit_code,m.public_id,p.public_id AS parent_public_id,checkpoint FROM machines JOIN machine_ids m ON m.row_id=id LEFT JOIN branches ON machine_id=id LEFT JOIN machine_ids p ON p.row_id=parent_id")
             .fetch_all(&db)
             .await?
         {
@@ -297,14 +339,15 @@ impl Store {
             machines.insert(
                 id,
                 Machine {
+                    row_id: id,
                     checkpoint: row.try_get("checkpoint")?,
                     status: Status {
                         name: row.try_get("name")?,
                         metadata: spec.metadata(describe),
-                        id,
+                        id: row.try_get("public_id")?,
                         can_branch: false,
                         can_open_shell: false,
-                        parent_id: row.try_get("parent_id")?,
+                        parent_id: row.try_get("parent_public_id")?,
                         command: spec.command.clone(),
                         state: row.try_get("state")?,
                         exit_code: row.try_get::<Option<i64>, _>("exit_code")?.map(|v| v as u8),
@@ -331,7 +374,7 @@ impl Store {
     pub async fn create(
         &mut self,
         spec: Spec,
-        branch: Option<(i64, &str)>,
+        branch: Option<(String, i64, &str)>,
     ) -> Result<Status, Error> {
         self.available()?;
         let spec = spec.resolve(self.validate)?;
@@ -342,7 +385,7 @@ impl Store {
             .await
             .map_err(anyhow::Error::from)?
             .last_insert_rowid();
-        if let Some((parent, checkpoint)) = branch {
+        if let Some((_, parent, checkpoint)) = &branch {
             sqlx::query("INSERT INTO branches(machine_id,parent_id,checkpoint) VALUES(?,?,?)")
                 .bind(id)
                 .bind(parent)
@@ -351,6 +394,7 @@ impl Store {
                 .await
                 .map_err(anyhow::Error::from)?;
         }
+        let public_id = assign_public_id(&mut tx, id).await?;
         let name = crate::names::assign(&mut tx, id).await?;
         tx.commit().await.map_err(anyhow::Error::from)?;
         let status = Status {
@@ -358,8 +402,8 @@ impl Store {
             metadata: spec.metadata(self.describe),
             can_branch: branch.is_some(),
             can_open_shell: false,
-            parent_id: branch.map(|(id, _)| id),
-            id,
+            parent_id: branch.as_ref().map(|(parent, _, _)| parent.clone()),
+            id: public_id,
             command: spec.command.clone(),
             state: "created".into(),
             exit_code: None,
@@ -367,8 +411,9 @@ impl Store {
         self.machines.insert(
             id,
             Machine {
+                row_id: id,
                 spec,
-                checkpoint: branch.map(|(_, path)| path.to_owned()),
+                checkpoint: branch.map(|(_, _, path)| path.to_owned()),
                 status: status.clone(),
                 live: None,
                 log: Log::default(),
