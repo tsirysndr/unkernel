@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 """Exercise the release HTTP server, its SQLite registry and a real Linux guest."""
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import os
@@ -71,6 +72,11 @@ def test(root):
     checkpoint = root / "saved.kw"
     server = Server(db)
     try:
+        base = server.url.removesuffix("/v1/machines")
+        with urllib.request.urlopen(base + "/", timeout=5) as response:
+            page = response.read()
+            assert b'/ui/app.js' in page and b'/favicon.svg' in page
+            assert server.token.encode() not in page
         server.call("GET", token="wrong", status=401)
         server.call("POST", body={"command": "serve"}, status=400)
         server.call("POST", body={"args": ["--bad-option"]}, status=400)
@@ -86,7 +92,13 @@ def test(root):
         spec = {"options": {"distro": "none", "save": str(checkpoint)}}
         machine = "/" + str(server.call("POST", body=spec, status=201)["id"])
         assert server.call("GET", machine + "/config")["args"] == ["--distro=none", "--save=" + str(checkpoint)]
-        assert server.call("POST", machine + "/start")["state"] == "running"
+        # A console attached before launch sleeps until the first run begins.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            initial = pool.submit(server.call, "GET", machine + "/logs?follow=true&run=0&offset=0")
+            time.sleep(0.15)
+            assert not initial.done()
+            assert server.call("POST", machine + "/start")["state"] == "running"
+            initial.result(timeout=5)
         server.call("POST", machine + "/start", status=409)
         server.call("DELETE", machine, status=409)
         server.wait(machine + "/logs", lambda b: b"unkernel base shell" in b)
@@ -99,6 +111,15 @@ def test(root):
         server.wait(machine + "/logs", lambda b: b"Saved guest checkpoint" in b)
         server.call("POST", machine + "/stop")
         server.wait(machine, lambda s: s["state"] == "exited")
+        request = urllib.request.Request(server.url + machine + "/logs",
+                                         headers={"Authorization": "Bearer " + server.token})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            output = response.read()
+            generation = response.headers["x-log-run"]
+            end = int(response.headers["x-log-offset"]) + len(output)
+        assert output and generation
+        assert server.call("GET", machine + f"/logs?run={generation}&offset={end}") == b""
+        assert server.call("GET", machine + f"/logs?run={generation}&offset={end-20}") == output[-20:]
         server.call("PUT", machine, {"args": ["--distro", "none", "--restore", str(checkpoint)]})
     finally:
         server.close()

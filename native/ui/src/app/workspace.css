@@ -1,0 +1,388 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+.shell {
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: 225px minmax(0, 1fr);
+  grid-template-rows: 42px minmax(0, 1fr) 26px;
+  overflow: hidden;
+}
+.workspace {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+}
+.content {
+  min-height: 0;
+  overflow: auto;
+  flex: 1;
+}
+.sidebar {
+  background: #090909;
+  border-right: 1px solid var(--line);
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+.shell.sidebar-hidden {
+  grid-template-columns: minmax(0, 1fr);
+}
+.layoutbar {
+  grid-column: 1/-1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px 0 20px;
+  border-bottom: 1px solid var(--line);
+  background: #090909;
+}
+.layoutbar .brand {
+  font-size: 17px;
+}
+.layoutbar [role="group"] {
+  display: flex;
+  gap: 4px;
+}
+.layoutbar button {
+  padding: 5px;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--muted);
+}
+.layoutbar button:hover {
+  background: #222;
+  color: var(--fg);
+}
+.layoutbar button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-surface);
+}
+.dock.dock-hidden {
+  position: absolute;
+  bottom: 0;
+  width: 100%;
+  visibility: hidden;
+  pointer-events: none;
+}
+.brand {
+}
+.sidebody {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.sidebar nav {
+  overflow: auto;
+  flex: 1;
+  padding: 20px 12px;
+}
+.navlabel {
+  text-transform: uppercase;
+  font-size: 10px;
+  color: var(--muted);
+  padding: 0 10px 12px;
+}
+.navlabel.guests {
+  margin-top: 25px;
+}
+.sidebar nav a,
+.sidefoot button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px;
+  font-size: 13px;
+  color: #b1b1b1;
+  border: 1px solid transparent;
+}
+.sidebar nav a:hover,
+.sidefoot button:hover {
+  background: #1b1b1b;
+  color: white;
+}
+.sidebar nav a.active {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.sidebar svg,
+.toolbar svg,
+.tabs svg,
+.panelbar svg,
+.button svg,
+button svg,
+.dockbar svg,
+.statusline svg,
+td svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.65;
+  flex: none;
+}
+.sidefoot {
+  padding: 12px;
+  border-top: 1px solid var(--line);
+}
+.sidefoot button {
+  width: 100%;
+  background: none;
+  justify-content: flex-start;
+}
+.sidefoot kbd {
+  margin-left: auto;
+}
+.navstate {
+  margin-left: auto;
+  background: #737373;
+  width: 5px;
+  height: 5px;
+}
+.navstate.running {
+  background: var(--accent);
+}
+.navstate.paused,
+.navstate.stopping {
+  background: var(--warning);
+}
+.navstate.interrupted {
+  background: var(--error);
+}
+.mobilemenu {
+  display: none;
+}
+.detail-console-action {
+  margin: 14px 0;
+}
+.detail-console-action svg {
+  width: 15px;
+}
+.dock {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  height: clamp(160px, 36dvh, 480px);
+  border-top: 1px solid #626262;
+  min-height: 0;
+  background: #000;
+}
+.dock.expanded {
+  height: 68dvh;
+}
+.dock:not(.collapsed) {
+  min-height: 15%;
+  max-height: 85%;
+}
+.console-divider {
+  position: absolute;
+  inset: -5px 0 auto;
+  height: 9px;
+  z-index: 2;
+  touch-action: none;
+  user-select: none;
+  cursor: ns-resize;
+}
+.console-divider:is(:hover, :active, :focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  background: var(--accent);
+}
+.dock.collapsed {
+  height: 36px;
+}
+.dockbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 35px;
+  flex: none;
+  background: #121212;
+  border-bottom: 1px solid var(--line);
+  padding: 0 12px;
+}
+.docktitle,
+.docktools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.docktitle {
+  font-size: 12px;
+}
+.docktitle svg {
+  color: var(--accent);
+}
+.docktitle span {
+  color: var(--muted);
+  font-size: 11px;
+  border-left: 1px solid var(--line);
+  padding-left: 10px;
+}
+.docktools {
+  gap: 2px;
+}
+.docktools button,
+.panelbar button[aria-label] {
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: #bcbcbc;
+}
+.docktools button:hover {
+  background: #363636;
+}
+.docktitle,
+.console-tabs {
+  min-width: 0;
+}
+.console-tabs {
+  display: flex;
+  overflow-x: auto;
+}
+.console-tabs button,
+.docktools select {
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 3px 6px;
+  white-space: nowrap;
+}
+.console-tabs button[aria-pressed="true"] {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+.console-sessions {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.console-session {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+.console-session[aria-hidden="true"] {
+  visibility: hidden;
+}
+.console {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.statusline {
+  --status-accent: var(--accent);
+  grid-column: 1/-1;
+  display: flex;
+  align-items: stretch;
+  font-size: 11px;
+  line-height: 26px;
+  background: #1a1a1a;
+  color: #d6d6d6;
+  border-top: 1px solid #404040;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.statusline span,
+.statusline b {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+}
+.statusline .mode {
+  background: var(--status-accent);
+  color: #151515;
+}
+.statusline .connected svg {
+  color: var(--status-accent);
+}
+.statusline .host {
+  background: #2f2f2f;
+}
+.statusline svg {
+  width: 13px;
+  height: 13px;
+}
+.statuspath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+dialog {
+  margin: auto;
+  width: min(380px, 92vw);
+  background: #0d0d0d;
+  border: 1px solid #717171;
+  color: var(--fg);
+}
+dialog::backdrop {
+  background: #000b;
+}
+dialog dl {
+  padding: 12px 18px;
+}
+dialog dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  padding: 7px 0;
+}
+kbd {
+  font: inherit;
+  font-size: 11px;
+  border: 1px solid #555555;
+  padding: 1px 5px;
+  color: #d7d7d7;
+}
+td a svg {
+  display: inline-block;
+  vertical-align: middle;
+  width: 13px;
+}
+@media (max-width: 760px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 42px minmax(0, 1fr) 25px;
+  }
+  .shell.sidebar-visible {
+    grid-template-rows: 42px auto minmax(0, 1fr) 25px;
+  }
+  .sidebar {
+    border: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .sidebody {
+    max-height: 45dvh;
+    overflow: auto;
+  }
+  .sidebar nav {
+    padding: 8px 12px;
+  }
+  .sidefoot {
+    padding: 4px 12px;
+    display: flex;
+  }
+  .sidefoot button {
+    width: auto;
+  }
+  .statusline span,
+  .statusline b {
+    padding-inline: 6px;
+  }
+  .statusline .host {
+    display: none;
+  }
+  .dock.expanded {
+    height: 61dvh;
+  }
+  .docktitle {
+    gap: 6px;
+  }
+}

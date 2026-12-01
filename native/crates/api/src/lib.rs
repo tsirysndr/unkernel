@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 mod store;
+mod ui;
 mod worker;
 pub use worker::Worker;
 
@@ -9,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -159,6 +160,9 @@ async fn auth(State(key): State<[u8; 32]>, request: Request, next: Next) -> Resp
                 && bool::from(key.ct_eq(&Sha256::digest(token.as_bytes())))
         });
     if allowed {
+        if request.method() == axum::http::Method::GET {
+            return next.run(request).await;
+        }
         // A client disconnect must not cancel an accepted mutation between
         // its SQLite write and its matching process transition.
         return tokio::spawn(next.run(request))
@@ -249,18 +253,59 @@ async fn remove(State(state): State<App>, Path(id): Path<i64>) -> Result<StatusC
     }
     Ok(StatusCode::NO_CONTENT)
 }
-async fn logs(State(state): State<App>, Path(id): Path<i64>) -> Result<Vec<u8>, Error> {
+#[derive(Deserialize, Default)]
+struct LogCursor {
+    #[serde(default)]
+    follow: bool,
+    offset: Option<u64>,
+    run: Option<String>,
+}
+async fn logs(
+    State(state): State<App>,
+    Path(id): Path<i64>,
+    Query(cursor): Query<LogCursor>,
+) -> Result<Response, Error> {
+    let run = cursor.run.as_deref().and_then(|s| s.parse::<u64>().ok());
+    if cursor.follow {
+        let waiting = {
+            let store = state.lock().await;
+            let machine = store.machines.get(&id).ok_or_else(Error::missing)?;
+            // Subscribe before inspecting the cursor so an arriving write cannot
+            // slip between the snapshot and the wait. The sender spans restarts.
+            let changed = machine.log_changed.subscribe();
+            let log = machine.log.lock().unwrap();
+            (run == Some(log.run) && cursor.offset == Some(log.end)).then_some(changed)
+        };
+        if let Some(mut changed) = waiting {
+            let _ = tokio::time::timeout(Duration::from_secs(20), changed.changed()).await;
+        }
+    }
     let state = state.lock().await;
-    Ok(state
-        .machines
-        .get(&id)
-        .ok_or_else(Error::missing)?
-        .log
-        .lock()
-        .unwrap()
-        .iter()
+    let machine = state.machines.get(&id).ok_or_else(Error::missing)?;
+    let log = machine.log.lock().unwrap();
+    let first = log.end - log.bytes.len() as u64;
+    let start = if run == Some(log.run) {
+        cursor
+            .offset
+            .filter(|&at| at <= log.end)
+            .unwrap_or(first)
+            .max(first)
+    } else {
+        first
+    };
+    let bytes = log
+        .bytes
+        .range((start - first) as usize..)
         .copied()
-        .collect())
+        .collect::<Vec<_>>();
+    Ok((
+        [
+            ("x-log-run", log.run.to_string()),
+            ("x-log-offset", start.to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 async fn config(
     State(state): State<App>,
@@ -389,7 +434,8 @@ pub async fn serve(options: Options, validate: Validator) -> Result<()> {
         .route("/v1/machines/{id}/{action}", post(action))
         .layer(DefaultBodyLimit::max(worker::MAX_INPUT))
         .layer(middleware::from_fn_with_state(key, auth))
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .merge(ui::routes());
     let addr = tokio::net::TcpListener::bind(options.listen).await?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
