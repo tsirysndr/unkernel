@@ -12,7 +12,7 @@ function MachineNode({
   current,
   children,
 }: {
-  id: number;
+  id: string;
   label: string;
   name: string;
   current?: boolean;

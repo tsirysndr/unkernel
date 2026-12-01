@@ -24,7 +24,14 @@ import { DefinitionJson } from "./components/DefinitionJson";
 import { MachineEditor } from "./components/MachineEditor";
 import { InventoryLink } from "./components/InventoryLink";
 
-export function MachineDetails({ id }: { id: string }) {
+export function MachineDetails({ id: selector }: { id: string }) {
+  const resolved = useQuery({
+    queryKey: ["machine-id", selector],
+    enabled: !/^[0-9a-f]{64}$/.test(selector),
+    queryFn: async ({ signal }): Promise<Machine> =>
+      (await request("/" + encodeURIComponent(selector), { signal })).json(),
+  });
+  const id = resolved.data?.id ?? selector;
   const navigate = useNavigate();
   const openConsole = useSetAtom(openConsoleAtom);
   const [section, setSection] = useState<"overview" | "definition">("overview");
@@ -49,17 +56,17 @@ export function MachineDetails({ id }: { id: string }) {
         (op === "start" || op === "restart") &&
         queries
           .getQueryData(machines.queryKey)
-          ?.some((m) => m.id === Number(id) && isActive(m))
+          ?.some((m) => m.id === id && isActive(m))
       )
-        openConsole(Number(id));
+        openConsole(id);
       if (op === "delete") await navigate({ to: "/" });
     },
   });
   const branch = useBranchMachine();
-  const m = info.data?.find((m) => String(m.id) === id);
+  const m = info.data?.find((m) => m.id === id);
   const live = !!m && isActive(m);
   useEffect(() => {
-    if (live) openConsole(Number(id));
+    if (live) openConsole(id);
   }, [id, live, openConsole]);
   if (!m)
     return (
