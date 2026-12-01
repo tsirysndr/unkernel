@@ -226,15 +226,16 @@ async fn create(
 }
 async fn branch(
     State(state): State<App>,
-    Path(id): Path<i64>,
+    Path(selector): Path<String>,
     body: Bytes,
 ) -> Result<impl IntoResponse, Error> {
     if !body.is_empty() {
         return Err(Error::bad("branch takes an empty body"));
     }
-    let (socket, mut spec, dir) = {
+    let (id, parent_id, socket, mut spec, dir) = {
         let store = state.lock().await;
         store.available()?;
+        let id = store.resolve(&selector)?;
         let m = store.machines.get(&id).ok_or_else(Error::missing)?;
         let source = m.branch_source().ok_or_else(|| Error::conflict("branch requires a running branchable guest or a new machine with its branch checkpoint"))?;
         let dir = tempfile::Builder::new()
@@ -250,7 +251,7 @@ async fn branch(
                 None
             }
         };
-        (socket, m.spec.clone(), dir)
+        (id, m.status.id.clone(), socket, m.spec.clone(), dir)
     };
     let file = dir.path().join("state.kw");
     if let Some(socket) = socket {
@@ -287,28 +288,32 @@ async fn branch(
         }
     }
     spec.args = args;
-    let status = state.lock().await.create(spec, Some((id, path))).await?;
+    let status = state
+        .lock()
+        .await
+        .create(spec, Some((parent_id, id, path)))
+        .await?;
     let _ = dir.keep();
     Ok((StatusCode::CREATED, Json(status)))
 }
 
-async fn inspect(State(state): State<App>, Path(id): Path<i64>) -> Result<Json<Status>, Error> {
+async fn inspect(
+    State(state): State<App>,
+    Path(selector): Path<String>,
+) -> Result<Json<Status>, Error> {
+    let state = state.lock().await;
+    let id = state.resolve(&selector)?;
     Ok(Json(
-        state
-            .lock()
-            .await
-            .machines
-            .get(&id)
-            .ok_or_else(Error::missing)?
-            .status(),
+        state.machines.get(&id).ok_or_else(Error::missing)?.status(),
     ))
 }
 async fn replace(
     State(state): State<App>,
-    Path(id): Path<i64>,
+    Path(selector): Path<String>,
     Json(spec): Json<Spec>,
 ) -> Result<Json<Status>, Error> {
     let mut state = state.lock().await;
+    let id = state.resolve(&selector)?;
     state.available()?;
     let spec = spec.resolve(state.validate)?;
     let Store {
@@ -334,8 +339,12 @@ async fn replace(
     m.spec = spec;
     Ok(Json(m.status()))
 }
-async fn remove(State(state): State<App>, Path(id): Path<i64>) -> Result<StatusCode, Error> {
+async fn remove(
+    State(state): State<App>,
+    Path(selector): Path<String>,
+) -> Result<StatusCode, Error> {
     let mut state = state.lock().await;
+    let id = state.resolve(&selector)?;
     state.available()?;
     let m = state.machines.get(&id).ok_or_else(Error::missing)?;
     if m.live.is_some() {
@@ -379,9 +388,10 @@ struct LogCursor {
 }
 async fn logs(
     State(state): State<App>,
-    Path(id): Path<i64>,
+    Path(selector): Path<String>,
     Query(cursor): Query<LogCursor>,
 ) -> Result<Response, Error> {
+    let id = state.lock().await.resolve(&selector)?;
     let run = cursor.run.as_deref().and_then(|s| s.parse::<u64>().ok());
     if cursor.follow {
         let waiting = {
@@ -426,9 +436,10 @@ async fn logs(
 }
 async fn config(
     State(state): State<App>,
-    Path(id): Path<i64>,
+    Path(selector): Path<String>,
 ) -> Result<Json<serde_json::Value>, Error> {
     let state = state.lock().await;
+    let id = state.resolve(&selector)?;
     Ok(Json(
         serde_json::to_value(&state.machines.get(&id).ok_or_else(Error::missing)?.spec)
             .map_err(anyhow::Error::from)?,
@@ -436,10 +447,11 @@ async fn config(
 }
 async fn action(
     State(state): State<App>,
-    Path((id, action)): Path<(i64, String)>,
+    Path((selector, action)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Status>, Error> {
     let mut state = state.lock().await;
+    let id = state.resolve(&selector)?;
     state.available()?;
     let Store {
         db,
