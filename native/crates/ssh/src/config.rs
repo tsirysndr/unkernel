@@ -34,6 +34,9 @@ struct Settings {
     /// SSH listen address (default 127.0.0.1:2222).
     #[arg(long)]
     listen: Option<SocketAddr>,
+    /// Additional per-OS SSH listeners, e.g. debian=127.0.0.1:2224 (repeatable).
+    #[arg(long, value_name = "GUEST=ADDR")]
+    guest_listen: Vec<String>,
     /// Machine API URL (default http://127.0.0.1:7781). Set UNKERNEL_API_TOKEN for authentication.
     #[arg(long)]
     api: Option<Url>,
@@ -89,6 +92,7 @@ struct Settings {
 
 pub(super) struct Gateway {
     pub admin_listen: Option<SocketAddr>,
+    pub guest_listen: Vec<(String, SocketAddr)>,
     pub coordinator_listen: Option<SocketAddr>,
     pub coordinator: Option<Url>,
     pub listen: SocketAddr,
@@ -172,7 +176,25 @@ impl Options {
             admin_listen.is_none() || coordinator.is_none(),
             "run the admin listener on the coordinator host"
         );
+        let listeners = if cli.guest_listen.is_empty() {
+            file.guest_listen
+        } else {
+            cli.guest_listen
+        };
+        let mut guest_listen = Vec::new();
+        for listener in listeners {
+            let (guest, address) = listener
+                .split_once('=')
+                .context("expected GUEST=ADDR in guest-listen")?;
+            Guest::from_str(guest, false).map_err(anyhow::Error::msg)?;
+            guest_listen.push((guest.to_owned(), address.parse()?));
+        }
+        ensure!(
+            guest_listen.is_empty() || coordinator.is_none(),
+            "configure guest-listen on the coordinator host"
+        );
         Ok(Gateway {
+            guest_listen,
             admin_listen,
             coordinator,
             coordinator_listen,

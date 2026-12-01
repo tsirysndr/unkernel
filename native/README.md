@@ -337,6 +337,14 @@ A retry after a failed or interrupted boot uses that reservation. The total
 counts durable placements, including stopped guests, and worker-side capacity
 checks still apply to disk bytes, CPU and RAM.
 
+For hostname-specific guests, assign each tunnel hostname a separate SSH origin
+port. On the coordinator, `guest-listen = ["debian=127.0.0.1:2223",
+"freebsd=127.0.0.1:2224"]` adds those profiles alongside the primary listener.
+Each additional profile has its own per-key placement and disk. All profiles
+share the coordinator's registration budget, worker pool and per-key shell
+rate limit. Enroll external workers once with `unkernel join` and install the
+profiles they should host under their machine API working directory.
+
 ### Multiple workers and SSH gateways
 
 Each worker runs `unkernel serve` with its own machine database, guest images
