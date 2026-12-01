@@ -7,6 +7,7 @@ mod preset;
 mod session;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     io::Write,
@@ -224,7 +225,9 @@ async fn run(options: Run) -> Result<u8> {
             if let Some(socket) = std::env::var_os("UNKERNEL_API_BRANCH_SOCKET") {
                 Some(PathBuf::from(socket))
             } else if options.session.branchable {
-                let dir = tempfile::tempdir()?;
+                let dir = tempfile::Builder::new()
+                    .permissions(fs::Permissions::from_mode(0o700))
+                    .tempdir()?;
                 let socket = dir.path().join("branch.sock");
                 socket_dir = Some(dir);
                 Some(socket)
