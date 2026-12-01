@@ -44,6 +44,7 @@ impl State {
             meta.is_file() && meta.permissions().mode() & 0o077 == 0,
             "gateway database must be an owner-only file"
         );
+        drop(file);
         let db = SqlitePoolOptions::new()
             .max_connections(2)
             .connect_with(
@@ -55,6 +56,7 @@ impl State {
             .await?;
         sqlx::raw_sql("CREATE TABLE IF NOT EXISTS ssh_workers (
             slot TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE, api TEXT NOT NULL UNIQUE, token TEXT);
+            CREATE TABLE IF NOT EXISTS ssh_worker_weights (slot TEXT PRIMARY KEY REFERENCES ssh_workers(slot), weight INTEGER NOT NULL CHECK(weight > 0));
             CREATE TABLE IF NOT EXISTS ssh_placements (fingerprint TEXT PRIMARY KEY, slot TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_guest_owners(owner TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,guest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_registration_policy (
