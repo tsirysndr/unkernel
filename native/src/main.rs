@@ -116,10 +116,13 @@ pub struct SessionOptions {
     /// Resume an offline single-vCPU checkpoint with the same kernel, root disk and RAM.
     #[arg(long, value_name = "FILE")]
     pub restore: Option<PathBuf>,
-    /// Keep guest disk writes in memory until exit.
+    /// Keep guest disk writes in memory until exit (default).
     #[arg(long)]
     pub snapshot: bool,
-    /// Attach a persistent data image after the other disks, creating it if missing.
+    /// Write guest changes back to writable local disk images.
+    #[arg(long, conflicts_with_all = ["snapshot", "save", "restore"])]
+    pub persist_disks: bool,
+    /// Attach a data image, seeded from a template if missing.
     #[arg(long)]
     pub data: Option<PathBuf>,
     /// Sparse image template to use when creating the data disk.
@@ -358,7 +361,7 @@ async fn run(options: Run) -> Result<u8> {
             disk: options.disk,
             jit: options.jit,
             stats: stats.clone(),
-            snapshot: options.session.snapshot || checkpointing,
+            snapshot: !options.session.persist_disks,
             checkpoint: unkernel_runtime::checkpoint::Options {
                 save: options.session.save,
                 restore: options.session.restore,

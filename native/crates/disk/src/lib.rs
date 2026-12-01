@@ -48,6 +48,10 @@ impl Disk {
             .read(true)
             .write(!readonly && !snapshot)
             .open(path)?;
+        Self::from_file(file, readonly, snapshot)
+    }
+
+    fn from_file(file: File, readonly: bool, snapshot: bool) -> io::Result<Self> {
         let meta = file.metadata()?;
         if !meta.is_file() {
             return Err(io::Error::new(
