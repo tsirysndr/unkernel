@@ -20,7 +20,11 @@ import {
 } from "../machines/components/GuestMetadata";
 import { queries, request } from "../shared/client";
 import { useBranchMachine } from "../machines/useBranchMachine";
-import { isActive, machines } from "../machines/api";
+import { isActive, machines, type Machine } from "../machines/api";
+
+function newestFirst(guests: Machine[]) {
+  return [...guests].sort((a, b) => b.id - a.id);
+}
 
 export function Sidebar({
   close,
@@ -33,7 +37,7 @@ export function Sidebar({
   help: () => void;
   logout: () => void;
 }) {
-  const result = useQuery({ ...machines, enabled: connected });
+  const result = useQuery({ ...machines, enabled: connected, select: newestFirst });
   const branch = useBranchMachine();
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
