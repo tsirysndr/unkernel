@@ -3,7 +3,7 @@
 .shell {
   height: 100dvh;
   display: grid;
-  grid-template-columns: 225px minmax(0, 1fr);
+  grid-template-columns: clamp(260px, 23vw, 320px) minmax(0, 1fr);
   grid-template-rows: 42px minmax(0, 1fr) 26px;
   overflow: hidden;
 }
@@ -110,6 +110,8 @@
   background: var(--accent-surface);
   box-shadow: inset 2px 0 var(--accent);
 }
+.guest-filter { width: 100%; min-width: 0; padding: 6px 8px; margin-bottom: 6px; font-size: 12px; }
+.guest-filter-empty { color: var(--muted); font-size: 12px; padding: 6px 8px; }
 .sidebar-machine > a {
   min-width: 0;
 }
@@ -319,6 +321,14 @@ td svg {
   gap: 8px;
   margin: 16px;
 }
+.console-tab {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.console-tab button[title] svg {
+  width: 12px;
+  height: 12px;
+}
 .console-tabs button {
   background: transparent;
   color: var(--muted);
@@ -403,8 +413,8 @@ dialog::backdrop {
   overflow-wrap: anywhere;
 }
 .delete-dialog-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
   justify-content: center;
   gap: 8px;
   margin-top: 20px;
