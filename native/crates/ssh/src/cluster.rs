@@ -73,27 +73,27 @@ impl Join {
         let worker = self.worker;
         let primary_token = std::env::var("UNKERNEL_API_TOKEN")
             .context("set UNKERNEL_API_TOKEN for the primary API")?;
-        let token = std::env::var("UNKERNEL_WORKER_TOKEN")
-            .context("set UNKERNEL_WORKER_TOKEN for the joining API")?;
-        let (home, remote) = tokio::task::spawn_blocking({
-            let (primary, worker, token) = (primary.clone(), worker.clone(), token.clone());
+        let nodes = tokio::task::spawn_blocking({
+            let worker = worker.clone();
             move || -> Result<_> {
-                Ok((
-                    inventory(&primary, &primary_token)?,
-                    inventory(&worker, &token)?,
-                ))
+                let home = inventory(&primary, &primary_token)?;
+                let mut nodes = vec![("primary".to_owned(), home, primary.clone(), None)];
+                if worker != primary {
+                    let token = std::env::var("UNKERNEL_WORKER_TOKEN")
+                        .context("set UNKERNEL_WORKER_TOKEN for the joining API")?;
+                    let remote = inventory(&worker, &token)?;
+                    ensure!(
+                        nodes[0].1.id != remote.id,
+                        "worker and primary use the same machine database"
+                    );
+                    nodes.push((remote.id.clone(), remote, worker, Some(token)));
+                }
+                Ok(nodes)
             }
         })
         .await??;
-        ensure!(
-            home.id != remote.id,
-            "worker and primary use the same machine database"
-        );
         let mut tx = db.db()?.begin().await?;
-        for (slot, node, url, secret) in [
-            ("primary", &home, &primary, None),
-            (remote.id.as_str(), &remote, &worker, Some(token.as_str())),
-        ] {
+        for (slot, node, url, secret) in &nodes {
             let updated = sqlx::query("INSERT INTO ssh_workers(slot,identity,api,token) VALUES(?,?,?,?)
                 ON CONFLICT(slot) DO UPDATE SET api=excluded.api,token=excluded.token WHERE identity=excluded.identity")
                 .bind(slot).bind(&node.id).bind(url.as_str()).bind(secret).execute(&mut *tx).await?;
@@ -111,7 +111,7 @@ impl Join {
             }
         }
         tx.commit().await?;
-        println!("Joined worker {} at {}", remote.id, worker);
+        println!("Joined worker at {worker}");
         Ok(())
     }
 }
