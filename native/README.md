@@ -194,15 +194,21 @@ continues execution. Each run writes its destination once. Resume with `boot --r
 initrd, disk contents, command line and RAM size. Disk writes use private
 overlays during both runs. Each restore begins from the saved CPU state,
 parked task stacks, memory and dirty disk pages. This mode supports a
-console and local block disks. Network connections, vsock, media devices
-and guest JIT require further checkpoint support.
+console and local block disks. On managed Linux guests, open shell tabs stay
+connected to the parent and the child accepts fresh PTYs. Other vsock services,
+network connections, media devices and guest JIT require further checkpoint support.
 
 Linux SMP kernels with the guest park/resume protocol support multi-core
 checkpoints. For example, run `unkernel boot --branchable --cpus 2` and
 restore with the same CPU count. Linux parks runnable tasks and brings
 online CPUs to a consistent point before the host captures shared RAM and
 disk overlays. On restore Linux restarts the secondary CPUs and resumes
-the parked tasks. Other guest kernels need the same protocol for SMP capture.
+the parked tasks. For FreeBSD, NetBSD, OpenBSD and XNU SMP guests, `boot`
+prepares checkpoint safe points in the kernel module. The host freezes all
+started vCPUs, saves their private stacks and globals with shared RAM and
+disk overlays, then releases the parent. Restore uses the same vCPU count.
+For an explicit `run`, prepare the original BSD or XNU SMP module with
+`unkernel prepare --smp-checkpoint KERNEL -o PREPARED`.
 
 ### Branch a running machine
 
@@ -231,13 +237,28 @@ unkernel boot --branchable --distro none --restore child.kw
 Use the same kernel, disk and memory arguments when restoring. Each capture
 requires a new output filename.
 
+For managed machines, set `UNKERNEL_API_TOKEN` to the token printed by
+`unkernel serve`. Each command accepts `--api URL` for a different server.
+
+```sh
+unkernel list                 # ls is an alias
+unkernel ps                   # running machines
+unkernel start MACHINE        # machine name or ID
+unkernel shell MACHINE        # sh is an alias; Ctrl+] detaches
+unkernel stop MACHINE
+```
+
 ## Embedded machine console
 
 Run `target/release/unkernel serve` and open `http://127.0.0.1:7781/`.
 Enter the server’s bearer token to manage machines and type into the guest
-console in the bottom pane. Use **+** beside the console tabs to open another view. When multiple
-machines are active, select the machine to attach. Tabs attached to the same
-machine share its guest console. Shutting down a machine closes its tabs. Use the two layout buttons at the top right to
+console in the bottom pane. The boot tab shows the machine's serial console. Use **+** to open an independent
+guest shell with its own PTY and input stream. Linux uses kwtty. FreeBSD,
+NetBSD, OpenBSD and XNU use kwforward to launch the guest login prompt.
+Images built with the earlier forwarding-only kwforward need the updated
+guest binary. Use a guest account permitted to log in on a PTY; BSD may
+restrict root to the serial console. Close a tab with its **×** button.
+Shutting down a machine closes its tabs. Use the two layout buttons at the top right to
 show or hide the sidebar and console. The sidebar lists machine definitions, and the
 status line shows the current input mode. Press `?` for keyboard shortcuts.
 The tab remembers a successful sign-in across reloads. Disconnect clears its

@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 clap.workspace = true
 getrandom.workspace = true
 rustix.workspace = true
@@ -21,3 +21,6 @@ serde_json = "1"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "io-std", "net"] }
 unkernel-client = { path = "../client" }
+unkernel-vsock = { path = "../vsock" }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+base64 = "0.22"

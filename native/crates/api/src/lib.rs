@@ -3,6 +3,7 @@
 
 mod names;
 mod store;
+mod terminals;
 mod ui;
 mod worker;
 pub use worker::Worker;
@@ -185,7 +186,8 @@ async fn auth(State(key): State<[u8; 32]>, request: Request, next: Next) -> Resp
         .is_some_and(|(scheme, token)| {
             scheme.eq_ignore_ascii_case("bearer")
                 && bool::from(key.ct_eq(&Sha256::digest(token.as_bytes())))
-        });
+        })
+        || terminals::authorized(&request, &key);
     if allowed {
         if request.method() == axum::http::Method::GET {
             return next.run(request).await;
@@ -544,6 +546,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             "/v1/machines/{id}",
             get(inspect).put(replace).delete(remove),
         )
+        .route("/v1/machines/{id}/terminals", get(terminals::open))
         .route("/v1/machines/{id}/branch", post(branch))
         .route("/v1/machines/{id}/config", get(config))
         .route("/v1/machines/{id}/logs", get(logs))
