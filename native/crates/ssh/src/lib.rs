@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
+mod admin;
 mod cluster;
 pub use cluster::Join;
 mod config;
@@ -125,6 +126,9 @@ pub async fn serve(o: Options) -> Result<()> {
             .build()
             .new_agent(),
     });
+    if let Some(addr) = o.admin_listen {
+        admin::listen(addr, backend.clone()).await?;
+    }
     if let Some(addr) = o.coordinator_listen {
         coordinator::listen(addr, backend.clone(), o.connections_per_minute).await?;
     }
@@ -281,8 +285,14 @@ impl server::Handler for Client {
                         "resource limit reached: new machine registrations per hour" => {
                             ("quota_refused", "registration_hour")
                         }
+                        "resource limit reached: new registrations paused" => {
+                            ("quota_refused", "registrations_paused")
+                        }
                         "resource limit reached: registered machine limit" => {
                             ("quota_refused", "registration_total")
+                        }
+                        "resource limit reached: no reachable worker can admit this guest" => {
+                            ("quota_refused", "no_eligible_worker")
                         }
                         "resource limit reached: disk space" => ("quota_refused", "disk"),
                         "resource limit reached: vCPUs" => ("quota_refused", "cpu"),

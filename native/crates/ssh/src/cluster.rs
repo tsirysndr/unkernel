@@ -203,12 +203,13 @@ impl Backend {
             tx.commit().await?;
             return Ok(true);
         }
-        let (total, recent): (u32, u32) = sqlx::query_as(
+        let (total, recent, paused): (u32, u32, bool) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM ssh_placements),
-                    (SELECT count(*) FROM ssh_registrations WHERE admitted_at > unixepoch()-3600)",
+                    (SELECT count(*) FROM ssh_registrations WHERE admitted_at > unixepoch()-3600), paused FROM ssh_registration_policy WHERE singleton=1",
         )
         .fetch_one(&mut *tx)
         .await?;
+        ensure!(!paused, "resource limit reached: new registrations paused");
         ensure!(
             recent < self.new_machines_per_hour,
             "resource limit reached: new machine registrations per hour"
