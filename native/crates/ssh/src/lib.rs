@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+const WORKER_SLOW: &str = "guest worker API timed out responding; reconnect to check your guest";
 const WORKER_UNAVAILABLE: &str = "guest worker is unavailable; try again when it is reachable";
 
 fn worker_error(e: ureq::Error) -> anyhow::Error {
@@ -31,7 +32,10 @@ fn worker_error(e: ureq::Error) -> anyhow::Error {
         ureq::Error::Io(_)
         | ureq::Error::ConnectionFailed
         | ureq::Error::HostNotFound
-        | ureq::Error::Timeout(_) => anyhow::Error::new(e).context(WORKER_UNAVAILABLE),
+        | ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) => {
+            anyhow::Error::new(e).context(WORKER_UNAVAILABLE)
+        }
+        ureq::Error::Timeout(_) => anyhow::Error::new(e).context(WORKER_SLOW),
         _ => e.into(),
     }
 }
@@ -140,6 +144,8 @@ pub async fn serve(o: Options) -> Result<()> {
         }),
         http: ureq::Agent::config_builder()
             .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_resolve(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(60)))
             .http_status_as_error(false)
             .build()
@@ -353,6 +359,7 @@ impl server::Handler for Client {
                 Err(e) => {
                     let message = e.to_string();
                     let (event, reason) = match message.as_str() {
+                        WORKER_SLOW => ("shell_failed", "worker_response_timeout"),
                         WORKER_UNAVAILABLE => ("shell_failed", "worker_unavailable"),
                         "SSH shell rate limit reached" => ("rate_limited", "public_key"),
                         "resource limit reached: daily running time" => {
