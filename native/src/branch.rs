@@ -8,7 +8,7 @@ use std::path::PathBuf;
 pub struct Branch {
     /// Running managed machine ID.
     #[arg(required_unless_present = "socket", conflicts_with = "socket")]
-    id: Option<u64>,
+    id: Option<String>,
     /// Machine API base URL. Authentication uses UNKERNEL_API_TOKEN.
     #[arg(long, default_value = "http://127.0.0.1:7781")]
     api: String,
@@ -27,6 +27,7 @@ impl Branch {
             return Ok(());
         }
         let id = self.id.context("expected a machine ID")?;
+        crate::managed::validate_selector(&id)?;
         let token = std::env::var("UNKERNEL_API_TOKEN")
             .context("set UNKERNEL_API_TOKEN to the machine API bearer token")?;
         let url = format!("{}/v1/machines/{id}/branch", self.api.trim_end_matches('/'));
