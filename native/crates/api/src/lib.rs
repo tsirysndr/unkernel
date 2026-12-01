@@ -207,33 +207,32 @@ async fn branch(
         let store = state.lock().await;
         store.available()?;
         let m = store.machines.get(&id).ok_or_else(Error::missing)?;
-        if m.status.state != "running" {
-            return Err(Error::conflict("branch requires a running guest"));
-        }
-        let live = m
-            .live
-            .as_ref()
-            .ok_or_else(|| Error::conflict("machine is inactive"))?;
-        let socket = live.sockets.path().join("branch.sock");
-        if !socket.exists() {
-            return Err(Error::conflict(
-                "start with --branchable and wait for the guest to boot",
-            ));
-        }
+        let source = m.branch_source().ok_or_else(|| Error::conflict("branch requires a running branchable guest or a new machine with its branch checkpoint"))?;
         let dir = tempfile::Builder::new()
             .prefix("branch-")
             .tempdir_in(&store.locks)
             .map_err(anyhow::Error::from)?;
+        let socket = match source {
+            store::BranchSource::Live(socket) => Some(socket),
+            store::BranchSource::Checkpoint(checkpoint) => {
+                // Acquire our own link while deletion of the source is locked out.
+                std::fs::hard_link(checkpoint, dir.path().join("state.kw"))
+                    .map_err(anyhow::Error::from)?;
+                None
+            }
+        };
         (socket, m.spec.clone(), dir)
     };
     let file = dir.path().join("state.kw");
-    tokio::time::timeout(
-        Duration::from_secs(180),
-        unkernel_client::branch::capture(&socket, &file),
-    )
-    .await
-    .map_err(|_| Error::conflict("timed out waiting for a checkpoint"))?
-    .map_err(|e| Error::conflict(format!("{e:#}")))?;
+    if let Some(socket) = socket {
+        tokio::time::timeout(
+            Duration::from_secs(180),
+            unkernel_client::branch::capture(&socket, &file),
+        )
+        .await
+        .map_err(|_| Error::conflict("timed out waiting for a checkpoint"))?
+        .map_err(|e| Error::conflict(format!("{e:#}")))?;
+    }
     let path = file
         .to_str()
         .ok_or_else(|| Error::bad("checkpoint path must be UTF-8"))?;
