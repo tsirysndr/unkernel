@@ -10,14 +10,12 @@ function MachineNode({
   label,
   name,
   current,
-  exists = true,
   children,
 }: {
   id: number;
   label: string;
   name: string;
   current?: boolean;
-  exists?: boolean;
   children?: ReactNode;
 }) {
   const content = (
@@ -31,7 +29,7 @@ function MachineNode({
   );
   return (
     <div className="node" aria-current={current ? "page" : undefined}>
-      {current || !exists ? (
+      {current ? (
         content
       ) : (
         <Link
@@ -114,17 +112,16 @@ export function MachineDiagram({
         <line x1="0" y1="50%" x2="100%" y2="50%" />
       </svg>
       <div className="machine-tree">
-        {machine.parent_id === null ? (
+        {!parent ? (
           current
         ) : (
           <>
             <MachineNode
-              id={machine.parent_id}
-              name={parent?.name ?? "Deleted machine #" + machine.parent_id}
+              id={parent.id}
+              name={parent.name}
               label="Branched from"
-              exists={!!parent}
             >
-              {parent && branchAction(parent)}
+              {branchAction(parent)}
             </MachineNode>
             <ul className="branch-list">
               <li>
