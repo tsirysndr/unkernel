@@ -110,7 +110,19 @@
   background: var(--accent-surface);
   box-shadow: inset 2px 0 var(--accent);
 }
-.guest-filter { width: 100%; min-width: 0; padding: 6px 8px; margin-bottom: 6px; font-size: 12px; }
+.guest-filter-field {
+  position: relative;
+  margin-bottom: 6px;
+}
+.guest-filter-field > svg {
+  position: absolute;
+  inset-inline-start: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.guest-filter { width: 100%; min-width: 0; padding: 6px 8px; padding-inline-start: 29px; font-size: 12px; }
 .guest-filter-empty { color: var(--muted); font-size: 12px; padding: 6px 8px; }
 .sidebar-machine > a {
   min-width: 0;
