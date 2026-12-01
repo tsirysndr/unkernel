@@ -42,7 +42,7 @@ fn worker_error(e: ureq::Error) -> anyhow::Error {
 
 #[derive(Clone)]
 struct Backend {
-    guest_workers: std::collections::HashMap<String, String>,
+    guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
     guest_scope: Option<String>,
     node_id: Option<String>,
     api: url::Url,
