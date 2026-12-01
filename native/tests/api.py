@@ -127,7 +127,7 @@ def test(root):
     token = secrets.token_hex(32)
     server = Server(db, token, cwd=root)
     try:
-        assert server.call("GET")[0]["id"] == int(machine[1:])
+        assert server.call("GET")[0]["id"] == machine[1:]
         server.call("POST", machine + "/start")
         server.call("POST", machine + "/stdin", b'test "$marker" = across && echo RESTORE_\'OK\'\n')
         server.wait(machine + "/logs", lambda b: b"\nRESTORE_OK" in b)
@@ -137,7 +137,9 @@ def test(root):
     finally:
         server.close(crash=True)
 
-    lock = Path(str(db) + ".workers") / machine[1:]
+    with sqlite3.connect(db) as connection:
+        row_id, = connection.execute("SELECT row_id FROM machine_ids WHERE public_id=?", (machine[1:],)).fetchone()
+    lock = Path(str(db) + ".workers") / str(row_id)
     with lock.open("rb") as fd:
         deadline = time.monotonic() + 10
         while True:
@@ -174,6 +176,9 @@ def test_inventory(root):
     try:
         old = server.call("GET", "/1")
         assert re.fullmatch(r"[a-z]+_[a-z]+", old["name"])
+        assert re.fullmatch(r"[0-9a-f]{64}", old["id"])
+        assert server.call("GET", "/" + old["id"][:12]) == old
+        assert server.call("GET", "/" + old["name"]) == old
         meta = old["metadata"]
         assert (meta["os"], meta["memory_mib"], meta["cpus"]) == ("FreeBSD", 1024, 1)
         assert meta["disks"] == [{"name":"freebsd.img","bytes":None},{"name":"base.img","bytes":8192}]
@@ -191,7 +196,20 @@ def test_inventory(root):
         server.close()
     server = Server(db)
     try:
-        assert [(m["id"],m["name"]) for m in server.call("GET")] == sorted((m["id"],m["name"]) for m in [old,*new])
+        assert {m["id"]: m["name"] for m in server.call("GET")} == {m["id"]: m["name"] for m in [old,*new]}
+    finally:
+        server.close()
+
+    # Force a shared prefix and an all-digit short ID to exercise both lookups.
+    fixtures = ["abc0" + "0" * 60, "abc1" + "1" * 60, "000000000123" + "f" * 52]
+    with sqlite3.connect(db) as connection:
+        for machine, public_id in zip(new, fixtures):
+            connection.execute("UPDATE machine_ids SET public_id=? WHERE public_id=?", (public_id, machine["id"]))
+    server = Server(db)
+    try:
+        server.call("DELETE", "/abc", status=409)
+        for machine, public_id in zip(new, fixtures):
+            assert server.call("GET", "/" + public_id[:12])["name"] == machine["name"]
     finally:
         server.close()
 
@@ -214,8 +232,9 @@ def test_live_branch(root, cpus=1):
                                     input=stdin, capture_output=True, check=True, timeout=30)
             return result.stdout
         name = server.call("GET", parent)["name"]
-        assert name.encode() in managed_cli("ps") and name.encode() in managed_cli("ls")
-        assert b"SESSION_OK" in managed_cli("sh", name, stdin=b"echo SESSION_'OK'; exit\n")
+        for command in ("ls", "ps"):
+            assert managed_cli(command).splitlines()[1].split() == [parent[1:13].encode(), name.encode(), b"running"]
+        assert b"SESSION_OK" in managed_cli("sh", parent[1:13], stdin=b"echo SESSION_'OK'; exit\n")
         subprocess.run(["node", Path(__file__).with_name("terminals.mjs"), server.url + parent],
                        env=dict(os.environ, UNKERNEL_API_TOKEN=server.token), check=True, timeout=60)
         if cpus > 1:
@@ -225,11 +244,11 @@ def test_live_branch(root, cpus=1):
         server.call("POST", parent + "/stdin", b"v=before; printf ABC | dd of=/dev/wda bs=1 count=3 2>/dev/null && echo DISK_'READY'\n")
         server.wait(parent + "/logs", lambda b: b"\nDISK_READY" in b)
         child = server.call("POST", parent + "/branch", status=201)
-        assert child["parent_id"] == int(parent[1:]) and child["state"] == "created"
+        assert child["parent_id"] == parent[1:] and child["state"] == "created"
         assert child["can_branch"]
         child = "/" + str(child["id"])
         unstarted = server.call("POST", child+"/branch", status=201)
-        assert unstarted["can_branch"] and unstarted["parent_id"] == int(child[1:])
+        assert unstarted["can_branch"] and unstarted["parent_id"] == child[1:]
         unstarted = "/" + str(unstarted["id"])
         server.call("POST", parent+"/stdin", b"v=after; printf XYZ | dd of=/dev/wda bs=1 count=3 2>/dev/null; echo PARENT_'CHANGED'\n")
         server.wait(parent + "/logs", lambda b: b"\nPARENT_CHANGED" in b)
@@ -244,7 +263,7 @@ def test_live_branch(root, cpus=1):
         server.wait(child+"/logs", lambda b: b"\nCHILD_CHANGED" in b)
         server.call("POST", parent+"/stdin", cmd)
         server.wait(parent+"/logs", lambda b: b"\nSTATE_after_XYZ" in b)
-        cli = subprocess.run([RUNNER, "branch", child[1:], "--api", server.url.split("/v1/")[0]],
+        cli = subprocess.run([RUNNER, "branch", child[1:13], "--api", server.url.split("/v1/")[0]],
                              env=dict(os.environ, UNKERNEL_API_TOKEN=server.token),
                              capture_output=True, check=True, timeout=45)
         grandchild = "/" + str(json.loads(cli.stdout)["id"])
@@ -268,7 +287,7 @@ def test_live_branch(root, cpus=1):
         server.call("POST", leaf+"/stop")
         server.wait(leaf, lambda m: m["state"]=="exited")
         server.call("DELETE", leaf, status=204)
-        assert server.call("GET", grandchild)["parent_id"] == int(child[1:])
+        assert server.call("GET", grandchild)["parent_id"] == child[1:]
         server.call("POST", grandchild+"/start")
         server.call("POST", grandchild+"/stdin", cmd)
         server.wait(grandchild+"/logs", lambda b: b"\nSTATE_child_DEF" in b)
