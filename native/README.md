@@ -256,8 +256,9 @@ console in the bottom pane. The boot tab shows the machine's serial console. Use
 guest shell with its own PTY and input stream. Linux uses kwtty. FreeBSD,
 NetBSD, OpenBSD and XNU use kwforward to launch the guest login prompt.
 Images built with the earlier forwarding-only kwforward need the updated
-guest binary. Use a guest account permitted to log in on a PTY; BSD may
-restrict root to the serial console. Close a tab with its **×** button.
+guest binary. FreeBSD, NetBSD, and OpenBSD images provide the console user
+`unkernel`. Enter the username at the login prompt to open a passwordless
+session. Run `sudo -i` for a passwordless root shell. Close a tab with its **×** button.
 Shutting down a machine closes its tabs. Use the two layout buttons at the top right to
 show or hide the sidebar and console. The sidebar lists machine definitions, and the
 status line shows the current input mode. Press `?` for keyboard shortcuts.
