@@ -349,7 +349,10 @@ impl Boot {
             kernel = prepared(&kernel, &bytes)?;
         }
         let net = self.net.unwrap_or(
-            if self.session.save.is_some() || self.session.restore.is_some() {
+            if self.session.branchable
+                || self.session.save.is_some()
+                || self.session.restore.is_some()
+            {
                 Backend::None
             } else {
                 Backend::User

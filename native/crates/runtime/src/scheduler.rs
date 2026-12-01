@@ -104,6 +104,11 @@ pub fn run(store: &mut Store<Host>, instance: Instance, idle: Option<i64>) -> Re
         entry = crate::checkpoint::restore(store, instance, stack_mem, &path)?;
     }
     loop {
+        if let Some(branch) = store.data_mut().branch_requested.take() {
+            let result =
+                crate::checkpoint::save(store, instance, stack_mem, entry, &branch.destination);
+            let _ = branch.reply.send(result);
+        }
         if std::mem::take(&mut store.data_mut().save_requested)
             && let Some(path) = store.data().checkpoint.save.clone()
         {
