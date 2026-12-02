@@ -320,6 +320,13 @@ sqlite3 ~/.local/state/unkernel/ssh-gateway.sqlite3 \
   "SELECT datetime(timestamp,'unixepoch'), connection, event, reason FROM ssh_events ORDER BY id DESC LIMIT 20;"
 ```
 
+Each gateway process shares a pool of 64 unauthenticated connections across its
+SSH listeners. When the pool is full, it closes new sockets before querying the
+rate-limit store or negotiating SSH. Authentication must finish within 30 seconds
+of acceptance. An authenticated session releases its slot and can stay open.
+Configure the pool with `--max-unauthenticated` and the deadline with
+`--auth-timeout-seconds`, or the corresponding TOML keys.
+
 Two token buckets protect admission. `--connections-per-minute` defaults to 60
 TCP connections per peer IP, checked before SSH negotiation. `--shells-per-minute`
 defaults to 20 shell requests per verified key, checked before contacting the machine
