@@ -41,6 +41,11 @@
 }
 .layoutbar .brand {
   font-size: 17px;
+  gap: 0.5ch;
+}
+.brand-control {
+  color: var(--accent);
+  font-weight: 400;
 }
 .layoutbar [role="group"] {
   display: flex;
@@ -66,8 +71,6 @@
   width: 100%;
   visibility: hidden;
   pointer-events: none;
-}
-.brand {
 }
 .sidebody {
   display: flex;
