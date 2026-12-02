@@ -137,6 +137,7 @@ pub struct Host {
     input: VecDeque<u8>,
     rx: mpsc::Receiver<Event>,
     net: Option<UnixStream>,
+    branch_network: Option<unkernel_net::BranchNetwork>,
     net_offload: bool,
     vsock: Option<unkernel_vsock::Device>,
     frames: VecDeque<Vec<u8>>,
@@ -185,6 +186,7 @@ impl Host {
             rx: mpsc::channel(1).1,
             eof: false,
             net: None,
+            branch_network: None,
             net_offload: false,
             vsock: None,
             frames: Default::default(),
@@ -422,6 +424,9 @@ fn dispatch(
                 ensure!(n <= 65535 + 14, "invalid frame length");
                 let data = b.bytes(addr, n)?;
                 let net = h.net.as_mut().context("network not attached")?;
+                if let Some(network) = &mut h.branch_network {
+                    network.observe(&data, true);
+                }
                 ethernet::send(net, data, h.net_offload)?;
                 n as i64
             }
@@ -432,6 +437,11 @@ fn dispatch(
                     let addr = params[0].unwrap_i64() as usize;
                     if addr != 0 {
                         put(b, addr, &frame[..n])?;
+                        if n == frame.len()
+                            && let Some(network) = &mut h.branch_network
+                        {
+                            network.observe(&frame, false);
+                        }
                     }
                     frame.len() as i64
                 } else {
@@ -806,6 +816,7 @@ pub fn boot(
     let mut store = Store::new(
         engine,
         Host {
+            branch_network: (checkpoint.enabled() && net.is_some()).then(Default::default),
             checkpoint,
             checkpoint_kernel,
             audio,
