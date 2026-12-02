@@ -108,6 +108,7 @@ pub async fn run(
     ch: &mut Channel<Msg>,
     backend: Arc<Backend>,
     key: &str,
+    public_key: &str,
     (rows, cols): (u16, u16),
     trace: &super::Connection,
 ) -> Result<()> {
@@ -118,8 +119,11 @@ pub async fn run(
         ),
         None => key.to_owned(),
     };
-    let backend = backend.place(&owner).await?;
-    if let Some(guest) = &backend.guest_scope {
+    let router = backend;
+    let mut backend = router.place(&owner, key).await?;
+    if let Some(guest) = &backend.guest_scope
+        && matches!(backend.state, super::State::Local(_))
+    {
         sqlx::query(
             "INSERT OR IGNORE INTO ssh_guest_owners(owner,fingerprint,guest) VALUES(?,?,?)",
         )
@@ -129,15 +133,49 @@ pub async fn run(
         .execute(backend.state.db()?)
         .await?;
     }
-    let api = backend.clone();
-    let id = tokio::task::spawn_blocking({
-        let owner = owner.clone();
-        move || api.claim(&owner)
-    })
-    .await??;
-    trace
-        .event("machine_assigned", Some(key), Some(&id), None)
-        .await;
+    async fn claim(backend: Arc<Backend>, owner: String) -> Result<String> {
+        tokio::task::spawn_blocking(move || backend.claim(&owner)).await?
+    }
+    let id = match claim(backend.clone(), owner.clone()).await {
+        Ok(id) => id,
+        Err(e)
+            if backend.node_id.is_some()
+                && matches!(
+                    e.to_string().as_str(),
+                    "resource limit reached: vCPUs"
+                        | "resource limit reached: memory"
+                        | "resource limit reached: disk space"
+                        | "machine placement is changing; reconnect to its gateway"
+                ) =>
+        {
+            ch.data_bytes(b"unkernel: checking another worker for your guest\r\n".to_vec())
+                .await?;
+            let origin = backend.node_id.clone().context("missing source worker")?;
+            let moving = router.overflow(&owner, &origin);
+            tokio::pin!(moving);
+            backend = loop {
+                tokio::select! {
+                    result=&mut moving=>break result?,
+                    _=tokio::time::sleep(Duration::from_secs(30))=>ch.data_bytes(b"unkernel: moving your stopped guest; waiting for its private disk\r\n".to_vec()).await?,
+                }
+            };
+            claim(backend.clone(), owner.clone()).await?
+        }
+        Err(e)
+            if matches!(
+                e.to_string().as_str(),
+                "resource limit reached: vCPUs"
+                    | "resource limit reached: memory"
+                    | "resource limit reached: disk space"
+            ) =>
+        {
+            bail!(
+                "{e}. The only configured worker has insufficient capacity for this guest. Please try again later."
+            )
+        }
+        Err(e) => return Err(e),
+    };
+    trace.assigned(key, public_key, &id).await;
     let mut url = backend.api.join(&format!(
         "/v1/machines/{id}/terminals?rows={rows}&cols={cols}"
     ))?;
