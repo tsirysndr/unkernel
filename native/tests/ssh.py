@@ -106,6 +106,15 @@ def check_preauth(server, root, template):
             proc.wait(timeout=10)
 
 
+    message = "Gateway busy. Please reconnect later."
+    with gateway(server, root, template, "--max-unauthenticated", "1",
+                 "--unavailable-message", message) as port:
+        with connect(port) as idle:
+            assert idle.recv(256).startswith(b"SSH-")
+            refused = ssh(root, port, "alice")
+            assert refused.returncode == 255 and message in refused.stdout, refused.stdout
+
+
 def check(root, template):
     db = root / "machines.sqlite"
     for key in ("alice", "bob", "charlie"):
@@ -133,6 +142,11 @@ def check(root, template):
             result = ssh(root, port, "charlie")
             assert result.returncode and "resource limit reached: memory" in result.stdout, result.stdout
             assert len(server.call("GET")) == 2
+        notice = "All guest slots are busy. Please try again later."
+        with gateway(server, root, template, "--memory-mib", "4294967295",
+                     "--capacity-message", notice) as port:
+            result = ssh(root, port, "charlie")
+            assert result.returncode == 1 and f"unkernel: {notice}" in result.stdout, result.stdout
         if (os.cpu_count() or 1) < 256:
             with gateway(server, root, template, "--cpus", "256") as port:
                 result = ssh(root, port, "charlie")
