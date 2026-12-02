@@ -127,6 +127,19 @@ impl Join {
 }
 
 impl Backend {
+    pub(super) fn quota_for_worker(&self, identity: &str) -> serde_json::Value {
+        let mut quota = self.quota.clone();
+        if let Some(guest) = quota["guest"].as_str()
+            && let Some(memory) = self
+                .worker_memory_mib
+                .get(identity)
+                .and_then(|guests| guests.get(guest))
+        {
+            quota["memory_mib"] = serde_json::json!(memory.get());
+        }
+        quota
+    }
+
     pub(super) fn pinned_workers(&self) -> Option<&std::collections::HashSet<String>> {
         self.guest_workers.get(self.quota["guest"].as_str()?)
     }
@@ -144,13 +157,14 @@ impl Backend {
                 "existing guest belongs to a different worker than its configured pin"
             );
         }
-        if identity.is_none() {
+        let Some(identity) = identity else {
             ensure!(slot == "primary", "assigned worker is missing");
             return Ok(Some(self.clone()));
-        }
+        };
         let mut backend = (**self).clone();
         backend.api = api.context("missing worker URL")?.parse()?;
-        backend.node_id = identity;
+        backend.quota = self.quota_for_worker(&identity);
+        backend.node_id = Some(identity);
         if let Some(token) = token {
             backend.token = token;
         }
@@ -197,7 +211,7 @@ impl Backend {
             let profile = self.clone();
             probes.spawn(async move {
                 let result = node
-                    .eligibility(&profile, profile.quota.clone(), false)
+                    .eligibility(&profile, profile.quota_for_worker(&node.identity), false)
                     .await;
                 (node.slot, result)
             });

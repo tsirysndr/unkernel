@@ -273,7 +273,11 @@ impl Backend {
                 }
                 let node = n.clone();
                 let profile = self.clone();
-                let quota = quota.clone();
+                let quota = if preview.is_null() {
+                    self.quota_for_worker(&node.identity)
+                } else {
+                    quota.clone()
+                };
                 probes.spawn(async move { (rank, node.eligibility(&profile, quota, true).await) });
             }
             while let Some(result) = probes.join_next().await {
