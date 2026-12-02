@@ -278,11 +278,11 @@ Clients connect with `ssh -p 2223 ssh.example.com` and authenticate directly wit
 
 The first interactive shell request for a verified public key starts a private
 Alpine Linux machine. All SSH usernames for that key reach the same machine.
-Each connection opens a fresh guest PTY. Disconnecting leaves the guest running.
-A later connection restarts a stopped guest. XNU starts each boot from the shared
-read-only root image and keeps writes in a per-boot memory overlay. SSH reconnects
-to a running XNU guest retain those writes. Linux and BSD guests keep their
-private disks across boots. SQLite stores
+Each connection opens a fresh guest PTY. An open shell keeps the machine active.
+After 48 hours without access, the worker stops the machine. The next SSH
+connection starts it again with the same private disk for that key and OS.
+Linux mounts the shared distro image read-only and keeps changes on its data disk.
+BSD and XNU boot a writable private copy of the shared root image. SQLite stores
 key ownership and daily usage on the API host. The private disk lives beside
 the machine database in its `.workers` directory.
 
@@ -418,7 +418,11 @@ Install the selected guest's boot assets at the expected paths on every worker.
 The coordinator checks worker capacity for each new key, then atomically records
 a placement on an eligible worker with the fewest assigned keys. Enrolling a
 worker imports existing SSH accounts. Reconnects through any gateway use the
-recorded worker. If that worker goes offline, its guest becomes available again
+recorded worker. If the owner of a stopped SSH guest is full, the coordinator
+moves its private disk, machine identity and usage counters to another eligible
+worker. A reconnect resumes an interrupted copy at its last verified block.
+The old worker keeps its disk file and rejects stale start requests. Running
+guests stay on their current worker. If that worker goes offline, its guest becomes available again
 when the worker returns with its original machine database and disks.
 
 SQLite has one authoritative host. Back up the gateway database using SQLite's

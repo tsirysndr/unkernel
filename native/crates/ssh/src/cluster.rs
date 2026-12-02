@@ -31,7 +31,7 @@ struct Inventory {
     keys: Vec<String>,
 }
 
-fn client() -> ureq::Agent {
+pub(super) fn client() -> ureq::Agent {
     ureq::Agent::config_builder()
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(5)))
@@ -127,11 +127,11 @@ impl Join {
 }
 
 impl Backend {
-    fn pinned_workers(&self) -> Option<&std::collections::HashSet<String>> {
+    pub(super) fn pinned_workers(&self) -> Option<&std::collections::HashSet<String>> {
         self.guest_workers.get(self.quota["guest"].as_str()?)
     }
 
-    async fn assigned(self: &Arc<Self>, key: &str) -> Result<Option<Arc<Self>>> {
+    pub(super) async fn assigned(self: &Arc<Self>, key: &str) -> Result<Option<Arc<Self>>> {
         let row: Option<(String, Option<String>, Option<String>, Option<String>)> =
             sqlx::query_as("SELECT p.slot,w.identity,w.api,w.token FROM ssh_placements p LEFT JOIN ssh_workers w ON w.slot=p.slot WHERE p.fingerprint=?")
             .bind(key).fetch_optional(self.state.db()?).await?;
@@ -157,10 +157,10 @@ impl Backend {
         Ok(Some(Arc::new(backend)))
     }
 
-    pub(super) async fn place(self: &Arc<Self>, key: &str) -> Result<Arc<Self>> {
+    pub(super) async fn place(self: &Arc<Self>, key: &str, fingerprint: &str) -> Result<Arc<Self>> {
         if let State::Remote(remote) = &self.state {
             let route: super::coordinator::Route =
-                remote.call("place", serde_json::json!(key)).await?;
+                remote.call("place",serde_json::json!({"key":key,"fingerprint":fingerprint,"guest":self.quota["guest"]})).await?;
             let mut backend = (**self).clone();
             backend.api = route.api;
             backend.token = route.token;
@@ -186,47 +186,35 @@ impl Backend {
         if let Some(pins) = self.pinned_workers() {
             workers.retain(|(_, identity, _, _)| pins.contains(identity));
         }
-        let probe_count = workers.len();
         let mut probes = tokio::task::JoinSet::new();
-        for (slot, id, api, token) in workers {
-            let quota = self.quota.clone();
-            let token = token.unwrap_or_else(|| self.token.clone());
-            probes.spawn_blocking(move || -> Result<String> {
-                let url = Url::parse(&api)?.join("/v1/ssh-node")?;
-                let actual: String = client()
-                    .post(url.as_str())
-                    .header("Authorization", format!("Bearer {token}"))
-                    .send_json(&quota)
-                    .map_err(super::worker_error)?
-                    .body_mut()
-                    .read_json()?;
-                ensure!(actual == id, "worker database identity mismatch");
-                Ok(slot)
+        for (slot, identity, api, token) in workers {
+            let node = super::relocation::Node {
+                slot,
+                identity,
+                api,
+                token,
+            };
+            let profile = self.clone();
+            probes.spawn(async move {
+                let result = node
+                    .eligibility(&profile, profile.quota.clone(), false)
+                    .await;
+                (node.slot, result)
             });
         }
-        let mut unavailable = 0;
-        let mut slow = 0;
+        let mut shortage = super::relocation::Shortage::default();
         let mut eligible = Vec::new();
         while let Some(result) = probes.join_next().await {
-            match result? {
-                Ok(slot) => eligible.push(slot),
-                Err(error) => {
-                    slow += usize::from(error.to_string() == super::WORKER_SLOW);
-                    unavailable += usize::from(error.to_string() == super::WORKER_UNAVAILABLE);
-                    tracing::debug!(%error,"worker admission probe failed");
-                }
+            let (slot, availability) = result?;
+            if availability == super::relocation::Availability::Ready {
+                eligible.push(slot);
             }
+            shortage.count(availability);
         }
         if self.reserve_first_machine(key, &eligible).await? {
             return self.assigned(key).await?.context("missing reserved worker");
         }
-        if slow > 0 && slow + unavailable == probe_count {
-            bail!(super::WORKER_SLOW);
-        }
-        if probe_count > 0 && unavailable == probe_count {
-            bail!(super::WORKER_UNAVAILABLE);
-        }
-        bail!("resource limit reached: no reachable worker can admit this guest")
+        bail!(shortage.message(self.quota["guest"].as_str().unwrap_or("the guest")))
     }
 
     async fn reserve_first_machine(&self, key: &str, eligible: &[String]) -> Result<bool> {

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 mod admin;
 mod cluster;
+mod relocation;
 pub use cluster::Join;
 mod config;
 mod coordinator;
@@ -154,9 +155,6 @@ pub async fn serve(o: Options) -> Result<()> {
     if let Some(addr) = o.admin_listen {
         admin::listen(addr, backend.clone()).await?;
     }
-    if let Some(addr) = o.coordinator_listen {
-        coordinator::listen(addr, backend.clone(), o.connections_per_minute).await?;
-    }
     // Both entry points use the same owner scope, quota and worker pin.
     let mut profiles = std::collections::HashMap::new();
     for guest in config::Guest::value_variants() {
@@ -167,6 +165,15 @@ pub async fn serve(o: Options) -> Result<()> {
         profile.quota["guest"] = serde_json::json!(name);
         profile.quota["memory_mib"] = serde_json::json!(memory(name));
         profiles.insert(name.to_owned(), Arc::new(profile));
+    }
+    if let Some(addr) = o.coordinator_listen {
+        coordinator::listen(
+            addr,
+            backend.clone(),
+            Arc::new(profiles.clone()),
+            o.connections_per_minute,
+        )
+        .await?;
     }
     let mut listeners = Vec::new();
     listeners.push((
@@ -269,7 +276,7 @@ struct Client {
     username_profiles: Option<Profiles>,
     trace: Arc<Connection>,
     backend: Arc<Backend>,
-    key: Option<String>,
+    key: Option<(String, String)>,
     channel: Option<Channel<Msg>>,
     task: Option<tokio::task::JoinHandle<()>>,
     size: (u16, u16),
@@ -296,10 +303,11 @@ impl server::Handler for Client {
             self.backend = profile.clone();
         }
         let fp = key.public_key.fingerprint(HashAlg::Sha256);
-        self.key = Some(fp.as_bytes().iter().map(|b| format!("{b:02x}")).collect());
+        let fingerprint: String = fp.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
         self.trace
-            .event("authenticated", self.key.as_deref(), None, None)
+            .event("authenticated", Some(&fingerprint), None, None)
             .await;
+        self.key = Some((fingerprint, key.public_key.to_openssh()?));
         Ok(server::Auth::Accept)
     }
     async fn channel_open_session(
@@ -334,7 +342,7 @@ impl server::Handler for Client {
             s.channel_failure(id)?;
             return Ok(());
         };
-        let key = self.key.clone().context("missing authenticated key")?;
+        let (key, public_key) = self.key.clone().context("missing authenticated key")?;
         let backend = self.backend.clone();
         let size = self.size;
         let trace = self.trace.clone();
@@ -348,7 +356,7 @@ impl server::Handler for Client {
                         .await?,
                     "SSH shell rate limit reached"
                 );
-                terminal::run(&mut ch, backend, &key, size, &trace).await
+                terminal::run(&mut ch, backend, &key, &public_key, size, &trace).await
             }
             .await;
             let code = match result {
