@@ -73,6 +73,12 @@ struct Settings {
     /// Interactive shell admissions per minute per verified public key (default 20).
     #[arg(long)]
     shells_per_minute: Option<u32>,
+    /// Message shown to SSH clients when worker capacity is exhausted.
+    #[arg(long)]
+    capacity_message: Option<String>,
+    /// SSH disconnect message when the listener is full or admission is unavailable.
+    #[arg(long)]
+    unavailable_message: Option<String>,
     /// First-machine admissions per rolling hour across the cluster (default 10; zero pauses registration).
     #[arg(long)]
     new_machines_per_hour: Option<u32>,
@@ -115,6 +121,8 @@ pub(super) struct Gateway {
     pub gateway_database: Option<PathBuf>,
     pub max_unauthenticated: u32,
     pub auth_timeout_seconds: u32,
+    pub unavailable_message: Option<String>,
+    pub capacity_message: Option<String>,
     pub connections_per_minute: u32,
     pub shells_per_minute: u32,
     pub new_machines_per_hour: u32,
@@ -142,6 +150,18 @@ impl Settings {
             if let Some(n) = value {
                 ensure!((1..=max).contains(&n), "{name} must be between 1 and {max}");
             }
+        }
+        for (name, message) in [
+            ("capacity-message", &self.capacity_message),
+            ("unavailable-message", &self.unavailable_message),
+        ] {
+            let Some(message) = message else { continue };
+            ensure!(
+                !message.trim().is_empty()
+                    && message.len() <= 1024
+                    && !message.chars().any(char::is_control),
+                "{name} must be a nonempty single line of at most 1024 bytes without control characters"
+            );
         }
         if let Some(level) = &self.log_level {
             level.parse::<LevelFilter>().context("invalid log-level")?;
@@ -271,6 +291,8 @@ impl Options {
                 .auth_timeout_seconds
                 .or(file.auth_timeout_seconds)
                 .unwrap_or(30),
+            unavailable_message: cli.unavailable_message.or(file.unavailable_message),
+            capacity_message: cli.capacity_message.or(file.capacity_message),
             connections_per_minute: cli
                 .connections_per_minute
                 .or(file.connections_per_minute)
