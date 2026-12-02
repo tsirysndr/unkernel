@@ -56,24 +56,21 @@ pub(crate) async fn open(
     Query(size): Query<Size>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
-    let socket = {
+    let (socket, lease) = {
         let store = state.lock().await;
         let id = store.resolve(&selector)?;
         let m = store.machines.get(&id).ok_or_else(Error::missing)?;
         if m.status.state != "running" {
             return Err(Error::conflict("Machine is not running."));
         }
-        m.live
-            .as_ref()
-            .ok_or_else(Error::missing)?
-            .sockets
-            .path()
-            .join("tty.sock")
+        let live = m.live.as_ref().ok_or_else(Error::missing)?;
+        (live.sockets.path().join("tty.sock"), live.access.terminal())
     };
     Ok(ws
         .protocols(["kwtty"])
         .max_message_size(65536)
         .on_upgrade(move |mut web| async move {
+            let _lease = lease;
             if let Err(e) = relay(&mut web, socket, size).await {
                 let _ = web.send(Message::Text(e.to_string().into())).await;
             }

@@ -30,10 +30,57 @@ pub(crate) struct Output {
 }
 pub(crate) type Log = Arc<Mutex<Output>>;
 pub(crate) struct Live {
+    pub access: Arc<Access>,
     pub sockets: tempfile::TempDir,
     pub child: Child,
     pub control: mpsc::Sender<worker::Request>,
     pub drain: tokio::task::JoinHandle<()>,
+}
+
+/// Each live run owns its timer. Worker shutdown also stops its guest processes.
+pub(crate) struct Access {
+    activity: Mutex<Activity>,
+}
+
+struct Activity {
+    last_access: std::time::Instant,
+    terminals: usize,
+}
+
+impl Access {
+    fn new() -> Self {
+        Self {
+            activity: Mutex::new(Activity {
+                last_access: std::time::Instant::now(),
+                terminals: 0,
+            }),
+        }
+    }
+
+    pub fn touch(&self) {
+        self.activity.lock().unwrap().last_access = std::time::Instant::now();
+    }
+
+    pub fn terminal(self: &Arc<Self>) -> TerminalLease {
+        self.activity.lock().unwrap().terminals += 1;
+        TerminalLease(self.clone())
+    }
+
+    fn expired(&self) -> bool {
+        let activity = self.activity.lock().unwrap();
+        activity.terminals == 0
+            && activity.last_access.elapsed() >= std::time::Duration::from_secs(48 * 3600)
+    }
+}
+
+pub(crate) struct TerminalLease(Arc<Access>);
+
+impl Drop for TerminalLease {
+    fn drop(&mut self) {
+        let mut access = self.0.activity.lock().unwrap();
+        access.last_access = std::time::Instant::now();
+        access.terminals -= 1;
+    }
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -174,6 +221,7 @@ impl Machine {
             }
         });
         self.live = Some(Live {
+            access: Arc::new(Access::new()),
             sockets,
             child,
             control,
@@ -187,6 +235,7 @@ impl Machine {
             return Err(Error::conflict("machine is already active"));
         }
         if self.ssh_account {
+            crate::relocation::editable(db, self.row_id).await?;
             crate::ssh::charge(db, self.row_id, 1).await?;
             self.next_charge =
                 Some(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
@@ -219,9 +268,10 @@ impl Machine {
             && self.status.state != "stopping"
         {
             let seconds = 1 + next.elapsed().as_secs();
-            if crate::ssh::charge(db, self.row_id, seconds as i64)
-                .await
-                .is_err()
+            if live.access.expired()
+                || crate::ssh::charge(db, self.row_id, seconds as i64)
+                    .await
+                    .is_err()
             {
                 worker::request(&live.control, b's', vec![]).await?;
                 self.restart = false;
@@ -340,7 +390,8 @@ impl Store {
             .await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS machines(id INTEGER PRIMARY KEY AUTOINCREMENT, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER)").execute(&db).await?;
         crate::names::migrate(&db).await?;
-        crate::ssh::migrate(&db).await?;
+        crate::relocation::migrate(&db).await?;
+        crate::ssh::migrate(&db, &locks, Path::new("vendor/build/xnu/root-apfs.img")).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS branches(machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE, parent_id INTEGER NOT NULL, checkpoint TEXT NOT NULL UNIQUE)").execute(&db).await?;
         let mut tx = db.begin().await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS machine_ids(row_id INTEGER PRIMARY KEY, public_id TEXT NOT NULL DEFAULT (lower(hex(randomblob(32)))))").execute(&mut *tx).await?;
@@ -394,6 +445,80 @@ impl Store {
             closing: false,
             _owner: owner,
         })
+    }
+
+    pub(super) async fn install_relocated(
+        &mut self,
+        key: &str,
+        transfer: &str,
+        spec: Spec,
+        public: &str,
+        name: &str,
+        guest: &str,
+        size: i64,
+        daily: i64,
+        day: i64,
+        used: i64,
+    ) -> Result<(), Error> {
+        let spec = spec.resolve(self.validate)?;
+        let mut tx = self.db.begin().await.map_err(anyhow::Error::from)?;
+        let n = sqlx::query("INSERT INTO machines(spec,state,name) VALUES(?,'created',?)")
+            .bind(serde_json::to_string(&spec).map_err(anyhow::Error::from)?)
+            .bind(name)
+            .execute(&mut *tx)
+            .await
+            .map_err(anyhow::Error::from)?
+            .last_insert_rowid();
+        // Older rows are kept for branch lineage. Reclaim an inactive ID on a return move only.
+        sqlx::query("DELETE FROM machine_ids WHERE public_id=? AND NOT EXISTS(SELECT 1 FROM machines WHERE id=row_id)").bind(public).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
+        sqlx::query("INSERT INTO machine_ids(row_id,public_id) VALUES(?,?)")
+            .bind(n)
+            .bind(public)
+            .execute(&mut *tx)
+            .await
+            .map_err(anyhow::Error::from)?;
+        sqlx::query("INSERT INTO ssh_accounts(fingerprint,machine_id,guest,disk_bytes,daily_seconds,day,used) VALUES(?,?,?,?,?,?,?)")
+          .bind(key).bind(n).bind(guest).bind(size).bind(daily).bind(day).bind(used).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
+        sqlx::query("DELETE FROM ssh_departed WHERE owner=?")
+            .bind(key)
+            .execute(&mut *tx)
+            .await
+            .map_err(anyhow::Error::from)?;
+        sqlx::query(
+            "UPDATE ssh_relocations SET phase='installed' WHERE transfer=? AND phase='receiving'",
+        )
+        .bind(transfer)
+        .execute(&mut *tx)
+        .await
+        .map_err(anyhow::Error::from)?;
+        tx.commit().await.map_err(anyhow::Error::from)?;
+        let status = Status {
+            name: name.into(),
+            id: public.into(),
+            metadata: spec.metadata(self.describe),
+            parent_id: None,
+            can_branch: false,
+            can_open_shell: false,
+            command: spec.command.clone(),
+            state: "created".into(),
+            exit_code: None,
+        };
+        self.machines.insert(
+            n,
+            Machine {
+                row_id: n,
+                ssh_account: true,
+                next_charge: None,
+                checkpoint: None,
+                status,
+                spec,
+                live: None,
+                log: Default::default(),
+                log_changed: Default::default(),
+                restart: false,
+            },
+        );
+        Ok(())
     }
 
     pub async fn create(
@@ -454,5 +579,29 @@ impl Store {
             },
         );
         Ok(status)
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[test]
+    fn stop_only_after_two_days_without_any_attached_terminal() {
+        let access = Arc::new(Access::new());
+        let age = std::time::Duration::from_secs(48 * 3600);
+        let first = access.terminal();
+        let second = access.terminal();
+        access.activity.lock().unwrap().last_access -= age;
+        assert!(!access.expired());
+        drop(first);
+        access.activity.lock().unwrap().last_access -= age;
+        assert!(!access.expired());
+        drop(second);
+        assert!(!access.expired());
+        access.activity.lock().unwrap().last_access -= age;
+        assert!(access.expired());
+        access.touch();
+        assert!(!access.expired());
     }
 }
