@@ -61,6 +61,12 @@ struct Settings {
     /// Local SQLite database for gateway events and rate limits.
     #[arg(long)]
     gateway_database: Option<PathBuf>,
+    /// Concurrent unauthenticated connections across this gateway's SSH listeners (default 64).
+    #[arg(long)]
+    max_unauthenticated: Option<u32>,
+    /// Seconds from TCP acceptance to successful SSH authentication (default 30).
+    #[arg(long)]
+    auth_timeout_seconds: Option<u32>,
     /// TCP admissions per minute per peer IP (default 60).
     #[arg(long)]
     connections_per_minute: Option<u32>,
@@ -107,6 +113,8 @@ pub(super) struct Gateway {
     pub api: Url,
     pub host_key: Option<PathBuf>,
     pub gateway_database: Option<PathBuf>,
+    pub max_unauthenticated: u32,
+    pub auth_timeout_seconds: u32,
     pub connections_per_minute: u32,
     pub shells_per_minute: u32,
     pub new_machines_per_hour: u32,
@@ -123,6 +131,8 @@ pub(super) struct Gateway {
 impl Settings {
     fn validate(&self) -> Result<()> {
         for (name, value, max) in [
+            ("max-unauthenticated", self.max_unauthenticated, 65535),
+            ("auth-timeout-seconds", self.auth_timeout_seconds, 3600),
             ("cpus", self.cpus, 256),
             ("connections-per-minute", self.connections_per_minute, 60000),
             ("shells-per-minute", self.shells_per_minute, 60000),
@@ -253,6 +263,14 @@ impl Options {
                 .unwrap_or_else(|| Url::parse("http://127.0.0.1:7781").unwrap()),
             host_key: cli.host_key.or(file.host_key),
             gateway_database: cli.gateway_database.or(file.gateway_database),
+            max_unauthenticated: cli
+                .max_unauthenticated
+                .or(file.max_unauthenticated)
+                .unwrap_or(64),
+            auth_timeout_seconds: cli
+                .auth_timeout_seconds
+                .or(file.auth_timeout_seconds)
+                .unwrap_or(30),
             connections_per_minute: cli
                 .connections_per_minute
                 .or(file.connections_per_minute)
@@ -349,6 +367,8 @@ mod tests {
         load(include_str!("../../../examples/ssh-gateway.toml")).unwrap();
         for input in [
             "unknown=true",
+            "max-unauthenticated=0",
+            "auth-timeout-seconds=0",
             "cpus=0",
             "network='true'",
             "log-level='loud'",
