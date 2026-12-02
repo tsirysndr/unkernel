@@ -19,6 +19,7 @@ use russh::{
     server::{self, Msg, Session},
 };
 use std::{
+    os::fd::AsFd,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
@@ -189,6 +190,10 @@ pub async fn serve(o: Options) -> Result<()> {
     eprintln!("SSH listening on {}", listeners[0].0.local_addr()?);
     let username_profiles = o.guest_username.then(|| Arc::new(profiles));
     let mut tasks = tokio::task::JoinSet::new();
+    let preauth = PreauthLimit {
+        slots: Arc::new(tokio::sync::Semaphore::new(o.max_unauthenticated as usize)),
+        timeout: Duration::from_secs(o.auth_timeout_seconds.into()),
+    };
     for (index, (listener, profile)) in listeners.into_iter().enumerate() {
         tasks.spawn(accept(
             listener,
@@ -196,6 +201,7 @@ pub async fn serve(o: Options) -> Result<()> {
             username_profiles.clone(),
             config.clone(),
             o.connections_per_minute,
+            preauth.clone(),
             index == 0,
         ));
     }
@@ -204,12 +210,19 @@ pub async fn serve(o: Options) -> Result<()> {
 
 type Profiles = Arc<std::collections::HashMap<String, Arc<Backend>>>;
 
+#[derive(Clone)]
+struct PreauthLimit {
+    slots: Arc<tokio::sync::Semaphore>,
+    timeout: Duration,
+}
+
 async fn accept(
     listener: tokio::net::TcpListener,
     backend: Arc<Backend>,
     username_profiles: Option<Profiles>,
     config: Arc<server::Config>,
     connections_per_minute: u32,
+    preauth: PreauthLimit,
     prune_events: bool,
 ) -> Result<()> {
     let state = backend.state.clone();
@@ -223,14 +236,22 @@ async fn accept(
                 continue;
             }
         };
-        let ip = peer.ip().to_canonical().to_string();
-        let admitted = match state.admit("ip", &ip, connections_per_minute).await {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::error!(%error,"peer admission unavailable");
-                continue;
-            }
+        let Ok(permit) = preauth.slots.clone().try_acquire_owned() else {
+            continue;
         };
+        let deadline = tokio::time::Instant::now() + preauth.timeout;
+        let ip = peer.ip().to_canonical().to_string();
+        let admitted =
+            match tokio::time::timeout_at(deadline, state.admit("ip", &ip, connections_per_minute))
+                .await
+            {
+                Err(_) => continue,
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => {
+                    tracing::error!(%error,"peer admission unavailable");
+                    continue;
+                }
+            };
         if !admitted {
             // Coalesce repeat denials so a single peer cannot flood the event log.
             if state.admit("ip_notice", &ip, 1).await.unwrap_or(false) {
@@ -241,8 +262,24 @@ async fn accept(
             }
             continue;
         }
+        let shutdown = match socket.as_fd().try_clone_to_owned() {
+            Ok(fd) => std::net::TcpStream::from(fd),
+            Err(error) => {
+                tracing::warn!(%error, "cannot arm SSH authentication deadline");
+                continue;
+            }
+        };
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            // run_stream owns the transport even after its session task is spawned.
+            let _ = shutdown.shutdown(std::net::Shutdown::Both);
+        });
         let trace = Arc::new(state.connection(peer));
         let handler = Client {
+            preauth: Some(Preauth {
+                _permit: permit,
+                timer,
+            }),
             username_profiles: username_profiles.clone(),
             backend: backend.clone(),
             trace: trace.clone(),
@@ -272,7 +309,17 @@ async fn accept(
         });
     }
 }
+struct Preauth {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    timer: tokio::task::JoinHandle<()>,
+}
+impl Drop for Preauth {
+    fn drop(&mut self) {
+        self.timer.abort();
+    }
+}
 struct Client {
+    preauth: Option<Preauth>,
     username_profiles: Option<Profiles>,
     trace: Arc<Connection>,
     backend: Arc<Backend>,
@@ -309,6 +356,10 @@ impl server::Handler for Client {
             .await;
         self.key = Some((fingerprint, key.public_key.to_openssh()?));
         Ok(server::Auth::Accept)
+    }
+    async fn auth_succeeded(&mut self, _: &mut Session) -> Result<()> {
+        self.preauth.take();
+        Ok(())
     }
     async fn channel_open_session(
         &mut self,

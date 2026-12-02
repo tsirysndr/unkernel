@@ -65,6 +65,47 @@ def ssh(root, port, key, command="", user="guest", options=()):
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=190)
 
 
+def check_preauth(server, root, template):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        extra = probe.getsockname()[1]
+    with gateway(server, root, template, "--max-unauthenticated", "1",
+                 "--auth-timeout-seconds", "3", "--guest-listen", f"netbsd=127.0.0.1:{extra}") as port:
+        def connect(port):
+            return socket.create_connection(("127.0.0.1", port), timeout=7)
+
+        with connect(port) as idle:
+            assert idle.recv(256).startswith(b"SSH-")
+            with sqlite3.connect(root / "gateway.sqlite") as db:
+                bucket = "SELECT next_ms FROM ssh_rate_limits WHERE scope='ip'"
+                before = db.execute(bucket).fetchone()
+                assert before is not None
+                with connect(extra) as overflow:
+                    assert overflow.recv(256) == b""
+                assert db.execute(bucket).fetchone() == before
+            assert idle.recv(256) == b""  # Absolute pre-auth deadline.
+        # Hold an authenticated SSH session open without provisioning a guest.
+        control = root / "ctl"
+        cmd = ["ssh", "-F", "/dev/null", "-MN", "-S", str(control), "-p", port,
+               "-i", str(root / "alice"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+               "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={root}/known",
+               "guest@127.0.0.1"]
+        proc = subprocess.Popen(cmd, stderr=subprocess.PIPE)
+        try:
+            for _ in range(100):
+                if control.exists() or proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            assert control.exists(), "authenticated control socket did not open"
+            with connect(extra) as other:
+                assert other.recv(256).startswith(b"SSH-")
+                assert other.recv(256) == b""
+            assert proc.poll() is None, "pre-auth timeout closed an authenticated session"
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
 def check(root, template):
     db = root / "machines.sqlite"
     for key in ("alice", "bob", "charlie"):
@@ -159,6 +200,10 @@ def check_gateway(root, template):
         log = (isolated / "gateway.log").read_text()
         assert "rate_limited" in log and "machine_assigned" in log
         assert server.token not in log and "PRIVATE_OUTPUT" not in log
+        preauth = root / "preauth"
+        preauth.mkdir()
+        (preauth / "alice").symlink_to(root / "alice")
+        check_preauth(server, preauth, template)
         ip = root / "ip"
         ip.mkdir()
         with gateway(server, ip, template, "--connections-per-minute", "1") as port:
