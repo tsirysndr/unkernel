@@ -14,6 +14,12 @@ new-machines-per-hour = 10
 max-registered-machines = 100
 log-level = "info"
 
+# Optional notice shown to clients when worker capacity runs out.
+# capacity-message = "All guest slots are in use. Please try again later."
+
+# Optional SSH disconnect notice when the gateway is full or admission cannot run.
+# unavailable-message = "The SSH service is busy. Please reconnect in a moment."
+
 # Omit memory-mib to use the guest's boot profile.
 # memory-mib = 256
 
