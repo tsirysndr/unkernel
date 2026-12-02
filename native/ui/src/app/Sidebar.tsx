@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { Skeleton } from "../shared/Skeleton";
 import { useRef, useState } from "react";
 import { Link, useRouter } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -107,6 +108,9 @@ export function Sidebar({
                   <Network />
                   Cluster
                 </a>
+              )}
+              {result.isPending && (
+                <Skeleton label="Loading guests" layout="sidebar" />
               )}
               {!!result.data?.length && (
                 <>

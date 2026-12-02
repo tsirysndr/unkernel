@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { Skeleton } from "../shared/Skeleton";
 import { useEffect, useRef, useState } from "react";
 import { WTerm } from "@wterm/dom";
 import "@wterm/dom/src/terminal.css";
 import { request } from "../shared/client";
+
+import { logEvents } from "../shared/events";
 
 export function GuestConsole({
   id,
@@ -17,6 +20,7 @@ export function GuestConsole({
   const host = useRef<HTMLDivElement>(null);
   const enabled = useRef(active);
   enabled.current = active;
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const ready = useRef<Promise<WTerm> | null>(null);
   const position = useRef({ cursor: 0, run: "" });
@@ -57,42 +61,41 @@ export function GuestConsole({
 
   useEffect(() => {
     if (!selected) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    const follow = async () => {
-      try {
-        const term = await ready.current!;
-        while (!signal.aborted) {
-          const { cursor, run } = position.current;
-          const response = await request(
-            `/${id}/logs?follow=true&offset=${cursor}&run=${run}`,
-            { signal },
-          );
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          if (signal.aborted) return;
-          const nextRun = response.headers.get("x-log-run")!;
-          const start = Number(response.headers.get("x-log-offset"));
-          if (nextRun !== run || start !== cursor) term.write("\x1bc");
-          if (bytes.length) term.write(bytes);
-          position.current = { run: nextRun, cursor: start + bytes.length };
-          setError("");
-        }
-      } catch (e) {
-        if (!signal.aborted) {
-          setError((e as Error).message);
-          timer = setTimeout(follow, 1000);
-        }
-      }
-    };
-    void follow();
+    let closed = false,
+      stop: (() => void) | undefined;
+    void ready
+      .current!.then((term) => {
+        if (closed) return;
+        stop = logEvents({
+          id,
+          position: () => position.current,
+          receive: ({ run, start, bytes }) => {
+            if (
+              position.current.run !== run ||
+              position.current.cursor !== start
+            )
+              term.write("\x1bc");
+            const data = Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0));
+            if (data.length) term.write(data);
+            setLoaded(true);
+            position.current = { run, cursor: start + data.length };
+            setError("");
+          },
+        });
+      })
+      .catch((e) => {
+        if (!closed) setError(e.message);
+      });
     return () => {
-      controller.abort();
-      clearTimeout(timer);
+      closed = true;
+      stop?.();
     };
   }, [id, selected]);
   return (
     <div className="console">
+      {selected && !loaded && !error && (
+        <Skeleton label="Loading console output" layout="console" />
+      )}
       {error && <p role="alert">{error}</p>}
       <div className="screen" aria-label="Guest terminal" ref={host} />
     </div>

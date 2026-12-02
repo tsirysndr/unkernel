@@ -395,3 +395,26 @@
 .definition-json .cm-content {
   caret-color: var(--accent);
 }
+
+.inventory-controls {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #000;
+  padding: 8px 0 12px;
+  margin: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.inventory-controls .resource-tabs { margin: 0 0 12px; }
+.inventory-controls .resource-tools { margin: 0; }
+.inventory-pages {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.inventory-pages span:first-child { margin-right: auto; }
+.inventory-pages button { padding: 4px; }
+.inventory-pages svg { width: 16px; height: 16px; }
