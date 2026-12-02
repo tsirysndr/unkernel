@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::{net::SocketAddr, sync::Arc};
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 struct Filter {
     #[serde(default)]
     fingerprint: String,
@@ -34,7 +34,53 @@ fn internal(e: sqlx::Error) -> StatusCode {
 async fn snapshot(
     State(b): State<Arc<Backend>>,
     Query(filter): Query<Filter>,
+    axum::Extension(reports): axum::Extension<super::admin_resources::Reports>,
 ) -> Result<impl IntoResponse, StatusCode> {
+    Ok((
+        [("cache-control", "no-store")],
+        Json(read_snapshot(&b, &filter, &reports.subscribe()).await?),
+    ))
+}
+
+async fn cluster_events(
+    State(b): State<Arc<Backend>>,
+    Query(filter): Query<Filter>,
+    axum::Extension(reports): axum::Extension<super::admin_resources::Reports>,
+) -> Result<impl IntoResponse, StatusCode> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    let reports = reports.subscribe();
+    let first = read_snapshot(&b, &filter, &reports).await?;
+    let stream = futures_util::stream::unfold(
+        (b, filter, reports, None, Some(first)),
+        |(b, filter, reports, mut previous, mut initial)| async move {
+            loop {
+                let data = if let Some(first) = initial.take() {
+                    first
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    read_snapshot(&b, &filter, &reports).await.ok()?
+                };
+                if previous.as_ref() != Some(&data) {
+                    let event = Event::default().event("cluster").data(data.to_string());
+                    previous = Some(data);
+                    return Some((
+                        Ok::<_, std::convert::Infallible>(event),
+                        (b, filter, reports, previous, initial),
+                    ));
+                }
+            }
+        },
+    );
+    Ok((
+        [("x-accel-buffering", "no")],
+        Sse::new(stream).keep_alive(KeepAlive::default()),
+    ))
+}
+async fn read_snapshot(
+    b: &Backend,
+    filter: &Filter,
+    reports: &tokio::sync::watch::Receiver<std::collections::HashMap<String, Value>>,
+) -> Result<Value, StatusCode> {
     if filter.fingerprint.len() > 64 || !filter.fingerprint.bytes().all(|v| v.is_ascii_hexdigit()) {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -63,6 +109,7 @@ async fn snapshot(
     .iter()
     .map(|r| json!({
         "slot": r.get::<String,_>("slot"),
+        "report": reports.borrow().get(r.get::<&str,_>("slot")),
         "identity": r.get::<Option<String>,_>("identity"),
         "weight": r.get::<i64,_>("weight"),
         "assigned": r.get::<i64,_>("assigned")
@@ -106,13 +153,10 @@ async fn snapshot(
     })
     .collect::<Vec<Value>>();
     tx.commit().await.map_err(internal)?;
-    Ok((
-        [("cache-control", "no-store")],
-        Json(json!({
-            "registered":registered,"recent":recent,"paused":paused,"max_registered":b.max_registered_machines,
-            "hourly_limit":b.new_machines_per_hour,"workers":workers,"placements":placements,"events":events
-        })),
-    ))
+    Ok(json!({
+        "registered":registered,"recent":recent,"paused":paused,"max_registered":b.max_registered_machines,
+        "hourly_limit":b.new_machines_per_hour,"workers":workers,"placements":placements,"events":events
+    }))
 }
 
 async fn policy(
@@ -155,7 +199,9 @@ pub(super) async fn listen(addr: SocketAddr, b: Arc<Backend>) -> Result<()> {
     let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     let app = Router::new()
         .route("/v1/admin/cluster", get(snapshot))
+        .route("/v1/admin/events", get(cluster_events))
         .route("/v1/admin/registrations", put(policy))
+        .layer(axum::Extension(super::admin_resources::reports(b.clone())))
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .layer(middleware::from_fn_with_state(hash, auth))
         .with_state(b)

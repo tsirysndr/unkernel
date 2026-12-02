@@ -212,6 +212,27 @@ pub(super) async fn capacity(
     memory: u32,
     new_disk: u64,
 ) -> Result<(), Error> {
+    let resources = available_resources(store).await?;
+    if i128::from(cpus) > resources.0 {
+        return Err(full("vCPUs"));
+    }
+    if u64::from(memory) * 1024 * 1024 > resources.1 {
+        return Err(full("memory"));
+    }
+    if i128::from(new_disk) > resources.2 {
+        return Err(full("disk space"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn resources(State(app): State<App>) -> Result<Json<serde_json::Value>, Error> {
+    let store = app.lock().await;
+    let (cores, memory, disk) = available_resources(&store).await?;
+    Ok(Json(
+        serde_json::json!({"cpus":cores.max(0) as u64,"memory_bytes":memory,"disk_bytes":disk.max(0) as u64}),
+    ))
+}
+async fn available_resources(store: &Store) -> Result<(i128, u64, i128), Error> {
     let active = store
         .machines
         .values()
@@ -229,21 +250,18 @@ pub(super) async fn capacity(
     let cores = std::thread::available_parallelism()
         .map_err(anyhow::Error::from)?
         .get() as u64;
-    if reserved_cpu + u64::from(cpus) > cores {
-        return Err(full("vCPUs"));
-    }
+
     let mut system = sysinfo::System::new();
     system.refresh_memory();
     let mut available = system.available_memory();
     if let Some(limits) = system.cgroup_limits() {
         available = available.min(limits.free_memory)
     }
-    if available.saturating_sub(reserved_mem) < u64::from(memory) * 1024 * 1024 {
-        return Err(full("memory"));
-    }
+
     let stat = rustix::fs::statvfs(&store.locks).map_err(anyhow::Error::from)?;
     let mut free = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
     free = free.saturating_sub(pending_disk as u64);
+    let mut disk = i128::from(free);
     for (key, size, guest, imported) in sqlx::query_as::<_, (String, i64, String, Option<String>)>(
         "SELECT a.fingerprint,a.disk_bytes,a.guest,(SELECT path FROM ssh_relocations r WHERE r.owner=a.fingerprint AND r.phase='installed' AND r.manifest!='null' ORDER BY rowid DESC LIMIT 1) FROM ssh_accounts a",
     )
@@ -263,15 +281,13 @@ pub(super) async fn capacity(
             Err(e) => return Err(anyhow::Error::from(e).into()),
         };
         let outstanding = (size as u64).saturating_sub(allocated);
-        if outstanding > free {
-            return Err(full("disk space"));
-        }
-        free -= outstanding;
+        disk -= i128::from(outstanding);
     }
-    if new_disk > free {
-        return Err(full("disk space"));
-    }
-    Ok(())
+    Ok((
+        i128::from(cores) - i128::from(reserved_cpu),
+        available.saturating_sub(reserved_mem),
+        disk,
+    ))
 }
 
 pub(crate) async fn connect(

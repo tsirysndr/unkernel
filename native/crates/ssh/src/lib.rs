@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 mod admin;
+mod admin_resources;
 mod cluster;
 mod relocation;
 pub use cluster::Join;

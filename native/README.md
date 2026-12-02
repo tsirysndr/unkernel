@@ -450,8 +450,8 @@ To add a Cluster link to the machine dashboard, start the machine API with
 The overview shows registrations against the rolling hourly and total budgets.
 Pause new registrations takes effect across gateways and survives coordinator
 restarts. Existing keys can reconnect. Resume restores the configured budget
-checks. Workers lists registered identities and assigned keys. Capacity is
-shown as unknown until resource reporting is available. Placements and Events
+checks. Workers lists registered identities and assigned keys. While the dashboard is open, the coordinator queries workers for available
+vCPUs, memory and disk space and streams the results to the dashboard. Placements and Events
 show up to 100 recent records and support SSH fingerprint prefix searches.
 
 ## Embedded machine console

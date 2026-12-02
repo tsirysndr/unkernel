@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+mod events;
+mod monitor;
 mod names;
 mod relocation;
 mod ssh;
@@ -416,21 +418,7 @@ async fn logs(
     let state = state.lock().await;
     let machine = state.machines.get(&id).ok_or_else(Error::missing)?;
     let log = machine.log.lock().unwrap();
-    let first = log.end - log.bytes.len() as u64;
-    let start = if run == Some(log.run) {
-        cursor
-            .offset
-            .filter(|&at| at <= log.end)
-            .unwrap_or(first)
-            .max(first)
-    } else {
-        first
-    };
-    let bytes = log
-        .bytes
-        .range((start - first) as usize..)
-        .copied()
-        .collect::<Vec<_>>();
+    let (start, bytes) = log.read_since(run, cursor.offset);
     Ok((
         [
             ("x-log-run", log.run.to_string()),
@@ -576,7 +564,10 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             Ok(url.to_string())
         })
         .transpose()?;
+    let (inventory, _) = tokio::sync::watch::channel::<Option<Arc<String>>>(None);
     let app = Router::new()
+        .route("/v1/events", get(events::open))
+        .layer(axum::Extension(inventory.clone()))
         .route(
             "/v1/cluster-dashboard",
             get(move || async move { Json(dashboard) }),
@@ -585,6 +576,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             "/v1/ssh-relocations/{key}/{id}/{op}",
             post(relocation::handle).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
+        .route("/v1/ssh-node/resources", get(ssh::resources))
         .route("/v1/ssh-node", get(ssh::inventory).post(ssh::admission))
         .route("/v1/ssh-machines/{key}", get(ssh::usage).put(ssh::connect))
         .route("/v1/machines", get(list).post(create))
@@ -611,6 +603,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
     let service = axum::serve(addr, app).into_future();
     tokio::pin!(service);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let mut last_inventory = std::time::Instant::now() - Duration::from_secs(1);
     let result = loop {
         tokio::select! {
             result = &mut service => break result,
@@ -624,6 +617,18 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
                         eprintln!("reap machine {}: {error:#}", machine.status.id);
                     }
                 }
+                if inventory.receiver_count() > 0 && last_inventory.elapsed() >= Duration::from_millis(500) {
+                    let json = serde_json::to_string(&machines.values().map(|m|m.status()).collect::<Vec<_>>())?;
+                    inventory.send_if_modified(|previous| {
+                        if previous.as_deref() == Some(&json) {return false;}
+                        *previous=Some(Arc::new(json));
+                        true
+                    });
+                    last_inventory=std::time::Instant::now();
+                } else if inventory.receiver_count() == 0 {
+                    inventory.send_if_modified(|previous|previous.take().is_some());
+                }
+
             }
         }
     };
