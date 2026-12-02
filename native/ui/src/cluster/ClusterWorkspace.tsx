@@ -99,7 +99,7 @@ async function read(
 export function ClusterWorkspace() {
   const client = useQueryClient();
   useEffect(() => {
-    document.title = "unkernel · Cluster";
+    document.title = "unkernel control · Cluster";
   }, []);
   const [token, setToken] = useState(saved);
   const [value, setValue] = useState("");
@@ -172,7 +172,9 @@ export function ClusterWorkspace() {
       }
     >
       <header className="layoutbar">
-        <span className="brand">unkernel</span>
+        <span className="brand">
+          unkernel <span className="brand-control">control</span>
+        </span>
         <div role="group" aria-label="Panel layout">
           <button
             aria-label="Toggle sidebar"

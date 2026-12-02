@@ -66,7 +66,7 @@ export function Shell() {
     >
       <header className="layoutbar">
         <Link className="brand" to="/">
-          unkernel
+          unkernel <span className="brand-control">control</span>
         </Link>
         <div role="group" aria-label="Panel layout">
           <button
