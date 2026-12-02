@@ -30,7 +30,7 @@ pub(super) fn notice(mut message: &str, color: bool) -> String {
         if end == 0 {
             output.push_str(BASE);
         } else {
-            output.push_str("\x1b[38;5;165m");
+            output.push_str("\x1b[38;5;50m");
             output.push_str(BASE);
             output.push_str(&after[..end]);
             output.push_str("\x1b[39m");
@@ -226,7 +226,7 @@ pub async fn run(
                 Some(Message::Binary(bytes)) => {
                     if let Some(welcome) = &backend.welcome_message {
                         ch.data_bytes(
-                            format!("{}\r\n", notice(welcome, color_terminal)).into_bytes(),
+                            format!("\r\n{}\r\n\r\n", notice(welcome, color_terminal)).into_bytes(),
                         )
                         .await?;
                     }
