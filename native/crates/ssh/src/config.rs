@@ -78,6 +78,9 @@ struct Settings {
     /// Interactive shell admissions per minute per verified public key (default 20).
     #[arg(long)]
     shells_per_minute: Option<u32>,
+    /// Welcome notice shown once when a new guest shell opens.
+    #[arg(long)]
+    welcome_message: Option<String>,
     /// Message shown to SSH clients when worker capacity is exhausted.
     #[arg(long)]
     capacity_message: Option<String>,
@@ -127,6 +130,7 @@ pub(super) struct Gateway {
     pub gateway_database: Option<PathBuf>,
     pub max_unauthenticated: u32,
     pub auth_timeout_seconds: u32,
+    pub welcome_message: Option<String>,
     pub unavailable_message: Option<String>,
     pub capacity_message: Option<String>,
     pub connections_per_minute: u32,
@@ -169,6 +173,7 @@ impl Settings {
             }
         }
         for (name, message) in [
+            ("welcome-message", &self.welcome_message),
             ("capacity-message", &self.capacity_message),
             ("unavailable-message", &self.unavailable_message),
         ] {
@@ -313,6 +318,7 @@ impl Options {
                 .auth_timeout_seconds
                 .or(file.auth_timeout_seconds)
                 .unwrap_or(30),
+            welcome_message: cli.welcome_message.or(file.welcome_message),
             unavailable_message: cli.unavailable_message.or(file.unavailable_message),
             capacity_message: cli.capacity_message.or(file.capacity_message),
             connections_per_minute: cli

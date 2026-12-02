@@ -14,6 +14,9 @@ new-machines-per-hour = 10
 max-registered-machines = 100
 log-level = "info"
 
+# Optional welcome notice shown before the guest prompt on every SSH shell.
+# welcome-message = "Have feedback or a request? Join us on Discord: https://discord.gg/4rekw95cNX"
+
 # Optional notice shown to clients when worker capacity runs out.
 # capacity-message = "All guest slots are currently in use. Please try again later or request more resources at https://discord.gg/4rekw95cNX"
 

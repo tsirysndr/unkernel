@@ -122,7 +122,8 @@ def check(root, template):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", root / key], check=True)
     server = Server(db)
     try:
-        with gateway(server, root, template) as port:
+        welcome = "Have feedback or a request? Join us on Discord: https://discord.gg/4rekw95cNX"
+        with gateway(server, root, template, "--welcome-message", welcome) as port:
             denied = ssh(root, port, "bob", options=("-o", "PreferredAuthentications=none"))
             assert denied.returncode and not server.call("GET"), denied.stdout
             with ThreadPoolExecutor(2) as pool:
@@ -132,6 +133,7 @@ def check(root, template):
                 for job in jobs:
                     result = job.result()
                     assert result.returncode == 0 and "ALPINE_READY" in result.stdout, result.stdout
+                    assert result.stdout.count(welcome) == 1 and result.stdout.index(welcome) < result.stdout.index("ALPINE_READY")
             machine, = server.call("GET")
             assert machine["metadata"]["distro"] == "alpine"
             result = ssh(root, port, "alice", "echo original > $HOME/ssh-owner && sync && echo FILE_'WRITTEN'; exit\n")
