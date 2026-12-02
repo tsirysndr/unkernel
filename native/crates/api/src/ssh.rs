@@ -23,42 +23,62 @@ pub(crate) struct Quota {
     template: PathBuf,
 }
 
-pub async fn migrate(db: &SqlitePool) -> Result<()> {
+pub async fn migrate(
+    db: &SqlitePool,
+    locks: &std::path::Path,
+    xnu_base: &std::path::Path,
+) -> Result<()> {
     sqlx::query("CREATE TABLE IF NOT EXISTS ssh_accounts(
         fingerprint TEXT PRIMARY KEY, machine_id INTEGER UNIQUE REFERENCES machines(id) ON DELETE SET NULL,
         guest TEXT NOT NULL, disk_bytes INTEGER NOT NULL, daily_seconds INTEGER NOT NULL, day INTEGER NOT NULL DEFAULT 0,
         used INTEGER NOT NULL DEFAULT 0)").execute(db).await?;
     sqlx::raw_sql("CREATE TABLE IF NOT EXISTS ssh_node (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
         INSERT OR IGNORE INTO ssh_node VALUES(1, lower(hex(randomblob(16))));").execute(db).await?;
-    // Existing SSH guests used writable private APFS copies. Leave those files
-    // in place and switch the saved boot definition to the clean XNU image.
+    // Use a new filename for guests transitioning from per-boot storage.
+    // A private image left from a previous configuration may contain older data.
     let mut tx = db.begin().await?;
-    for (id, json) in sqlx::query_as::<_, (i64, String)>(
-        "SELECT machines.id, spec FROM machines JOIN ssh_accounts ON machine_id=machines.id WHERE guest='xnu'",
-    ).fetch_all(&mut *tx).await? {
-        let mut spec: Spec = serde_json::from_str(&json)?;
-        let before = spec.args.len();
-        let mut skip_path = false;
-        spec.args.retain(|arg| {
-            if std::mem::take(&mut skip_path) {
-                return false;
-            }
-            skip_path = arg == "--private-root-copy";
-            !skip_path && arg != "--persist-disks" && !arg.starts_with("--private-root-copy=")
-        });
-        if spec.args.len() != before {
+    let rows = sqlx::query_as::<_, (String, Option<i64>, Option<String>)>(
+        "SELECT fingerprint,machine_id,spec FROM ssh_accounts LEFT JOIN machines ON machine_id=machines.id WHERE guest='xnu' AND disk_bytes=0",
+    ).fetch_all(&mut *tx).await?;
+    for (key, id, json) in rows {
+        if let (Some(id), Some(json)) = (id, json) {
+            let mut spec: Spec = serde_json::from_str(&json)?;
+            spec.args.push("--persist-disks".into());
+            spec.args.push(format!(
+                "--private-root-copy={}",
+                private_disk(locks, &key, "xnu").display()
+            ));
             sqlx::query("UPDATE machines SET spec=? WHERE id=?")
-                .bind(serde_json::to_string(&spec)?).bind(id).execute(&mut *tx).await?;
+                .bind(serde_json::to_string(&spec)?)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
         }
+        let bytes = i64::try_from(
+            fs::metadata(xnu_base)
+                .context("read XNU base for private disk reservation")?
+                .len(),
+        )?;
+        ensure!(bytes > 0, "empty XNU base image");
+        sqlx::query("UPDATE ssh_accounts SET disk_bytes=? WHERE fingerprint=?")
+            .bind(bytes)
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
     }
-    sqlx::query("UPDATE ssh_accounts SET disk_bytes=0 WHERE guest='xnu' AND disk_bytes!=0")
-        .execute(&mut *tx)
-        .await?;
     tx.commit().await?;
     Ok(())
 }
 
-async fn node_id(store: &Store) -> Result<String, Error> {
+fn private_disk(locks: &std::path::Path, key: &str, guest: &str) -> PathBuf {
+    if guest == "xnu" {
+        locks.join(format!("ssh-{key}-xnu.img"))
+    } else {
+        locks.join(format!("ssh-{key}.img"))
+    }
+}
+
+pub(super) async fn node_id(store: &Store) -> Result<String, Error> {
     Ok(sqlx::query_scalar("SELECT id FROM ssh_node")
         .fetch_one(&store.db)
         .await
@@ -72,7 +92,7 @@ pub(crate) async fn inventory(State(app): State<App>) -> Result<Json<serde_json:
         .await
         .map_err(anyhow::Error::from)?;
     Ok(Json(
-        serde_json::json!({"id":node_id(&store).await?, "keys":keys}),
+        serde_json::json!({"id":node_id(&store).await?, "keys":keys,"relocation":1}),
     ))
 }
 
@@ -108,7 +128,7 @@ impl Quota {
                 let size = fs::metadata(&base)
                     .with_context(|| format!("read {} guest disk", base.display()))?
                     .len();
-                Ok((base, if os == "xnu" { 0 } else { size }))
+                Ok((base, size))
             }
             _ => Err(Error::bad("unsupported SSH guest")),
         }
@@ -186,7 +206,12 @@ fn disk_size(template: &std::path::Path) -> Result<u64> {
     Ok(size)
 }
 
-async fn capacity(store: &Store, cpus: u32, memory: u32, new_disk: u64) -> Result<(), Error> {
+pub(super) async fn capacity(
+    store: &Store,
+    cpus: u32,
+    memory: u32,
+    new_disk: u64,
+) -> Result<(), Error> {
     let active = store
         .machines
         .values()
@@ -198,6 +223,9 @@ async fn capacity(store: &Store, cpus: u32, memory: u32, new_disk: u64) -> Resul
             m + u64::from(guest.memory_mib.unwrap_or(0)) * 1024 * 1024,
         )
     });
+    let (pending_cpu,pending_mem,pending_disk):(i64,i64,i64)=sqlx::query_as("SELECT coalesce(sum(json_extract(manifest,'$.cpus')),0), coalesce(sum(json_extract(manifest,'$.memory')),0), coalesce(sum(json_extract(manifest,'$.reservation')),0) FROM ssh_relocations WHERE phase='receiving'").fetch_one(&store.db).await.map_err(anyhow::Error::from)?;
+    let reserved_cpu = reserved_cpu + pending_cpu as u64;
+    let reserved_mem = reserved_mem + (pending_mem as u64) * 1024 * 1024;
     let cores = std::thread::available_parallelism()
         .map_err(anyhow::Error::from)?
         .get() as u64;
@@ -215,14 +243,15 @@ async fn capacity(store: &Store, cpus: u32, memory: u32, new_disk: u64) -> Resul
     }
     let stat = rustix::fs::statvfs(&store.locks).map_err(anyhow::Error::from)?;
     let mut free = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
-    for (key, size, guest) in sqlx::query_as::<_, (String, i64, String)>(
-        "SELECT fingerprint,disk_bytes,guest FROM ssh_accounts",
+    free = free.saturating_sub(pending_disk as u64);
+    for (key, size, guest, imported) in sqlx::query_as::<_, (String, i64, String, Option<String>)>(
+        "SELECT a.fingerprint,a.disk_bytes,a.guest,(SELECT path FROM ssh_relocations r WHERE r.owner=a.fingerprint AND r.phase='installed' AND r.manifest!='null' ORDER BY rowid DESC LIMIT 1) FROM ssh_accounts a",
     )
     .fetch_all(&store.db)
     .await
     .map_err(anyhow::Error::from)?
     {
-        let path = store.locks.join(format!("ssh-{key}.img"));
+        let path = imported.map(PathBuf::from).unwrap_or_else(||private_disk(&store.locks,&key,&guest));
         let allocated = match fs::metadata(path) {
             // A copied BSD or XNU root may share physical extents with the base.
             // Only credit blocks known to belong exclusively to the data disk.
@@ -270,6 +299,7 @@ pub(crate) async fn connect(
             ));
         }
     }
+    crate::relocation::available(&store.db, &key).await?;
     let account = sqlx::query_as::<_, (Option<i64>, i64, String)>(
         "SELECT machine_id,disk_bytes,guest FROM ssh_accounts WHERE fingerprint=?",
     )
@@ -279,10 +309,11 @@ pub(crate) async fn connect(
     .map_err(anyhow::Error::from)?;
     let id = if let Some((Some(id), _, _)) = account {
         let machine = store.machines.get(&id).ok_or_else(Error::missing)?;
-        if machine.live.is_some() {
+        if let Some(live) = &machine.live {
             if machine.status.state != "running" {
                 return Err(Error::conflict("machine is not ready"));
             }
+            live.access.touch();
             return Ok(Json(machine.status()));
         }
         let meta = machine
@@ -299,7 +330,10 @@ pub(crate) async fn connect(
         .await?;
         id
     } else {
-        let target = store.locks.join(format!("ssh-{key}.img"));
+        let imported:Option<String>=sqlx::query_scalar("SELECT path FROM ssh_relocations WHERE owner=? AND phase='installed' AND manifest!='null' ORDER BY rowid DESC LIMIT 1").bind(&key).fetch_optional(&store.db).await.map_err(anyhow::Error::from)?;
+        let target = imported
+            .map(PathBuf::from)
+            .unwrap_or_else(|| private_disk(&store.locks, &key, &q.guest));
         let mut args = vec![
             format!("--cpus={}", q.cpus),
             format!("--mem={}", q.memory_mib),
@@ -311,9 +345,7 @@ pub(crate) async fn connect(
             .into(),
         ];
         let (base, size) = q.disk()?;
-        if q.guest != "xnu" {
-            args.push("--persist-disks".into());
-        }
+        args.push("--persist-disks".into());
         if matches!(q.guest.as_str(), "alpine" | "debian") {
             args.extend([
                 "--os=linux".into(),
@@ -323,9 +355,7 @@ pub(crate) async fn connect(
             ]);
         } else {
             args.push(format!("--os={}", q.guest));
-            if q.guest != "xnu" {
-                args.push(format!("--private-root-copy={}", target.display()));
-            }
+            args.push(format!("--private-root-copy={}", target.display()));
         }
         if account
             .as_ref()
@@ -369,7 +399,10 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn migrate_only_ssh_xnu_to_ephemeral_disks() -> Result<()> {
+    async fn migrate_ephemeral_xnu_to_private_disk() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().join("base");
+        fs::write(&base, [1; 512])?;
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -377,28 +410,42 @@ mod tests {
         sqlx::query("CREATE TABLE machines(id INTEGER PRIMARY KEY, spec TEXT NOT NULL)")
             .execute(&db)
             .await?;
-        migrate(&db).await?;
+        migrate(&db, dir.path(), &base).await?;
         for (id, guest) in [(1, "xnu"), (2, "freebsd"), (3, "xnu")] {
-            let spec = serde_json::json!({"args": [format!("--os={guest}"), "--persist-disks", "--private-root-copy=/existing.img", "--cpus=4"]});
+            let mut spec = serde_json::json!({"args": [format!("--os={guest}"), "--persist-disks", "--private-root-copy=/existing.img", "--cpus=4"]});
+            if id == 1 {
+                spec["args"] = serde_json::json!(["--os=xnu", "--cpus=4"]);
+            }
             sqlx::query("INSERT INTO machines VALUES(?,?)")
                 .bind(id)
                 .bind(spec.to_string())
                 .execute(&db)
                 .await?;
             if id < 3 {
-                sqlx::query("INSERT INTO ssh_accounts(fingerprint,machine_id,guest,disk_bytes,daily_seconds) VALUES(?,?,?,4096,3600)")
-                    .bind(guest).bind(id).bind(guest).execute(&db).await?;
+                sqlx::query("INSERT INTO ssh_accounts(fingerprint,machine_id,guest,disk_bytes,daily_seconds) VALUES(?,?,?,?,3600)")
+                    .bind(guest).bind(id).bind(guest).bind(if id == 1 {0} else {4096}).execute(&db).await?;
             }
         }
-        migrate(&db).await?;
-        migrate(&db).await?;
+        migrate(&db, dir.path(), &base).await?;
+        migrate(&db, dir.path(), &base).await?;
         for (id, json) in sqlx::query_as::<_, (i64, String)>("SELECT id,spec FROM machines")
             .fetch_all(&db)
             .await?
         {
             let spec: Spec = serde_json::from_str(&json)?;
             if id == 1 {
-                assert_eq!(spec.args, ["--os=xnu", "--cpus=4"]);
+                assert_eq!(
+                    spec.args,
+                    [
+                        "--os=xnu".into(),
+                        "--cpus=4".into(),
+                        "--persist-disks".into(),
+                        format!(
+                            "--private-root-copy={}",
+                            dir.path().join("ssh-xnu-xnu.img").display()
+                        )
+                    ]
+                );
             } else {
                 assert!(
                     spec.args
@@ -412,7 +459,7 @@ mod tests {
             sqlx::query_scalar::<_, i64>("SELECT disk_bytes FROM ssh_accounts ORDER BY machine_id")
                 .fetch_all(&db)
                 .await?,
-            [0, 4096]
+            [512, 4096]
         );
         Ok(())
     }
