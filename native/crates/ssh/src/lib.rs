@@ -48,6 +48,7 @@ struct Backend {
     worker_memory_mib: config::WorkerMemory,
     guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
     guest_scope: Option<String>,
+    welcome_message: Option<String>,
     unavailable_message: Option<String>,
     capacity_message: Option<String>,
     node_id: Option<String>,
@@ -134,6 +135,7 @@ pub async fn serve(o: Options) -> Result<()> {
         worker_memory_mib: o.worker_memory_mib,
         guest_workers: o.guest_workers,
         guest_scope: None,
+        welcome_message: o.welcome_message,
         unavailable_message: o.unavailable_message,
         capacity_message: o.capacity_message,
         node_id: None,
@@ -468,7 +470,16 @@ impl server::Handler for Client {
                         .context("SSH admission unavailable")?,
                     "SSH shell rate limit reached"
                 );
-                terminal::run(&mut ch, backend.clone(), &key, &public_key, size, &trace).await
+                terminal::run(
+                    &mut ch,
+                    backend.clone(),
+                    &key,
+                    &public_key,
+                    size,
+                    color_terminal,
+                    &trace,
+                )
+                .await
             }
             .await;
             let code = match result {
@@ -526,8 +537,8 @@ impl server::Handler for Client {
                         _ => None,
                     };
                     let display = match display {
-                        Some(notice) if color_terminal => terminal::color_invites(notice),
-                        _ => display.unwrap_or(&message).to_owned(),
+                        Some(notice) => terminal::notice(notice, color_terminal),
+                        None => message,
                     };
                     let _ = ch
                         .data_bytes(format!("unkernel: {display}\r\n").into_bytes())
