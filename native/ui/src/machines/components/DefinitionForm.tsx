@@ -129,7 +129,7 @@ export function DefinitionForm({
                 })}
               >
                 <option value="false">Disabled</option>
-                <option value="true">Enabled · offline interpreter</option>
+                <option value="true">Enabled · interpreter</option>
               </select>
             </label>
             <label>
@@ -148,7 +148,7 @@ export function DefinitionForm({
             <label>
               Network
               <select {...register("net")}>
-                <option value="">Default</option>
+                <option value="">Automatic · user network on boot</option>
                 {networks.map((n) => (
                   <option key={n}>{n}</option>
                 ))}
