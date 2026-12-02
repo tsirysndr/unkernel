@@ -5,6 +5,7 @@ pub mod ethernet;
 mod tailnet;
 mod user;
 pub use tailnet::Tailnet;
+pub use user::checkpoint::BranchNetwork;
 pub use user::forward::Forward;
 
 use anyhow::{Context, Result, bail};

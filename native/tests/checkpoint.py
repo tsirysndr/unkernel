@@ -17,13 +17,13 @@ def boot(options, script, marker):
 with tempfile.TemporaryDirectory() as temp:
     state = Path(temp) / "running.kw"
     disk = Path(temp) / "data.img"
-    boot(["--save", state, "--data", disk],
+    boot(["--net=none", "--save", state, "--data", disk],
          "value=before; echo disk-state >/tmp/kw-ram; echo persisted > ~/kw-disk; sync\\n"
          "{1}{save}{2}value=after; rm -f ~/kw-disk /tmp/kw-ram; poweroff -f\\n",
          b"Saved guest checkpoint")
     for _ in range(2):
         boot(["--restore", state, "--data", disk],
-             'test "$value" = before && grep -qx disk-state /tmp/kw-ram && '
+             'test ! -e /sys/class/net/eth0 && test "$value" = before && grep -qx disk-state /tmp/kw-ram && '
              "grep -qx persisted ~/kw-disk && echo RESUMED_'OK'; poweroff -f\\n",
              b"\nRESUMED_OK")
     print("Restored shell state, RAM and the disk overlay twice")
