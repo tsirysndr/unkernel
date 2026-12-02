@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { Skeleton } from "../../shared/Skeleton";
+import { Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Machine } from "../api";
 import { connect } from "./connection";
@@ -206,13 +207,16 @@ export function MachineMonitor({
                 {data.processes.length}
               </span>
             </h3>
-            <input
-              type="search"
-              aria-label="Filter processes"
-              placeholder="Filter processes…"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
+            <label className="search-box">
+              <Search aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Filter processes"
+                placeholder="Filter processes…"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            </label>
           </div>
           <div
             className="monitor-processes"

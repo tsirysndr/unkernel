@@ -110,7 +110,11 @@ export function Shell() {
         {connected && <ConsolePane />}
       </div>
       <StatusLine connected={connected} />
-      <dialog ref={dialog} aria-labelledby="shortcut-title">
+      <dialog
+        className="shortcut-dialog"
+        ref={dialog}
+        aria-labelledby="shortcut-title"
+      >
         <div className="panelbar">
           <h2 id="shortcut-title">Keyboard shortcuts</h2>
           <button
@@ -120,34 +124,43 @@ export function Shell() {
             <X />
           </button>
         </div>
-        <dl>
-          {[
-            ["?", "Shortcut guide"],
-            ["Alt+1", "Machine inventory"],
-            ["Alt+N", "New machine"],
-            ["/", "Filter inventory"],
-            ["Alt+`", "Toggle bottom pane"],
-            ["Esc", "Close guide"],
-          ].map(([key, label]) => (
-            <div key={key}>
-              <dt>{label}</dt>
-              <dd>
-                <kbd>{displayShortcut(key)}</kbd>
-              </dd>
-            </div>
-          ))}
-        </dl>
-        <h3 className="shortcut-section">Machine details</h3>
-        <dl>
-          {Object.entries(machineShortcuts).map(([action, [key, label]]) => (
-            <div key={action}>
-              <dt>{label}</dt>
-              <dd>
-                <kbd>{displayShortcut("Alt+" + key)}</kbd>
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <div className="shortcut-columns">
+          <section>
+            <h3>Workspace</h3>
+            <dl>
+              {[
+                ["?", "Shortcut guide"],
+                ["Alt+1", "Machine inventory"],
+                ["Alt+N", "New machine"],
+                ["/", "Filter inventory"],
+                ["Alt+`", "Toggle bottom pane"],
+                ["Esc", "Close guide"],
+              ].map(([key, label]) => (
+                <div key={key}>
+                  <dt>{label}</dt>
+                  <dd>
+                    <kbd>{displayShortcut(key)}</kbd>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+          <section>
+            <h3>Machine details</h3>
+            <dl>
+              {Object.entries(machineShortcuts).map(
+                ([action, [key, label]]) => (
+                  <div key={action}>
+                    <dt>{label}</dt>
+                    <dd>
+                      <kbd>{displayShortcut("Alt+" + key)}</kbd>
+                    </dd>
+                  </div>
+                ),
+              )}
+            </dl>
+          </section>
+        </div>
       </dialog>
     </div>
   );
