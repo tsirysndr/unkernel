@@ -56,7 +56,9 @@ impl State {
             .await?;
         sqlx::raw_sql("CREATE TABLE IF NOT EXISTS ssh_workers (
             slot TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE, api TEXT NOT NULL UNIQUE, token TEXT);
+            CREATE TABLE IF NOT EXISTS ssh_client_keys (fingerprint TEXT PRIMARY KEY, public_key TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_worker_weights (slot TEXT PRIMARY KEY REFERENCES ssh_workers(slot), weight INTEGER NOT NULL CHECK(weight > 0));
+            CREATE TABLE IF NOT EXISTS ssh_moves(owner TEXT PRIMARY KEY,transfer TEXT NOT NULL UNIQUE,source TEXT NOT NULL,destination TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_placements (fingerprint TEXT PRIMARY KEY, slot TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_guest_owners(owner TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,guest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_registration_policy (
@@ -139,6 +141,28 @@ impl Connection {
         machine: Option<&str>,
         reason: Option<&str>,
     ) {
+        self.record(event, key, machine, reason, None).await;
+    }
+
+    pub async fn assigned(&self, fingerprint: &str, public_key: &str, machine: &str) {
+        self.record(
+            "machine_assigned",
+            Some(fingerprint),
+            Some(machine),
+            None,
+            Some(public_key),
+        )
+        .await;
+    }
+
+    async fn record(
+        &self,
+        event: &str,
+        key: Option<&str>,
+        machine: Option<&str>,
+        reason: Option<&str>,
+        public_key: Option<&str>,
+    ) {
         if reason.is_some() {
             tracing::warn!(connection=%self.id,peer=%self.peer,event,fingerprint=key,machine_id=machine,reason);
         } else {
@@ -151,6 +175,7 @@ impl Connection {
             key: key.map(str::to_owned),
             machine: machine.map(str::to_owned),
             reason: reason.map(str::to_owned),
+            public_key: public_key.map(str::to_owned),
         };
         let result = match &self.state {
             State::Remote(remote) => remote.call::<()>("event", serde_json::json!(record)).await,

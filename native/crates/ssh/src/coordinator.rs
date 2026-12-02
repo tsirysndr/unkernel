@@ -61,6 +61,7 @@ impl Remote {
         operation: &str,
         body: serde_json::Value,
     ) -> Result<T> {
+        let operation_long = operation == "relocate";
         let remote = self.clone();
         let url = self.url.join(&format!("/v1/cluster/{operation}"))?;
         tokio::task::spawn_blocking(move || {
@@ -68,6 +69,13 @@ impl Remote {
                 .http
                 .post(url.as_str())
                 .header("Authorization", format!("Bearer {}", remote.token))
+                .config()
+                .timeout_global(Some(Duration::from_secs(if operation_long {
+                    3600
+                } else {
+                    15
+                })))
+                .build()
                 .send_json(&body)
                 .context("SSH coordinator unavailable")?;
             if response.status() == 504 {
@@ -112,9 +120,31 @@ pub(super) struct Event {
     pub key: Option<String>,
     pub machine: Option<String>,
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
 }
 impl Event {
     pub async fn write(&self, db: &sqlx::SqlitePool) -> Result<()> {
+        if let Some(value) = &self.public_key {
+            ensure!(
+                self.event == "machine_assigned" && self.machine.is_some(),
+                "unexpected client key"
+            );
+            let mut key = russh::keys::PublicKey::from_openssh(value)?;
+            key.set_comment("");
+            let fingerprint: String = key
+                .fingerprint(russh::keys::HashAlg::Sha256)
+                .as_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            ensure!(
+                self.key.as_ref() == Some(&fingerprint),
+                "client key fingerprint mismatch"
+            );
+            sqlx::query("INSERT INTO ssh_client_keys(fingerprint,public_key) VALUES(?,?) ON CONFLICT(fingerprint) DO NOTHING")
+                .bind(fingerprint).bind(key.to_openssh()?).execute(db).await?;
+        }
         sqlx::query("INSERT INTO ssh_events(connection,peer,event,fingerprint,machine_id,reason) VALUES(?,?,?,?,?,?)")
             .bind(&self.connection).bind(self.peer.to_string()).bind(&self.event).bind(&self.key).bind(&self.machine).bind(&self.reason)
             .execute(db).await.context("write SSH gateway event")?;
@@ -124,6 +154,7 @@ impl Event {
 
 #[derive(Clone)]
 struct Coordinator {
+    profiles: super::Profiles,
     backend: Arc<Backend>,
     connections: u32,
 }
@@ -158,8 +189,44 @@ async fn admit(
 
 async fn place(
     State(c): State<Coordinator>,
-    Json(key): Json<String>,
+    Json(body): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, Response> {
+    let (key, backend) = if let Some(key) = body.as_str() {
+        (key, &c.backend)
+    } else {
+        let invalid = || StatusCode::BAD_REQUEST.into_response();
+        let fp = body["fingerprint"].as_str().ok_or_else(invalid)?;
+        let guest = body["guest"].as_str().ok_or_else(invalid)?;
+        let key = body["key"].as_str().ok_or_else(invalid)?;
+        if fp.len() != 64
+            || !fp
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(invalid());
+        }
+        let backend = c.profiles.get(guest).ok_or_else(invalid)?;
+        if key != fp {
+            if key != format!("{:x}", Sha256::digest(format!("unkernel:ssh:{guest}:{fp}"))) {
+                return Err(invalid());
+            }
+            sqlx::query(
+                "INSERT OR IGNORE INTO ssh_guest_owners(owner,fingerprint,guest) VALUES(?,?,?)",
+            )
+            .bind(key)
+            .bind(fp)
+            .bind(guest)
+            .execute(
+                c.backend
+                    .state
+                    .db()
+                    .map_err(|e| internal(e).into_response())?,
+            )
+            .await
+            .map_err(|e| internal(e.into()).into_response())?;
+        }
+        (key, backend)
+    };
     if key.len() != 64
         || !key
             .bytes()
@@ -167,12 +234,14 @@ async fn place(
     {
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
-    let route = c.backend.place_local(&key).await.map_err(|e| {
+    let route = backend.place_local(key).await.map_err(|e| {
         if e.to_string() == super::WORKER_SLOW {
             (StatusCode::GATEWAY_TIMEOUT, Json(e.to_string())).into_response()
         } else if e.to_string() == super::WORKER_UNAVAILABLE {
             (StatusCode::SERVICE_UNAVAILABLE, Json(e.to_string())).into_response()
-        } else if e.to_string().starts_with("resource limit reached:") {
+        } else if e.to_string().starts_with("resource limit reached:")
+            || e.to_string().contains("worker is unavailable;")
+        {
             (StatusCode::TOO_MANY_REQUESTS, Json(e.to_string())).into_response()
         } else {
             internal(e).into_response()
@@ -187,6 +256,40 @@ async fn place(
             quota: route.quota.clone(),
         }),
     ))
+}
+
+async fn relocate(
+    State(c): State<Coordinator>,
+    Json(r): Json<super::relocation::Retry>,
+) -> Result<Json<Route>, Response> {
+    if r.key.len() != 64
+        || !r
+            .key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
+    let profile = c
+        .profiles
+        .get(&r.guest)
+        .ok_or_else(|| StatusCode::BAD_REQUEST.into_response())?;
+    let route = profile.overflow(&r.key, &r.from).await.map_err(|e| {
+        let message = e.to_string();
+        if message.starts_with("resource limit reached:")
+            || message.contains("worker is unavailable;")
+        {
+            (StatusCode::TOO_MANY_REQUESTS, Json(message)).into_response()
+        } else {
+            internal(e).into_response()
+        }
+    })?;
+    Ok(Json(Route {
+        api: route.api.clone(),
+        node_id: route.node_id.clone(),
+        token: route.token.clone(),
+        quota: route.quota.clone(),
+    }))
 }
 
 async fn event(
@@ -217,6 +320,7 @@ pub(super) async fn auth(State(hash): State<[u8; 32]>, req: Request, next: Next)
 pub(super) async fn listen(
     addr: SocketAddr,
     backend: Arc<Backend>,
+    profiles: super::Profiles,
     connections: u32,
 ) -> Result<()> {
     let hash: [u8; 32] = Sha256::digest(token()?.as_bytes()).into();
@@ -224,10 +328,12 @@ pub(super) async fn listen(
         .route("/v1/cluster/admit", post(admit))
         .route("/v1/cluster/place", post(place))
         .route("/v1/cluster/event", post(event))
+        .route("/v1/cluster/relocate", post(relocate))
         .layer(axum::extract::DefaultBodyLimit::max(8192))
         .layer(middleware::from_fn_with_state(hash, auth))
         .with_state(Coordinator {
             backend,
+            profiles,
             connections,
         });
     let listener = tokio::net::TcpListener::bind(addr).await?;
