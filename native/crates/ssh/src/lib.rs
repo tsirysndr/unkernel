@@ -45,6 +45,7 @@ fn worker_error(e: ureq::Error) -> anyhow::Error {
 
 #[derive(Clone)]
 struct Backend {
+    worker_memory_mib: config::WorkerMemory,
     guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
     guest_scope: Option<String>,
     unavailable_message: Option<String>,
@@ -130,6 +131,7 @@ pub async fn serve(o: Options) -> Result<()> {
         })
     };
     let backend = Arc::new(Backend {
+        worker_memory_mib: o.worker_memory_mib,
         guest_workers: o.guest_workers,
         guest_scope: None,
         unavailable_message: o.unavailable_message,
