@@ -133,6 +133,7 @@ def check(root, template):
                 for job in jobs:
                     result = job.result()
                     assert result.returncode == 0 and "ALPINE_READY" in result.stdout, result.stdout
+                    assert f"\n{welcome}\n\n" in result.stdout, result.stdout
                     assert result.stdout.count(welcome) == 1 and result.stdout.index(welcome) < result.stdout.index("ALPINE_READY")
             machine, = server.call("GET")
             assert machine["metadata"]["distro"] == "alpine"
@@ -153,7 +154,7 @@ def check(root, template):
             assert result.returncode == 1 and f"unkernel: {notice}" in result.stdout, result.stdout
             with patch.dict(os.environ, TERM="xterm-256color"):
                 result = ssh(root, port, "charlie", options=("-tt",))
-            assert result.returncode == 1 and f"\033[38;5;165m{invite}\033[39m." in result.stdout, result.stdout
+            assert result.returncode == 1 and f"\033[38;5;50m{invite}\033[39m." in result.stdout, result.stdout
         if (os.cpu_count() or 1) < 256:
             with gateway(server, root, template, "--cpus", "256") as port:
                 result = ssh(root, port, "charlie")
