@@ -134,13 +134,13 @@ pub struct SessionOptions {
     /// Print per-CPU guest JIT counters on exit.
     #[arg(long)]
     pub stats: bool,
-    /// Enable repeatable live branches (offline interpreter; SMP requires guest park/resume support).
+    /// Enable repeatable live branches (interpreter; SMP requires guest park/resume support).
     #[arg(long, conflicts_with = "persist_disks")]
     pub branchable: bool,
     /// Save a live native checkpoint on SIGUSR1 or the {save} scripted input token.
     #[arg(long, value_name = "FILE")]
     pub save: Option<PathBuf>,
-    /// Resume an offline checkpoint with the same kernel, root disk and RAM.
+    /// Resume a checkpoint with matching kernel, disks, RAM and network mode.
     #[arg(long, value_name = "FILE")]
     pub restore: Option<PathBuf>,
     /// Keep guest disk writes in memory until exit (default).
@@ -215,7 +215,7 @@ struct Run {
     /// Attach a raw image in order. Append :ro for a read-only disk.
     #[arg(long)]
     disk: Vec<String>,
-    /// Launch and manage the selected Ethernet backend.
+    /// Ethernet backend (default: user networking, or the saved mode on restore).
     #[arg(long, value_enum, conflicts_with_all = ["net_socket", "tailnet"])]
     net: Option<network::Backend>,
     /// Connect Ethernet to a QEMU length-prefixed Unix stream (e.g. passt).
@@ -264,8 +264,10 @@ async fn run(options: Run) -> Result<u8> {
                 "native checkpoints require interpreter mode without profiling"
             );
             ensure!(
-                options.net.unwrap_or(network::Backend::None) == network::Backend::None
-                    && options.net_socket.is_none()
+                matches!(
+                    options.net,
+                    None | Some(network::Backend::None | network::Backend::User)
+                ) && options.net_socket.is_none()
                     && !options.session.tailnet.enabled()
                     && options.session.net_wisp.is_empty()
                     && options.session.forward.is_empty()
@@ -280,7 +282,7 @@ async fn run(options: Run) -> Result<u8> {
                     && !options.session.sound_in
                     && options.session.sound_wav.is_none()
                     && options.session.sound_in_wav.is_none(),
-                "native checkpoints currently support offline console and block devices"
+                "native checkpoints support console, block devices and isolated --net=user networking without forwards or external backends"
             );
             if let Some(path) = &options.session.save {
                 ensure!(!path.exists(), "checkpoint destination already exists");
@@ -321,13 +323,11 @@ async fn run(options: Run) -> Result<u8> {
             "--control requires guest vsock support"
         );
         let mut forwards = options.session.forward;
-        let backend = options.net.unwrap_or(
-            if options.session.net_mtu.is_some() || !forwards.is_empty() {
-                network::Backend::User
-            } else {
-                network::Backend::None
-            },
-        );
+        let backend = options.net.unwrap_or(if options.net_socket.is_some() {
+            network::Backend::None
+        } else {
+            network::Backend::User
+        });
         let ethernet_forward = options.net_socket.is_none()
             && !options.session.tailnet.enabled()
             && (backend == network::Backend::User || !options.session.net_wisp.is_empty());
@@ -420,6 +420,7 @@ async fn run(options: Run) -> Result<u8> {
             stats: stats.clone(),
             snapshot: !options.session.persist_disks,
             checkpoint: unkernel_runtime::checkpoint::Options {
+                inherit_network: options.net.is_none() && options.session.net_mtu.is_none(),
                 branch_socket,
                 save: options.session.save,
                 restore: options.session.restore,
