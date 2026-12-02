@@ -526,16 +526,6 @@ impl Boot {
                         || self.session.restore.is_some()),
             )?;
         }
-        let net = self.net.unwrap_or(
-            if self.session.branchable
-                || self.session.save.is_some()
-                || self.session.restore.is_some()
-            {
-                Backend::None
-            } else {
-                Backend::User
-            },
-        );
         Ok(Run {
             session: self.session,
             kernel,
@@ -547,7 +537,7 @@ impl Boot {
             cpus: self.cpus,
             jit: self.jit,
             no_jit: false,
-            net: Some(net),
+            net: self.net,
             net_socket: None,
         })
     }
@@ -613,7 +603,7 @@ mod tests {
                 jit: false,
             }
             .resolve()?;
-            assert_eq!(run.net, Some(Backend::User));
+            assert_eq!(run.net, None);
             assert_eq!((run.mem, run.append.as_deref()), (mem, args));
             assert_eq!(run.disk[0].ends_with(":ro"), banner.starts_with("Linux"));
             assert_eq!(
