@@ -1009,6 +1009,15 @@ export async function spawnPty(vsock: Vsock, file?: string, args: readonly strin
 	return new PtySession(s.conn, s.reader, s.writer, s.parser, s.opened, size, vsock, id);
 }
 
+/** Open the BSD/Darwin kwforward login PTY. Its OPEN accepts only a size and the critical default-user option. */
+export async function spawnLoginPty(vsock: Vsock, opts: Pick<PtyOptions, "cols" | "rows" | "timeout" | "signal"> = {}): Promise<Pty> {
+	const size = { cols: opts.cols ?? DEFAULT_COLS, rows: opts.rows ?? DEFAULT_ROWS };
+	const { parts, opt } = openParts(size);
+	opt(TTY_OPT_USER | TTY_OPT_CRITICAL, EMPTY);
+	const s = await openSession(vsock, joinParts(parts), opts);
+	return new PtySession(s.conn, s.reader, s.writer, s.parser, s.opened, size, vsock);
+}
+
 /** 128 random bits as 32 hex digits: a session id nobody can guess. */
 function newSessionId(): string {
 	const b = crypto.getRandomValues(new Uint8Array(16));
