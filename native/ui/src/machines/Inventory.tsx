@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { Skeleton } from "../shared/Skeleton";
 import {
   ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   LayoutGrid,
   List,
@@ -11,7 +14,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { useShortcuts } from "../app/shortcuts";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { atom, useAtom } from "jotai";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -26,6 +29,7 @@ import {
 } from "./components/GuestMetadata";
 import "./dashboard.css";
 
+const pageSize = 12;
 const viewAtom = atom<"cards" | "list">("cards");
 const groups = ["All", "Running", "Paused", "Inactive"] as const;
 type Group = (typeof groups)[number];
@@ -42,6 +46,7 @@ export function Inventory() {
   const [view, setView] = useAtom(viewAtom);
   const search = useRef<HTMLInputElement>(null);
   useShortcuts({ "/": () => search.current?.focus() });
+  const [page, setPage] = useState(1);
   const rows = result.data ?? [];
   const shown = rows.filter(
     (m) =>
@@ -54,6 +59,17 @@ export function Inventory() {
         ...(m.metadata ? [osName(m.metadata), diskNames(m.metadata)] : []),
       ].some((v) => v.toLowerCase().includes(filter.trim().toLowerCase())),
   );
+  const pages = Math.max(1, Math.ceil(shown.length / pageSize));
+  const current = Math.min(page, pages);
+  const start = (current - 1) * pageSize;
+  const visible = shown.slice(start, start + pageSize);
+  useEffect(() => {
+    if (page > pages) setPage(pages);
+  }, [page, pages]);
+  function changePage(next: number) {
+    setPage(next);
+    search.current?.closest("main")?.scrollTo({ top: 0 });
+  }
   return (
     <div className="page dashboard">
       <div className="crumb">
@@ -66,58 +82,91 @@ export function Inventory() {
           <Plus /> New machine
         </Link>
       </div>
-      <nav className="resource-tabs" aria-label="Filter by state">
-        {groups.map((g) => (
-          <button
-            key={g}
-            aria-pressed={group === g}
-            onClick={() => setGroup(g)}
-          >
-            {g}
-            <small>
-              {result.data
-                ? rows.filter((m) => matchesGroup(m.state, g)).length
-                : "—"}
-            </small>
-          </button>
-        ))}
-      </nav>
-      <div className="resource-tools">
-        <label className="search-box">
-          <Search />
-          <input
-            ref={search}
-            aria-label="Filter machines"
-            placeholder="Find a machine…"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-          <kbd>/</kbd>
-        </label>
-        <div className="view-switch" aria-label="Inventory layout">
-          {(["cards", "list"] as const).map((v) => (
+      <div className="inventory-controls">
+        <nav className="resource-tabs" aria-label="Filter by state">
+          {groups.map((g) => (
             <button
-              key={v}
-              aria-label={v === "cards" ? "Card view" : "List view"}
-              aria-pressed={v === view}
-              onClick={() => setView(v)}
+              key={g}
+              aria-pressed={group === g}
+              onClick={() => {
+                setPage(1);
+                setGroup(g);
+              }}
             >
-              {v === "cards" ? <LayoutGrid /> : <List />}
+              {g}
+              <small>
+                {result.data
+                  ? rows.filter((m) => matchesGroup(m.state, g)).length
+                  : "—"}
+              </small>
             </button>
           ))}
+        </nav>
+        <div className="resource-tools">
+          <label className="search-box">
+            <Search />
+            <input
+              ref={search}
+              aria-label="Filter machines"
+              placeholder="Find a machine…"
+              value={filter}
+              onChange={(e) => {
+                setPage(1);
+                setFilter(e.target.value);
+              }}
+            />
+            <kbd>/</kbd>
+          </label>
+          <div className="view-switch" aria-label="Inventory layout">
+            {(["cards", "list"] as const).map((v) => (
+              <button
+                key={v}
+                aria-label={v === "cards" ? "Card view" : "List view"}
+                aria-pressed={v === view}
+                onClick={() => setView(v)}
+              >
+                {v === "cards" ? <LayoutGrid /> : <List />}
+              </button>
+            ))}
+          </div>
         </div>
+        {pages > 1 && (
+          <nav className="inventory-pages" aria-label="Machine pages">
+            <span aria-live="polite">
+              {start + 1}–{start + visible.length} of {shown.length}
+            </span>
+            <button
+              aria-label="Previous page"
+              disabled={current === 1}
+              onClick={() => changePage(current - 1)}
+            >
+              <ChevronLeft />
+            </button>
+            <span>
+              Page {current} of {pages}
+            </span>
+            <button
+              aria-label="Next page"
+              disabled={current === pages}
+              onClick={() => changePage(current + 1)}
+            >
+              <ChevronRight />
+            </button>
+          </nav>
+        )}
       </div>
       {result.error ? (
         <p role="alert">{result.error.message}</p>
+      ) : result.isPending ? (
+        <Skeleton
+          label="Loading machines"
+          layout={view === "cards" ? "cards" : "rows"}
+        />
       ) : !shown.length ? (
         <div className="resource-empty">
           <Cpu />
           <strong>
-            {result.isPending
-              ? "Loading machines…"
-              : rows.length
-                ? "No matching machines"
-                : "No machines yet"}
+            {rows.length ? "No matching machines" : "No machines yet"}
           </strong>
           {!result.isPending &&
             (rows.length ? (
@@ -138,7 +187,7 @@ export function Inventory() {
         </div>
       ) : view === "cards" ? (
         <div className="resource-grid">
-          {shown.map((m) => (
+          {visible.map((m) => (
             <Link
               key={m.id}
               className="resource-card"
@@ -201,7 +250,7 @@ export function Inventory() {
               </tr>
             </thead>
             <tbody>
-              {shown.map((m) => (
+              {visible.map((m) => (
                 <tr key={m.id}>
                   <td>
                     <Link to="/machines/$id" params={{ id: String(m.id) }}>
