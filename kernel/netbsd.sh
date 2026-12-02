@@ -263,6 +263,7 @@ CHECK_OSABI=no
 CONF
 	mkdir -p "$stage/usr/pkg/etc/pkgin"
 	echo "$PKGIN_URL" > "$stage/usr/pkg/etc/pkgin/repositories.conf"
+	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	cat >> "$stage/root/.profile" <<'PROFILE'
 

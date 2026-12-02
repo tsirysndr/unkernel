@@ -271,6 +271,7 @@ ntpd_flags=NO
 RC
 	echo "inet autoconf" > "$stage/etc/hostname.kwnet0"
 	echo "https://cdn.openbsd.org/pub/OpenBSD" > "$stage/etc/installurl"   # pkg_add's mirror
+	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	cat >> "$stage/root/.profile" <<'PROFILE'
 

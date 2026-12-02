@@ -25,6 +25,8 @@ OpenBSD)
     ;;
 *) exit 1 ;;
 esac
+# Append as the account so a newly created profile belongs to its user.
+su unkernel -c 'printf "\n. /usr/libexec/console-neofetch.sh\n" >> /home/unkernel/.profile'
 # Validate the complete policy before replacing the installed file.
 tmp=$(mktemp "${sudoers}.XXXXXXXX")
 trap 'rm -f "$tmp"' EXIT
