@@ -78,7 +78,7 @@ pub(crate) async fn open(
         }))
 }
 
-async fn frame(r: &mut (impl AsyncReadExt + Unpin)) -> io::Result<(u8, Vec<u8>)> {
+pub(crate) async fn frame(r: &mut (impl AsyncReadExt + Unpin)) -> io::Result<(u8, Vec<u8>)> {
     let mut header = [0; 4];
     r.read_exact(&mut header).await?;
     let mut body = vec![0; u16::from_le_bytes([header[2], header[3]]) as usize];

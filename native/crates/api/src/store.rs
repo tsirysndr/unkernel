@@ -28,8 +28,28 @@ pub(crate) struct Output {
     pub end: u64,
     pub bytes: VecDeque<u8>,
 }
+impl Output {
+    pub fn read_since(&self, run: Option<u64>, offset: Option<u64>) -> (u64, Vec<u8>) {
+        let first = self.end - self.bytes.len() as u64;
+        let start = if run == Some(self.run) {
+            offset
+                .filter(|&at| at <= self.end)
+                .unwrap_or(first)
+                .max(first)
+        } else {
+            first
+        };
+        let bytes = self
+            .bytes
+            .range((start - first) as usize..)
+            .copied()
+            .collect::<Vec<_>>();
+        (start, bytes)
+    }
+}
 pub(crate) type Log = Arc<Mutex<Output>>;
 pub(crate) struct Live {
+    pub monitor: Option<crate::monitor::Feed>,
     pub access: Arc<Access>,
     pub sockets: tempfile::TempDir,
     pub child: Child,
@@ -221,6 +241,7 @@ impl Machine {
             }
         });
         self.live = Some(Live {
+            monitor: None,
             access: Arc::new(Access::new()),
             sockets,
             child,
