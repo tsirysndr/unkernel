@@ -47,6 +47,8 @@ fn worker_error(e: ureq::Error) -> anyhow::Error {
 struct Backend {
     guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
     guest_scope: Option<String>,
+    unavailable_message: Option<String>,
+    capacity_message: Option<String>,
     node_id: Option<String>,
     api: url::Url,
     token: String,
@@ -130,6 +132,8 @@ pub async fn serve(o: Options) -> Result<()> {
     let backend = Arc::new(Backend {
         guest_workers: o.guest_workers,
         guest_scope: None,
+        unavailable_message: o.unavailable_message,
+        capacity_message: o.capacity_message,
         node_id: None,
         state: state.clone(),
         shells_per_minute: o.shells_per_minute,
@@ -192,6 +196,7 @@ pub async fn serve(o: Options) -> Result<()> {
     let username_profiles = o.guest_username.then(|| Arc::new(profiles));
     let mut tasks = tokio::task::JoinSet::new();
     let preauth = PreauthLimit {
+        notices: Arc::new(tokio::sync::Semaphore::new(16)),
         slots: Arc::new(tokio::sync::Semaphore::new(o.max_unauthenticated as usize)),
         timeout: Duration::from_secs(o.auth_timeout_seconds.into()),
     };
@@ -213,8 +218,47 @@ type Profiles = Arc<std::collections::HashMap<String, Arc<Backend>>>;
 
 #[derive(Clone)]
 struct PreauthLimit {
+    notices: Arc<tokio::sync::Semaphore>,
     slots: Arc<tokio::sync::Semaphore>,
     timeout: Duration,
+}
+
+// Before key exchange the SSH binary transport uses 8-byte alignment and no MAC.
+// Send SSH_MSG_DISCONNECT (RFC 4253) so ordinary OpenSSH displays the reason.
+fn unavailable_packet(message: &str) -> Vec<u8> {
+    let mut payload = vec![1];
+    payload.extend_from_slice(&12u32.to_be_bytes()); // SSH_DISCONNECT_TOO_MANY_CONNECTIONS
+    payload.extend_from_slice(&(message.len() as u32).to_be_bytes());
+    payload.extend_from_slice(message.as_bytes());
+    payload.extend_from_slice(&0u32.to_be_bytes()); // empty language tag
+    let padding = 4 + (8 - (5 + payload.len() + 4) % 8) % 8;
+    let mut packet = b"SSH-2.0-unkernel\r\n".to_vec();
+    packet.extend_from_slice(&((1 + payload.len() + padding) as u32).to_be_bytes());
+    packet.push(padding as u8);
+    packet.extend(payload);
+    packet.extend_from_slice(&rand::random::<[u8; 16]>()[..padding]);
+    packet
+}
+
+fn refuse(mut socket: tokio::net::TcpStream, packet: Option<&Arc<[u8]>>, limit: &PreauthLimit) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(packet) = packet else { return };
+    let Ok(slot) = limit.notices.clone().try_acquire_owned() else {
+        return;
+    };
+    let packet = packet.clone();
+    tokio::spawn(async move {
+        let _slot = slot;
+        let send = async {
+            socket.write_all(&packet).await?;
+            socket.shutdown().await?;
+            // OpenSSH sends its identification and KEXINIT before reading the
+            // disconnect. Closing with unread input can replace it with a TCP reset.
+            let mut input = socket.take(16384);
+            tokio::io::copy(&mut input, &mut tokio::io::sink()).await
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), send).await;
+    });
 }
 
 async fn accept(
@@ -227,6 +271,10 @@ async fn accept(
     prune_events: bool,
 ) -> Result<()> {
     let state = backend.state.clone();
+    let refusal = backend
+        .unavailable_message
+        .as_deref()
+        .map(|s| Arc::<[u8]>::from(unavailable_packet(s)));
     tracing::info!(listen=%listener.local_addr()?,connections_per_minute,shells_per_minute=backend.shells_per_minute,guest=%backend.quota["guest"],"gateway started");
     let mut cleanup = tokio::time::interval(Duration::from_secs(3600));
     loop {
@@ -238,6 +286,7 @@ async fn accept(
             }
         };
         let Ok(permit) = preauth.slots.clone().try_acquire_owned() else {
+            refuse(socket, refusal.as_ref(), &preauth);
             continue;
         };
         let deadline = tokio::time::Instant::now() + preauth.timeout;
@@ -246,10 +295,14 @@ async fn accept(
             match tokio::time::timeout_at(deadline, state.admit("ip", &ip, connections_per_minute))
                 .await
             {
-                Err(_) => continue,
+                Err(_) => {
+                    refuse(socket, refusal.as_ref(), &preauth);
+                    continue;
+                }
                 Ok(Ok(value)) => value,
                 Ok(Err(error)) => {
                     tracing::error!(%error,"peer admission unavailable");
+                    refuse(socket, refusal.as_ref(), &preauth);
                     continue;
                 }
             };
@@ -405,10 +458,11 @@ impl server::Handler for Client {
                     backend
                         .state
                         .admit("key", &key, backend.shells_per_minute)
-                        .await?,
+                        .await
+                        .context("SSH admission unavailable")?,
                     "SSH shell rate limit reached"
                 );
-                terminal::run(&mut ch, backend, &key, &public_key, size, &trace).await
+                terminal::run(&mut ch, backend.clone(), &key, &public_key, size, &trace).await
             }
             .await;
             let code = match result {
@@ -418,7 +472,13 @@ impl server::Handler for Client {
                 }
                 Err(e) => {
                     let message = e.to_string();
-                    let (event, reason) = match message.as_str() {
+                    let reason_text = message
+                        .split_once(". ")
+                        .map_or(message.as_str(), |(first, _)| first);
+                    let (event, reason) = match reason_text {
+                        "SSH admission unavailable" | "SSH coordinator unavailable" => {
+                            ("shell_failed", "admission_unavailable")
+                        }
                         WORKER_SLOW => ("shell_failed", "worker_response_timeout"),
                         WORKER_UNAVAILABLE => ("shell_failed", "worker_unavailable"),
                         "SSH shell rate limit reached" => ("rate_limited", "public_key"),
@@ -440,6 +500,11 @@ impl server::Handler for Client {
                         "resource limit reached: disk space" => ("quota_refused", "disk"),
                         "resource limit reached: vCPUs" => ("quota_refused", "cpu"),
                         "resource limit reached: memory" => ("quota_refused", "memory"),
+                        m if m.starts_with("resource limit reached: no worker can start ")
+                            && m.contains(" at capacity") =>
+                        {
+                            ("quota_refused", "no_eligible_worker")
+                        }
                         _ => (
                             "shell_failed",
                             e.downcast_ref::<terminal::ClaimError>()
@@ -447,8 +512,17 @@ impl server::Handler for Client {
                         ),
                     };
                     trace.event(event, Some(&key), None, Some(reason)).await;
+                    let display = match reason {
+                        "admission_unavailable" => {
+                            backend.unavailable_message.as_deref().unwrap_or(&message)
+                        }
+                        "no_eligible_worker" | "cpu" | "disk" | "memory" => {
+                            backend.capacity_message.as_deref().unwrap_or(&message)
+                        }
+                        _ => &message,
+                    };
                     let _ = ch
-                        .data_bytes(format!("unkernel: {e}\r\n").into_bytes())
+                        .data_bytes(format!("unkernel: {display}\r\n").into_bytes())
                         .await;
                     1
                 }
