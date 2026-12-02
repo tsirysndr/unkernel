@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { Skeleton } from "../shared/Skeleton";
 import { useEffect, useRef, useState } from "react";
 import { WTerm } from "@wterm/dom";
 import { store, tokenAtom } from "../shared/client";
@@ -7,11 +8,13 @@ import { store, tokenAtom } from "../shared/client";
 export function ShellConsole({ id }: { id: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState("");
   useEffect(() => {
     let socket: WebSocket | undefined;
     let closed = false;
     setMessage("");
+    setLoaded(false);
     function send(bytes: Uint8Array) {
       if (socket?.readyState !== WebSocket.OPEN) return;
       for (let start = 0; start < bytes.length; start += 65536)
@@ -44,6 +47,7 @@ export function ShellConsole({ id }: { id: string }) {
       socket.binaryType = "arraybuffer";
       socket.onmessage = (event) => {
         if (closed) return;
+        setLoaded(true);
         if (typeof event.data === "string") setMessage(event.data);
         else term.write(new Uint8Array(event.data));
       };
@@ -65,6 +69,9 @@ export function ShellConsole({ id }: { id: string }) {
   }, [id, attempt]);
   return (
     <div className="console">
+      {!loaded && !message && (
+        <Skeleton label="Opening guest shell" layout="console" />
+      )}
       {message && (
         <p role="status">
           {message}{" "}
