@@ -348,7 +348,12 @@ export interface CreateKernelOptions {
 	log?: (msg: string) => void;
 	/** Download, compile and boot progress. */
 	onProgress?: (p: BootProgress) => void;
-	/** Aborts the downloads; once booted, stops the kernel (stop()). */
+	/**
+	 * Aborts the boot (the downloads, the compile and the boot until
+	 * createKernel() resolves; it then rejects with a BootError "aborted").
+	 * It has no effect on the running kernel: to stop it on abort, call
+	 * stop() from the signal's "abort" event.
+	 */
 	signal?: AbortSignal;
 	/**
 	 * Sample where guest user time goes (profile.ts; read it with
@@ -1368,14 +1373,27 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	}
 
 	const booting = kernel.boot();
+	// `signal` aborts the boot until createKernel() resolves, and has no effect after.
+	let onAbort: (() => void) | undefined;
+	const aborted = signal && new Promise<void>((resolve) => {
+		onAbort = resolve;
+		if (signal.aborted) onAbort();
+		else signal.addEventListener("abort", onAbort, { once: true });
+	});
 	try {
-		await Promise.race([startedP, booting]);
+		await Promise.race(aborted ? [startedP, booting, aborted] : [startedP, booting]);
 	} catch (e) {
 		const err = e as Error;
 		instance.stop({ code: 1, reason: err.message });
 		throw new BootError(err.name === "MemoryAllocationError" ? "memory" : "boot", err.message, { cause: e });
+	} finally {
+		if (onAbort) signal!.removeEventListener("abort", onAbort);
 	}
 	booting.catch(() => {});
+	if (signal?.aborted) {
+		instance.stop({ code: 130, reason: "aborted" });
+		throw new BootError("boot", "aborted", { cause: signal.reason });
+	}
 	// A restored guest's virtio-gpu driver read a display size this host does not know: offer the current one.
 	if (opts.restore) kernel.gpu?.displayChanged(true);
 	instance.startMounts(rest);
@@ -1387,13 +1405,5 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	instance.attachGl(startGl(glPrep, vsock, log));
 	instance.attachVk(startVk(vkPrep, vsock, log));
 	instance.attachVa(startVa(vaPrep, vsock, log, glPrep?.gpu, cameraStore));
-	if (signal) {
-		const onAbort = () => instance.stop({ code: 130, reason: "aborted" });
-		if (signal.aborted) onAbort();
-		else {
-			signal.addEventListener("abort", onAbort, { once: true });
-			void instance.exited.then(() => signal.removeEventListener("abort", onAbort));
-		}
-	}
 	return instance;
 }

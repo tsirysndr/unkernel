@@ -142,14 +142,19 @@ test "a64 jit: two blocks on two pages that branch to each other form a region" 
     var budgets: [44]u64 = undefined;
     for (0..40) |i| budgets[i] = i + 1;
     budgets[40..].* = .{ 1000, 9999, 10000, 10001 };
-    for (budgets) |budget| {
+    // Without chaining and with it where the host offers it (`chainOut`
+    // counts the exits, and sends the one that grows the region to `run`).
+    for ([_]bool{ false, true }) |chain| for (budgets) |budget| {
         var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
         defer for (&ms) |*m| m.deinit();
         for (&ms) |*m| {
             m.code(0x20000, &.{ movz_x1_5, b(0x20004, 0x10000) });
             m.code(0x10000, &.{ movz_x0_1, movz_x2_3, b(0x10008, 0x20000) });
             for (0..3) |k| m.regs.x[k] = 0x1111 * (k + 7);
-            if (jc.enabled) m.cpu.priv.jit.grow_threshold = 1;
+            if (jc.enabled) {
+                m.cpu.priv.jit.grow_threshold = 1;
+                m.cpu.priv.jit.chain = chain and m.cpu.priv.jit.chain;
+            }
         }
         const kt = ms[0].run(budget);
         const kr = ms[1].runRef(budget);
@@ -162,7 +167,7 @@ test "a64 jit: two blocks on two pages that branch to each other form a region" 
             try t.expect(st.exit_grows >= 1);
             try t.expect(st.entries < 100);
         }
-    }
+    };
 }
 
 test "a64 jit: a flush asked for during a compile looks the block up again" {
@@ -236,7 +241,7 @@ test "a64 jit: nursery resets and the tenured ring keep running the right code" 
             // stays compiled across the nursery resets of later passes.
             const st = jitStats(&ms[0]);
             try t.expect(st.compiles <= 23);
-            try t.expect(st.entries >= 6 * 20);
+            if (!st.chain) try t.expect(st.entries >= 6 * 20);
         }
     }
 }
@@ -257,4 +262,178 @@ test "a64 jit: a block decoded again after a nursery reset goes on counting" {
         if (x.pc == pc) break x;
     } else return error.TestUnexpectedResult;
     try t.expectEqual(@as(u32, 1000 - 5 * (chain_adds + 1)), blk.jx.st);
+}
+
+test "a64 jit: a host's compile cost raises the threshold of new blocks, one step at most" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const st = &m.cpu.priv.jit;
+    const caps = st.caps;
+    const base = @import("kwemu_options").jit_threshold;
+    // The unit tests' host is eager: its threshold stays 1 whatever it says.
+    jc.costShift(st, 2);
+    try t.expectEqual(@as(u32, 1), st.threshold);
+    // A host that compiles at the threshold.
+    st.caps = caps & ~jc.cap_eager;
+    st.threshold = base;
+    jc.costShift(st, 0); // old hosts, the test host: nothing
+    try t.expectEqual(base, st.threshold);
+    jc.costShift(st, 2);
+    try t.expectEqual(base << 1, st.threshold);
+    jc.costShift(st, 9); // bounded by max_cost_shift
+    try t.expectEqual(base << jc.max_cost_shift, st.threshold);
+    jc.costShift(st, 1); // the built-in one again
+    try t.expectEqual(base, st.threshold);
+    jc.costShift(st, -1); // a failure says nothing
+    try t.expectEqual(base, st.threshold);
+    // A block decoded now counts down from the threshold in force.
+    jc.costShift(st, 2);
+    try t.expectEqual(base << 1, jc.newBlock(m.cpu).st);
+    st.caps = caps & ~jc.cap_available; // no JIT: never
+    st.threshold = jc.never;
+    jc.costShift(st, 2);
+    try t.expectEqual(jc.never, st.threshold);
+    st.caps = caps;
+    st.threshold = 1;
+}
+
+/// Four blocks on four pages in a loop, each a module of its own (regions of
+/// one member, no growth): A, B, C (which rings a doorbell when x5 = 1 by
+/// storing x5 at [x6]), D, back to A. Every transfer is between modules.
+fn modulesLoop(m: *Machine) void {
+    const addi_x0: u32 = 0x9100_0400; // add x0, x0, #1
+    const str_w5: u32 = 0xb900_00c5; // str w5, [x6]
+    for (0..4) |k| {
+        const va: u64 = 0x10000 + k * 0x1000;
+        const next: u64 = 0x10000 + ((k + 1) % 4) * 0x1000;
+        if (k == 2) m.code(va, &.{ str_w5, addi_x0, b(va + 8, next) }) else m.code(va, &.{ addi_x0, b(va + 4, next) });
+    }
+    m.mapData(0x40000, 1);
+    m.regs.x[6] = 0x40000;
+    m.regs.pc = 0x10000;
+    if (jc.enabled) {
+        m.cpu.priv.jit.region_max = 1;
+        m.cpu.priv.jit.grow_threshold = std.math.maxInt(u32);
+    }
+}
+
+test "a64 jit: modules entered by compiled code (chaining): budgets, interrupts" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| modulesLoop(m);
+    const T = &ms[0];
+    const R = &ms[1];
+    try t.expectEqual(@as(u32, mach.EV_BUDGET), T.run(20000));
+    // Chaining: the loop stays in compiled code, `run` enters it about once
+    // per kw_run (cap_chain; else once per block).
+    if (jc.enabled and T.cpu.priv.jit.chain) {
+        const e0 = T.cpu.priv.jit.entries;
+        try t.expectEqual(@as(u32, mach.EV_BUDGET), T.run(20000));
+        try t.expect(T.cpu.priv.jit.entries - e0 < 10);
+    }
+    // Every budget ends exactly where the reference loop's does.
+    for (1..80) |budget| {
+        for (&ms) |*m| {
+            m.regs.pc = 0x10000;
+            m.regs.x[0] = 0;
+            m.cpu.icount = 0;
+        }
+        const et = T.run(budget);
+        const er = R.runRef(budget);
+        try t.expectEqual(er, et);
+        try t.expectEqual(R.cpu.icount, T.cpu.icount);
+        try t.expect(std.mem.eql(u8, std.mem.asBytes(&T.regs), std.mem.asBytes(&R.regs)));
+    }
+    // Open regions (room for members, the default growth threshold): the
+    // exits are counted towards growth in compiled code and still chained,
+    // apart from the few that grow a region.
+    // (T again: the machines of one test instance share its slots.)
+    if (jc.enabled and T.cpu.priv.jit.chain) {
+        T.cpu.resetCache();
+        T.cpu.flushAll();
+        T.regs.pc = 0x10000;
+        T.cpu.priv.jit.region_max = jc.max_members;
+        T.cpu.priv.jit.grow_threshold = 1000;
+        try t.expectEqual(@as(u32, mach.EV_BUDGET), T.run(20000));
+        const e0 = T.cpu.priv.jit.entries;
+        try t.expectEqual(@as(u32, mach.EV_BUDGET), T.run(20000));
+        try t.expect(T.cpu.priv.jit.entries - e0 < 40);
+        T.cpu.priv.jit.region_max = 1;
+        T.cpu.priv.jit.grow_threshold = std.math.maxInt(u32);
+    }
+    // A doorbell rung in C is seen before D runs: at D's start, after A, B
+    // and C (2 + 2 + 3 instructions), as the interpreter sees it at C's end.
+    const bell: *volatile u32 = @ptrCast(@alignCast(T.at(0x40000).ptr));
+    bell.* = 0;
+    T.cpu.irq_pending = bell;
+    T.regs.x[5] = 1;
+    T.regs.pc = 0x10000;
+    T.cpu.icount = 0;
+    try t.expectEqual(@as(u32, mach.EV_INTERRUPT), T.run(100000));
+    try t.expectEqual(@as(u64, 0x13000), T.regs.pc);
+    try t.expectEqual(@as(u64, 7), T.cpu.icount);
+    bell.* = 0;
+    T.cpu.irq_pending = null;
+}
+
+test "a64 jit: a million nested guest calls between modules keep the host stack flat" {
+    // A (0x10000): subs x0, x0, #1; b.eq D; bl B. B (0x20000): bl A. D:
+    // svc. Two million calls that never return, each into another module:
+    // with chaining every one is a tail call (no wasm frame stays behind),
+    // without it each returns to `run`. Either way the result is exact.
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        m.code(0x10000, &.{ 0xf100_0400, 0x5400_0040, 0x9400_0000 | @as(u32, (0x20000 - 0x10008) >> 2), svc }); // b.eq +8
+        m.code(0x20000, &.{0x9400_0000 | (@as(u32, @truncate((0x10000 -% @as(u64, 0x20000)) >> 2)) & 0x3ff_ffff)});
+        m.regs.x[0] = 1_000_000;
+        m.regs.pc = 0x10000;
+        if (jc.enabled) {
+            m.cpu.priv.jit.region_max = 1;
+            m.cpu.priv.jit.grow_threshold = std.math.maxInt(u32);
+        }
+    }
+    const et = ms[0].run(1 << 40);
+    const er = ms[1].runRef(1 << 40);
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), er);
+    try t.expectEqual(er, et);
+    try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+    try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+    if (jc.enabled and ms[0].cpu.priv.jit.chain) try t.expect(ms[0].cpu.priv.jit.entries < 100);
+}
+
+test "a64 jit: code a module stores into the next module's page runs at once (chaining)" {
+    // A (0x10000): str w5, [x6]; b B. B (0x20000, writable): movz x0, #1;
+    // svc. A's store into B's page goes to the interpreter (the write TLB
+    // marks code pages) and retires B's generation, so the transfer to B
+    // runs the new instruction, compiled or not.
+    const movz_x0_2: u32 = 0xd280_0040;
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        const pb = m.frame();
+        @memcpy(m.bytes(pb)[0..8], std.mem.sliceAsBytes(&[_]u32{ movz_x0_1, svc }));
+        m.map(0x20000, pb, 2 | 4 | 8); // R W X
+        m.code(0x10000, &.{ 0xb900_00c5, b(0x10004, 0x20000) }); // str w5, [x6]
+        m.regs.x[6] = 0x20000;
+        if (jc.enabled) {
+            m.cpu.priv.jit.region_max = 1;
+            m.cpu.priv.jit.grow_threshold = std.math.maxInt(u32);
+        }
+    }
+    for (0..40) |i| {
+        for (&ms) |*m| {
+            m.regs.x[5] = if (i < 30) movz_x0_1 else if (i % 2 == 0) movz_x0_2 else movz_x0_7;
+            m.regs.x[0] = 0;
+            m.regs.pc = 0x10000;
+            m.cpu.icount = 0;
+        }
+        const et = ms[0].run(1000);
+        const er = ms[1].runRef(1000);
+        try t.expectEqual(er, et);
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+        try t.expectEqual(@as(u64, if (i < 30) 1 else if (i % 2 == 0) 2 else 7), ms[0].regs.x[0]);
+    }
 }

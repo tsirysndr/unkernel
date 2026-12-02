@@ -774,6 +774,7 @@ fn fpSlow(e: *Emit, f: Fast, at: At) void {
 /// also uses l_u + 0..7.
 fn fpFast(e: *Emit, f: Fast, at: At) void {
     if (f.kind == .cvtz) return cvtz(e, f, at);
+    if (f.kind == .fmadd and e.simd and jc.fma_ok) return fmaFused(e, f, at);
     const dbl = f.h == 1;
     const t0 = cm.l_t;
     const t1 = cm.l_t + 1;
@@ -1094,6 +1095,84 @@ fn fpFast(e: *Emit, f: Fast, at: At) void {
         },
         else => unreachable,
     }
+    e.close();
+}
+
+/// FMADD, FMSUB, FNMADD, FNMSUB where the host's relaxed multiply-adds are
+/// fused (jitcore.zig cap_fma): lane 0 of f64x2/f32x4 relaxed_madd (FMADD,
+/// FNMSUB) or relaxed_nmadd (FMSUB, FNMADD) of Vn, Vm and Va (negated for
+/// FNMADD, FNMSUB), each with its lane 0 in every lane, so the other lanes
+/// compute the same and are dropped. Arm's FPMulAdd negates operands, which
+/// for every number (zeros too) is IEEE fma with the product or addend
+/// negated, as these ops are. The hot path, one test: FPCR fast, FPSR.IXC
+/// set, and a result in range (as FADD's: no operand was a NaN or an
+/// infinity, and nothing but IXC can arise). Behind it an exact zero: a
+/// zero addend and a zero factor (the result then is a zero, from no
+/// flag, unless the other factor is an infinity or a NaN, which the result
+/// shows), with any FPSR. Anything else calls the interpreter: with FPSR.IXC
+/// clear inexactness would need the FMA's error (ErrFma, about 20 more
+/// ops), and the state is brief (IXC is sticky). The operands are looked
+/// at only for a zero result (extracting them for every cold pass cost
+/// the IXC-clear case about 3%). Locals: t0 the result, t1 "an exact
+/// zero", t4..t6 the operands on the cold path.
+fn fmaFused(e: *Emit, f: Fast, at: At) void {
+    const dbl = f.h == 1;
+    const t0 = cm.l_t;
+    const t1 = cm.l_t + 1;
+    const neg_a = (f.op & 2) != 0;
+    const neg_p = ((f.op >> 1) ^ (f.op & 1)) != 0;
+    for ([_]u8{ f.n, f.m, f.a }) |r| {
+        cm.getV(e, r);
+        if (dbl) {
+            e.vlane(cm.S.i64x2_extract_lane, 0);
+            e.vop(cm.S.i64x2_splat);
+        } else {
+            e.vlane(cm.S.i32x4_extract_lane, 0);
+            e.vop(cm.S.i32x4_splat);
+        }
+    }
+    if (neg_a) e.vop(if (dbl) cm.S.f64x2_neg else cm.S.f32x4_neg);
+    e.vop(if (dbl)
+        (if (neg_p) cm.S.f64x2_relaxed_nmadd else cm.S.f64x2_relaxed_madd)
+    else if (neg_p) cm.S.f32x4_relaxed_nmadd else cm.S.f32x4_relaxed_madd);
+    if (dbl) e.vlane(cm.S.i64x2_extract_lane, 0) else {
+        e.vlane(cm.S.i32x4_extract_lane, 0);
+        e.op(W.i64_ext_u);
+    }
+    e.set(t0);
+    inRange(e, t0, dbl);
+    fastIxc(e, null);
+    e.op(W.i32_and);
+    e.open(W.@"if", W.void_t);
+    e.get(t0);
+    cm.setScalar(e, vlo(f.d));
+    e.op(W.@"else");
+    // t1 = "an exact zero", the operands looked at only for a zero result
+    e.k64(0);
+    e.set(t1);
+    isZero(e, t0, dbl);
+    e.open(W.@"if", W.void_t);
+    const ln = srcLocal(e, vlo(f.n), cm.l_t + 4);
+    const lm = srcLocal(e, vlo(f.m), cm.l_t + 5);
+    const la = srcLocal(e, vlo(f.a), cm.l_t + 6);
+    isZero(e, la, dbl);
+    isZero(e, ln, dbl);
+    isZero(e, lm, dbl);
+    e.op(W.i32_or);
+    e.op(W.i32_and);
+    fpcrFast(e);
+    e.op(W.i32_and);
+    e.op(W.i64_ext_u);
+    e.set(t1);
+    e.close();
+    e.get(t1);
+    e.op(W.i32_wrap);
+    e.open(W.@"if", W.void_t);
+    e.get(t0);
+    cm.setScalar(e, vlo(f.d));
+    e.op(W.@"else");
+    fpSlow(e, f, at);
+    e.close();
     e.close();
 }
 

@@ -137,7 +137,8 @@ pub const Kind = enum(u8) {
     fp_bin,
     /// FP min/max (FMAX, FMIN, FMAXNM, FMINNM): size 2 S, 3 D
     fp_minmax,
-    /// FMLA (x 0), FMLS (x 1) (vector & by-element, S lanes only)
+    /// FMLA (x 0), FMLS (x 1) (vector & by-element; D lanes only with
+    /// fused multiply-adds, jc.fma_ok): size 2 S, 3 D
     fp_mla,
     /// FSQRT (vector): size 2 S, 3 D
     fp_sqrt,
@@ -308,8 +309,8 @@ fn byElem(raw: u32) ?V {
                 v.x = 2;
                 v.code = if (dbl) cm.S.f64x2_mul else cm.S.f32x4_mul;
             },
-            0b0001, 0b0101 => { // FMLA, FMLS by element (single only)
-                if (dbl) return null;
+            0b0001, 0b0101 => { // FMLA, FMLS by element (double only fused)
+                if (dbl and !jc.fma_ok) return null;
                 v.k = .fp_mla;
                 v.x = @intFromBool(opcode == 0b0101);
             },
@@ -417,8 +418,8 @@ fn threeSame(raw: u32, sc: bool) ?V {
 }
 
 /// simd_fp.threeSame (vector only): FADD, FSUB, FMUL, FDIV, FMAX, FMIN,
-/// FMAXNM, FMINNM, FMLA, FMLS, FCMEQ, FCMGE, FCMGT (2S, 4S, 2D; FMLA/FMLS S
-/// only).
+/// FMAXNM, FMINNM, FMLA, FMLS, FCMEQ, FCMGE, FCMGT (2S, 4S, 2D; FMLA/FMLS 2D
+/// only with fused multiply-adds).
 fn threeSameFp(raw: u32) ?V {
     var v = regs3(raw, .fp_bin);
     const u = bit(raw, 29);
@@ -450,7 +451,7 @@ fn threeSameFp(raw: u32) ?V {
             v.code = if (a) (if (dbl) cm.S.f64x2_min else cm.S.f32x4_min) else (if (dbl) cm.S.f64x2_max else cm.S.f32x4_max);
         },
         0b0_0_11001, 0b0_1_11001 => {
-            if (dbl) return null;
+            if (dbl and !jc.fma_ok) return null;
             v.k = .fp_mla;
             v.x = @intFromBool(a);
         },
@@ -1811,7 +1812,61 @@ fn emitMlaPair(e: *Emit, l_a: u32, l_b: u32, l_d: u32, hi: bool, sub: bool, s_lo
     e.vop(v128_or);
 }
 
+/// FMLA/FMLS where the host's relaxed multiply-adds are fused (jc.fma_ok):
+/// f32x4/f64x2 relaxed_madd (FMLA) or relaxed_nmadd (FMLS, Arm's FPMulAdd
+/// with Vn negated, the same for every number) of Vn, Vm (or its element)
+/// and Vd; with Q = 0 the high lanes of all three are neutral (4 * 1 + 1).
+/// Every lane must be in range or an exact zero (a zero addend and a zero
+/// factor: a zero from no flag, unless the other factor is an infinity or
+/// a NaN, which the result shows), with FPCR fast and FPSR.IXC set (as
+/// FADD's vector path).
+fn emitFpMlaFused(e: *Emit, v: V, at: At) void {
+    const dbl = v.size == 3;
+    const n_loc = lq;
+    const m_loc = lq + 1;
+    const d_loc = lq + 2;
+    const r_loc = lq + 3;
+    normOp(e, v, false, 0x4080_0000); // 4.0f
+    e.set(n_loc);
+    normOp(e, v, true, 0x3f80_0000); // 1.0f
+    e.set(m_loc);
+    get(e, v.d);
+    if (!v.q) {
+        k32x4(e, 0x3f80_0000);
+        shuffle(e, .{ 0, 1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 27, 28, 29, 30, 31 });
+    }
+    e.set(d_loc);
+    e.get(n_loc);
+    e.get(m_loc);
+    e.get(d_loc);
+    e.vop(if (dbl)
+        (if (v.x == 1) cm.S.f64x2_relaxed_nmadd else cm.S.f64x2_relaxed_madd)
+    else if (v.x == 1) cm.S.f32x4_relaxed_nmadd else cm.S.f32x4_relaxed_madd);
+    e.set(r_loc);
+    inRangeMask(e, r_loc, dbl);
+    isZeroMask(e, r_loc, dbl);
+    isZeroMask(e, d_loc, dbl);
+    e.vop(v128_and);
+    isZeroMask(e, n_loc, dbl);
+    isZeroMask(e, m_loc, dbl);
+    e.vop(v128_or);
+    e.vop(v128_and);
+    e.vop(v128_or);
+    e.vop(if (dbl) cm.S.i64x2_all_true else cm.S.i32x4_all_true);
+    fpcrFast(e);
+    e.op(W.i32_and);
+    ixcSet(e);
+    e.op(W.i32_and);
+    e.open(W.@"if", W.void_t);
+    e.get(r_loc);
+    cm.setVq(e, v.d, v.q);
+    e.op(W.@"else");
+    vecFpSlow(e, v, at);
+    e.close();
+}
+
 fn emitFpMla(e: *Emit, v: V, at: At) void {
+    if (jc.fma_ok) return emitFpMlaFused(e, v, at);
     const sub = v.x == 1;
     const m_loc = lq;
     const s_loc = lq + 1;
@@ -2697,6 +2752,71 @@ fn genFpVec(r: std.Random, out: []u32, pc: u64) usize {
     return 1;
 }
 
+/// Vector FMLA and FMLS (2S, 4S, 2D; vector and by element) over operands
+/// whose fused and unfused results differ: the error of a product (FMUL,
+/// FNEG, then FMLA, or FMUL then FMLS), significands at random next to 1
+/// (MOVZ/MOVK, DUP or INS), zeros, between `genFpVec`'s words (edge lanes,
+/// random FPCR and FPSR, dirty high halves); FPSR mostly with IXC set, and
+/// read back after half the FMLAs.
+fn genFmaVec(r: std.Random, out: []u32, pc: u64) usize {
+    const vd = vreg(r);
+    const vn = vreg(r);
+    const vm = vreg(r);
+    const dbl = r.boolean();
+    const q: u32 = if (dbl or r.boolean()) 1 << 30 else 0;
+    const sz: u32 = @as(u32, @intFromBool(dbl)) << 22;
+    const x9: u32 = 9;
+    const sub = r.boolean();
+    const mla = if (r.uintLessThan(u32, 3) == 0) blk: { // by element (D: L = 0)
+        const h = r.uintLessThan(u32, 2);
+        const l: u32 = if (dbl) 0 else r.uintLessThan(u32, 2);
+        break :blk 0x0f80_0000 | q | sz | (l << 21) | (vm << 16) | (@as(u32, if (sub) 0b0101 else 0b0001) << 12) | (h << 11) | (vn << 5);
+    } else 0x0e20_cc00 | q | (@as(u32, @intFromBool(sub)) << 23) | sz | (vm << 16) | (vn << 5);
+    var i: usize = 0;
+    switch (r.uintLessThan(u32, 12)) {
+        0, 1 => return genFpVec(r, out, pc),
+        2 => {
+            out[0] = 0xd280_0000 | ((if (r.uintLessThan(u32, 4) == 0) @as(u32, 0) else 0x10) << 5) | x9;
+            out[1] = 0xd51b_4420 | x9; // msr fpsr, x9
+            return 2;
+        },
+        3, 4, 5 => { // a significand at random next to 1 (or 0) into all lanes or one lane of Vd
+            const sign: u32 = r.uintLessThan(u32, 2) << 15;
+            const zero = r.uintLessThan(u32, 6) == 0;
+            if (dbl) {
+                const top: u32 = if (zero) sign else sign | pick(r, u32, &.{ 0x3ff0, 0x3fe0, 0x4000, 0x3c90 }) | r.uintLessThan(u32, 16);
+                out[0] = 0xd2e0_0000 | (top << 5) | x9; // movz x9, #top, lsl 48
+                out[1] = 0xf2c0_0000 | ((if (zero) 0 else r.uintLessThan(u32, 65536)) << 5) | x9; // movk x9, #r, lsl 32
+                out[2] = if (r.boolean()) 0x4e08_0c00 | (x9 << 5) | vd else 0x4e08_1c00 | (r.uintLessThan(u32, 2) << 20) | (x9 << 5) | vd; // dup vD.2d / ins vD.d[i]
+            } else {
+                const top: u32 = if (zero) sign else sign | pick(r, u32, &.{ 0x3f80, 0x3f00, 0x4000, 0x3300 }) | r.uintLessThan(u32, 128);
+                out[0] = 0x52a0_0000 | (top << 5) | x9; // movz w9, #top, lsl 16
+                out[1] = 0x7280_0000 | ((if (zero) 0 else r.uintLessThan(u32, 65536)) << 5) | x9; // movk w9, #r
+                out[2] = if (r.boolean()) 0x0e04_0c00 | q | (x9 << 5) | vd else 0x4e04_1c00 | (r.uintLessThan(u32, 4) << 19) | (x9 << 5) | vd; // dup / ins vD.s[i]
+            }
+            return 3;
+        },
+        6, 7, 8 => { // the products' errors: Vd = fl(Vn * Vm), negated for FMLA
+            out[0] = 0x2e20_dc00 | q | sz | (vm << 16) | (vn << 5) | vd; // fmul
+            i = 1;
+            if (!sub) {
+                out[1] = 0x2ea0_f800 | q | sz | (vd << 5) | vd; // fneg
+                i = 2;
+            }
+        },
+        else => {},
+    }
+    out[i] = mla | vd;
+    i += 1;
+    if (r.boolean()) {
+        out[i] = 0xd53b_4420 | kt.dst(r); // mrs xD, fpsr
+        out[i + 1] = 0xd280_0200 | x9; // movz x9, #0x10 (IXC)
+        out[i + 2] = 0xd51b_4420 | x9; // msr fpsr, x9
+        return i + 3;
+    }
+    return i;
+}
+
 test "a64 jit vec: arithmetic" {
     try kt.kind(.generic, genArith, .{ .rounds = 300, .words = 48 });
     try kt.kind(.generic, genArith, .{ .seed = 2, .rounds = 300, .words = 48 });
@@ -2704,6 +2824,10 @@ test "a64 jit vec: arithmetic" {
 test "a64 jit vec: AdvSIMD FP" {
     try kt.kind(.generic, genFpVec, .{ .rounds = 300, .words = 48 });
     try kt.kind(.generic, genFpVec, .{ .seed = 2, .rounds = 300, .words = 48 });
+}
+test "a64 jit vec: fused multiply-add" {
+    try kt.kind(.generic, genFmaVec, .{ .rounds = 300, .words = 48 });
+    try kt.kind(.generic, genFmaVec, .{ .seed = 2, .rounds = 300, .words = 48 });
 }
 test "a64 jit vec: moves and permutes" {
     try kt.kind(.generic, genMove, .{ .rounds = 300, .words = 48 });

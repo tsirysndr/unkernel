@@ -8,7 +8,7 @@
 //
 // From source, Node starts the worker from wasi-entry.ts itself. `pnpm
 // build` (build.config.ts, WORKERS) replaces the URL below (it must appear
-// exactly once in this file) with the bundled entry as a string literal.
+// exactly once in this file) with a data: URL of the bundled entry.
 
 import { Worker } from "node:worker_threads";
 import type { Vsock } from "../core/vsock.ts";
@@ -16,9 +16,7 @@ import { serveWasiProgramsWith, type WasiExecOptions, type WasiExecServer } from
 import type { WasiFromProgram, WasiProgramEndpoint } from "../core/wasi-program.ts";
 
 export function spawnNodeWasi(): WasiProgramEndpoint {
-	const entry: URL | string = new URL("./wasi-entry.ts", import.meta.url);
-	const opts = { name: "unkernel-wasi" };
-	const w = typeof entry === "string" ? new Worker(entry, { ...opts, eval: true }) : new Worker(entry, opts);
+	const w = new Worker(new URL("./wasi-entry.ts", import.meta.url), { name: "unkernel-wasi" });
 	// A program never keeps the process alive: it belongs to the machine, whose end ends it.
 	w.unref();
 	return {

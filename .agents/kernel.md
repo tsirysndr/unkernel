@@ -233,9 +233,12 @@ a patch re-export.
   returns a promise. Every other import must return synchronously; in
   particular `wasm_driver_block_submit` is called by blk-mq in atomic
   context, and the console's zero-timeout `poll_oneoff` must not suspend.
-- `Kernel.stop()` and every exit make the suspending imports return a
-  never-settling promise (a fresh one each time, so a dropped instance can
-  be collected), and the kernel parks at its next suspension point.
+- `Kernel.stop()` and every exit unwind the kernel's stacks: each parked
+  task's suspended import, and the next suspending import the running one
+  reaches, throws `STACK_DROPPED` (js/core/wasi.ts), which runs no kernel
+  code. A stack parked on a never-settling promise instead is a
+  garbage-collection root in V8, which kept the stopped kernel and its
+  memory alive.
 - Keep task switching behind `wasm_switch_to`/`ret_from_fork`, so that wasm
   stack switching can replace JSPI later (status.md).
 

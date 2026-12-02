@@ -49,7 +49,7 @@ import { HOLD_CLOCK_LAG_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awa
 import { VirtioHost } from "./virtio.ts";
 import { VirtioGpu, type GpuBackend } from "./virtio-gpu.ts";
 import { VsockDevice } from "./vsock.ts";
-import { STACK_DROPPED, WasiHost, dropStack, never, stackDropped } from "./wasi.ts";
+import { STACK_DROPPED, WasiHost, dropStack, stackDropped } from "./wasi.ts";
 import { errorText } from "./output.ts";
 
 const IRQ_CONSOLE = 1;
@@ -480,6 +480,10 @@ export class Kernel {
 			this.conRing?.close();
 			this.profiler?.stop();
 			this.result = res;
+			// Unwind every parked task's stack (nothing of the kernel runs): V8 keeps a
+			// suspended stack as a garbage-collection root, and with it this Kernel and its memory.
+			for (const task of [...this.resumers.keys()]) dropStack(this.resumers, task);
+			this.wake(); // an idle wait (poll_oneoff) unwinds too
 			// A snapshot asked for that never reached its consistent point.
 			const w = this.snapshotWaiter;
 			this.snapshotWaiter = null;
@@ -804,14 +808,14 @@ export class Kernel {
 
 	/**
 	 * Stop the kernel for good. The exit is recorded at once (exited
-	 * settles with it); the kernel itself parks at its next suspension
+	 * settles with it); the kernel itself ends at its next suspension
 	 * point (an idle wait, a periodic yield or a task switch, at most about
-	 * 20 ms of guest work away) and never runs again. There is no clean
+	 * 20 ms of guest work away), where its stack unwinds, and never runs
+	 * again. There is no clean
 	 * shutdown: the guest is not told, so unflushed disk writes are lost.
 	 */
 	stop(res: Partial<ExitResult> = {}): void {
 		this.exit({ code: res.code ?? 0, reason: res.reason ?? "stopped by the host", kind: res.kind ?? "stopped", error: res.error });
-		this.wake(); // an idle wait sees the exit and stays parked
 	}
 
 	/** Feed console input (bytes or string). */
@@ -1032,7 +1036,7 @@ export class Kernel {
 			this.onSnapshot?.(snap);
 		} catch {}
 		if (w.commit) return this.holdForCommit(w, snap, sealed.map((s) => s.done));
-		// The kernel parks for good at its next suspension point, before any task runs.
+		// The kernel ends at its next suspension point, before any task runs.
 		if (w.stop) this.stop({ reason: "stopped after a snapshot" });
 		Promise.all(sealed.map((s) => s.done)).then(() => w.resolve(snap),
 			(e) => w.reject(new Error(`snapshot: saving a disk failed: ${(e as Error)?.message ?? e}`)));
@@ -1042,9 +1046,10 @@ export class Kernel {
 	/**
 	 * snapshot({ commit }) at the consistent point: wait (the import's
 	 * promise) for the disks to become durable and then for the commit.
-	 * Committed: stop here for good (the promise never settles, so nothing
-	 * runs after the copy, and on SMP the held CPUs stay held until their
-	 * threads end), or with `hold` wait on for its decision and stop or go
+	 * Committed: stop here for good (the promise rejects with STACK_DROPPED,
+	 * which unwinds the stack, so nothing runs after the copy, and on SMP the
+	 * held CPUs stay held until their threads end), or with `hold` wait on
+	 * for its decision and stop or go
 	 * on then. Not committed (it rejected, timed out, or a disk failed):
 	 * answer 0, and the kernel resumes every task as after a snapshot without
 	 * stop. Host events meanwhile (frames, input, vsock packets, sync
@@ -1099,7 +1104,7 @@ export class Kernel {
 		this.heldDurable = null;
 		this.stop({ reason: "stopped after a snapshot" });
 		w.resolve(snap);
-		return never();
+		return stackDropped();
 	}
 
 	/**
@@ -1153,7 +1158,7 @@ export class Kernel {
 			// (JSPI) Park prev, run next. Resolves with the task that later
 			// switches back to prev.
 			wasm_switch_to: new WebAssembly.Suspending((prev: bigint, next: bigint, isNew: unknown, prevDead: unknown) => {
-				if (k.result) return never(); // exited or stopped: park for good
+				if (k.result) return stackDropped(); // exited or stopped: unwind, never run again
 				k.stats.switches++;
 				const parked = prevDead
 					? stackDropped()

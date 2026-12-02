@@ -9,8 +9,9 @@ jc.Jit(@This())`). `tier.run` enters the compiled code. Built with
 (`KWEMU_JIT=0` leaves it out). The emitted code depends only on the
 decoded ops, pc and cpu-relative offsets, uses MVP instructions plus
 memory64 and, where the host compiles it (`kw_host_jit_caps` bit 5,
-`jc.cap_simd`), fixed-width SIMD; every module starts with the `cpu == 0`
-early return of the compile window.
+`jc.cap_simd`), fixed-width SIMD, and where its relaxed multiply-adds are
+fused (bit 6, `jc.cap_fma`, `jc.fma_ok`) `relaxed_madd`/`relaxed_nmadd`;
+every module starts with the `cpu == 0` early return of the compile window.
 
 What is translated:
 
@@ -36,7 +37,8 @@ hands them back and a block is compiled up to its first one.
 ## How compiled code runs (`tier.run`)
 
 - `jit.C.ready` counts each pass of a block towards the threshold (2^17
-  retired instructions; 1 with an eager host) and compiles the block, with
+  retired instructions, 2^18 while the host reports slow compiles; 1 with
+  an eager host) and compiles the block, with
   the region gathered around it, once hot. A block counting down runs at
   most its countdown's worth of self-loop passes inside `runOps` (`cap`),
   so its next pass compiles it.
@@ -45,7 +47,10 @@ hands them back and a block is compiled up to its first one.
   regs.pc; a side exit at op k (`code_side + k`) refunds the rest of
   `jc.lastBlock` (a region's own side exits refund themselves and return
   `code_done_side`); then the interrupt poll and epoch check of every
-  block end, and `noteExit` (region growth).
+  block end, and `noteExit` (region growth). With chaining (kwemu.md,
+  Regions) the module that returns may be a later one that compiled code
+  entered itself: `jc.lastBlock` and `jc.lastSlot` name it, and jl counts
+  everything it ran.
 - Hand-back (`code < 64`): op `code` of `lastBlock` and the rest of that
   pass run through `runOps` from op k of the same decode. `run` stores 0
   into slot 32 first (compiled code writes pc there at every exit, and
@@ -290,7 +295,16 @@ or ±0.0, all in one test (a branch on IXC alone first made the IXC-set
 path about 12% slower, 2026-11-24): single promotes to f64 and rejects
 exact ties (`0x1000_0000`); double uses Dekker TwoProd + Knuth TwoSum over
 bounded exponents (`580..1460`) and rejects exact powers of two or errors
-near 0.5 ULP. FCVTZS/FCVTZU do all of toFixed inline (NaN to 0, saturation, IOC);
+near 0.5 ULP. Where the host's multiply-adds are fused (`jc.fma_ok`), the
+four forms are instead lane 0 of `f64x2`/`f32x4.relaxed_madd` or
+`relaxed_nmadd` over the operands broadcast to every lane (`fmaFused`): no
+operand checks, one test of FPCR, FPSR.IXC set and a result in range
+(which rules out NaN and infinite operands), behind it an exact zero (zero
+addend and a zero factor, looked at only for a zero result), else the
+interpreter; with IXC clear it is a call as before (2026-12-01, i7-10700K,
+a loop of 32 FMADDs: double 103 to 529 MIPS, single 226 to 442 with IXC
+set; IXC clear 27.1 against 27.5 and 30.9 against 31.0; kbench `fp` 309 to
+562). FCVTZS/FCVTZU do all of toFixed inline (NaN to 0, saturation, IOC);
 only FZ calls. The slow path stores only the operands the interpreter reads
 and loads only what it writes.
 
@@ -361,7 +375,9 @@ exactly that meaning.
 - **AdvSIMD FP fast paths.** Vector FADD, FSUB, FMUL, FDIV, FMAX, FMIN,
   FMAXNM, FMINNM, FSQRT, FCMEQ, FCMGE, FCMGT, compares with zero (2S, 4S,
   2D), FABS, FNEG (all bits, no fast-path guard), single-precision FMLA/FMLS
-  (vector and by-element, computed in f64x2 without double rounding), and
+  (vector and by-element, computed in f64x2 without double rounding; where
+  the host's multiply-adds are fused, `relaxed_madd`/`relaxed_nmadd` for
+  2S, 4S and also 2D, each lane in range or an exact zero), and
   2S/4S SCVTF/UCVTF (FPCR and FPSR.IXC checks only) and FCVTZS/FCVTZU
   (per-lane range checks); the arithmetic checks each lane for a normal
   exponent or an exact zero, and Q = 0 neutralizes inactive high lanes. Off the fast path, `vecFpSlow`
