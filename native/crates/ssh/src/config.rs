@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
-use std::{net::SocketAddr, path::PathBuf};
+use std::{collections::HashMap, net::SocketAddr, num::NonZeroU32, path::PathBuf};
+
+pub(super) type WorkerMemory = HashMap<String, HashMap<String, NonZeroU32>>;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
@@ -43,6 +45,9 @@ struct Settings {
     /// Allow a registered worker for an OS (repeat to allow additional workers).
     #[arg(long, value_name = "GUEST=WORKER_ID")]
     guest_worker: Vec<String>,
+    /// Per-worker memory defaults by guest profile, configured in TOML.
+    #[arg(skip)]
+    worker_memory_mib: WorkerMemory,
     /// Machine API URL (default http://127.0.0.1:7781). Set UNKERNEL_API_TOKEN for authentication.
     #[arg(long)]
     api: Option<Url>,
@@ -109,6 +114,7 @@ struct Settings {
 }
 
 pub(super) struct Gateway {
+    pub worker_memory_mib: WorkerMemory,
     pub guest_username: bool,
     pub admin_listen: Option<SocketAddr>,
     pub guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
@@ -134,6 +140,17 @@ pub(super) struct Gateway {
     pub daily_seconds: u32,
     pub network: bool,
     pub data_template: PathBuf,
+}
+
+fn validate_identity(identity: &str) -> Result<()> {
+    ensure!(
+        identity.len() == 32
+            && identity
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "invalid worker identity"
+    );
+    Ok(())
 }
 
 impl Settings {
@@ -251,13 +268,7 @@ impl Options {
                 .split_once('=')
                 .context("expected GUEST=WORKER_ID in guest-worker")?;
             Guest::from_str(guest, false).map_err(anyhow::Error::msg)?;
-            ensure!(
-                identity.len() == 32
-                    && identity
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-                "invalid worker identity"
-            );
+            validate_identity(identity)?;
             ensure!(
                 guest_workers
                     .entry(guest.to_owned())
@@ -266,7 +277,18 @@ impl Options {
                 "duplicate worker pin for {guest}={identity}"
             );
         }
+        ensure!(
+            file.worker_memory_mib.is_empty() || coordinator.is_none(),
+            "configure worker-memory-mib on the coordinator host"
+        );
+        for (identity, guests) in &file.worker_memory_mib {
+            validate_identity(identity)?;
+            for guest in guests.keys() {
+                Guest::from_str(guest, false).map_err(anyhow::Error::msg)?;
+            }
+        }
         Ok(Gateway {
+            worker_memory_mib: file.worker_memory_mib,
             guest_username,
             guest_workers,
             guest_listen,
