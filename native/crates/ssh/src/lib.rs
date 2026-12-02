@@ -341,6 +341,7 @@ async fn accept(
             channel: None,
             task: None,
             size: (24, 80),
+            color_terminal: false,
         };
         let config = config.clone();
         tokio::spawn(async move {
@@ -381,6 +382,7 @@ struct Client {
     channel: Option<Channel<Msg>>,
     task: Option<tokio::task::JoinHandle<()>>,
     size: (u16, u16),
+    color_terminal: bool,
 }
 impl Drop for Client {
     fn drop(&mut self) {
@@ -430,7 +432,7 @@ impl server::Handler for Client {
     async fn pty_request(
         &mut self,
         id: ChannelId,
-        _: &str,
+        term: &str,
         w: u32,
         h: u32,
         _: u32,
@@ -439,6 +441,7 @@ impl server::Handler for Client {
         s: &mut Session,
     ) -> Result<()> {
         self.size = terminal::size(w, h);
+        self.color_terminal = !term.is_empty() && term != "dumb";
         s.channel_success(id)?;
         Ok(())
     }
@@ -450,6 +453,7 @@ impl server::Handler for Client {
         let (key, public_key) = self.key.clone().context("missing authenticated key")?;
         let backend = self.backend.clone();
         let size = self.size;
+        let color_terminal = self.color_terminal;
         let trace = self.trace.clone();
         s.channel_success(id)?;
         self.task = Some(tokio::spawn(async move {
@@ -513,13 +517,15 @@ impl server::Handler for Client {
                     };
                     trace.event(event, Some(&key), None, Some(reason)).await;
                     let display = match reason {
-                        "admission_unavailable" => {
-                            backend.unavailable_message.as_deref().unwrap_or(&message)
-                        }
+                        "admission_unavailable" => backend.unavailable_message.as_deref(),
                         "no_eligible_worker" | "cpu" | "disk" | "memory" => {
-                            backend.capacity_message.as_deref().unwrap_or(&message)
+                            backend.capacity_message.as_deref()
                         }
-                        _ => &message,
+                        _ => None,
+                    };
+                    let display = match display {
+                        Some(notice) if color_terminal => terminal::color_invites(notice),
+                        _ => display.unwrap_or(&message).to_owned(),
                     };
                     let _ = ch
                         .data_bytes(format!("unkernel: {display}\r\n").into_bytes())

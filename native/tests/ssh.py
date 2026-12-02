@@ -12,6 +12,7 @@ import socket
 import threading
 import struct
 import subprocess
+from unittest.mock import patch
 import tempfile
 import time
 
@@ -142,11 +143,15 @@ def check(root, template):
             result = ssh(root, port, "charlie")
             assert result.returncode and "resource limit reached: memory" in result.stdout, result.stdout
             assert len(server.call("GET")) == 2
-        notice = "All guest slots are busy. Please try again later."
+        invite = "https://discord.gg/4rekw95cNX"
+        notice = f"All guest slots are busy. Request more resources at {invite}."
         with gateway(server, root, template, "--memory-mib", "4294967295",
                      "--capacity-message", notice) as port:
             result = ssh(root, port, "charlie")
             assert result.returncode == 1 and f"unkernel: {notice}" in result.stdout, result.stdout
+            with patch.dict(os.environ, TERM="xterm-256color"):
+                result = ssh(root, port, "charlie", options=("-tt",))
+            assert result.returncode == 1 and f"\033[38;5;165m{invite}\033[39m." in result.stdout, result.stdout
         if (os.cpu_count() or 1) < 256:
             with gateway(server, root, template, "--cpus", "256") as port:
                 result = ssh(root, port, "charlie")
