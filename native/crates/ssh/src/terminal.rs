@@ -16,6 +16,28 @@ pub fn size(w: u32, h: u32) -> (u16, u16) {
     let cols = if w == 0 { 80 } else { w.min(65535) as u16 };
     (rows, cols)
 }
+pub(super) fn color_invites(mut message: &str) -> String {
+    const BASE: &str = "https://discord.gg/";
+    let mut output = String::new();
+    while let Some((before, after)) = message.split_once(BASE) {
+        let end = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(after.len());
+        output.push_str(before);
+        if end == 0 {
+            output.push_str(BASE);
+        } else {
+            output.push_str("\x1b[38;5;165m");
+            output.push_str(BASE);
+            output.push_str(&after[..end]);
+            output.push_str("\x1b[39m");
+        }
+        message = &after[end..];
+    }
+    output.push_str(message);
+    output
+}
+
 #[derive(Debug)]
 pub(super) struct ClaimError {
     pub reason: &'static str,

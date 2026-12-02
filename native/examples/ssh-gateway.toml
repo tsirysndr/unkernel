@@ -15,10 +15,10 @@ max-registered-machines = 100
 log-level = "info"
 
 # Optional notice shown to clients when worker capacity runs out.
-# capacity-message = "All guest slots are in use. Please try again later."
+# capacity-message = "All guest slots are currently in use. Please try again later or request more resources at https://discord.gg/4rekw95cNX"
 
 # Optional SSH disconnect notice when the gateway is full or admission cannot run.
-# unavailable-message = "The SSH service is busy. Please reconnect in a moment."
+# unavailable-message = "The SSH gateway is temporarily unable to accept connections. Please reconnect shortly or request more resources at https://discord.gg/4rekw95cNX"
 
 # Omit memory-mib to use the guest's boot profile.
 # memory-mib = 256
