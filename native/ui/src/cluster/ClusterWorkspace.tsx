@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { Skeleton } from "../shared/Skeleton";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -14,10 +15,19 @@ import {
   Search,
   Server,
 } from "lucide-react";
+import { streamEvents } from "../shared/events";
 import { json } from "../shared/client";
 import "./cluster.css";
 
-type Worker = { slot: string; identity: string | null; assigned: number };
+type Worker = {
+  slot: string;
+  identity: string | null;
+  assigned: number;
+  report?: {
+    checked: number;
+    capacity: { cpus: number; memory_bytes: number; disk_bytes: number } | null;
+  };
+};
 type Placement = {
   guest: string | null;
   fingerprint: string;
@@ -68,8 +78,9 @@ async function api(path: string, token: string, init?: RequestInit) {
     cache: "no-store",
     redirect: "error",
   });
-  if (r.status === 401)
+  if (r.status === 401) {
     throw new Unauthorized("Access denied. Check the coordinator admin token.");
+  }
   if (!r.ok) throw new Error("Coordinator returned HTTP " + r.status);
   return r;
 }
@@ -104,8 +115,20 @@ export function ClusterWorkspace() {
     queryKey: ["cluster", filter],
     queryFn: ({ signal }) => read(token, filter, signal),
     enabled: !!token && valid,
-    refetchInterval: 5000,
   });
+  useEffect(() => {
+    if (!token || !valid) return;
+    return streamEvents(
+      () => "/v1/admin/events?fingerprint=" + encodeURIComponent(filter),
+      token,
+      (type, raw) => {
+        if (type === "cluster") {
+          client.setQueryData(["cluster", filter], JSON.parse(raw));
+        }
+      },
+      () => remember(""),
+    );
+  }, [token, valid, filter, client]);
   function remember(next: string) {
     try {
       if (next) sessionStorage.setItem(storage, next);
@@ -174,8 +197,9 @@ export function ClusterWorkspace() {
                     aria-current={tab === name ? "page" : undefined}
                     onClick={() => {
                       setTab(name);
-                      if (matchMedia("(max-width: 760px)").matches)
+                      if (matchMedia("(max-width: 760px)").matches) {
                         showSidebar(false);
+                      }
                     }}
                   >
                     <Icon />
@@ -269,7 +293,10 @@ export function ClusterWorkspace() {
                 ) : snapshot.error ? (
                   <p role="alert">{snapshot.error.message}</p>
                 ) : !data ? (
-                  <p>Loading cluster state…</p>
+                  <Skeleton
+                    label={"Loading cluster " + tab.toLowerCase()}
+                    layout={tab === "Overview" ? "cards" : "rows"}
+                  />
                 ) : (
                   <>
                     {tab === "Overview" && (
@@ -339,8 +366,28 @@ export function ClusterWorkspace() {
                                 </td>
                                 <td>{w.identity ?? "Unregistered primary"}</td>
                                 <td>{w.assigned}</td>
-                                <td>Unknown</td>
-                                <td>No report</td>
+                                <td>
+                                  {w.report?.capacity ? (
+                                    [
+                                      w.report.capacity.cpus + " vCPUs",
+                                      (
+                                        w.report.capacity.memory_bytes / 1048576
+                                      ).toFixed(0) + " MiB",
+                                      (
+                                        w.report.capacity.disk_bytes /
+                                        1073741824
+                                      ).toFixed(1) + " GiB",
+                                    ].join(" / ")
+                                  ) : w.report ? (
+                                    "Report unavailable"
+                                  ) : (
+                                    <Skeleton
+                                      label="Checking worker capacity"
+                                      layout="inline"
+                                    />
+                                  )}
+                                </td>
+                                <td>{date(w.report?.checked ?? null)}</td>
                               </tr>
                             ))}
                           </tbody>

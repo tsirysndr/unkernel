@@ -1,0 +1,96 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+.skeleton {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  overflow: hidden;
+}
+.skeleton-item,
+.skeleton-processes {
+  display: grid;
+  gap: 10px;
+  padding: 10px 0;
+}
+.skeleton span {
+  display: block;
+  height: 0.7em;
+  background: linear-gradient(90deg, #232526 25%, #36393a 50%, #232526 75%);
+  background-size: 220% 100%;
+  animation: dashboard-loading 1.6s ease-in-out infinite;
+}
+.skeleton-item span:first-child {
+  width: 44%;
+}
+.skeleton-item span:last-child {
+  width: 74%;
+}
+.skeleton-rows .skeleton-item {
+  grid-template-columns: 1fr 2fr;
+  border-bottom: 1px solid var(--line);
+}
+.skeleton-cards,
+.skeleton-monitor {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.skeleton-cards .skeleton-item {
+  border: 1px solid var(--line);
+  padding: 22px 16px;
+  gap: 20px;
+}
+.skeleton-monitor .skeleton-item {
+  gap: 18px;
+}
+.skeleton-processes {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--line);
+  gap: 16px;
+  margin-top: 24px;
+}
+.skeleton-processes span {
+  width: 88%;
+}
+.skeleton-sidebar {
+  padding: 8px 12px;
+  gap: 4px;
+}
+.skeleton-inline {
+  width: 6em;
+}
+.skeleton-inline .skeleton-item {
+  padding: 0;
+}
+.skeleton-inline span:last-child {
+  display: none;
+}
+.skeleton-console {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  left: 12px;
+  width: min(260px, 60%);
+  gap: 0;
+  pointer-events: none;
+}
+.skeleton-console .skeleton-item {
+  padding: 4px 0;
+}
+@keyframes dashboard-loading {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton span {
+    animation: none;
+  }
+}
+@media (max-width: 620px) {
+  .skeleton-cards,
+  .skeleton-monitor {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,134 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+.machine-monitor {
+  margin: auto;
+  width: min(860px, 94vw);
+  max-height: 90dvh;
+  overflow: auto;
+  padding: clamp(16px, 3vw, 32px);
+  border: 1px solid var(--line);
+  background: #101010;
+  color: var(--fg);
+  font: 14px/1.5 var(--font-mono);
+}
+.machine-monitor::backdrop {
+  background: #000a;
+}
+.monitor-title,
+.monitor-metric header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.monitor-title h2 {
+  font-size: 22px;
+  font-weight: 650;
+}
+.monitor-sub {
+  margin: 10px 0 24px;
+  color: var(--muted);
+}
+.monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px 30px;
+}
+.monitor-metric h3 {
+  font-weight: 600;
+}
+.monitor-metric header {
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.monitor-metric header span,
+.monitor-metric small,
+.monitor-key {
+  color: var(--muted);
+}
+.monitor-track {
+  display: flex;
+  height: 8px;
+  margin: 8px 0;
+  background: #353535;
+  overflow: hidden;
+}
+.monitor-track i,
+.monitor-key i {
+  background: var(--accent);
+}
+.monitor-track i:nth-child(2),
+.monitor-key span:nth-child(2) i {
+  background: var(--warning);
+}
+.monitor-track i:nth-child(3),
+.monitor-key span:nth-child(3) i {
+  background: #84a8eb;
+}
+.monitor-key {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.monitor-key i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+}
+.process-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 26px 0 8px;
+}
+.process-tools input {
+  max-width: 100%;
+}
+.process-title {
+  font-weight: 650;
+  color: var(--accent);
+}
+.process-title span {
+  font-weight: 400;
+  color: var(--muted);
+}
+.monitor-processes {
+  overflow: auto;
+  max-height: 40dvh;
+  border: 1px solid var(--line);
+}
+.monitor-processes table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font: 12px/1.55 var(--font-mono);
+}
+.monitor-processes th,
+.monitor-processes td {
+  text-align: left;
+  padding: 3px 7px;
+  white-space: nowrap;
+}
+.monitor-processes th {
+  position: sticky;
+  top: 0;
+  background: #272727;
+}
+.monitor-processes tr:nth-child(even) {
+  background: #191919;
+}
+.monitor-processes td:last-child {
+  white-space: normal;
+  min-width: 160px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 620px) {
+  .monitor-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
