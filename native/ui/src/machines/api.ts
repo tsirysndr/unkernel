@@ -25,7 +25,7 @@ export const machines = queryOptions({
   queryKey: ["machines"],
   queryFn: async ({ signal }): Promise<Machine[]> =>
     (await request("", { signal })).json(),
-  refetchInterval: 1500,
+
 });
 
 export const isActive = (m: Machine) =>

@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import {
+  machineShortcuts,
+  shortcutLabel,
+  displayShortcut,
+  useShortcuts,
+  type MachineAction,
+} from "../app/shortcuts";
+import { Skeleton } from "../shared/Skeleton";
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { primeMonitor } from "../shared/events";
 import { queries, request } from "../shared/client";
 import { useSetAtom } from "jotai";
 import { openConsoleAtom } from "../console/state";
 import {
+  Activity,
   Camera,
   GitBranch,
   Pause,
@@ -16,12 +26,13 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { machines, isActive, type Machine } from "./api";
+import { isActive, type Machine, machines } from "./api";
 import { MachineBadge } from "./components/MachineBadge";
 import { useBranchMachine } from "./useBranchMachine";
 import { MachineDiagram } from "./components/MachineDiagram";
 import { DefinitionJson } from "./components/DefinitionJson";
 import { MachineEditor } from "./components/MachineEditor";
+import { MachineMonitor } from "./monitor/MachineMonitor";
 import { InventoryLink } from "./components/InventoryLink";
 
 export function MachineDetails({ id: selector }: { id: string }) {
@@ -37,6 +48,7 @@ export function MachineDetails({ id: selector }: { id: string }) {
   const [section, setSection] = useState<"overview" | "definition">("overview");
   const [editing, setEditing] = useState(false),
     [deleting, setDeleting] = useState(false);
+  const [monitor, setMonitor] = useState(false);
   const info = useQuery(machines);
   const config = useQuery({
     queryKey: ["config", id],
@@ -57,51 +69,92 @@ export function MachineDetails({ id: selector }: { id: string }) {
         queries
           .getQueryData(machines.queryKey)
           ?.some((m) => m.id === id && isActive(m))
-      )
+      ) {
         openConsole(id);
+      }
       if (op === "delete") await navigate({ to: "/" });
     },
   });
   const branch = useBranchMachine();
   const m = info.data?.find((m) => m.id === id);
+  const ready = !!m?.can_open_shell;
+  useEffect(() => {
+    if (ready) return primeMonitor(id);
+  }, [id, ready]);
   const live = !!m && isActive(m);
   useEffect(() => {
     if (live) openConsole(id);
+    else setMonitor(false);
   }, [id, live, openConsole]);
-  if (!m)
-    return (
-      <div className="page">
-        <InventoryLink />
-        <p>
-          {info.error?.message ??
-            (info.isPending ? "Loading…" : "Machine not found.")}
-        </p>
-      </div>
-    );
-  const running = m.state === "running",
-    paused = m.state === "paused",
-    stopped = !isActive(m);
-  const ops = stopped
+  const running = m?.state === "running",
+    paused = m?.state === "paused",
+    stopped = !!m && !live;
+  const ops: (
+    | "start"
+    | "pause"
+    | "resume"
+    | "restart"
+    | "stop"
+    | "checkpoint"
+  )[] = stopped
     ? ["start"]
-    : m.state === "stopping"
+    : !m || m.state === "stopping"
       ? []
       : [
           paused ? "resume" : "pause",
           "restart",
           "stop",
-          ...(running ? ["checkpoint"] : []),
+          ...(running ? ["checkpoint" as const] : []),
         ];
+
+  const shortcuts: Record<string, () => void> = {};
+  function bind(key: MachineAction, run: () => void) {
+    shortcuts["Alt+Key" + machineShortcuts[key][0]] = run;
+  }
+  if (m && !deleting && !editing) {
+    if (!action.isPending) {
+      for (const op of ops)
+        bind(op === "resume" ? "pause" : op, () => action.mutate(op));
+    }
+    if (running && ready) bind("monitor", () => setMonitor(true));
+    if (m.can_branch && !branch.isPending)
+      bind("branch", () => branch.mutate(m.id));
+    if (live) bind("console", () => openConsole(m.id));
+  }
+  useShortcuts(shortcuts);
+  if (!m) {
+    return (
+      <div className="page">
+        <InventoryLink />
+        {info.isPending || (resolved.isFetching && !resolved.data) ? (
+          <Skeleton label="Loading machine" layout="cards" />
+        ) : (
+          <p>
+            {info.error?.message ??
+              resolved.error?.message ??
+              "Machine not found."}
+          </p>
+        )}
+      </div>
+    );
+  }
   const branchAction = (source: Machine) =>
     (source.can_branch ||
       (branch.isPending && branch.variables === source.id)) && (
       <button
         className="diagram-branch"
         type="button"
+        aria-keyshortcuts={
+          source.id === id ? shortcutLabel("branch") : undefined
+        }
         aria-label={"Branch " + source.name}
         title={
-          source.state === "created"
+          (source.state === "created"
             ? "Create a branch from this checkpoint"
-            : "Create a branch from the current RAM and disk state"
+            : "Create a branch from the current RAM and disk state") +
+          (source.id === id
+            ? " (" + displayShortcut(shortcutLabel("branch")) + ")"
+            : "")
         }
         disabled={branch.isPending}
         onClick={() => branch.mutate(source.id)}
@@ -138,6 +191,13 @@ export function MachineDetails({ id: selector }: { id: string }) {
           {ops.map((op) => (
             <button
               key={op}
+              aria-keyshortcuts={shortcutLabel(op === "resume" ? "pause" : op)}
+              title={
+                op +
+                " (" +
+                displayShortcut(shortcutLabel(op === "resume" ? "pause" : op)) +
+                ")"
+              }
               className={op === "start" ? "primary" : ""}
               disabled={action.isPending}
               onClick={() => action.mutate(op)}
@@ -164,7 +224,19 @@ export function MachineDetails({ id: selector }: { id: string }) {
             </button>
           )}
         </div>
+        <button
+          aria-keyshortcuts={shortcutLabel("monitor")}
+          title={"Monitor (" + displayShortcut(shortcutLabel("monitor")) + ")"}
+          className="ml-auto shrink-0"
+          disabled={!running || !m.can_open_shell}
+          onClick={() => setMonitor(true)}
+        >
+          <Activity /> Monitor
+        </button>
       </div>
+      {monitor && running && (
+        <MachineMonitor machine={m} close={() => setMonitor(false)} />
+      )}
       {deleting && (
         <div className="confirm">
           Delete this machine definition?{" "}
@@ -183,7 +255,16 @@ export function MachineDetails({ id: selector }: { id: string }) {
         <section className="overview-panel">
           <div className="panelbar">
             <h2>Execution environment</h2>
-            <button disabled={stopped} onClick={() => openConsole(m.id)}>
+            <button
+              aria-keyshortcuts={shortcutLabel("console")}
+              title={
+                "Open console (" +
+                displayShortcut(shortcutLabel("console")) +
+                ")"
+              }
+              disabled={stopped}
+              onClick={() => openConsole(m.id)}
+            >
               <Terminal />
               Open console
             </button>
@@ -208,6 +289,8 @@ export function MachineDetails({ id: selector }: { id: string }) {
             </div>
           </dl>
         </section>
+      ) : config.isPending ? (
+        <Skeleton label="Loading machine definition" />
       ) : config.error ? (
         <p role="alert">{config.error.message}</p>
       ) : (
