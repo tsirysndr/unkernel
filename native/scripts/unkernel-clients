@@ -1,0 +1,99 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+set -eu
+set +x
+. /etc/unkernel-gateway/secrets.env
+export UNKERNEL_API_TOKEN
+
+exec python3 - <<'PY'
+import base64
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tomllib
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+root = Path("/var/lib/unkernel-gateway")
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def inventory(worker):
+    slot, identity, url, token = worker
+    http = build_opener(ProxyHandler({}), NoRedirect())
+    headers = {"Authorization": "Bearer " + (token or os.environ["UNKERNEL_API_TOKEN"])}
+
+    def get(path):
+        req = Request(url.rstrip("/") + path, headers=headers)
+        with http.open(req, timeout=30) as response:
+            return json.load(response)
+
+    try:
+        node = get("/v1/ssh-node")
+        if node["id"] != identity:
+            raise ValueError("worker identity mismatch")
+        accounts = {}
+        for key in node["keys"]:
+            accounts[key] = get("/v1/ssh-machines/" + key)["state"]
+        return slot, accounts
+    except (OSError, ValueError, KeyError) as exc:
+        raise RuntimeError(f"cannot read complete inventory for {slot}: {exc}") from exc
+
+
+def report():
+    default_os = tomllib.loads((root / "gateway.toml").read_text()).get("guest", "alpine")
+    db = sqlite3.connect((root / "gateway.sqlite3").as_uri() + "?mode=ro", uri=True)
+    try:
+        db.execute("BEGIN")
+        workers = db.execute("SELECT slot,identity,api,token FROM ssh_workers").fetchall()
+        owners = {owner: (slot, fingerprint, guest or default_os)
+                  for owner, slot, fingerprint, guest in db.execute("""
+                      SELECT p.fingerprint,p.slot,coalesce(g.fingerprint,p.fingerprint),g.guest
+                      FROM ssh_placements p LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint
+                  """)}
+    finally:
+        db.close()
+    if not workers:
+        raise ValueError("no registered workers to inventory")
+
+    clients = defaultdict(dict)
+    with ThreadPoolExecutor(max_workers=min(8, len(workers))) as pool:
+        for slot, accounts in pool.map(inventory, workers):
+            for owner, state in accounts.items():
+                if owner not in owners or owners[owner][0] != slot:
+                    raise ValueError("inventory and placement disagree; retry or reconcile worker registrations")
+                _, fingerprint, guest = owners[owner]
+                if guest in clients[fingerprint]:
+                    raise ValueError("duplicate guest profile for an SSH key")
+                clients[fingerprint][guest] = state
+
+    created = Counter()
+    current = Counter()
+    print(f"{'SSH KEY FINGERPRINT':52} {'MACHINES':>8}  OS SPAWNED (CURRENT STATE)")
+    for fingerprint, guests in sorted(clients.items()):
+        key = base64.b64encode(bytes.fromhex(fingerprint)).decode().rstrip("=")
+        count = sum(state is not None for state in guests.values())
+        profiles = ", ".join(f"{os_name} ({state or 'deleted'})" for os_name, state in sorted(guests.items()))
+        print(f"{'SHA256:' + key:52} {count:8}  {profiles}")
+        created.update(guests.keys())
+        current.update(os_name for os_name, state in guests.items() if state is not None)
+
+    print(f"\nDistinct clients: {len(clients)}    Current machines: {sum(current.values())}")
+    print(f"\n{'OS':10} {'CLIENTS THAT SPAWNED':>20} {'CURRENT MACHINES':>17}")
+    for guest in sorted(set(created) | {"alpine", "debian", "freebsd", "netbsd", "openbsd", "xnu"}):
+        print(f"{guest:10} {created[guest]:20} {current[guest]:17}")
+
+
+try:
+    report()
+except (OSError, RuntimeError, ValueError, sqlite3.Error, KeyError) as exc:
+    sys.exit(f"unkernel-clients: {exc}")
+PY
