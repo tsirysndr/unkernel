@@ -37,3 +37,9 @@ log-level = "info"
 
 # Optional coordinator dashboard, authenticated with its own admin token.
 # admin-listen = "127.0.0.1:7783"
+
+# Optional guest memory defaults for a registered worker, keyed by its identity.
+# [worker-memory-mib."0123456789abcdef0123456789abcdef"]
+# alpine = 512
+# debian = 512
+# netbsd = 1024
