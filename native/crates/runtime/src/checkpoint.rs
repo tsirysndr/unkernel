@@ -20,6 +20,7 @@ use wasmtime::{Global, Instance, Memory, Store, Val};
 
 #[derive(Default)]
 pub struct Options {
+    pub inherit_network: bool,
     pub save: Option<PathBuf>,
     pub restore: Option<PathBuf>,
     pub branch_socket: Option<PathBuf>,
@@ -225,6 +226,9 @@ pub(crate) fn read_state<T: serde::de::DeserializeOwned>(
 }
 
 pub(crate) fn save_transport(h: &Host, out: &mut impl Write) -> Result<()> {
+    if let Some(network) = &h.branch_network {
+        network.save(out)?;
+    }
     if let Some(device) = &h.vsock {
         device.save_console_transport(out)?;
     }
@@ -232,13 +236,35 @@ pub(crate) fn save_transport(h: &Host, out: &mut impl Write) -> Result<()> {
 }
 
 pub(crate) fn restore_transport(h: &mut Host, input: &mut impl Read) -> Result<()> {
-    let mut tag = [0; 4];
-    if input.read(&mut tag[..1])? == 0 {
-        h.vsock = None; // Older checkpoints had no vsock device.
-        return Ok(());
+    fn tag(input: &mut impl Read) -> Result<Option<[u8; 4]>> {
+        let mut tag = [0; 4];
+        if input.read(&mut tag[..1])? == 0 {
+            return Ok(None);
+        }
+        input.read_exact(&mut tag[1..])?;
+        Ok(Some(tag))
     }
-    input.read_exact(&mut tag[1..])?;
-    ensure!(&tag == b"KTTY", "unknown checkpoint transport");
+    let mut next = tag(input)?;
+    // Older offline snapshots have no Ethernet transport. Keep their saved
+    // device topology when the caller did not request a network mode.
+    if h.checkpoint.inherit_network && next != Some(*b"KNT1") {
+        h.branch_network = None;
+        h.net = None;
+    }
+    ensure!(
+        (next == Some(*b"KNT1")) == h.branch_network.is_some(),
+        "checkpoint network mismatch: restore with the same --net=user or --net=none mode"
+    );
+    if let Some(network) = &mut h.branch_network {
+        network.restore(input, &mut h.frames)?;
+        h.net_irq_pending = !h.frames.is_empty();
+        next = tag(input)?;
+    }
+    let Some(next) = next else {
+        h.vsock = None;
+        return Ok(());
+    };
+    ensure!(&next == b"KTTY", "unknown checkpoint transport");
     if h.vsock.is_none() {
         h.vsock = Some(unkernel_vsock::Device::new(
             vec![],

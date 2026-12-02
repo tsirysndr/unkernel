@@ -130,7 +130,7 @@ after a crash or SIGKILL.
 For custom kernels or disk layouts, `prepare INPUT -o OUTPUT` and
 `run OUTPUT` expose the initrd, kernel command line and individual disks
 through `--initrd FILE`, `--append 'ARGS'` and repeatable `--disk PATH[:ro]`.
-`run` accepts the same managed backends and defaults to offline.
+`run` accepts the same managed backends and defaults to user networking.
 
 ## Guest sessions
 
@@ -187,16 +187,17 @@ XNU requires a local macOS root disk and its sidecars.
 
 ## Live checkpoints
 
-For an offline interpreter guest, start with `boot --save FILE`.
+For an interpreter guest, start with `boot --save FILE`.
 Send SIGUSR1 to the runner, or include `{save}` in scripted input. At the
 next safe point the runner writes a new compressed checkpoint and
 continues execution. Each run writes its destination once. Resume with `boot --restore FILE` and the same kernel,
 initrd, disk contents, command line and RAM size. Disk writes use private
 overlays during both runs. Each restore begins from the saved CPU state,
 parked task stacks, memory and dirty disk pages. This mode supports a
-console and local block disks. On managed Linux guests, open shell tabs stay
-connected to the parent and the child accepts fresh PTYs. Other vsock services,
-network connections, media devices and guest JIT require further checkpoint support.
+console, local block disks and optional user networking. On managed Linux
+guests, open shell tabs stay connected to the parent and the child accepts
+fresh PTYs. Other vsock services, external network backends, port forwards,
+media devices and guest JIT require further checkpoint support.
 
 Linux SMP kernels with the guest park/resume protocol support multi-core
 checkpoints. For example, run `unkernel boot --branchable --cpus 2` and
@@ -213,8 +214,12 @@ For an explicit `run`, prepare the original BSD or XNU SMP module with
 ### Branch a running machine
 
 Enable **Live branching** in the machine creation form or add
-`"branchable": true` to the definition’s `options`. This selects offline
-checkpoint mode. Once the guest is running, choose **Branch machine**.
+`"branchable": true` to the definition’s `options`. This selects interpreter
+checkpoint mode. Each branch gets its own IPv4 network with DHCP and DNS
+by default. Use `--net=none` for an offline machine. Restoring a checkpoint
+automatically uses its saved network mode. The parent keeps its connections. The
+child starts with fresh NAT and packet queues and resets inherited TCP sessions.
+Once the guest is running, choose **Branch machine**.
 The parent continues after capture. The new machine starts in the
 `created` state. Select **Start** to resume its saved RAM, scheduler and disk
 overlays. Each subsequent start of the child resumes that same branch point.
