@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 mod names;
+mod relocation;
 mod ssh;
 mod store;
 mod terminals;
@@ -318,6 +319,7 @@ async fn replace(
     let mut state = state.lock().await;
     let id = state.resolve(&selector)?;
     state.available()?;
+    relocation::editable(&state.db, id).await?;
     let spec = spec.resolve(state.validate)?;
     let Store {
         db,
@@ -353,6 +355,7 @@ async fn remove(
     if m.live.is_some() {
         return Err(Error::conflict("stop the machine before deleting it"));
     }
+    relocation::editable(&state.db, id).await?;
     let checkpoint: Option<String> =
         sqlx::query_scalar("SELECT checkpoint FROM branches WHERE machine_id=?")
             .bind(id)
@@ -517,6 +520,9 @@ async fn action(
     worker::request(&live.control, op, body.to_vec())
         .await
         .map_err(|e| Error::conflict(e.to_string()))?;
+    if matches!(action.as_str(), "stdin" | "resume") {
+        live.access.touch();
+    }
     let new_state = match action.as_str() {
         "pause" => Some("paused"),
         "resume" => Some("running"),
@@ -575,6 +581,10 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             "/v1/cluster-dashboard",
             get(move || async move { Json(dashboard) }),
         )
+        .route(
+            "/v1/ssh-relocations/{key}/{id}/{op}",
+            post(relocation::handle).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
         .route("/v1/ssh-node", get(ssh::inventory).post(ssh::admission))
         .route("/v1/ssh-machines/{key}", get(ssh::usage).put(ssh::connect))
         .route("/v1/machines", get(list).post(create))
@@ -629,6 +639,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
                 control,
                 drain,
                 sockets: _sockets,
+                ..
             } = live;
             drop(control);
             let status = child.wait().await?;
