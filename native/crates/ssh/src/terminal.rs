@@ -16,7 +16,10 @@ pub fn size(w: u32, h: u32) -> (u16, u16) {
     let cols = if w == 0 { 80 } else { w.min(65535) as u16 };
     (rows, cols)
 }
-pub(super) fn color_invites(mut message: &str) -> String {
+pub(super) fn notice(mut message: &str, color: bool) -> String {
+    if !color {
+        return message.to_owned();
+    }
     const BASE: &str = "https://discord.gg/";
     let mut output = String::new();
     while let Some((before, after)) = message.split_once(BASE) {
@@ -132,6 +135,7 @@ pub async fn run(
     key: &str,
     public_key: &str,
     (rows, cols): (u16, u16),
+    color_terminal: bool,
     trace: &super::Connection,
 ) -> Result<()> {
     let owner = match &backend.guest_scope {
@@ -220,6 +224,12 @@ pub async fn run(
             };
             match ws.next().await.transpose()? {
                 Some(Message::Binary(bytes)) => {
+                    if let Some(welcome) = &backend.welcome_message {
+                        ch.data_bytes(
+                            format!("{}\r\n", notice(welcome, color_terminal)).into_bytes(),
+                        )
+                        .await?;
+                    }
                     ch.data_bytes(bytes).await?;
                     return Ok::<_, anyhow::Error>(ws);
                 }
