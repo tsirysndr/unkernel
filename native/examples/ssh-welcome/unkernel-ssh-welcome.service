@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[Unit]
+Description=unkernel public SSH welcome page
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/unkernel-ssh-welcome
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
