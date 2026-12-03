@@ -23,6 +23,7 @@ const paths: Record<string, string> = {
 export function osName(meta: GuestMetadata) {
   if (meta.distro === "alpine") return "Alpine Linux";
   if (meta.distro === "debian") return "Debian Linux";
+  if (meta.distro === "nixos") return "NixOS";
   return meta.os ?? "Auto-detect OS";
 }
 export function OsIcon({ meta }: { meta: GuestMetadata | null }) {
