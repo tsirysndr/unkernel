@@ -9,7 +9,7 @@ requires Binaryen's `wasm-opt` on PATH. Node and JSPI are only needed by the
 JavaScript host.
 
 From the repository root, build once. Running `unkernel` alone boots Alpine.
-Use `boot --distro debian`, `boot --distro none` for the base shell, or
+Use `boot --distro nixos` or `boot --distro debian`, `boot --distro none` for the base shell, or
 `boot --os freebsd|netbsd|openbsd|xnu` for another local build. Linux accepts
 `--user NAME` for the console. You can also supply the exact kernel and disk:
 
@@ -48,7 +48,7 @@ Use `--persist-disks` to write changes back to writable local images. Disks
 attached with `:ro` stay read-only in the guest. The existing `--snapshot`
 flag explicitly selects the default ephemeral mode.
 
-Pass `--data FILE` to attach an Alpine or Debian data disk. If it is missing,
+Pass `--data FILE` to attach a Linux data disk. If it is missing,
 the runner seeds it from `--data-template FILE`, the kernel’s bundled template,
 or `vendor/build/disk/kwdata.kwsparse.gz`, in that order. By default the new
 disk is temporary. With `--persist-disks`, the runner creates the named file
@@ -293,7 +293,7 @@ the machine database in its `.workers` directory.
 
 | Gateway option | Default | Applies to new keys |
 | --- | --- | --- |
-| `--guest` | `alpine` | `alpine`, `debian`, `freebsd`, `netbsd`, `openbsd`, or `xnu` |
+| `--guest` | `alpine` | `alpine`, `debian`, `nixos`, `freebsd`, `netbsd`, `openbsd`, or `xnu` |
 | `--cpus` | 1 | Allocated vCPUs |
 | `--memory-mib` | OS boot profile | 256 MiB for Linux and NetBSD, 1024 for FreeBSD and OpenBSD, 2048 for XNU |
 | `--daily-seconds` | 3600 | Running-time allowance per UTC day |
