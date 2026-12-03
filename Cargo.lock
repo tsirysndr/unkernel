@@ -5500,6 +5500,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "unkernel-ssh-welcome"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "tokio",
+]
+
+[[package]]
 name = "unkernel-ui"
 version = "0.1.0"
 dependencies = [
