@@ -1908,6 +1908,25 @@ console.log(stdout.trim());
 			await assert.rejects(k.vm.spawn(undefined, [], { cwd: "/no/such/dir" }), isRemote(/chdir \/no\/such\/dir: No such file/));
 		});
 
+		test("exec() and spawn() of a program that cannot start: EREMOTE with stage and guestCode", async () => {
+			const f = "/tmp/kwtty-noexec";
+			assert.equal((await k.vm.exec("sh", ["-c", `echo x > ${f}; chmod 644 ${f}`])).exitCode, 0);
+			const cases = [
+				["/no/such/program", {}, "exec", "ENOENT", /^kwtty: exec \/no\/such\/program: No such file or directory$/],
+				[f, {}, "exec", "EACCES", /^kwtty: exec \/tmp\/kwtty-noexec: Permission denied$/],
+				["true", { cwd: "/no/such/dir" }, "chdir", "ENOENT", /^kwtty: chdir \/no\/such\/dir: No such file or directory$/],
+				["true", { cwd: f }, "chdir", "ENOTDIR", /^kwtty: chdir \/tmp\/kwtty-noexec: Not a directory$/],
+				["true", { user: "kwtty-nobody" }, "user", undefined, /^kwtty: no user kwtty-nobody$/],
+			] as const;
+			for (const [file, opts, stage, guestCode, message] of cases) {
+				const want = (e: Error & { code?: string; stage?: string; guestCode?: string }) =>
+					e.name === "PtyError" && e.code === "EREMOTE" && message.test(e.message) && e.stage === stage && e.guestCode === guestCode;
+				await assert.rejects(k.vm.exec(file, [], opts), want, `exec ${file} ${JSON.stringify(opts)}`);
+				await assert.rejects(k.vm.spawn(file, [], opts), want, `spawn ${file} ${JSON.stringify(opts)}`);
+				await assert.rejects(k.vm.spawn(file, [], { ...opts, pty: false }), want, `spawn (pipes) ${file} ${JSON.stringify(opts)}`);
+			}
+		});
+
 		test("kill(): TERM to the program, ended reports the signal", async () => {
 			const s = await k.vm.spawn("sleep", ["100"]);
 			const sc = termScreen(s);
@@ -2047,6 +2066,14 @@ console.log(stdout.trim());
 			sl.kill();
 			assert.deepEqual(await sl.ended, { type: "signal", signal: 15, coreDumped: false });
 			await done;
+		});
+
+		test("pipes cannot be detachable: spawn({ pty: false, detachable }) and exec({ detachable }) reject with a RangeError", async () => {
+			// Not in PipeOptions or ExecOptions: what plain JavaScript may pass.
+			const detachable = { detachable: true } as {};
+			const isPtyOnly = (e: Error) => e instanceof RangeError && /only a session on a pty can be detachable/.test(e.message);
+			await assert.rejects(k.vm.spawn("true", [], { pty: false, ...detachable }), isPtyOnly);
+			await assert.rejects(k.vm.exec("true", [], detachable), isPtyOnly);
 		});
 
 		test("pipes: close() hangs up the program's process group (SIGHUP), its children included", async () => {
@@ -2271,7 +2298,8 @@ console.log(stdout.trim());
 
 	// A distro root (guest/distro/alpine, the kw layer of guest/base/rootfs on top): what only a full userland has.
 	describe("Alpine, one kernel", { concurrency: 1, skip: noAlpine || (!kernelHasVsock && "the kernel under test has no kwvsock") }, () => {
-		const alp = sharedKernel(() => ({ distro: alpine!, log: () => {}, commands: { whoru: (c) => `uid ${c.uid}\n` } }));
+		const alpLog: string[] = [];
+		const alp = sharedKernel(() => ({ distro: alpine!, log: (m) => alpLog.push(m), commands: { whoru: (c) => `uid ${c.uid}\n` } }));
 
 		test("boots the Alpine image under the overlay root, with the kw layer on top", async () => {
 			const r = await alp.vm.exec("sh", ["-c", "cat /etc/alpine-release /usr/lib/kw-distro; apk --version; grep ' / ' /proc/self/mounts; command -v kwbox"]);
@@ -2290,6 +2318,7 @@ console.log(stdout.trim());
 
 		test("as the image's user (uid 1000): host commands linked by root and run by the user, a host mount the user can write", async () => {
 			assert.equal((await alp.vm.exec("sh", ["-c", "id -u; ls -l /run/kw/bin/whoru | cut -c1; whoru"])).stdout, "1000\nl\nuid 1000\n");
+			assert.deepEqual(alpLog.filter((m) => m.includes("no account")), []);
 			const m = await alp.vm.mount("/mnt/host", new MemoryFs({ "a.txt": "host\n" }));
 			const r = await alp.vm.exec("sh", ["-c", "stat -c '%U %u' /mnt/host /mnt/host/a.txt; echo guest > /mnt/host/b.txt; mkdir /mnt/host/d; cat /mnt/host/b.txt"]);
 			assert.equal(r.stdout, "user 1000\nuser 1000\nguest\n", r.stderr);
@@ -2300,6 +2329,31 @@ console.log(stdout.trim());
 			alp.vm.write("poweroff\n");
 			assert.equal((await alp.vm.exited).code, 0);
 		});
+	});
+
+	// An image with an ext4 superblock labelled "nouser" stands in for an image without the account `user`:
+	// the base initramfs does not mount it, and the base shell has root only.
+	for (const { worker, name } of MODES) test(`a distro image without the account "user" (${name}): programs run as root, one warning per kernel, none for an explicit user`,
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-nouser-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const img = new Uint8Array(1 << 20);
+		new DataView(img.buffer).setUint16(1024 + 0x38, 0xef53, true);
+		img.set(new TextEncoder().encode("nouser"), 1024 + 0x78);
+		writeFileSync(path.join(dir, "nouser.ext4"), img);
+		const logs: string[] = [];
+		const vm = await boot(t, { worker, distro: path.join(dir, "nouser.ext4"), log: (m) => logs.push(m) });
+		const warnings = () => logs.filter((m) => m.includes('no account "user"'));
+		assert.equal((await vm.exec("id", ["-u"], { user: "root" })).stdout, "0\n");
+		assert.deepEqual(warnings(), []);
+		const pty = await vm.spawn("id", ["-u"]);
+		let out = "";
+		for await (const c of pty.output) out += new TextDecoder().decode(c);
+		assert.equal(out.trim(), "0");
+		const [a, b] = await Promise.all([vm.exec("id", ["-u"]), vm.exec("id", ["-u"])]);
+		assert.equal(a.stdout + b.stdout, "0\n0\n");
+		assert.equal(warnings().length, 1, logs.join("\n"));
+		assert.match(warnings()[0]!, /run programs as root; pass user: "root"/);
 	});
 
 	test("connect() and fetch() on an instance created with vsock: false: ENODEV", async (t) => {
@@ -3373,6 +3427,46 @@ console.log(stdout.trim());
 		assert.equal(snapSmp.cpus, 2);
 		// The UP kernel runs on one CPU whatever it is offered, so it cannot resume two.
 		await assert.rejects(boot(t, { kernel: up, cpus: 2, vsock: false, restore: snapSmp, log: () => {} }), /the snapshot has 2 CPUs, this machine has 1/);
+	});
+
+	for (const { worker, name } of MODES) test(`cpus: 2 on a kernel without SMP (${name}): it boots on one CPU, and stats().cpuLimit says why`,
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const up = await WebAssembly.compile(readFileSync(kernelFile));
+		const logs: string[] = [];
+		const vm = await boot(t, { worker, kernel: up, cpus: 2, memoryMiB: 512, log: (m) => logs.push(m) });
+		assert.equal(vm.stats().cpus, 1);
+		// A Module compiled from a bundle that carries the SMP kernel, as it is: the patch was not applied.
+		assert.deepEqual(vm.stats().cpuLimit, { requested: 2, reason: hasSmpPatch ? "module-not-smp" : "kernel-not-smp" });
+		assert.equal((await vm.exec("nproc")).stdout.trim(), "1");
+		assert.ok(logs.some((l) => /this kernel is not SMP: 2 CPUs asked, it runs on one/.test(l)), logs.join("\n"));
+	});
+
+	for (const { worker, name } of MODES) test(`stats().cpus is what the guest runs on (${name}): 2 as asked; more than MAX_CPUS gives MAX_CPUS (nproc), with stats().cpuLimit${worker ? "" : ", and a snapshot records and restores that many"}`,
+		{ skip: (!hasSmpPatch && "the kernel under test carries no SMP kernel") || (!kernelHasVsock && "the kernel under test has no kwvsock") }, async (t) => {
+		const smp = smpTestKernel ?? await sdk.loadKernelModule(readFileSync(kernelFile), { smp: true });
+		const two = await boot(t, { worker, kernel: smp, cpus: 2, memoryMiB: 512, log: () => {} });
+		assert.equal(two.stats().cpus, 2);
+		assert.equal(two.stats().cpuLimit, undefined);
+		assert.equal((await two.exec("nproc")).stdout.trim(), "2");
+		await two.stop({ reason: "test" });
+
+		const asked = sdk.MAX_CPUS + 1;
+		const logs: string[] = [];
+		const vm = await boot(t, { worker, kernel: smp, cpus: asked, memoryMiB: 1024, vsock: false, log: (m) => logs.push(m) });
+		assert.equal(vm.stats().cpus, sdk.MAX_CPUS);
+		assert.deepEqual(vm.stats().cpuLimit, { requested: asked, reason: "max" });
+		assert.ok(logs.some((l) => l.includes(`${asked} CPUs asked: the SMP kernel runs on at most ${sdk.MAX_CPUS}`)), logs.join("\n"));
+		const a = screen(vm);
+		await a.waitFor(PROMPT);
+		const sh = shell(vm, a);
+		assert.equal((await sh("nproc")).trim(), String(sdk.MAX_CPUS));
+		if (worker) return;
+		const snap = await vm.snapshot({ stop: true });
+		assert.equal(snap.cpus, sdk.MAX_CPUS, "the snapshot records the CPUs the guest had");
+		// Asked for as many as before: the same CPUs.
+		const vm2 = await boot(t, { kernel: smp, cpus: asked, vsock: false, restore: snap, log: () => {} });
+		assert.equal(vm2.stats().cpus, sdk.MAX_CPUS);
+		assert.equal((await shell(vm2, screen(vm2))("nproc")).trim(), String(sdk.MAX_CPUS));
 	});
 
 });
