@@ -14,14 +14,15 @@ const LOGO: &str = r#"              __
  (__  |__  ) / / /
 /____/____/_/ /_/"#;
 
-const MESSAGE: &str = r#"Welcome to unkernel sandbox! These free SSH sandboxes run real Linux, BSD, and Darwin kernels compiled to WebAssembly.
+const MESSAGE: &str = r#"Welcome to unkernel sandbox! These free SSH sandboxes run real Linux and BSD kernels compiled to WebAssembly.
 Try a shell script, compare commands across operating systems, compile a small program, or explore tools like ps and sysctl.
 Reconnect with the same SSH key and OS to return to your guest.
 
 "#;
 
 const SSH_COMMAND: &str = "ssh alpine@ssh.tsiry-sandratraina.com";
-const GUESTS: &str = r#"Choose alpine, debian, nixos, freebsd, netbsd, openbsd, or xnu as the SSH username.
+const NIXOS_COMMAND: &str = "ssh nixos@ssh.tsiry-sandratraina.com";
+const GUESTS: &str = r#"Choose alpine, debian, nixos, freebsd, netbsd, or openbsd as the SSH username.
 
 "#;
 
@@ -54,10 +55,11 @@ a:focus-visible {{ outline: 2px solid currentColor; outline-offset: 3px }}
 <body><pre><span class="accent">{LOGO}</span>
 
 {MESSAGE}Connect with <span class="accent">{SSH_COMMAND}</span>
+For NixOS, use <span class="accent">{NIXOS_COMMAND}</span>
 {GUESTS}{INVITE} <a href="{DISCORD}">Discord</a>.</pre></body></html>"#)).into_response()
     } else {
         format!(
-            "{LOGO}\n\n{MESSAGE}Connect with {SSH_COMMAND}\n{GUESTS}{INVITE} Discord at {DISCORD}\n"
+            "{LOGO}\n\n{MESSAGE}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}{INVITE} Discord at {DISCORD}\n"
         )
         .into_response()
     };
