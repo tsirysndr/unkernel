@@ -88,7 +88,7 @@ def report():
 
     print(f"\nDistinct clients: {len(clients)}    Current machines: {sum(current.values())}")
     print(f"\n{'OS':10} {'CLIENTS THAT SPAWNED':>20} {'CURRENT MACHINES':>17}")
-    for guest in sorted(set(created) | {"alpine", "debian", "freebsd", "netbsd", "openbsd", "xnu"}):
+    for guest in sorted(set(created) | {"alpine", "debian", "nixos", "freebsd", "netbsd", "openbsd", "xnu"}):
         print(f"{guest:10} {created[guest]:20} {current[guest]:17}")
 
 
