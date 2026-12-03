@@ -24,6 +24,7 @@ pub struct Options {
 pub(super) enum Guest {
     Alpine,
     Debian,
+    Nixos,
     Freebsd,
     Netbsd,
     Openbsd,
