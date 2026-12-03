@@ -115,6 +115,15 @@ UNKERNEL_TEST_BASE_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d p
 UNKERNEL_TEST_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm test:api
 ```
 
+## NixOS
+
+`kernel/build.sh distro nixos` builds an aarch64 NixOS image from the pinned
+NixOS-WSL system generation, including the Nix store and its registration
+database. The unkernel initramfs starts its own BusyBox init, Nix daemon,
+network and guest terminals. Interactive logins use the `user` account
+and run Neofetch. Package profiles use the guest's writable overlay.
+The WSL systemd boot and `nixos-rebuild switch` are outside this profile.
+
 ## Adding a distro
 
 1. `distro/NAME/pins.sh`: `NAME_VERSION`, `NAME_URL`, `NAME_SHA256`,

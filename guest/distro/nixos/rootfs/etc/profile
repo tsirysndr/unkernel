@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+
+export PATH="$HOME/.nix-profile/bin:/run/wrappers/bin:/usr/local/sbin:/usr/local/bin:/run/current-system/sw/bin:/usr/bin:/bin"
+export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt
+for profile in /etc/profile.d/kw-*.sh; do
+    [ ! -r "$profile" ] || . "$profile"
+done
+unset profile

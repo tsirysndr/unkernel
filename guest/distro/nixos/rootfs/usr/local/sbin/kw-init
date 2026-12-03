@@ -1,0 +1,17 @@
+#!/run/kw-lower/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+
+export PATH=/run/kw-lower/bin:/run/current-system/sw/bin
+ln -sfn /nix/var/nix/profiles/system /run/current-system
+mkdir -p /run/wrappers
+# /run itself is nosuid. Only this root-owned wrapper directory needs suid.
+mount -t tmpfs -o nodev,mode=0755,size=4m tmpfs /run/wrappers || exit 1
+mkdir /run/wrappers/bin
+# The base mounted a fresh /run. Recreate the trusted sudo wrapper before
+# starting any user shell, with the mode normally set by NixOS activation.
+cp /run/current-system/sw/bin/sudo /run/wrappers/bin/sudo && chmod 4755 /run/wrappers/bin/sudo
+# PAM delegates account checks to unix_chkpwd at its NixOS wrapper path.
+cp /run/current-system/sw/bin/unix_chkpwd /run/wrappers/bin/unix_chkpwd
+chgrp shadow /run/wrappers/bin/unix_chkpwd && chmod 2755 /run/wrappers/bin/unix_chkpwd
+exec /run/kw-lower/bin/busybox init

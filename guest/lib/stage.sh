@@ -46,6 +46,7 @@ distro_unpack() {
 	mkdir -p "$stage"
 	tar -xzf "${!t}" -C "$stage" --no-same-owner
 	chmod -R u+rwX "$stage"
+	mkdir -p "$stage/usr/lib"
 	echo "$name" > "$stage/usr/lib/kw-distro"
 }
 

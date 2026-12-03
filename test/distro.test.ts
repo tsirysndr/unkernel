@@ -435,3 +435,24 @@ for (const name of ["alpine", "debian"]) {
 		});
 	});
 }
+
+test("NixOS boots its registered system generation with a user shell and Nix daemon", {
+	skip: noKernel || (!existsSync(path.join(distroDir, `nixos.${format}`)) && "build the NixOS image first"),
+	timeout: 120000,
+}, async (t) => {
+	let consoleText = "";
+	const decoder = new TextDecoder();
+	const vm = await createKernel({
+		kernel: module, distro: path.join(distroDir, `nixos.${format}`), memoryMiB: MEM,
+		onOutput(bytes) { consoleText += decoder.decode(bytes, { stream: true }); },
+	});
+	t.after(() => vm.stop({ reason: "NixOS test cleanup" }));
+	assert.equal(await sh(vm, '. /etc/os-release; echo "$ID $(id -un)"'), "nixos user");
+	assert.equal(await sh(vm, "sudo -n id -u"), "0");
+	assert.equal(await sh(vm, "nix-instantiate --eval --expr '2 + 3'"), "5");
+	assert.match(await sh(vm, "nix-store --store daemon --query --deriver $(readlink -f /run/current-system)"), /\.drv$/);
+	// Neofetch prints the package count on interactive login.
+	for (let i = 0; i < 300 && !consoleText.includes("nix-system"); i++) await new Promise((r) => setTimeout(r, 100));
+	assert.match(consoleText, /nix-system/);
+	await poweroff(vm);
+});
