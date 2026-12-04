@@ -8,28 +8,48 @@ rev=f05013a0637600fff5c29ad1d5402e563925e54a
 cache="$root/vendor/src/zircon-f25"
 out="$root/vendor/build/zircon"
 case "${1:-}" in
-  kernel|kernel-core)
+  kernel|kernel-core|kernel-smp)
+    flavor=core
+    emulator="$root/zig-out/lib/libkwemu.a"
+    module=zircon
+    link_flags=()
+    if [[ $1 == kernel-smp ]]; then
+      export KW_ZIRCON_SMP=1
+      flavor=smp
+      module=zircon-smp
+      emulator="$root/vendor/build/kwemu-smp/lib/libkwemu.a"
+      (cd "$root" && zig build -Dkwemu-jit=true -Dkwemu-atomics=true --prefix vendor/build/kwemu-smp)
+      link_flags+=(--shared-memory --max-memory=4294967296 --export=__wasm_init_memory_flag --export=kw_secondary_entry)
+    else
+      export KW_ZIRCON_SMP=0
+    fi
     bash "$root/kernel/zircon/kernel-core.sh" "$rev"
     if [[ $1 == kernel-core ]]; then exit 0; fi
-    if [[ ! -f "$root/zig-out/lib/libkwemu.a" ]]; then (cd "$root" && zig build); fi
+    if [[ ! -f "$emulator" ]]; then (cd "$root" && zig build); fi
     ld=${WASM_LD:-wasm-ld}
     if [[ $(uname -s) == Darwin ]]; then ld=${WASM_LD:-$(brew --prefix lld@22)/bin/wasm-ld}; fi
     build=$(mktemp -d "$out/link.XXXXXX")
     trap 'rm -rf "$build"' EXIT
     "$ld" -mwasm64 --import-memory --global-base=65536 --export=_start \
       --export=wasm_host_irqs --export=ret_from_fork --export=__heap_base \
-      --whole-archive "$out/libzircon-core.a" --no-whole-archive "$root/zig-out/lib/libkwemu.a" \
-      -o "$build/zircon.wasm"
-    mv "$build/zircon.wasm" "$out/"
+      "${link_flags[@]}" --whole-archive "$out/libzircon-$flavor.a" --no-whole-archive "$emulator" \
+      -o "$build/$module.wasm"
+    mv "$build/$module.wasm" "$out/"
     exit 0 ;;
 
   debian-zbi)
     exec bash "$root/kernel/zircon/debian/build.sh" "$out" ;;
   debian)
-    [[ -f "$out/zircon.wasm" ]] || "$0" kernel
+    cpus=${2:-1}
+    case "$cpus" in
+      1) module=zircon; target=kernel ;;
+      2|3|4) module=zircon-smp; target=kernel-smp ;;
+      *) echo "usage: $0 debian [1-4]" >&2; exit 2 ;;
+    esac
+    [[ -f "$out/$module.wasm" ]] || "$0" "$target"
     [[ -f "$out/debian.zbi" ]] || "$0" debian-zbi
     echo "Operator login password file: $out/login-passwords" >&2
-    exec node --experimental-wasm-jspi "$root/js/cli.ts" --kernel "$out/zircon.wasm" \
+    exec node --experimental-wasm-jspi "$root/js/cli.ts" --kernel "$out/$module.wasm" --cpus "$cpus" \
       --initrd "$out/debian.zbi" --mem 1920 --distro none ;;
   starnix-zbi)
     mkdir -p "$out"
@@ -38,7 +58,7 @@ case "${1:-}" in
     mkdir -p "$out"
     exec python3 "$root/kernel/zircon/userboot-files.py" --terminal "$out/terminal.zbi" ;;
   early-console|restricted-check|elf-check|userboot-entry) ;;
-  *) echo "usage: $0 kernel|kernel-core|terminal-zbi|starnix-zbi|debian-zbi|debian|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
+  *) echo "usage: $0 kernel|kernel-smp|kernel-core|terminal-zbi|starnix-zbi|debian-zbi|debian|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
 esac
 mkdir -p "$cache/lk" "$out"
 build=$(mktemp -d "$out/build.XXXXXX")

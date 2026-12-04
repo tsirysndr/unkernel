@@ -48,7 +48,9 @@ Downloads are pinned (`build.sh`, `tools/env.sh`, `guest/**/pins.sh`).
 ## Debian on wasm64 Zircon
 
 From the repository root, run `kernel/zircon.sh debian` in a terminal.
-It builds missing artifacts and opens a Bash console as `debian` with
+Pass the CPU count as a second argument, for example `kernel/zircon.sh debian 2`.
+The wasm64 SMP build supports up to four CPUs and uses the same Debian image.
+The command builds missing artifacts and opens a Bash console as `debian` with
 passwordless sudo. Neofetch runs at interactive login. Use `exit` to return
 to the login prompt and Ctrl-] to stop the VM. The second account,
 `operator`, authenticates for login and sudo with its password in

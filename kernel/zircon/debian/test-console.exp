@@ -12,7 +12,8 @@ proc require_output {pattern} {
 }
 
 cd [file normalize [file join [file dirname [info script]] ../../..]]
-spawn -noecho kernel/zircon.sh debian
+set cpus [expr {$argc ? [lindex $argv 0] : 1}]
+spawn -noecho kernel/zircon.sh debian $cpus
 foreach name {debian operator} uid {1000 1001} {
     if {$name eq "operator"} {
         set fp [open "vendor/build/zircon/login-passwords" r]
@@ -32,6 +33,8 @@ foreach name {debian operator} uid {1000 1001} {
     require_output {Kernel}
     require_output {Packages}
     require_output [format {%s@localhost:~\$ } $name]
+    send -- "echo CPUs=\$(nproc)\r"
+    require_output [format {CPUs=%d[\r\n]} $cpus]
     send -- {id; pwd; echo "$SHELL"; dpkg-query -W bash iputils-ping sudo; ping -c1 -W2 127.0.0.1}
     send -- "\r"
     require_output [format {uid=%d\(%s\).*27\(sudo\)} $uid $name]
