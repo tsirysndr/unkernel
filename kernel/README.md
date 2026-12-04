@@ -50,7 +50,8 @@ Downloads are pinned (`build.sh`, `tools/env.sh`, `guest/**/pins.sh`).
 From the repository root, run `kernel/zircon.sh debian` in a terminal.
 Pass the CPU count as a second argument, for example `kernel/zircon.sh debian 2`.
 The wasm64 SMP build supports up to four CPUs and uses the same Debian image.
-The command builds missing artifacts and opens a Bash console as `debian` with
+The command builds missing artifacts and refreshes older kernels and images when
+the Zircon patch or Debian image inputs change. It opens a Bash console as `debian` with
 passwordless sudo. Neofetch runs at interactive login. Use `exit` to return
 to the login prompt and Ctrl-] to stop the VM. The second account,
 `operator`, authenticates for login and sudo with its password in
@@ -60,12 +61,14 @@ to the login prompt and Ctrl-] to stop the VM. The second account,
 uses Debian's arm64 dpkg in a temporary Linux wasm instance to preinstall
 sudo, iputils-ping, iproute2 and net-tools. Use `ip link` to list interfaces.
 The console’s `ifconfig` uses iproute2 to display addresses through rtnetlink
-and delegates configuration requests to Debian net-tools. The build uses the
+and delegates configuration requests to Debian net-tools. The Fuchsia network
+stack configures eth0 by DHCP on the host’s user-mode network. The gateway is
+`10.0.2.2` and Debian sends DNS queries to `10.0.2.3`. The build uses the
 local Linux bundle, or a pinned published
 bundle when building from a fresh checkout. Starnix runs the resulting image
 on wasm64 Zircon. Debian BusyBox supplies the serial login. The console
 reports the unavailable F25 netlink audit protocol to libaudit. Verify login,
-sudo, Neofetch and loopback ping with `expect kernel/zircon/debian/test-console.exp`.
+sudo, Neofetch, loopback and gateway ping with `expect kernel/zircon/debian/test-console.exp`.
 
 ## Run
 

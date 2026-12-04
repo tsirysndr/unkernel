@@ -29,8 +29,10 @@ if [[ $(uname -s) == Darwin ]]; then
 fi
 "$cc" --target=aarch64-unknown-fuchsia -Wall -Wextra -ffreestanding -fPIC \
   -c "$here/console.c" -o "$tmp/console.o"
+"$cc" --target=aarch64-unknown-fuchsia -Wall -Wextra -ffreestanding -fPIC \
+  -c "$here/network.c" -o "$tmp/network.o"
 "$ld" -pie --hash-style=gnu --build-id -z max-page-size=4096 --dynamic-linker ld.so.1 \
-  "$link/Scrt1.o" "$tmp/console.o" -L"$link" -lfdio -lzircon -lc -o "$tmp/console"
+  "$link/Scrt1.o" "$tmp/console.o" "$tmp/network.o" -L"$link" -lfdio -lzircon -lc -o "$tmp/console"
 busybox="$root/vendor/downloads/busybox_1.37.0-6+b9_arm64.deb"
 busybox_sha=38bc174119c9f1f07073d1dc28464b672eb0a1402fdee3022198e3138420e3a0
 if [[ ! -f "$busybox" ]]; then
@@ -46,6 +48,7 @@ install -d "$tmp/packages/console/usr/local/sbin"
 install -m 755 "$here/ifconfig" "$tmp/packages/console/usr/local/sbin/ifconfig"
 printf 'export PATH="/usr/local/sbin:$PATH:/usr/sbin"\n' > "$tmp/packages/console/etc/profile.d/starnix-network-tools.sh"
 printf '127.0.0.1 localhost\n::1 localhost\n' > "$tmp/packages/console/etc/hosts"
+printf 'nameserver 10.0.2.3\n' > "$tmp/packages/console/etc/resolv.conf"
 ln -s "$(abspath "$archive")" "$tmp/packages/rootfs.tar.gz"
 while read -r digest member; do
   [[ $digest != \#* && -n $digest ]] || continue

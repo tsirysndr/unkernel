@@ -46,8 +46,15 @@ case "${1:-}" in
       2|3|4) module=zircon-smp; target=kernel-smp ;;
       *) echo "usage: $0 debian [1-4]" >&2; exit 2 ;;
     esac
-    [[ -f "$out/$module.wasm" ]] || "$0" "$target"
-    [[ -f "$out/debian.zbi" ]] || "$0" debian-zbi
+    if [[ ! -f "$out/$module.wasm" || "$root/kernel/patches/zircon/wasm64-kernel.patch" -nt "$out/$module.wasm" ]]; then
+      "$0" "$target"
+    fi
+    for input in "$root/kernel/zircon/debian/"{build.sh,console.c,fidl.h,network.c,ifconfig,console-login.pl,debian.cm,image.py,install-packages.ts,packages,sdk-link.py}; do
+      if [[ ! -f "$out/debian.zbi" || "$input" -nt "$out/debian.zbi" ]]; then
+        "$0" debian-zbi
+        break
+      fi
+    done
     echo "Operator login password file: $out/login-passwords" >&2
     exec node --experimental-wasm-jspi "$root/js/cli.ts" --kernel "$out/$module.wasm" --cpus "$cpus" \
       --initrd "$out/debian.zbi" --mem 1920 --distro none ;;
