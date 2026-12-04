@@ -118,6 +118,11 @@ impl Quota {
                 let size = disk_size(&template)?;
                 Ok((template, size))
             }
+            "zircon" => {
+                let zbi = PathBuf::from("vendor/build/zircon/debian.zbi");
+                let bytes = fs::metadata(&zbi).context("read Zircon boot image")?.len();
+                Ok((zbi, bytes))
+            }
             os @ ("freebsd" | "openbsd" | "netbsd" | "xnu") => {
                 let name = if os == "xnu" {
                     "root-apfs.img".into()

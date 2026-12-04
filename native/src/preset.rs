@@ -50,6 +50,7 @@ enum Os {
     Freebsd,
     Netbsd,
     Openbsd,
+    Zircon,
     Xnu,
 }
 
@@ -58,6 +59,7 @@ impl Os {
         match self {
             Os::Linux | Os::Netbsd => 256,
             Os::Freebsd | Os::Openbsd => 1024,
+            Os::Zircon => 1920,
             Os::Xnu => 2048,
         }
     }
@@ -68,6 +70,7 @@ impl Os {
             Os::Netbsd => "NetBSD",
             Os::Freebsd => "FreeBSD",
             Os::Openbsd => "OpenBSD",
+            Os::Zircon => "Zircon",
             Os::Xnu => "XNU",
         }
     }
@@ -85,6 +88,7 @@ impl Os {
                     erofs
                 }
             }
+            Os::Zircon => build.join("zircon/debian.zbi"),
             Os::Xnu => build.join("xnu/root-apfs.img"),
             os => {
                 let name = format!("{os:?}").to_lowercase();
@@ -152,6 +156,9 @@ fn inspect(bytes: &[u8]) -> Result<Info> {
 
 // Release banners survive stripping and renaming project kernels.
 fn banner(line: &[u8]) -> Option<Os> {
+    if line == b"ZIRCON KERNEL OOPS" {
+        return Some(Os::Zircon);
+    }
     if line.starts_with(b"Darwin Kernel Version ") {
         return Some(Os::Xnu);
     }
@@ -325,6 +332,7 @@ impl Boot {
         let build = Path::new("vendor/build");
         let requested = self.os.unwrap_or(Os::Linux);
         let kernel_name = |os| match os {
+            Os::Zircon => "zircon/zircon.wasm",
             Os::Linux => "bundle/unkernel.wasm",
             Os::Netbsd => "netbsd/netbsd32.wasm",
             Os::Freebsd => "freebsd/freebsd32.wasm",
@@ -367,6 +375,7 @@ impl Boot {
         if !base_only && !explicit_disk && !local_first && !rootfs.is_file() {
             rootfs = match info.os {
                 Os::Linux => crate::assets::distro(self.distro.as_deref().unwrap_or("alpine"))?,
+                Os::Zircon => anyhow::bail!("supply the Starnix Debian ZBI as the second boot argument"),
                 Os::Xnu => anyhow::bail!("XNU needs your local macOS root image"),
                 os => crate::assets::image(&format!("{os:?}").to_lowercase())?,
             };
@@ -379,6 +388,7 @@ impl Boot {
         if self.cpus > 1 && !info.shared {
             let parent = kernel.parent().unwrap_or(Path::new("."));
             let mp = match info.os {
+                Os::Zircon => parent.join("zircon-smp.wasm"),
                 Os::Linux => parent.join("../kernel-smp/vmlinux32.wasm"),
                 Os::Xnu => parent.join("../../obj-smp/RELEASE_ARM64_WASM/kernel.wasm"),
                 os => {
@@ -444,7 +454,7 @@ impl Boot {
             }
             Os::Netbsd => Some("root=ld0a".into()),
             Os::Freebsd => Some("vfs.root.mountfrom=ufs:/dev/kwblk0".into()),
-            Os::Openbsd => None,
+            Os::Zircon | Os::Openbsd => None,
             Os::Xnu => {
                 let mut args = String::from("fips_mode=64");
                 let mut sidecar = rootfs.as_os_str().to_owned();
@@ -501,6 +511,9 @@ impl Boot {
                 .to_str()
                 .context("private root path must be UTF-8")?
                 .into();
+        }
+        if info.os == Os::Zircon {
+            initrd = disk.pop().map(PathBuf::from);
         }
         if let Some(user) = self.user {
             ensure!(

@@ -92,6 +92,8 @@ async fn base_hash(guest: &str, has_disk: bool) -> Result<Option<String>> {
     let base = PathBuf::from("vendor/build");
     let path = match guest {
         "alpine" | "debian" | "nixos" => base.join("distro").join(format!("{guest}.erofs")),
+        "zircon" if has_disk => return Ok(None),
+        "zircon" => base.join("zircon/debian.zbi"),
         "xnu" if has_disk => base.join("xnu/root-apfs.img.uuid"),
         "xnu" => base.join("xnu/root-apfs.img"),
         "freebsd" | "netbsd" | "openbsd" if !has_disk => {
