@@ -1,0 +1,146 @@
+/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */
+@layer properties;
+:root, :host {
+  --color-accent: #00ffd7;
+  --color-canvas: #080b0d;
+  --color-panel: #0f1416;
+  --color-raised: #161d20;
+  --color-hover: #202a2d;
+}
+@font-face {
+  font-family: Iosevka;
+  src: url("/fonts/Iosevka-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+:root {
+  background-color: var(--color-canvas);
+  color: #dee2e4;
+  color-scheme: dark;
+}
+body {
+  margin: 0px;
+  box-sizing: border-box;
+  display: flex;
+  height: 100dvh;
+  flex-direction: column;
+  font: 1rem/1.55 Iosevka, ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+main {
+  min-height: 0px;
+  flex: 1;
+  overflow: auto;
+  padding: clamp(1rem, 4vw, 3rem);
+}
+pre {
+  margin: 0px;
+  max-width: 84ch;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: inherit;
+}
+.accent, a, a:visited {
+  color: var(--color-accent);
+}
+a {
+  text-decoration-line: underline;
+  text-underline-offset: .18em;
+}
+::selection {
+  background-color: var(--color-accent);
+  color: var(--color-canvas);
+}
+a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+footer {
+  display: flex;
+  height: 22px;
+  flex: none;
+  align-items: stretch;
+  background-color: var(--color-panel);
+  font-size: 12px;
+  --tw-leading: 22px;
+  line-height: 22px;
+  white-space: nowrap;
+  color: #c1cdcf;
+}
+.mode {
+  position: relative;
+  margin-right: 8px;
+  background-color: var(--color-accent);
+  padding-inline: 9px;
+  --tw-tracking: .06em;
+  letter-spacing: .06em;
+  color: #08201b;
+  font-weight: 700;
+}
+.mode::after {
+  content: "";
+  position: absolute;
+  top: 0px;
+  left: 100%;
+  border-block: 11px solid transparent;
+  border-left: 8px solid var(--color-accent);
+}
+#stats {
+  display: flex;
+  min-width: 0px;
+  flex: 1;
+  align-items: center;
+  overflow: hidden;
+  padding-inline: 6px;
+}
+.stat {
+  padding-inline: 9px;
+  --tw-leading: 1;
+  line-height: 1;
+  border-inline-start: 1px solid #455053;
+}
+.stat:first-child {
+  border: 0;
+}
+.stat:nth-child(3) {
+  margin-inline-start: auto;
+}
+.stat b {
+  color: #ecf5f3;
+  font-weight: 600;
+}
+@media (max-width: 520px) {
+  footer {
+    height: 20px;
+    font-size: 11px;
+    --tw-leading: 20px;
+    line-height: 20px;
+  }
+  .mode {
+    padding-inline: 5px;
+  }
+  .mode::after {
+    border-block-width: 10px;
+  }
+  #stats {
+    padding-inline: 2px;
+  }
+  .stat {
+    padding-inline: 4px;
+  }
+}
+@property --tw-leading {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-tracking {
+  syntax: "*";
+  inherits: false;
+}
+@layer properties {
+  @supports ((-webkit-hyphens: none) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color:rgb(from red r g b)))) {
+    *, ::before, ::after, ::backdrop {
+      --tw-leading: initial;
+      --tw-tracking: initial;
+    }
+  }
+}

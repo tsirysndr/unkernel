@@ -29,6 +29,51 @@ const GUESTS: &str = r#"Choose alpine, debian, nixos, freebsd, netbsd, or openbs
 const DISCORD: &str = "https://discord.gg/4rekw95cNX";
 const INVITE: &str = "Share feedback and request features on";
 
+fn allocation_summary(sample: &str, now: u64) -> Option<String> {
+    let fields = sample
+        .split_whitespace()
+        .map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let (at, workers, guests, cpus, memory, reporting) = match fields.as_slice() {
+        [at, workers, guests, cpus, memory] => (*at, *workers, *guests, *cpus, *memory, *workers),
+        [at, workers, guests, cpus, memory, reporting] => {
+            (*at, *workers, *guests, *cpus, *memory, *reporting)
+        }
+        _ => return None,
+    };
+    if now.checked_sub(at)? > 90 || workers == 0 || reporting > workers {
+        return None;
+    }
+    if reporting == 0 {
+        return Some(format!(
+            "0/{workers} workers reporting · allocations unknown"
+        ));
+    }
+    let coverage = if reporting == workers {
+        format!("{workers} workers")
+    } else {
+        format!("{reporting}/{workers} workers reporting")
+    };
+    Some(format!(
+        "{coverage} · {guests} active guests · {cpus} vCPUs allocated · {:.1} GiB RAM allocated",
+        memory as f64 / 1024.0
+    ))
+}
+
+async fn status() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let sample = tokio::fs::read_to_string("/run/unkernel-public-status/allocations")
+        .await
+        .unwrap_or_default();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    allocation_summary(&sample, now)
+        .unwrap_or_else(|| "Resource totals temporarily unavailable".into())
+}
+
 async fn welcome(headers: HeaderMap) -> Response {
     let html = headers.get_all(header::ACCEPT).iter()
         .filter_map(|value| value.to_str().ok())
@@ -39,31 +84,57 @@ async fn welcome(headers: HeaderMap) -> Response {
                 && parts.all(|param| !matches!(param.split_once('='), Some(("q", q)) if q.trim().parse::<f32>().unwrap_or(0.0) <= 0.0))
         });
 
+    let summary = status().await;
     let body = if html {
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
-<style>
-@font-face {{ font-family: Iosevka; src: url("/fonts/Iosevka-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap }}
-:root {{ --accent: #00ffd7; color-scheme: dark; background: #080b0d; color: #dee2e4 }}
-body {{ margin: 0; padding: clamp(1rem, 4vw, 3rem); font: 1rem/1.55 Iosevka, ui-monospace, "SFMono-Regular", Consolas, monospace }}
-pre {{ margin: 0; max-width: 84ch; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere }}
-.accent, a, a:visited {{ color: var(--accent) }}
-a {{ text-decoration: underline; text-underline-offset: .18em }}
-::selection {{ background: var(--accent); color: #080b0d }}
-a:focus-visible {{ outline: 2px solid currentColor; outline-offset: 3px }}
-</style></head>
-<body><pre><span class="accent">{LOGO}</span>
+<link rel="stylesheet" href="/welcome.css"></head>
+<body><main><pre><span class="accent">{LOGO}</span>
 
 {MESSAGE}Connect with <span class="accent">{SSH_COMMAND}</span>
 For NixOS, use <span class="accent">{NIXOS_COMMAND}</span>
-{GUESTS}{INVITE} <a href="{DISCORD}">Discord</a>.</pre></body></html>"#)).into_response()
+{GUESTS}{INVITE} <a href="{DISCORD}">Discord</a>.</pre></main>
+<footer aria-label="Public cluster allocations"><strong class="mode">CLUSTER</strong><span id="stats">{summary}</span></footer>
+<script>
+const stats = document.getElementById("stats");
+function render(summary) {{
+  const parts = summary.trim().split(" · ");
+  if (parts.length !== 4) {{ stats.textContent = summary.trim(); return; }}
+  const labels = [parts[0].includes("/") ? "reporting" : "workers", "guests", "vCPU", "GiB"];
+  stats.replaceChildren(...parts.map((part, i) => {{
+    const segment = document.createElement("span");
+    segment.className = "stat";
+    segment.title = part;
+    segment.setAttribute("aria-label", part);
+    const value = document.createElement("b");
+    value.textContent = part.split(" ")[0];
+    segment.append(value, " " + labels[i]);
+    return segment;
+  }}));
+}}
+render(stats.textContent);
+setInterval(async () => {{
+  try {{
+    const response = await fetch("/status", {{cache:"no-store"}});
+    if (!response.ok) throw Error();
+    render(await response.text());
+  }} catch {{ render("Resource totals temporarily unavailable"); }}
+}}, 30000);
+</script></body></html>"#)).into_response()
     } else {
         format!(
-            "{LOGO}\n\n{MESSAGE}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}{INVITE} Discord at {DISCORD}\n"
+            "{LOGO}\n\n{MESSAGE}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}{INVITE} Discord at {DISCORD}\n\nCLUSTER  {summary}\n"
         )
         .into_response()
     };
-    ([(header::VARY, "Accept")], body).into_response()
+    (
+        [
+            (header::VARY, "Accept"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -71,6 +142,22 @@ async fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:8088").await?;
     let app = Router::new()
         .route("/", get(welcome))
+        .route(
+            "/welcome.css",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-cache"),
+                    ],
+                    include_str!("welcome.css"),
+                )
+            }),
+        )
+        .route(
+            "/status",
+            get(|| async { ([(header::CACHE_CONTROL, "no-store")], status().await) }),
+        )
         .route(
             "/fonts/Iosevka-Regular.woff2",
             get(|| async {
@@ -88,4 +175,42 @@ async fn main() -> std::io::Result<()> {
             get(|| async { include_str!("../fonts/OFL.txt") }),
         );
     axum::serve(listener, app).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allocation_summary;
+
+    #[test]
+    fn public_totals_require_a_fresh_numeric_sample() {
+        assert_eq!(
+            allocation_summary("100 3 8 28 7680", 190).as_deref(),
+            Some("3 workers · 8 active guests · 28 vCPUs allocated · 7.5 GiB RAM allocated"),
+        );
+        assert_eq!(
+            allocation_summary("100 3 7 28 6144 2", 150).as_deref(),
+            Some(
+                "2/3 workers reporting · 7 active guests · 28 vCPUs allocated · 6.0 GiB RAM allocated"
+            )
+        );
+        assert_eq!(
+            allocation_summary("100 3 0 0 0 0", 150).as_deref(),
+            Some("0/3 workers reporting · allocations unknown")
+        );
+        assert_eq!(
+            allocation_summary("100 3 8 28 7680 3", 150),
+            allocation_summary("100 3 8 28 7680", 150)
+        );
+        for sample in [
+            "99 3 8 28 7680",
+            "100 3 0 0 0 4",
+            "191 3 8 28 7680",
+            "",
+            "100 1 2",
+            "100 1 2 3 private",
+            "100 1 2 3 4 extra",
+        ] {
+            assert!(allocation_summary(sample, 190).is_none());
+        }
+    }
 }

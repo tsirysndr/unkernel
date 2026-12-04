@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+@theme static {
+  --color-accent: #00ffd7;
+  --color-canvas: #080b0d;
+  --color-panel: #0f1416;
+  --color-raised: #161d20;
+  --color-hover: #202a2d;
+}
