@@ -78,7 +78,7 @@ function complete(ctx: CompletionContext) {
 }
 const colors = HighlightStyle.define([
   { tag: tags.propertyName, color: "#95c9ed" },
-  { tag: tags.string, color: "#85d7af" },
+  { tag: tags.string, color: "#88e6d6" },
   { tag: [tags.number, tags.bool, tags.null], color: "#e4bb67" },
   { tag: tags.invalid, color: "#ff968c" },
 ]);

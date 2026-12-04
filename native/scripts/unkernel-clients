@@ -9,12 +9,14 @@ export UNKERNEL_API_TOKEN
 exec python3 - <<'PY'
 import base64
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
+import multiprocessing
 import json
 import os
 from pathlib import Path
 import sqlite3
 import sys
+from time import monotonic
 import tomllib
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -33,7 +35,7 @@ def inventory(worker):
 
     def get(path):
         req = Request(url.rstrip("/") + path, headers=headers)
-        with http.open(req, timeout=30) as response:
+        with http.open(req, timeout=3) as response:
             return json.load(response)
 
     try:
@@ -43,9 +45,9 @@ def inventory(worker):
         accounts = {}
         for key in node["keys"]:
             accounts[key] = get("/v1/ssh-machines/" + key)["state"]
-        return slot, accounts
-    except (OSError, ValueError, KeyError) as exc:
-        raise RuntimeError(f"cannot read complete inventory for {slot}: {exc}") from exc
+        return accounts
+    except (OSError, HTTPException, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(f"{type(exc).__name__}: worker inventory unavailable") from exc
 
 
 def report():
@@ -65,16 +67,35 @@ def report():
         raise ValueError("no registered workers to inventory")
 
     clients = defaultdict(dict)
-    with ThreadPoolExecutor(max_workers=min(8, len(workers))) as pool:
-        for slot, accounts in pool.map(inventory, workers):
+    reporting = 0
+    if sys.stderr.isatty():
+        print(f"Querying {len(workers)} workers…", file=sys.stderr, flush=True)
+    # A slow response body, DNS lookup, or long series of account lookups must
+    # not hold the command open. Terminate outstanding probes at the deadline.
+    deadline = monotonic() + 8
+    with multiprocessing.get_context("fork").Pool(min(8, len(workers))) as pool:
+        jobs = [(w[0], pool.apply_async(inventory, (w,))) for w in workers]
+        for slot, job in jobs:
+            try:
+                accounts = job.get(timeout=max(0, deadline - monotonic()))
+            except (RuntimeError, multiprocessing.TimeoutError) as exc:
+                print(f"Worker {slot}: {exc or 'inventory deadline exceeded'}", file=sys.stderr)
+                continue
+            if any(owner not in owners or owners[owner][0] != slot for owner in accounts):
+                print(f"Worker {slot}: inventory and placement disagree", file=sys.stderr)
+                continue
+            reporting += 1
             for owner, state in accounts.items():
-                if owner not in owners or owners[owner][0] != slot:
-                    raise ValueError("inventory and placement disagree; retry or reconcile worker registrations")
                 _, fingerprint, guest = owners[owner]
                 if guest in clients[fingerprint]:
                     raise ValueError("duplicate guest profile for an SSH key")
                 clients[fingerprint][guest] = state
 
+    print(f"Workers reporting: {reporting}/{len(workers)}")
+    if not reporting:
+        sys.exit("unkernel-clients: no worker inventories available; counts unknown")
+    if reporting < len(workers):
+        print("Partial inventory. All counts below cover responding workers only.")
     created = Counter()
     current = Counter()
     print(f"{'SSH KEY FINGERPRINT':52} {'MACHINES':>8}  OS SPAWNED (CURRENT STATE)")

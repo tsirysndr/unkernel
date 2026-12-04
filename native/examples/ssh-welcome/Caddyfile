@@ -1,5 +1,38 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 ssh.tsiry-sandratraina.com {
+	@admin path /admin /admin/
+	rewrite @admin /cluster
+	@adminPage {
+		path /cluster
+		file {
+			root /usr/local/share/unkernel-admin
+			try_files /index.html
+		}
+	}
+	handle @adminPage {
+		root * /usr/local/share/unkernel-admin
+		rewrite * /index.html
+		header Cache-Control no-cache
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+		file_server
+	}
+	@adminAssets {
+		path /ui/app.js /ui/index.css /favicon.svg /ui/logo.svg
+		file {
+			root /usr/local/share/unkernel-admin
+		}
+	}
+	handle @adminAssets {
+		root * /usr/local/share/unkernel-admin
+		header Cache-Control no-cache
+		header X-Content-Type-Options nosniff
+		file_server
+	}
+	@cluster path /cluster /ui/* /favicon.svg /v1/admin/*
+	reverse_proxy @cluster 127.0.0.1:7783 {
+		flush_interval -1
+	}
 	reverse_proxy 127.0.0.1:8088
 }

@@ -1,25 +1,26 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (C) 2026 Tsiry Sandratraina */
 @import "tailwindcss" source(none);
+@import "./palette.css";
 @source "./";
 
 :root {
   color-scheme: dark;
   accent-color: var(--accent);
-  --fg: #ededed;
-  --muted: #9c9c9c;
-  --line: #353535;
-  --accent: #48d597;
-  --accent-hover: #72e4b1;
-  --accent-surface: #10251c;
-  --accent-border: #28533f;
+  --fg: #dee2e4;
+  --muted: #a1aeb0;
+  --line: #344245;
+  --accent: var(--color-accent);
+  --accent-hover: #71ffe9;
+  --accent-surface: #0b2926;
+  --accent-border: #25564f;
   --warning: #e4bb67;
   --error: #ff968c;
   --font-mono: Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace;
   --default-font-family: var(--font-mono);
   --default-mono-font-family: var(--font-mono);
   font-family: var(--font-mono);
-  background: #000;
+  background: var(--color-canvas);
   color: var(--fg);
 }
 * {
@@ -27,7 +28,7 @@
 }
 body {
   margin: 0;
-  background: #000;
+  background: var(--color-canvas);
 }
 ::selection {
   background: var(--accent);
@@ -69,7 +70,7 @@ button,
   gap: 12px;
   cursor: pointer;
   border: 1px solid #4f4f4f;
-  background: #111111;
+  background: var(--color-raised);
   padding: 9px 15px;
   font-size: 13px;
   line-height: 1.4;
@@ -78,7 +79,7 @@ button,
 button:hover,
 .button:hover {
   border-color: #b5b5b5;
-  background: #212121;
+  background: var(--color-hover);
 }
 button:disabled {
   opacity: 0.6;
@@ -103,7 +104,7 @@ button:disabled {
   color: #d4d4d4;
 }
 .quiet:hover {
-  background: #141414;
+  background: var(--color-hover);
 }
 :focus-visible {
   outline: 2px solid var(--accent);
@@ -112,7 +113,7 @@ button:disabled {
 input,
 .editor textarea,
 select {
-  background: #090909;
+  background: var(--color-panel);
   border: 1px solid #474747;
   color: var(--fg);
   padding: 12px;
@@ -206,7 +207,7 @@ h1 {
 }
 .chip,
 .rack {
-  background: #000;
+  background: var(--color-canvas);
   border: 1px solid #858585;
 }
 .chip {
@@ -300,7 +301,7 @@ h1 {
   min-width: 0;
 }
 .panelbar {
-  background: #0e0e0e;
+  background: var(--color-panel);
   border-bottom: 1px solid var(--line);
   padding: 12px 18px;
   font-size: 14px;
@@ -429,11 +430,11 @@ pre {
   --term-font-family: var(--font-mono);
   height: 100%;
   overflow: auto;
-  --term-bg: #000;
+  --term-bg: var(--color-canvas);
   --term-fg: #e2e2e2;
   --term-cursor: var(--accent);
   --term-selection-bg: color-mix(in srgb, var(--accent) 38%, transparent);
-  background: #000;
+  background: var(--color-canvas);
 }
 .screen.wterm ::selection {
   background: var(--accent);
