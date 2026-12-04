@@ -33,6 +33,9 @@ pub struct Options {
     /// Coordinator dashboard URL to show in the machine dashboard sidebar.
     #[arg(long)]
     cluster_dashboard: Option<url::Url>,
+    /// Allow SSH guests to share host CPUs beyond the physical reservation budget.
+    #[arg(long)]
+    ssh_cpu_overcommit: bool,
     /// HTTP listen address.
     #[arg(long, default_value = "127.0.0.1:7781")]
     listen: SocketAddr,
@@ -547,7 +550,9 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             .context("set --database or XDG_STATE_HOME")?
             .join("unkernel/machines.sqlite3"),
     };
-    let state = Arc::new(Mutex::new(Store::open(&db, validate, describe).await?));
+    let state = Arc::new(Mutex::new(
+        Store::open(&db, validate, describe, options.ssh_cpu_overcommit).await?,
+    ));
     let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     let dashboard = options
         .cluster_dashboard
