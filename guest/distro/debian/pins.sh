@@ -71,5 +71,5 @@ WLANDR_SHA256=135b4cc69996a9ee443ceda8b7122c2d9ede9101ef38c8db61a94775636baadd
 # installed with Mesa).
 XWS_VERSION=0.8.3-1.fc43
 XWS_RPM="xwayland-satellite-$XWS_VERSION.aarch64.rpm"
-XWS_URL="https://kojipkgs.fedoraproject.org/packages/xwayland-satellite/0.8.3/1.fc43/data/signed/31645531/aarch64/$XWS_RPM"
+XWS_URL="https://archives.fedoraproject.org/pub/archive/fedora/linux/updates/43/Everything/aarch64/Packages/x/$XWS_RPM"
 XWS_SHA256=e721c1efd1dee42f25763c3a132fc8d063cc3ae41c9ad6208683b30a19efb986
