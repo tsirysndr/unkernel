@@ -1804,6 +1804,23 @@ index 0a43040a..c7b48c8f 100644
      }
    }
  
+diff --git a/zircon/kernel/kernel/thread.cc b/zircon/kernel/kernel/thread.cc
+index 3e917da6..da26e8fc 100644
+--- a/zircon/kernel/kernel/thread.cc
++++ b/zircon/kernel/kernel/thread.cc
+@@ -221,7 +221,12 @@ static void free_thread_resources(Thread* t) {
+ }
+ 
+ zx_status_t Thread::Current::Fault(Thread::Current::FaultType type, vaddr_t va, uint flags) {
++#ifdef __wasm64__
++  // kwemu faults carry guest VAs. Kernel linear addresses occupy a separate domain.
++  if (va < USER_ASPACE_BASE || va - USER_ASPACE_BASE >= USER_ASPACE_SIZE) {
++#else
+   if (is_kernel_address(va)) {
++#endif
+     // Kernel addresses should never fault.
+     return ZX_ERR_NOT_FOUND;
+   }
 diff --git a/zircon/kernel/lib/console/include/lib/console.h b/zircon/kernel/lib/console/include/lib/console.h
 index 18f99ed0..864f9fdd 100644
 --- a/zircon/kernel/lib/console/include/lib/console.h
