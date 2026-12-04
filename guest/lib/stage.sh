@@ -80,14 +80,19 @@ install_tree() {
 	done < <(cd "$src" && find . \( -type f -o -type l \) -printf '%P\0' | sort -z)
 }
 
-# install_common DEST
-install_common() {
+# install_neofetch DEST
+install_neofetch() {
 	local neofetch="$dl/neofetch-7.1.0"
 	fetch_verified "https://raw.githubusercontent.com/dylanaraps/neofetch/7.1.0/neofetch" "$neofetch" \
 			3dc33493e54029fb1528251552093a9f9a2894fcf94f9c3a6f809136a42348c7
 	mkdir -p "$1/usr/local/bin" "$1/etc/profile.d"
 	install -m 755 "$neofetch" "$1/usr/local/bin/neofetch"
 	install -m 644 "$guest/lib/console-neofetch.sh" "$1/etc/profile.d/kw-neofetch.sh"
+}
+
+# install_common DEST
+install_common() {
+	install_neofetch "$1"
 	"${cc_guest[@]}" -o "$1/usr/bin/glimmer" "$guest/src/glimmer.c"
 	chmod 755 "$1/usr/bin/glimmer"
 }
