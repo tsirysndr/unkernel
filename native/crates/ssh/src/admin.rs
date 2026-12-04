@@ -109,11 +109,43 @@ async fn read_snapshot(
     .iter()
     .map(|r| json!({
         "slot": r.get::<String,_>("slot"),
-        "report": reports.borrow().get(r.get::<&str,_>("slot")),
+        "report": reports.borrow().get(r.get::<&str,_>("slot")).map(|v|json!({"capacity":v["capacity"], "checked":v["checked"]})),
         "identity": r.get::<Option<String>,_>("identity"),
         "weight": r.get::<i64,_>("weight"),
         "assigned": r.get::<i64,_>("assigned")
     })).collect::<Vec<Value>>();
+    let owners = sqlx::query_as::<_, (String, String, String, Option<String>)>(
+        "SELECT p.fingerprint,p.slot,coalesce(g.fingerprint,p.fingerprint),g.guest
+         FROM ssh_placements p LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let mut clients = std::collections::BTreeMap::<String, Vec<Value>>::new();
+    let mut complete = true;
+    {
+        let readings = reports.borrow();
+        let owners: std::collections::HashMap<_, _> = owners
+            .into_iter()
+            .map(|(owner, slot, fp, guest)| ((slot, owner), (fp, guest)))
+            .collect();
+        for worker in &workers {
+            let slot = worker["slot"].as_str().unwrap_or_default();
+            let Some(accounts) = readings.get(slot).and_then(|v| v["accounts"].as_object()) else {
+                complete = false;
+                continue;
+            };
+            for (owner, state) in accounts {
+                if let Some((fp, guest)) = owners.get(&(slot.to_owned(), owner.clone())) {
+                    clients.entry(fp.clone()).or_default().push(json!({
+                        "os":guest.as_deref().or(b.quota["guest"].as_str()), "state":state, "worker":slot
+                    }));
+                } else {
+                    complete = false;
+                }
+            }
+        }
+    }
     let placements = sqlx::query(
         "SELECT coalesce(g.fingerprint,p.fingerprint) AS fingerprint,p.slot,r.admitted_at,g.guest FROM ssh_placements p LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint
          LEFT JOIN ssh_registrations r USING(fingerprint) WHERE coalesce(g.fingerprint,p.fingerprint) LIKE ?
@@ -133,8 +165,26 @@ async fn read_snapshot(
         })
     })
     .collect::<Vec<Value>>();
+    let minute: i64 = sqlx::query_scalar("SELECT unixepoch()/60")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+    let buckets = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+        "SELECT timestamp/60, sum(event='connected'), sum(event='shell_opened'),
+         sum(event IN ('quota_refused','rate_limited','shell_failed'))
+         FROM ssh_events WHERE timestamp >= ? AND timestamp < ? GROUP BY timestamp/60 ORDER BY 1",
+    )
+    .bind((minute - 29) * 60)
+    .bind((minute + 1) * 60)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let mut activity = vec![[0i64; 3]; 30];
+    for (at, connections, shells, refusals) in buckets {
+        activity[(at - (minute - 29)) as usize] = [connections, shells, refusals];
+    }
     let events = sqlx::query(
-        "SELECT timestamp,event,fingerprint,reason FROM ssh_events
+        "SELECT id,timestamp,event,fingerprint,reason FROM ssh_events
          WHERE ?='%' OR fingerprint LIKE ? ORDER BY id DESC LIMIT 100",
     )
     .bind(&prefix)
@@ -145,6 +195,7 @@ async fn read_snapshot(
     .iter()
     .map(|r| {
         json!({
+            "id": r.get::<i64,_>("id"),
             "timestamp": r.get::<i64,_>("timestamp"),
             "event": r.get::<String,_>("event"),
             "fingerprint": r.get::<Option<String>,_>("fingerprint"),
@@ -155,7 +206,7 @@ async fn read_snapshot(
     tx.commit().await.map_err(internal)?;
     Ok(json!({
         "registered":registered,"recent":recent,"paused":paused,"max_registered":b.max_registered_machines,
-        "hourly_limit":b.new_machines_per_hour,"workers":workers,"placements":placements,"events":events
+        "activity":activity,"minute":minute,"clients":clients,"inventory_complete":complete,"hourly_limit":b.new_machines_per_hour,"workers":workers,"placements":placements,"events":events
     }))
 }
 
