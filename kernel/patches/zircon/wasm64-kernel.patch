@@ -88,10 +88,10 @@ index e12db551..1c0eb12b 100644
    iframe_t iframe{};
 diff --git a/zircon/kernel/arch/wasm64/aspace.cc b/zircon/kernel/arch/wasm64/aspace.cc
 new file mode 100644
-index 00000000..4451a3c9
+index 00000000..98fdffd8
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/aspace.cc
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,280 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/aspace.h>
@@ -156,7 +156,9 @@ index 00000000..4451a3c9
 +zx_status_t ArchVmAspace::InitUnified(ArchVmAspaceInterface& upper, ArchVmAspaceInterface& lower) {
 +  auto& shared = static_cast<ArchVmAspace&>(upper);
 +  auto& restricted = static_cast<ArchVmAspace&>(lower);
-+  if (shared.base_ & ((1ull << 39) - 1) || restricted.base_ + restricted.size_ > shared.base_)
++  // Zircon leaves an unmapped guard page at the start of the first shared root slot.
++  const vaddr_t split = shared.base_ & ~((1ull << 39) - 1);
++  if (restricted.base_ > split || restricted.size_ > split - restricted.base_)
 +    return ZX_ERR_INVALID_ARGS;
 +  zx_status_t status = Init();
 +  if (status == ZX_OK) {
@@ -1803,6 +1805,105 @@ index 0a43040a..c7b48c8f 100644
 +#endif
      }
    }
+ 
+diff --git a/zircon/kernel/include/kernel/restricted_state.h b/zircon/kernel/include/kernel/restricted_state.h
+index ea66e062..a5156476 100644
+--- a/zircon/kernel/include/kernel/restricted_state.h
++++ b/zircon/kernel/include/kernel/restricted_state.h
+@@ -97,7 +97,8 @@ class RestrictedState {
+   static void ArchDump(const zx_restricted_state_t& state);
+ 
+  private:
+-  RestrictedState(fbl::RefPtr<VmObjectPaged> state_vmo, fbl::RefPtr<VmMapping> state_mapping);
++  RestrictedState(fbl::RefPtr<VmObjectPaged> state_vmo, fbl::RefPtr<VmMapping> state_mapping,
++                  void* state_ptr);
+ 
+   bool in_restricted_ = false;
+   uintptr_t vector_ptr_ = 0;
+diff --git a/zircon/kernel/kernel/restricted_state.cc b/zircon/kernel/kernel/restricted_state.cc
+index daf0bbf0..be5e5959 100644
+--- a/zircon/kernel/kernel/restricted_state.cc
++++ b/zircon/kernel/kernel/restricted_state.cc
+@@ -9,6 +9,7 @@
+ #include <lib/fit/defer.h>
+ #include <trace.h>
+ 
++#include <vm/physmap.h>
+ #include <vm/vm_address_region.h>
+ #include <vm/vm_object_paged.h>
+ 
+@@ -40,6 +41,17 @@ zx::result<ktl::unique_ptr<RestrictedState>> RestrictedState::Create() {
+   }
+   auto unpin = fit::defer([&]() { state_vmo->Unpin(0, kStateVmoSize); });
+ 
++  fbl::RefPtr<VmMapping> mapping;
++  void* state_ptr;
++#ifdef __wasm64__
++  // The pinned page is already accessible through the linear kernel physmap.
++  paddr_t pa;
++  status = state_vmo->LookupContiguous(0, kStateVmoSize, &pa);
++  if (status != ZX_OK) {
++    return zx::error_result(status);
++  }
++  state_ptr = paddr_to_physmap(pa);
++#else
+   // Create a mapping of this VMO in the kernel aspace.
+   fbl::RefPtr<VmAddressRegion> kernel_vmar =
+       VmAspace::kernel_aspace()->RootVmar()->as_vm_address_region();
+@@ -49,39 +61,47 @@ zx::result<ktl::unique_ptr<RestrictedState>> RestrictedState::Create() {
+   if (state_mapping_result.is_error()) {
+     return state_mapping_result.take_error();
+   }
+-  auto unmap = fit::defer([&]() { state_mapping_result->mapping->Destroy(); });
++  mapping = std::move(state_mapping_result->mapping);
++  state_ptr = reinterpret_cast<void*>(state_mapping_result->base);
++  auto unmap = fit::defer([&]() { mapping->Destroy(); });
+ 
+   LTRACEF("%s mapping at %#" PRIxPTR "\n", "", state_mapping_result->base);
+ 
+   // Eagerly fault in all the pages so we don't demand fault the mapping.
+-  status = state_mapping_result->mapping->MapRange(0, kStateVmoSize, true);
++  status = mapping->MapRange(0, kStateVmoSize, true);
+   if (status != ZX_OK) {
+     return zx::error_result(status);
+   }
+ 
++#endif
++
+   fbl::AllocChecker ac;
+   ktl::unique_ptr<RestrictedState> rs(
+-      new (&ac) RestrictedState(std::move(state_vmo), std::move(state_mapping_result->mapping)));
++      new (&ac) RestrictedState(std::move(state_vmo), std::move(mapping), state_ptr));
+   if (!ac.check()) {
+     return zx::error_result(ZX_ERR_NO_MEMORY);
+   }
+ 
++#ifndef __wasm64__
+   unmap.cancel();
++#endif
+   unpin.cancel();
+   return zx::ok(ktl::move(rs));
+ }
+ 
+ RestrictedState::RestrictedState(fbl::RefPtr<VmObjectPaged> state_vmo,
+-                                 fbl::RefPtr<VmMapping> state_mapping)
++                                 fbl::RefPtr<VmMapping> state_mapping, void* state_ptr)
+     : state_vmo_(ktl::move(state_vmo)),
+       state_mapping_(ktl::move(state_mapping)),
+-      state_mapping_ptr_(reinterpret_cast<void*>(state_mapping_->base_locking())) {
++      state_mapping_ptr_(state_ptr) {
+   DEBUG_ASSERT(is_kernel_address(reinterpret_cast<vaddr_t>(state_mapping_ptr_)));
+ }
+ 
+ RestrictedState::~RestrictedState() {
+-  zx_status_t status = state_mapping_->Destroy();
+-  DEBUG_ASSERT(status == ZX_OK);
++  if (state_mapping_) {
++    zx_status_t status = state_mapping_->Destroy();
++    DEBUG_ASSERT(status == ZX_OK);
++  }
+   state_vmo_->Unpin(0, state_vmo_->size());
+ }
  
 diff --git a/zircon/kernel/kernel/thread.cc b/zircon/kernel/kernel/thread.cc
 index 3e917da6..da26e8fc 100644
