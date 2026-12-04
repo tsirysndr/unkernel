@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+@theme {
+  --spacing: 0.25rem;
+}
+@font-face {
+  font-family: Iosevka;
+  src: url("/fonts/Iosevka-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+:root { @apply bg-canvas text-[#dee2e4]; color-scheme: dark; }
+body {
+  @apply m-0 box-border flex h-dvh flex-col;
+  font: 1rem/1.55 Iosevka, ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+main { @apply min-h-0 flex-1 overflow-auto p-[clamp(1rem,4vw,3rem)]; }
+pre { @apply m-0 max-w-[84ch] whitespace-pre-wrap wrap-anywhere; font: inherit; }
+.accent, a, a:visited { @apply text-accent; }
+a { @apply underline underline-offset-[.18em]; }
+::selection { @apply bg-accent text-canvas; }
+a:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+footer {
+  @apply flex h-[22px] flex-none items-stretch whitespace-nowrap bg-panel text-[12px] leading-[22px] text-[#c1cdcf];
+}
+.mode {
+  @apply relative mr-[8px] bg-accent px-[9px] text-[#08201b] tracking-[.06em];
+  font-weight: 700;
+}
+.mode::after {
+  content: "";
+  @apply absolute top-0 left-full;
+  border-block: 11px solid transparent;
+  border-left: 8px solid var(--color-accent);
+}
+#stats { @apply flex min-w-0 flex-1 items-center overflow-hidden px-[6px]; }
+.stat { @apply px-[9px] leading-none; border-inline-start: 1px solid #455053; }
+.stat:first-child { border: 0; }
+.stat:nth-child(3) { @apply ms-auto; }
+.stat b { @apply text-[#ecf5f3]; font-weight: 600; }
+@media (max-width: 520px) {
+  footer { @apply h-[20px] text-[11px] leading-[20px]; }
+  .mode { @apply px-[5px]; }
+  .mode::after { border-block-width: 10px; }
+  #stats { @apply px-[2px]; }
+  .stat { @apply px-[4px]; }
+}

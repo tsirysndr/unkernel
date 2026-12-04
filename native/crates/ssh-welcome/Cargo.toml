@@ -9,4 +9,4 @@ license = "GPL-2.0-or-later"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "fs"] }
