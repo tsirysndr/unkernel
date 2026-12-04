@@ -26,7 +26,7 @@
 #                             real sudo is in community and 25 times their
 #                             size (0.75 against 0.02 MB to download)
 #   user                      the default user of the console and kwtty
-#                             sessions (uid 1000, /bin/sh, /home/user with
+#                             sessions (uid 1000, /bin/bash, /home/user with
 #                             the README), in wheel, audio, video, input
 #                             and users; doas without a password
 #                             (/etc/doas.d/kw-user.conf, which sets ENV for
@@ -60,7 +60,7 @@ grep -v '/community$' "$r" > "$r.kw" && cat "$r.kw" > "$r" && rm "$r.kw"
 
 install_tree "$here/rootfs" "$stage"
 chmod 400 "$stage/etc/doas.d/kw-user.conf"
-install_common "$stage"
+install_common "$stage" bash
 echo 'hvc0' >> "$stage/etc/securetty"
 
 # --- doas and sudo ---------------------------------------------------------------
@@ -113,7 +113,10 @@ fi
 
 # --- the user ----------------------------------------------------------------------
 if [ -x "$stage/usr/bin/doas" ] && [ -x "$stage/usr/bin/sudo" ]; then
-	install_user "$stage" /bin/sh wheel audio video input users
+	test -x "$stage/bin/bash"
+	sed -i '/^root:/s|:[^:]*$|:/bin/bash|' "$stage/etc/passwd"
+	printf '\n%s\n' '[ -r /usr/lib/kw/shrc ] && . /usr/lib/kw/shrc' >> "$stage/etc/bash/bashrc"
+	install_user "$stage" /bin/bash wheel audio video input users
 	install_readme "$stage" alpine NAME="Alpine Linux" USERLAND="musl, busybox" PKG="apk add" \
 		MIRROR="Alpine's" AUTO=KW_AUTO_APK DISTRO=alpine REPO=https://github.com/pithings/unkernel
 fi

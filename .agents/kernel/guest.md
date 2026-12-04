@@ -149,7 +149,7 @@ with one floor: an image from before kwbox does not boot on a base with it
   `kw.wayland=1` wland's relay (`wland --boot`, above).
 - The image's user: every distro image has `user` (uid and gid 1000,
   `/home/user` mode 700, `install_user` in guest/lib/stage.sh; bash on
-  Debian, `/bin/sh` on Alpine) in audio, video, input and users, plus sudo
+  Debian and Alpine) in audio, video, input and users, plus sudo
   (Debian) or wheel (Alpine), with sudo without a password and without a
   tty (Debian's sudo, `/etc/sudoers.d/kw-user`; Alpine's doas with
   doas-sudo-shim as `sudo`, `/etc/doas.d/kw-user.conf`). kwtty's console
