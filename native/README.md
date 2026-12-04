@@ -10,7 +10,7 @@ JavaScript host.
 
 From the repository root, build once. Running `unkernel` alone boots Alpine.
 Use `boot --distro nixos` or `boot --distro debian`, `boot --distro none` for the base shell, or
-`boot --os freebsd|netbsd|openbsd|xnu` for another local build. Linux accepts
+`boot --os freebsd|netbsd|openbsd|zircon|xnu` for another local build. Linux accepts
 `--user NAME` for the console. You can also supply the exact kernel and disk:
 
 ```sh
@@ -27,6 +27,8 @@ runner=target/release/unkernel
 "$runner" boot vendor/build/netbsd/netbsd32.wasm vendor/build/netbsd/netbsd.img
 # OpenBSD
 "$runner" boot vendor/build/openbsd/openbsd32.wasm vendor/build/openbsd/openbsd.img
+# Zircon with the Starnix Debian console
+"$runner" --os zircon
 # XNU (Darwin)
 "$runner" boot vendor/build/xnu/obj/RELEASE_ARM64_WASM/kernel.wasm vendor/build/xnu/root-apfs.img
 ```
