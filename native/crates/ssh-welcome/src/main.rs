@@ -89,7 +89,7 @@ async fn welcome(headers: HeaderMap) -> Response {
     let message = MESSAGE.replacen(
         "Rex Server",
         &if html {
-            format!(r#"<a href="{rex_url}">Rex</a> Server"#)
+            format!(r#"<a href="{rex_url}" target="_blank" rel="noopener">Rex</a> Server"#)
         } else {
             format!("Rex Server ({rex_url})")
         },
