@@ -452,7 +452,12 @@ Enable the embedded cluster dashboard on the coordinator with
 `--admin-listen 127.0.0.1:7783` (TOML `admin-listen`). Open
 `http://127.0.0.1:7783/cluster` and enter the generated admin token printed
 at startup. Set a distinct `UNKERNEL_ADMIN_TOKEN` for a stable credential.
-For remote access, use an SSH tunnel or an authenticated private network with HTTPS.
+For remote access, use an SSH tunnel or the HTTPS reverse proxy in
+`native/examples/ssh-welcome/Caddyfile`, which serves the login page at `/admin`.
+The Clients view groups guest states by SSH fingerprint and reports distinct clients,
+current machines, and counts by OS. It updates over authenticated SSE and flags partial worker inventories. Filter by
+fingerprint, OS or machine state. The activity chart shows up to 30 minutes of
+connections, opened shells and refusals or failures in one-minute buckets.
 To add a Cluster link to the machine dashboard, start the machine API with
 `unkernel serve --cluster-dashboard https://admin.example.com/cluster`.
 
@@ -460,8 +465,8 @@ The overview shows registrations against the rolling hourly and total budgets.
 Pause new registrations takes effect across gateways and survives coordinator
 restarts. Existing keys can reconnect. Resume restores the configured budget
 checks. Workers lists registered identities and assigned keys. While the dashboard is open, the coordinator queries workers for available
-vCPUs, memory and disk space and streams the results to the dashboard. Placements and Events
-show up to 100 recent records and support SSH fingerprint prefix searches.
+vCPUs, memory and disk space and streams the results to the dashboard. Placements and Logs
+show up to 100 recent records and support SSH fingerprint prefix searches. In Logs, filter by event type or search the displayed text.
 
 ## Embedded machine console
 
