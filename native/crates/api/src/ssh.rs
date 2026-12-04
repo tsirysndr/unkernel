@@ -110,7 +110,7 @@ pub(crate) async fn admission(
 impl Quota {
     fn disk(&self) -> Result<(PathBuf, u64), Error> {
         match self.guest.as_str() {
-            "alpine" | "debian" | "nixos" => {
+            guest if crate::LINUX_DISTROS.contains(&guest) => {
                 let template = self
                     .template
                     .canonicalize()
@@ -278,7 +278,7 @@ async fn available_resources(store: &Store) -> Result<(i128, u64, i128), Error> 
         let allocated = match fs::metadata(path) {
             // A copied BSD or XNU root may share physical extents with the base.
             // Only credit blocks known to belong exclusively to the data disk.
-            Ok(meta) if matches!(guest.as_str(), "alpine" | "debian" | "nixos") => {
+            Ok(meta) if crate::LINUX_DISTROS.contains(&guest.as_str()) => {
                 meta.blocks().saturating_mul(512)
             }
             Ok(_) => 0,
@@ -367,7 +367,7 @@ pub(crate) async fn connect(
         ];
         let (base, size) = q.disk()?;
         args.push("--persist-disks".into());
-        if matches!(q.guest.as_str(), "alpine" | "debian" | "nixos") {
+        if crate::LINUX_DISTROS.contains(&q.guest.as_str()) {
             args.extend([
                 "--os=linux".into(),
                 format!("--distro={}", q.guest),
