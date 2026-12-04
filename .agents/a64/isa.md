@@ -17,12 +17,13 @@ kernel never decodes an MRS.
   allowed, 64-byte blocks), CTR_EL0 (0x8444c004: 64-byte lines, IDC = DIC
   = 0, so software issues DC CVAU and IC IVAU for new code), CNTFRQ_EL0
   (1 GHz, as qemu), CNTVCT_EL0.
-- **CNTVCT_EL0** is the number of instructions this CPU has retired
+- **CNTVCT_EL0** defaults to the number of instructions this CPU has retired
   (`kw_cpu.icount` plus the current run): not wall time, and CPUs do not
   agree. The instruction returns `Hart.trap = .counter`; the run loop
   supplies the count through `branch.finishCounter` and counts it as
   retired (the tier and compiled code hand it back to do the same). The
-  kernel must not base a vDSO clock on it.
+  Linux must not base a vDSO clock on this count. The Zircon build instead
+  reads the board’s shared 1 GHz monotonic counter for its vDSO.
 - **ID registers** Linux emulates for EL0 (HWCAP_CPUID): MIDR_EL1
   (0x000f0000, implementer 0, so nothing picks core-specific code),
   MPIDR_EL1 (0x80000000), REVIDR_EL1 (0), and op0 = 3, op1 = 0, CRn = 0,

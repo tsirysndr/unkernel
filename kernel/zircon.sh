@@ -10,22 +10,22 @@ out="$root/vendor/build/zircon"
 case "${1:-}" in
   kernel|kernel-core|kernel-smp)
     flavor=core
-    emulator="$root/zig-out/lib/libkwemu.a"
+    emu_flags=()
     module=zircon
     link_flags=()
     if [[ $1 == kernel-smp ]]; then
       export KW_ZIRCON_SMP=1
       flavor=smp
       module=zircon-smp
-      emulator="$root/vendor/build/kwemu-smp/lib/libkwemu.a"
-      (cd "$root" && zig build -Dkwemu-jit=true -Dkwemu-atomics=true --prefix vendor/build/kwemu-smp)
+      emu_flags+=(-Dkwemu-jit=true -Dkwemu-atomics=true)
       link_flags+=(--shared-memory --max-memory=4294967296 --export=__wasm_init_memory_flag --export=kw_secondary_entry)
     else
       export KW_ZIRCON_SMP=0
     fi
     bash "$root/kernel/zircon/kernel-core.sh" "$rev"
     if [[ $1 == kernel-core ]]; then exit 0; fi
-    if [[ ! -f "$emulator" ]]; then (cd "$root" && zig build); fi
+    emulator="$out/kwemu-$flavor/lib/libkwemu.a"
+    (cd "$root" && zig build zircon-kwemu "${emu_flags[@]}" --prefix "$out/kwemu-$flavor")
     ld=${WASM_LD:-wasm-ld}
     if [[ $(uname -s) == Darwin ]]; then ld=${WASM_LD:-$(brew --prefix lld@22)/bin/wasm-ld}; fi
     build=$(mktemp -d "$out/link.XXXXXX")

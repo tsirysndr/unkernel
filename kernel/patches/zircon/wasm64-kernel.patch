@@ -1297,7 +1297,7 @@ new file mode 100644
 index 00000000..ed91bed7
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/platform.cc
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,352 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/ops.h>
@@ -1479,7 +1479,8 @@ index 00000000..ed91bed7
 +}
 +void platform_stop_timer() { deadline = INT64_MAX; }
 +void platform_shutdown_timer() { platform_stop_timer(); }
-+bool platform_usermode_can_access_tick_registers() { return false; }
++extern "C" uint64_t zircon_guest_ticks() { return arch::Cycles(); }
++bool platform_usermode_can_access_tick_registers() { return true; }
 +
 +uint32_t pending_ipis[SMP_MAX_CPUS];
 +extern "C" {

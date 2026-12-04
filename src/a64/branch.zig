@@ -171,11 +171,14 @@ fn system(s: c.St, inst: u32) c.Error!c.Exit {
     return .next;
 }
 
+extern fn zircon_guest_ticks() u64;
+
 /// Complete an MRS CNTVCT_EL0 (Hart.trap == .counter, Hart.trap_val = Rt):
 /// `now` is the number of instructions this CPU retired before it
 /// (kw_cpu.icount plus the current run's). The caller counts it as retired.
 pub fn finishCounter(s: c.St, now: u64) void {
-    c.setX(s, @intCast(s.h.trap_val), now);
+    const ticks = if (@import("kwemu_options").zircon_ticks) zircon_guest_ticks() else now;
+    c.setX(s, @intCast(s.h.trap_val), ticks);
     s.r.pc +%= 4;
 }
 
@@ -187,7 +190,7 @@ pub const zva_bytes: u64 = 64;
 /// to make new code visible: IC IVAU is the point where decoded code goes).
 pub const ctr: u64 = 0x8444_c004;
 /// CNTFRQ_EL0: the nominal frequency of CNTVCT_EL0, 1 GHz (the value
-/// ARMv8.6 fixes). CNTVCT_EL0 counts retired instructions, not time: one
+/// ARMv8.6 fixes). Outside Zircon, CNTVCT_EL0 counts retired instructions: one
 /// tick per instruction, per CPU (CPUs do not agree), so it is neither wall
 /// time nor synchronised. The kernel must not build a vDSO clock on it.
 pub const cntfrq: u64 = 1_000_000_000;
