@@ -683,13 +683,21 @@ publish_outputs() {
 	done
 	# The distro images and their index, when the staging volume has them.
 	if [ -d "$distro_out" ] && [ "$(stat -c %d "$distro_out")" != "$(stat -c %d "$root")" ]; then
-		local n=0
+		local n=0 tmp
 		mkdir -p "$host/distro"
-		for f in "$distro_out"/*.erofs "$distro_out"/*.ext4 "$distro_out"/*.id "$distro_out"/distros.json; do
+		for f in "$distro_out"/*.erofs "$distro_out"/*.ext4 "$distro_out"/*.id; do
 			[ -f "$f" ] || continue
-			cp -p "$f" "$host/distro/" && n=$((n + 1))
+			tmp=$(mktemp "$host/distro/.publish.XXXXXX")
+			if ! cp -p "$f" "$tmp" || ! mv -f "$tmp" "$host/distro/${f##*/}"; then
+				rm -f "$tmp"
+				return 1
+			fi
+			n=$((n + 1))
 		done
-		[ "$n" = 0 ] || echo "distro ($distro_out): $n files (images, ids, distros.json) copied to the host's vendor/build/distro"
+		if [ -f "$distro_out/distros.json" ]; then
+			KW_DISTRO_OUT="$host/distro" "$root/guest/build.sh" index
+		fi
+		[ "$n" = 0 ] || echo "distro ($distro_out): $n files (images and ids) copied to the host's vendor/build/distro"
 	fi
 }
 
