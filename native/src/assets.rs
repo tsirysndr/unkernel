@@ -91,6 +91,13 @@ pub fn local(path: PathBuf) -> Result<PathBuf> {
     cached(url, &dest, false, None)
 }
 
+pub fn zircon(name: &str) -> Result<PathBuf> {
+    let base = env::var("UNKERNEL_RELEASE_URL").unwrap_or_else(|_| {
+        "https://github.com/tsirysndr/unkernel-assets/releases/download/zircon-40ce2695345e".into()
+    });
+    local(format!("{}/{name}", base.trim_end_matches('/')).into())
+}
+
 pub fn image(os: &str) -> Result<PathBuf> {
     let url = release(&format!("{os}.img.gz"))?;
     let key = format!("{:x}", Sha256::digest(url.as_bytes()));
