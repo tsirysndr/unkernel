@@ -56,6 +56,30 @@ pub(crate) async fn open(
     Query(size): Query<Size>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
+    upgrade(state, selector, ws, Some(size), &[]).await
+}
+
+pub(crate) async fn rex(
+    State(state): State<App>,
+    Path((selector, operation)): Path<(String, String)>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, Error> {
+    let args: &[&str] = match operation.as_str() {
+        "status" => &["/usr/local/bin/rex", "__internal", "autostart-status"],
+        "dial" => &["/usr/local/bin/rex", "__internal", "dial-stdio"],
+        _ => return Err(Error::missing()),
+    };
+    upgrade(state, selector, ws, None, args).await
+}
+
+async fn upgrade(
+    state: App,
+    selector: String,
+    ws: WebSocketUpgrade,
+    size: Option<Size>,
+    args: &[&str],
+) -> Result<Response, Error> {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     let (socket, lease) = {
         let store = state.lock().await;
         let id = store.resolve(&selector)?;
@@ -63,19 +87,68 @@ pub(crate) async fn open(
         if m.status.state != "running" {
             return Err(Error::conflict("Machine is not running."));
         }
+        if size.is_none() && m.status.metadata.as_ref().and_then(|meta| meta.os) != Some("Linux") {
+            return Err(Error::bad(
+                "Rex transport requires the Linux guest process service",
+            ));
+        }
         let live = m.live.as_ref().ok_or_else(Error::missing)?;
-        (live.sockets.path().join("tty.sock"), live.access.terminal())
+        let lease = live.access.terminal();
+        if size.is_some() && m.status.metadata.as_ref().and_then(|meta| meta.os) == Some("Zircon") {
+            let control = live.control.clone();
+            let log = m.log.clone();
+            let changed = m.log_changed.subscribe();
+            return Ok(ws.protocols(["kwtty"]).max_message_size(65536).on_upgrade(
+                move |web| async move {
+                    let _lease = lease;
+                    let _ = serial(web, control, log, changed).await;
+                },
+            ));
+        }
+        (live.sockets.path().join("tty.sock"), lease)
     };
     Ok(ws
         .protocols(["kwtty"])
         .max_message_size(65536)
         .on_upgrade(move |mut web| async move {
             let _lease = lease;
-            if let Err(e) = relay(&mut web, socket, size).await {
+            if let Err(e) = relay(&mut web, socket, size, &args).await {
                 let _ = web.send(Message::Text(e.to_string().into())).await;
             }
             let _ = web.send(Message::Close(None)).await;
         }))
+}
+
+// Starnix exposes one serial console per machine. Reconnect to the same run
+// and replay its recent output so an already idle prompt is visible.
+async fn serial(
+    mut web: WebSocket,
+    control: tokio::sync::mpsc::Sender<crate::worker::Request>,
+    log: crate::store::Log,
+    mut changed: tokio::sync::watch::Receiver<()>,
+) -> Result<()> {
+    let mut offset = None;
+    loop {
+        changed.borrow_and_update();
+        let (end, bytes) = {
+            let log = log.lock().unwrap();
+            let (_, bytes) = log.read_since(Some(log.run), offset);
+            (log.end, bytes)
+        };
+        offset = Some(end);
+        for part in bytes.chunks(16384) {
+            web.send(Message::Binary(part.to_vec().into())).await?;
+        }
+        tokio::select! {
+            result = changed.changed() => result?,
+            _ = control.closed() => return Ok(()),
+            msg = web.recv() => match msg.transpose()? {
+                Some(Message::Binary(data)) => crate::worker::request(&control, b'i', data.to_vec()).await?,
+                Some(Message::Close(_)) | None => return Ok(()),
+                _ => {}
+            }
+        }
+    }
 }
 
 pub(crate) async fn frame(r: &mut (impl AsyncReadExt + Unpin)) -> io::Result<(u8, Vec<u8>)> {
@@ -86,15 +159,21 @@ pub(crate) async fn frame(r: &mut (impl AsyncReadExt + Unpin)) -> io::Result<(u8
     Ok((header[0], body))
 }
 
-async fn relay(web: &mut WebSocket, path: PathBuf, size: Size) -> Result<()> {
+async fn relay(
+    web: &mut WebSocket,
+    path: PathBuf,
+    size: Option<Size>,
+    args: &[String],
+) -> Result<()> {
     let mut stream = UnixStream::connect(path).await.context(
         "Independent shells require a guest with its console service running and vsock enabled.",
     )?;
     let request = tty::process(
-        &[],
+        args,
         "",
         None,
-        Some(u32::from(size.rows.max(1)) << 16 | u32::from(size.cols.max(1))),
+        size.as_ref()
+            .map(|s| u32::from(s.rows.max(1)) << 16 | u32::from(s.cols.max(1))),
         None,
         None,
     )?;
@@ -104,13 +183,21 @@ async fn relay(web: &mut WebSocket, path: PathBuf, size: Size) -> Result<()> {
         .context("Guest shell service did not respond.")?
         .context("Guest shell service is unavailable.")?;
     tty::opened(kind, &body)?;
+    let raw = size.is_none();
+    if raw {
+        web.send(Message::Text("ready".into())).await?;
+    }
     let (mut reader, mut writer) = stream.into_split();
     let (mut output, mut input) = web.split();
     let to_guest = async {
         while let Some(msg) = input.next().await {
             let (kind, data) = match msg? {
                 Message::Binary(bytes) => (2, bytes),
-                Message::Text(text) => {
+                Message::Text(text) if raw && text == "eof" => {
+                    writer.write_all(&[7, 0, 0, 0]).await?;
+                    continue;
+                }
+                Message::Text(text) if !raw => {
                     let Size { rows, cols } = serde_json::from_str(&text)?;
                     ensure!(rows > 0 && cols > 0, "Invalid terminal size");
                     (
@@ -135,6 +222,21 @@ async fn relay(web: &mut WebSocket, path: PathBuf, size: Size) -> Result<()> {
         loop {
             let (kind, body) = frame(&mut reader).await?;
             match kind {
+                8 if raw => {
+                    output
+                        .send(Message::Text(
+                            format!("stderr:{}", String::from_utf8_lossy(&body)).into(),
+                        ))
+                        .await?
+                }
+                4 if raw => {
+                    output
+                        .send(Message::Text(
+                            format!("exit:{}", unkernel_client::exit_status(&body)?).into(),
+                        ))
+                        .await?;
+                    return Ok(());
+                }
                 2 | 8 => output.send(Message::Binary(body.into())).await?,
                 4 => return Ok(()),
                 5 => bail!("Guest shell: {}", String::from_utf8_lossy(&body)),
