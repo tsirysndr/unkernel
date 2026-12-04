@@ -7,7 +7,7 @@
   overflow: auto;
   padding: clamp(16px, 3vw, 32px);
   border: 1px solid var(--line);
-  background: #101010;
+  background: var(--color-panel);
   color: var(--fg);
   font: 14px/1.5 var(--font-mono);
 }
@@ -119,7 +119,7 @@
   background: #272727;
 }
 .monitor-processes tr:nth-child(even) {
-  background: #191919;
+  background: var(--color-raised);
 }
 .monitor-processes td:last-child {
   white-space: normal;

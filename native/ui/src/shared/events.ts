@@ -8,6 +8,7 @@ export function streamEvents(
   token: string,
   receive: (type: string, data: string) => void,
   denied: () => void,
+  connection?: (live: boolean) => void,
 ) {
   const control = new AbortController();
   const { signal } = control;
@@ -35,6 +36,7 @@ export function streamEvents(
       ) {
         throw new Error("Event stream unavailable");
       }
+      connection?.(true);
       const reader = response.body
         .pipeThrough(new TextDecoderStream())
         .getReader();
@@ -69,7 +71,10 @@ export function streamEvents(
     } catch {
       /* Reopen with the last delivered log cursor. */
     }
-    if (!signal.aborted) timer = window.setTimeout(open, 1200);
+    if (!signal.aborted) {
+      connection?.(false);
+      timer = window.setTimeout(open, 1200);
+    }
   }
   void open();
   return () => {

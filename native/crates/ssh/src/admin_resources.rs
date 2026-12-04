@@ -12,6 +12,55 @@ struct Capacity {
     memory_bytes: u64,
     disk_bytes: u64,
 }
+#[derive(Deserialize)]
+struct Node {
+    id: String,
+    keys: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    state: Option<String>,
+}
+
+fn probe<T: serde::de::DeserializeOwned>(
+    agent: &ureq::Agent,
+    url: &str,
+    path: &str,
+    token: &str,
+) -> anyhow::Result<T> {
+    let endpoint = url::Url::parse(url)?.join(path)?;
+    Ok(agent
+        .get(endpoint.as_str())
+        .header("Authorization", format!("Bearer {token}"))
+        .call()?
+        .body_mut()
+        .read_json()?)
+}
+
+fn accounts(
+    agent: &ureq::Agent,
+    url: &str,
+    token: &str,
+    identity: Option<&str>,
+) -> anyhow::Result<HashMap<String, Option<String>>> {
+    let node: Node = probe(agent, url, "/v1/ssh-node", token)?;
+    anyhow::ensure!(
+        identity.is_none_or(|id| id == node.id),
+        "worker identity mismatch"
+    );
+    let mut states = HashMap::new();
+    for key in node.keys {
+        anyhow::ensure!(
+            key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid account ID"
+        );
+        let usage: Usage = probe(agent, url, &format!("/v1/ssh-machines/{key}"), token)?;
+        states.insert(key, usage.state);
+    }
+    Ok(states)
+}
+
 pub(super) type Reports = watch::Sender<HashMap<String, Value>>;
 
 // Share one bounded round of read-only worker probes among all admin streams.
@@ -24,39 +73,40 @@ pub(super) fn reports(b: Arc<Backend>) -> Reports {
             if sender.receiver_count() > 0
                 && let Ok(db) = b.state.db()
             {
-                let nodes = sqlx::query_as::<_, (String, String, Option<String>)>(
-                    "SELECT slot,api,token FROM ssh_workers",
+                let nodes = sqlx::query_as::<_, (String, String, Option<String>, Option<String>)>(
+                    "SELECT slot,api,token,identity FROM ssh_workers",
                 )
                 .fetch_all(db)
                 .await;
                 if let Ok(mut nodes) = nodes {
                     if nodes.is_empty() {
-                        nodes.push(("primary".into(), b.api.to_string(), None));
+                        nodes.push(("primary".into(), b.api.to_string(), None, None));
                     }
                     let mut probes = tokio::task::JoinSet::new();
                     while !nodes.is_empty() || !probes.is_empty() {
                         while probes.len() < 8
-                            && let Some((slot, url, key)) = nodes.pop()
+                            && let Some((slot, url, key, identity)) = nodes.pop()
                         {
                             let token = key.unwrap_or_else(|| b.token.clone());
                             let client = agent.clone();
                             probes.spawn_blocking(move || {
-                                let read = || -> anyhow::Result<Capacity> {
-                                    let endpoint =
-                                        url::Url::parse(&url)?.join("/v1/ssh-node/resources")?;
-                                    Ok(client
-                                        .get(endpoint.as_str())
-                                        .header("Authorization", format!("Bearer {token}"))
-                                        .call()?
-                                        .body_mut()
-                                        .read_json()?)
-                                };
-                                let report = read().ok();
+                                let report = probe::<Capacity>(
+                                    &client,
+                                    &url,
+                                    "/v1/ssh-node/resources",
+                                    &token,
+                                )
+                                .ok();
+                                let states =
+                                    accounts(&client, &url, &token, identity.as_deref()).ok();
                                 let at = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .unwrap_or_default()
                                     .as_secs();
-                                (slot, json!({"capacity":report,"checked":at}))
+                                (
+                                    slot,
+                                    json!({"capacity":report,"checked":at,"accounts":states}),
+                                )
                             });
                         }
                         if let Some(Ok((key, value))) = probes.join_next().await {
