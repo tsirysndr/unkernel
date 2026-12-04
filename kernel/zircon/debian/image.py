@@ -143,10 +143,17 @@ def debian_package(files, rootfs, additions, busybox):
     ids["etc/sudoers.d/console"] = inode
     nodes[inode] = (1, b"", 0o100440, 0, 0)
     contents[f"data/system/{inode}"] = add_blob(files, b"debian ALL=(ALL:ALL) NOPASSWD: ALL\n")
+    cpu_config = add_blob(files, b'get_cpu() { cpu="kwemu AArch64 ($(nproc))"; }\n')
     for uid, name in enumerate(("debian", "operator"), 1000):
+        home = f"home/{name}"
+        for path in (home, home + "/.config", home + "/.config/neofetch"):
+            inode = len(nodes) + 2
+            ids[path] = inode
+            nodes[inode] = (0, b"", 0o40700, uid, uid)
         inode = len(nodes) + 2
-        ids[f"home/{name}"] = inode
-        nodes[inode] = (0, b"", 0o40700, uid, uid)
+        ids[home + "/.config/neofetch/config.conf"] = inode
+        nodes[inode] = (1, b"", 0o100644, uid, uid)
+        contents[f"data/system/{inode}"] = cpu_config
     for name, target in links.items():
         ids[name] = ids[target]
     for path, inode in ids.items():

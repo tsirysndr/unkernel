@@ -32,6 +32,7 @@ foreach name {debian operator} uid {1000 1001} {
     # These fields are printed by the interactive profile before the prompt.
     require_output {Kernel}
     require_output {Packages}
+    require_output [format {kwemu AArch64 \(%d\)} $cpus]
     require_output [format {%s@localhost:~\$ } $name]
     send -- "echo CPUs=\$(nproc)\r"
     require_output [format {CPUs=%d[\r\n]} $cpus]
