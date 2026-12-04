@@ -128,7 +128,7 @@ pub async fn serve(o: Options) -> Result<()> {
         o.memory_mib.unwrap_or(match guest {
             "freebsd" | "openbsd" => 1024,
             "zircon" => 1920,
-            "xnu" => 2048,
+            "xnu" | "codex" | "claude" | "opencode" | "kiro" | "hermes" | "openclaw" => 2048,
             _ => 256,
         })
     };
