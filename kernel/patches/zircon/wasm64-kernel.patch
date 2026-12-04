@@ -1,35 +1,362 @@
-diff --git a/src/performance/lib/fxt/include/lib/fxt/argument.h b/src/performance/lib/fxt/include/lib/fxt/argument.h
-index 6cd98d82..c95a5bcc 100644
---- a/src/performance/lib/fxt/include/lib/fxt/argument.h
-+++ b/src/performance/lib/fxt/include/lib/fxt/argument.h
-@@ -606,6 +606,21 @@ constexpr Argument<ArgumentType::kUint64, RefType::kInline> MakeArgument(
-     StringRef<RefType::kInline> name, uint64_t value) {
-   return {name, value};
- }
+diff --git a/zircon/kernel/arch/arm64/restricted.cc b/zircon/kernel/arch/arm64/restricted.cc
+index e12db551..1c0eb12b 100644
+--- a/zircon/kernel/arch/arm64/restricted.cc
++++ b/zircon/kernel/arch/arm64/restricted.cc
+@@ -17,6 +17,22 @@
+ 
+ #define LOCAL_TRACE 0
+ 
++namespace {
++uint64_t read_user_tls() {
 +#ifdef __wasm64__
-+// The wasm LP64 ABI uses unsigned long for size_t and unsigned long long for uint64_t.
-+constexpr auto MakeArgument(StringRef<RefType::kInline> name, long value) {
-+  return MakeArgument(name, static_cast<int64_t>(value));
-+}
-+constexpr auto MakeArgument(StringRef<RefType::kInline> name, unsigned long value) {
-+  return MakeArgument(name, static_cast<uint64_t>(value));
-+}
-+constexpr auto MakeArgument(StringRef<RefType::kId> name, long value) {
-+  return MakeArgument(name, static_cast<int64_t>(value));
-+}
-+constexpr auto MakeArgument(StringRef<RefType::kId> name, unsigned long value) {
-+  return MakeArgument(name, static_cast<uint64_t>(value));
-+}
++  return Thread::Current::Get()->arch().regs.tpidr_el0;
++#else
++  return __arm_rsr64("tpidr_el0");
 +#endif
- constexpr Argument<ArgumentType::kDouble, RefType::kId> MakeArgument(StringRef<RefType::kId> name,
-                                                                      double value) {
-   return {name, value};
++}
++void write_user_tls(uint64_t value) {
++#ifdef __wasm64__
++  Thread::Current::Get()->arch().regs.tpidr_el0 = value;
++#else
++  __arm_wsr64("tpidr_el0", value);
++#endif
++}
++}
+ void RestrictedState::ArchDump(const zx_restricted_state_t& state) {
+   for (size_t i = 0; i < ktl::size(state.x); i++) {
+     printf("R%zu: %#18" PRIx64 "\n", i, state.x[i]);
+@@ -44,7 +60,7 @@ zx_status_t RestrictedState::ArchValidateStatePreRestrictedEntry(
+ 
+ void RestrictedState::ArchSaveStatePreRestrictedEntry(ArchSavedNormalState& arch_state) {
+   // Save the thread local storage register from normal mode.
+-  arch_state.tpidr_el0 = __arm_rsr64("tpidr_el0");
++  arch_state.tpidr_el0 = read_user_tls();
+ }
+ 
+ [[noreturn]] void RestrictedState::ArchEnterRestricted(const zx_restricted_state_t& state) {
+@@ -62,7 +78,7 @@ void RestrictedState::ArchSaveStatePreRestrictedEntry(ArchSavedNormalState& arch
+   // Restore TPIDR_EL0 from restricted mode.
+   // TODO(https://fxbug.dev/42076040): Eventually the TPIDR register should be
+   // inside the iframe.
+-  __arm_wsr64("tpidr_el0", state.tpidr_el0);
++  write_user_tls(state.tpidr_el0);
+ 
+   // Load the new state and enter restricted mode.
+   arch_enter_uspace(&iframe);
+@@ -99,7 +115,7 @@ void RestrictedState::ArchSaveRestrictedExceptionState(zx_restricted_state_t& st
+   state.cpsr = static_cast<uint32_t>(regs.cpsr);
+ 
+   // Save the thread local storage location in restricted mode.
+-  state.tpidr_el0 = __arm_rsr64("tpidr_el0");
++  state.tpidr_el0 = read_user_tls();
+ }
+ 
+ void RestrictedState::ArchSaveRestrictedSyscallState(zx_restricted_state_t& state,
+@@ -114,7 +130,7 @@ void RestrictedState::ArchSaveRestrictedSyscallState(zx_restricted_state_t& stat
+   state.pc = regs.elr;
+ 
+   // Save the thread local storage location in restricted mode.
+-  state.tpidr_el0 = __arm_rsr64("tpidr_el0");
++  state.tpidr_el0 = read_user_tls();
+ 
+   // Save only the non-reserved portions of the SPSR.
+   state.cpsr = static_cast<uint32_t>(regs.spsr);
+@@ -135,7 +151,7 @@ void RestrictedState::ArchSaveRestrictedIframeState(zx_restricted_state_t& state
+   // Restore TPIDR_EL0 from saved normal state.
+   // TODO(https://fxbug.dev/42076040): Eventually the TPIDR register should be
+   // inside the iframe.
+-  __arm_wsr64("tpidr_el0", arch_state.tpidr_el0);
++  write_user_tls(arch_state.tpidr_el0);
+ 
+   // Set up a mostly empty iframe and return back to normal mode.
+   iframe_t iframe{};
+diff --git a/zircon/kernel/arch/wasm64/aspace.cc b/zircon/kernel/arch/wasm64/aspace.cc
+new file mode 100644
+index 00000000..f3051fa0
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/aspace.cc
+@@ -0,0 +1,275 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#include <arch/aspace.h>
++#include <arch/kwcpu.h>
++#include <string.h>
++#include <vm/page_queues.h>
++#include <vm/pmm.h>
++
++namespace {
++constexpr uint64_t valid = 1, read = 2, write = 4, execute = 8, user = 16;
++constexpr uint64_t accessed = 64, dirty = 128;
++constexpr size_t page = 4096;
++ArchVmAspace* current;
++
++uint64_t* table(paddr_t pa) {
++  return reinterpret_cast<uint64_t*>(wasm_boot_cpu()->phys_base + pa);
++}
++paddr_t physical(uint64_t pte) { return ((pte >> 10) & ((1ull << 44) - 1)) << 12; }
++uint64_t ppn(paddr_t addr) { return (addr >> 12) << 10; }
++uint64_t permissions(uint flags) {
++  return valid | accessed | ((flags & ARCH_MMU_FLAG_PERM_READ) ? read : 0) |
++         ((flags & ARCH_MMU_FLAG_PERM_WRITE) ? write | dirty : 0) |
++         ((flags & ARCH_MMU_FLAG_PERM_EXECUTE) ? execute : 0) |
++         ((flags & ARCH_MMU_FLAG_PERM_USER) ? user : 0) |
++         ((flags & ARCH_MMU_FLAG_CACHE_MASK) << 8);
++}
++void free_table(paddr_t addr, unsigned level) {
++  if (level) {
++    for (size_t i = 0; i != 512; ++i) {
++      uint64_t child = table(addr)[i];
++      if (child & valid) free_table(physical(child), level - 1);
++    }
++  }
++  pmm_free_page(paddr_to_vm_page(addr));
++}
++}
++
++ArchVmAspace::ArchVmAspace(vaddr_t base, size_t size, uint flags, page_alloc_fn_t alloc)
++    : base_(base), size_(size), flags_(flags), alloc_(alloc) {}
++
++bool ArchVmAspace::Valid(vaddr_t va, size_t count) const {
++  return !(va & (page - 1)) && va >= base_ && va - base_ <= size_ &&
++         count <= (size_ - (va - base_)) / page;
++}
++
++zx_status_t ArchVmAspace::AllocTable(paddr_t* addr) {
++  vm_page* p;
++  zx_status_t status = alloc_ ? alloc_(0, &p, addr) : pmm_alloc_page(0, &p, addr);
++  if (status != ZX_OK) return status;
++  p->set_state(vm_page_state::MMU);
++  memset(table(*addr), 0, page);
++  return ZX_OK;
++}
++
++zx_status_t ArchVmAspace::Init() {
++  if (flags_ & ARCH_ASPACE_FLAG_GUEST) return ZX_ERR_NOT_SUPPORTED;
++  if (flags_ & ARCH_ASPACE_FLAG_KERNEL) return ZX_OK;
++  return AllocTable(&tt_phys_);
++}
++zx_status_t ArchVmAspace::InitShared() { return Init(); }
++zx_status_t ArchVmAspace::InitRestricted() { return Init(); }
++zx_status_t ArchVmAspace::InitUnified(ArchVmAspaceInterface& upper, ArchVmAspaceInterface& lower) {
++  auto& shared = static_cast<ArchVmAspace&>(upper);
++  auto& restricted = static_cast<ArchVmAspace&>(lower);
++  if (shared.base_ & ((1ull << 39) - 1) || restricted.base_ + restricted.size_ > shared.base_)
++    return ZX_ERR_INVALID_ARGS;
++  zx_status_t status = Init();
++  if (status == ZX_OK) {
++    shared_ = &shared;
++    restricted_ = &restricted;
++    Compose();
++  }
++  return status;
++}
++
++void ArchVmAspace::Compose() {
++  // Every process owns a root. The lower-level tables remain owned by the
++  // restricted and shared aspaces, whose lifetimes VmAspace holds.
++  const size_t split = shared_->base_ >> 39;
++  memcpy(table(tt_phys_), table(restricted_->tt_phys_), split * sizeof(uint64_t));
++  memcpy(table(tt_phys_) + split, table(shared_->tt_phys_) + split, page - split * sizeof(uint64_t));
++}
++
++void ArchVmAspace::DisableUpdates() {
++  Guard<Mutex> guard{&lock_};
++  ASSERT(!leaves_);
++  disabled_ = true;
++}
++zx_status_t ArchVmAspace::Destroy() {
++  Guard<Mutex> guard{&lock_};
++  ASSERT(!leaves_ && current != this);
++  if (tt_phys_) free_table(tt_phys_, shared_ ? 0 : 3);
++  tt_phys_ = 0;
++  return ZX_OK;
++}
++
++zx_status_t ArchVmAspace::Lookup(vaddr_t va, bool create, uint64_t** leaf, vaddr_t* next) {
++  if (next) *next = va + page;
++  paddr_t pa = tt_phys_;
++  if (!pa) return ZX_ERR_BAD_STATE;
++  for (unsigned shift = 39; shift > 12; shift -= 9) {
++    uint64_t& node = table(pa)[(va >> shift) & 511];
++    if (!(node & valid)) {
++      if (!create) {
++        if (next) *next = ((va >> shift) + 1) << shift;
++        return ZX_ERR_NOT_FOUND;
++      }
++      zx_status_t status = AllocTable(&pa);
++      if (status != ZX_OK) return status;
++      node = ppn(pa) | valid;
++      if (shift == 39 && current && (current->shared_ == this || current->restricted_ == this))
++        table(current->tt_phys_)[(va >> shift) & 511] = node;
++    } else {
++      pa = physical(node);
++    }
++  }
++  *leaf = &table(pa)[(va >> 12) & 511];
++  return ZX_OK;
++}
++
++void ArchVmAspace::Flush(vaddr_t start, size_t count) {
++  if (current && (this == current || this == current->shared_ || this == current->restricted_))
++    kw_flush_tlb_range(wasm_boot_cpu(), start, start + count * page);
++}
++
++zx_status_t ArchVmAspace::MapPages(vaddr_t va, const paddr_t* pages, paddr_t first, size_t count,
++                                   uint flags, ExistingEntryAction action, size_t* mapped) {
++  if (mapped) *mapped = 0;
++  if (!Valid(va, count) || !(flags & ARCH_MMU_FLAG_PERM_RWX_MASK)) return ZX_ERR_INVALID_ARGS;
++  Guard<Mutex> guard{&lock_};
++  ASSERT(!disabled_ && !shared_);
++  size_t n = 0;
++  zx_status_t result = ZX_OK;
++  for (; n < count; ++n) {
++    const paddr_t pa = pages ? pages[n] : first + n * page;
++    if (pa & (page - 1)) { result = ZX_ERR_INVALID_ARGS; break; }
++    const vaddr_t addr = va + n * page;
++    if (flags_ & ARCH_ASPACE_FLAG_KERNEL) {
++      if (addr != reinterpret_cast<vaddr_t>(table(pa))) { result = ZX_ERR_NOT_SUPPORTED; break; }
++      continue;
++    }
++    uint64_t* leaf;
++    result = Lookup(addr, true, &leaf);
++    if (result != ZX_OK) break;
++    if (*leaf & valid) {
++      if (action == ExistingEntryAction::Skip) continue;
++      if (action == ExistingEntryAction::Error) { result = ZX_ERR_ALREADY_EXISTS; break; }
++    } else {
++      ++leaves_;
++    }
++    *leaf = ppn(pa) | permissions(flags);
++  }
++  if (mapped) *mapped = n;
++  Flush(va, n);
++  return result;
++}
++
++zx_status_t ArchVmAspace::Map(vaddr_t va, paddr_t* p, size_t count, uint flags,
++                              ExistingEntryAction action, size_t* mapped) {
++  if (!p && count) return ZX_ERR_INVALID_ARGS;
++  return MapPages(va, p, 0, count, flags, action, mapped);
++}
++zx_status_t ArchVmAspace::MapContiguous(vaddr_t va, paddr_t pa, size_t count, uint flags,
++                                        size_t* mapped) {
++  return MapPages(va, nullptr, pa, count, flags, ExistingEntryAction::Error, mapped);
++}
++
++zx_status_t ArchVmAspace::Unmap(vaddr_t va, size_t count, EnlargeOperation, size_t* unmapped) {
++  if (unmapped) *unmapped = 0;
++  if (!Valid(va, count)) return ZX_ERR_INVALID_ARGS;
++  Guard<Mutex> guard{&lock_};
++  ASSERT(!disabled_ && !shared_);
++  vaddr_t next;
++  for (vaddr_t cursor = va; tt_phys_ && cursor < va + count * page; cursor = next) {
++    uint64_t* leaf;
++    if (Lookup(cursor, false, &leaf, &next) == ZX_OK && (*leaf & valid)) {
++      *leaf = 0;
++      --leaves_;
++    }
++  }
++  Flush(va, count);
++  if (unmapped) *unmapped = count;
++  return ZX_OK;
++}
++
++zx_status_t ArchVmAspace::Protect(vaddr_t va, size_t count, uint flags, EnlargeOperation) {
++  if (!Valid(va, count)) return ZX_ERR_INVALID_ARGS;
++  Guard<Mutex> guard{&lock_};
++  ASSERT(!disabled_ && !shared_);
++  for (size_t i = 0; i < count; ++i) {
++    uint64_t* leaf;
++    if (Lookup(va + i * page, false, &leaf) == ZX_OK && (*leaf & valid))
++      *leaf = ppn(physical(*leaf)) | permissions(flags);
++  }
++  Flush(va, count);
++  return ZX_OK;
++}
++
++zx_status_t ArchVmAspace::Query(vaddr_t va, paddr_t* pa, uint* flags) {
++  if (!Valid(va & ~(page - 1), 1)) return ZX_ERR_OUT_OF_RANGE;
++  if (shared_) return (va >= shared_->base_ ? shared_ : restricted_)->Query(va, pa, flags);
++  if (flags_ & ARCH_ASPACE_FLAG_KERNEL) {
++    if (va < wasm_boot_cpu()->phys_base) return ZX_ERR_NOT_FOUND;
++    if (pa) *pa = va - wasm_boot_cpu()->phys_base;
++    if (flags) *flags = ARCH_MMU_FLAG_PERM_READ | ARCH_MMU_FLAG_PERM_WRITE;
++    return ZX_OK;
++  }
++  Guard<Mutex> guard{&lock_};
++  uint64_t* leaf;
++  zx_status_t status = Lookup(va, false, &leaf);
++  if (status != ZX_OK) return status;
++  const uint64_t pte = *leaf;
++  if (!(pte & valid)) return ZX_ERR_NOT_FOUND;
++  if (pa) *pa = physical(pte) + (va & (page - 1));
++  if (flags) *flags = ((pte >> 8) & ARCH_MMU_FLAG_CACHE_MASK) |
++                      ((pte & read) ? ARCH_MMU_FLAG_PERM_READ : 0) |
++                      ((pte & write) ? ARCH_MMU_FLAG_PERM_WRITE : 0) |
++                      ((pte & execute) ? ARCH_MMU_FLAG_PERM_EXECUTE : 0) |
++                      ((pte & user) ? ARCH_MMU_FLAG_PERM_USER : 0);
++  return ZX_OK;
++}
++
++vaddr_t ArchVmAspace::PickSpot(vaddr_t base, vaddr_t, vaddr_t align, size_t, uint) {
++  return (base + align - 1) & ~(align - 1);
++}
++
++zx_status_t ArchVmAspace::MarkAccessed(vaddr_t va, size_t count) {
++  if (!Valid(va, count)) return ZX_ERR_INVALID_ARGS;
++  Guard<Mutex> guard{&lock_};
++  for (size_t i = 0; i < count; ++i) {
++    uint64_t* leaf;
++    if (Lookup(va + i * page, false, &leaf) == ZX_OK && (*leaf & valid)) *leaf |= accessed;
++  }
++  Flush(va, count);
++  return ZX_OK;
++}
++
++zx_status_t ArchVmAspace::HarvestAccessed(vaddr_t va, size_t count, NonTerminalAction,
++                                          TerminalAction action) {
++  if (!Valid(va, count)) return ZX_ERR_INVALID_ARGS;
++  Guard<Mutex> guard{&lock_};
++  for (size_t i = 0; i < count; ++i) {
++    uint64_t* leaf;
++    if (Lookup(va + i * page, false, &leaf) != ZX_OK || !(*leaf & accessed)) continue;
++    if (auto* p = paddr_to_vm_page(physical(*leaf))) {
++      pmm_page_queues()->MarkAccessedDeferredCount(p);
++      if (action == TerminalAction::UpdateAgeAndHarvest) *leaf &= ~accessed;
++    }
++  }
++  Flush(va, count);
++  return ZX_OK;
++}
++
++void ArchVmAspace::ContextSwitch(ArchVmAspace*, ArchVmAspace* to) {
++  current = to;
++  if (to) {
++    to->active_ = true;
++    if (to->shared_) {
++      to->Compose();
++      to->shared_->active_ = to->restricted_->active_ = true;
++    }
++  }
++  kw_set_pgd(wasm_boot_cpu(), to ? to->tt_phys_ : 0);
++}
++bool ArchVmAspace::ActiveSinceLastCheck(bool clear) {
++  bool was = active_;
++  if (clear) active_ = false;
++  return was;
++}
++
++void ArchVmICacheConsistencyManager::SyncAddr(vaddr_t, size_t len) { dirty_ |= len != 0; }
++void ArchVmICacheConsistencyManager::Finish() {
++  if (dirty_) kw_flush_tlb_all(wasm_boot_cpu());
++  dirty_ = false;
++}
 diff --git a/zircon/kernel/arch/wasm64/cpu.cc b/zircon/kernel/arch/wasm64/cpu.cc
 new file mode 100644
-index 00000000..a57676f6
+index 00000000..85fdda2b
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/cpu.cc
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,69 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/arch_ops.h>
@@ -84,6 +411,186 @@ index 00000000..a57676f6
 +uint8_t arch_get_hw_breakpoint_count() { return 0; }
 +uint8_t arch_get_hw_watchpoint_count() { return 0; }
 +uint32_t arch_address_tagging_features() { return 0; }
++
++#include <arch/kwcpu.h>
++namespace {
++alignas(16) unsigned char emulator[KW_CPU_SIZE];
++}
++kw_cpu* wasm_boot_cpu() { return reinterpret_cast<kw_cpu*>(emulator); }
++
++void arch_early_init() {
++  if (kw_abi_version() != KW_ABI_VERSION) __builtin_trap();
++  kw_cpu_init(wasm_boot_cpu());
++}
++void arch_setup_percpu(cpu_num_t cpu, percpu* data) {
++  if (cpu != 0) __builtin_trap();
++  wasm_cpu.high_level_percpu = data;
++}
+diff --git a/zircon/kernel/arch/wasm64/debugger.cc b/zircon/kernel/arch/wasm64/debugger.cc
+new file mode 100644
+index 00000000..a33a2fd3
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/debugger.cc
+@@ -0,0 +1,159 @@
++// SPDX-License-Identifier: MIT
++// Copyright 2016 The Fuchsia Authors
++// Copyright (C) 2026 Tsiry Sandratraina
++#include <arch/arm64/registers.h>
++#include <arch/debugger.h>
++#include <lib/kconcurrent/chainlock_transaction.h>
++#include <arch/regs.h>
++#include <arch/thread.h>
++#include <zircon/syscalls/exception.h>
++
++zx_status_t arch_get_general_regs(Thread* thread, zx_thread_state_general_regs_t* out) {
++  SingleChainLockGuard thread_guard{IrqSaveOption, thread->get_lock(),
++                                    CLT_TAG("arch_get_general_regs")};
++
++  DEBUG_ASSERT(thread->IsUserStateSavedLocked());
++
++  // Punt if registers aren't available. E.g.,
++  // TODO(https://fxbug.dev/42105394): Registers aren't available in synthetic exceptions.
++  if (thread->arch().suspended_regs == nullptr) {
++    return ZX_ERR_NOT_SUPPORTED;
++  }
++
++  iframe_t* in = thread->arch().suspended_regs;
++  DEBUG_ASSERT(in);
++
++  static_assert(sizeof(in->r) == sizeof(out->r), "");
++  memcpy(out->r, in->r, sizeof(in->r));
++  out->lr = in->lr;
++  out->sp = in->usp;
++  out->pc = in->elr;
++  out->cpsr = in->spsr & kArmUserVisibleFlags;
++  out->tpidr = thread->arch().regs.tpidr_el0;
++
++  return ZX_OK;
++}
++
++zx_status_t arch_set_general_regs(Thread* thread, const zx_thread_state_general_regs_t* in) {
++  SingleChainLockGuard thread_guard{IrqSaveOption, thread->get_lock(),
++                                    CLT_TAG("arch_set_general_regs")};
++
++  DEBUG_ASSERT(thread->IsUserStateSavedLocked());
++
++  // Punt if registers aren't available. E.g.,
++  // TODO(https://fxbug.dev/42105394): Registers aren't available in synthetic exceptions.
++  if (thread->arch().suspended_regs == nullptr) {
++    return ZX_ERR_NOT_SUPPORTED;
++  }
++
++  iframe_t* out = thread->arch().suspended_regs;
++  DEBUG_ASSERT(out);
++
++  static_assert(sizeof(out->r) == sizeof(in->r), "arch_set_general_regs");
++  memcpy(out->r, in->r, sizeof(in->r));
++  out->lr = in->lr;
++  out->usp = in->sp;
++  out->elr = in->pc;
++  out->spsr = (out->spsr & ~kArmUserVisibleFlags) | (in->cpsr & kArmUserVisibleFlags);
++  thread->arch().regs.tpidr_el0 = in->tpidr;
++
++  return ZX_OK;
++}
++
++zx_status_t arch_get_fp_regs(Thread* thread, zx_thread_state_fp_regs_t* out) {
++  // There are no ARM fp regs.
++  return ZX_ERR_NOT_SUPPORTED;
++}
++
++zx_status_t arch_set_fp_regs(Thread* thread, const zx_thread_state_fp_regs_t* in) {
++  // There are no ARM fp regs.
++  return ZX_ERR_NOT_SUPPORTED;
++}
++
++zx_status_t arch_get_vector_regs(Thread* thread, zx_thread_state_vector_regs_t* out) {
++  SingleChainLockGuard thread_guard{IrqSaveOption, thread->get_lock(),
++                                    CLT_TAG("arch_get_vector_regs")};
++
++  DEBUG_ASSERT(thread->IsUserStateSavedLocked());
++
++  const kw_regs* in = &thread->arch().regs;
++  out->fpcr = in->fpcr;
++  out->fpsr = in->fpsr;
++  for (int i = 0; i < 32; i++) {
++    out->v[i].low = in->v[i][0];
++    out->v[i].high = in->v[i][1];
++  }
++
++  return ZX_OK;
++}
++
++zx_status_t arch_set_vector_regs(Thread* thread, const zx_thread_state_vector_regs_t* in) {
++  SingleChainLockGuard thread_guard{IrqSaveOption, thread->get_lock(),
++                                    CLT_TAG("arch_set_vector_regs")};
++
++  DEBUG_ASSERT(thread->IsUserStateSavedLocked());
++
++  kw_regs* out = &thread->arch().regs;
++  out->fpcr = in->fpcr;
++  out->fpsr = in->fpsr;
++  for (int i = 0; i < 32; i++) {
++    out->v[i][0] = in->v[i].low;
++    out->v[i][1] = in->v[i].high;
++  }
++
++  return ZX_OK;
++}
++
++void arch_fill_in_exception_context(const arch_exception_context_t* arch_context,
++                                    zx_exception_report_t* report) {
++  zx_exception_context_t* zx_context = &report->context;
++
++  zx_context->synth_code = arch_context->user_synth_code;
++  zx_context->synth_data = arch_context->user_synth_data;
++  zx_context->arch.u.arm_64.esr = arch_context->esr;
++  zx_context->arch.u.arm_64.far = arch_context->far;
++}
++
++zx_status_t arch_dispatch_user_policy_exception(uint32_t policy_exception_code,
++                                                uint32_t policy_exception_data) {
++  arch_exception_context_t context = {};
++  context.user_synth_code = policy_exception_code;
++  context.user_synth_data = policy_exception_data;
++  return dispatch_user_exception(ZX_EXCP_POLICY_ERROR, &context);
++}
++
++bool arch_install_exception_context(Thread* thread, const arch_exception_context_t* context) {
++  if (!context->frame) {
++    // TODO(https://fxbug.dev/42105394): Must be a synthetic exception as they don't (yet) provide
++    // the registers.
++    return false;
++  }
++
++  arch_set_suspended_general_regs(thread, GeneralRegsSource::Iframe, context->frame);
++  thread->arch().esr = context->esr;
++  thread->arch().far = context->far;
++  return true;
++}
++
++void arch_remove_exception_context(Thread* thread) { arch_reset_suspended_general_regs(thread); }
++
++zx_status_t arch_get_debug_regs(Thread* thread, zx_thread_state_debug_regs_t* out) {
++  SingleChainLockGuard guard{IrqSaveOption, thread->get_lock(), CLT_TAG("arch_get_debug_regs")};
++  *out = {};
++  out->esr = thread->arch().esr;
++  out->far = thread->arch().far;
++  return ZX_OK;
++}
++
++zx_status_t arch_set_debug_regs(Thread*, const zx_thread_state_debug_regs_t*) {
++  return ZX_ERR_NOT_SUPPORTED;
++}
++
++zx_status_t arch_get_single_step(Thread*, zx_thread_state_single_step_t* out) {
++  *out = 0;
++  return ZX_OK;
++}
++
++zx_status_t arch_set_single_step(Thread*, const zx_thread_state_single_step_t* in) {
++  return *in ? ZX_ERR_NOT_SUPPORTED : ZX_OK;
++}
 diff --git a/zircon/kernel/arch/wasm64/include/arch/arch_interrupt.h b/zircon/kernel/arch/wasm64/include/arch/arch_interrupt.h
 new file mode 100644
 index 00000000..331a2b01
@@ -107,10 +614,10 @@ index 00000000..331a2b01
 +}
 diff --git a/zircon/kernel/arch/wasm64/include/arch/arch_ops.h b/zircon/kernel/arch/wasm64/include/arch/arch_ops.h
 new file mode 100644
-index 00000000..ca390818
+index 00000000..5121fb63
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/include/arch/arch_ops.h
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,38 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#pragma once
@@ -126,6 +633,7 @@ index 00000000..ca390818
 +  percpu* high_level_percpu;
 +};
 +extern WasmCpu wasm_cpu;
++void arch_setup_percpu(cpu_num_t, percpu*);
 +
 +#define READ_PERCPU_FIELD(field) (wasm_cpu.field)
 +#define WRITE_PERCPU_FIELD(field, value) (wasm_cpu.field = (value))
@@ -150,10 +658,10 @@ index 00000000..ca390818
 +inline uint32_t arch_icache_line_size() { return 64; }
 diff --git a/zircon/kernel/arch/wasm64/include/arch/arch_thread.h b/zircon/kernel/arch/wasm64/include/arch/arch_thread.h
 new file mode 100644
-index 00000000..b4133126
+index 00000000..9aaaa72e
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/include/arch/arch_thread.h
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,15 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#pragma once
@@ -162,19 +670,23 @@ index 00000000..b4133126
 +
 +struct arch_thread {
 +  kw_regs regs;
++  bool running_user;
 +  void (*entry)();
-+  void* suspended_regs;
++  iframe_t* suspended_regs;
++  uint32_t esr;
++  uint64_t far;
 +  GeneralRegsSource suspended_source;
 +};
 diff --git a/zircon/kernel/arch/wasm64/include/arch/aspace.h b/zircon/kernel/arch/wasm64/include/arch/aspace.h
 new file mode 100644
-index 00000000..46211f99
+index 00000000..e01abcfb
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/include/arch/aspace.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,79 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#pragma once
++#include <kernel/mutex.h>
 +#include <vm/arch_vm_aspace.h>
 +
 +class ArchVmAspace final : public ArchVmAspaceInterface {
@@ -224,6 +736,19 @@ index 00000000..46211f99
 +
 +  static void ContextSwitch(ArchVmAspace* from, ArchVmAspace* to);
 + private:
++  DECLARE_MUTEX(ArchVmAspace) lock_;
++  bool Valid(vaddr_t addr, size_t count) const;
++  zx_status_t AllocTable(paddr_t* addr);
++  zx_status_t Lookup(vaddr_t addr, bool create, uint64_t** leaf, vaddr_t* next = nullptr);
++  zx_status_t MapPages(vaddr_t addr, const paddr_t* pages, paddr_t first, size_t count,
++                       uint flags, ExistingEntryAction action, size_t* mapped);
++  void Flush(vaddr_t start, size_t count);
++  void Compose();
++  ArchVmAspace* shared_ = nullptr;
++  ArchVmAspace* restricted_ = nullptr;
++  bool active_ = false;
++  bool disabled_ = false;
++  size_t leaves_ = 0;
 +  paddr_t tt_phys_ = 0;
 +  vaddr_t base_;
 +  size_t size_;
@@ -232,6 +757,7 @@ index 00000000..46211f99
 +};
 +class ArchVmICacheConsistencyManager final : public ArchVmICacheConsistencyManagerInterface {
 + public:
++  bool dirty_ = false;
 +  void SyncAddr(vaddr_t, size_t) override;
 +  void Finish() override;
 +  ~ArchVmICacheConsistencyManager() override { Finish(); }
@@ -249,6 +775,38 @@ index 00000000..8a92d17d
 +extern Thread* wasm_current_thread;
 +static inline Thread* arch_get_current_thread() { return wasm_current_thread; }
 +static inline void arch_set_current_thread(Thread* thread) { wasm_current_thread = thread; }
+diff --git a/zircon/kernel/arch/wasm64/include/arch/defines.h b/zircon/kernel/arch/wasm64/include/arch/defines.h
+new file mode 100644
+index 00000000..ad8a3751
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/include/arch/defines.h
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#pragma once
++#define PAGE_SIZE_SHIFT 12
++#define USER_PAGE_SIZE_SHIFT 12
++#define PAGE_SIZE (1UL << PAGE_SIZE_SHIFT)
++#define USER_PAGE_SIZE PAGE_SIZE
++#define PAGE_MASK (PAGE_SIZE - 1)
++#define USER_PAGE_MASK PAGE_MASK
++#define ARCH_HEAP_ALIGN_BITS 12
++#define MAX_CACHE_LINE 64
++#define ARCH_DEFAULT_STACK_SIZE 65536
++#define ARCH_PHYSMAP_SIZE (1UL << 32)
+diff --git a/zircon/kernel/arch/wasm64/include/arch/kwcpu.h b/zircon/kernel/arch/wasm64/include/arch/kwcpu.h
+new file mode 100644
+index 00000000..238ec137
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/include/arch/kwcpu.h
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#pragma once
++#include <kw_emu.h>
++
++kw_cpu* wasm_boot_cpu();
++unsigned wasm_fault_flags(const kw_cpu&, uintptr_t, uint32_t);
 diff --git a/zircon/kernel/arch/wasm64/include/arch/regs.h b/zircon/kernel/arch/wasm64/include/arch/regs.h
 new file mode 100644
 index 00000000..8018447b
@@ -381,6 +939,136 @@ index 00000000..8c0d19e4
 +struct ArchPhysHandoff {};
 +inline constexpr uint64_t kArchHandoffVirtualAddress = 0;
 +inline constexpr bool kArchHandoffGenerateUartPeripheralRanges = false;
+diff --git a/zircon/kernel/arch/wasm64/platform.cc b/zircon/kernel/arch/wasm64/platform.cc
+new file mode 100644
+index 00000000..4fddb8cb
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/platform.cc
+@@ -0,0 +1,124 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#include <arch/ops.h>
++#include <kernel/interrupt.h>
++#include <kernel/thread.h>
++#include <lib/arch/intrin.h>
++#include <lib/affine/ratio.h>
++#include <platform.h>
++#include <platform/debug.h>
++#include <platform/timer.h>
++
++namespace {
++#define WASI(name) __attribute__((import_module("wasi_snapshot_preview1"), import_name(#name)))
++extern "C" {
++WASI(fd_read) uint32_t wasi_read(uint32_t, uint32_t, uint32_t, uint32_t);
++WASI(fd_write) uint32_t wasi_write(uint32_t, uint32_t, uint32_t, uint32_t);
++WASI(poll_oneoff) uint32_t wasi_poll(uint32_t, uint32_t, uint32_t, uint32_t);
++WASI(sched_yield) uint32_t wasi_yield();
++}
++uint32_t address(const void* ptr) {
++  uintptr_t value = reinterpret_cast<uintptr_t>(ptr);
++  if (value > UINT32_MAX) __builtin_trap();
++  return static_cast<uint32_t>(value);
++}
++zx_ticks_t deadline = INT64_MAX;
++}
++
++void platform_dputs_irq(const char* text, size_t len) {
++  while (len) {
++    uint32_t count;
++    uint32_t iov[] = {address(text), static_cast<uint32_t>(len > UINT32_MAX ? UINT32_MAX : len)};
++    if (wasi_write(1, address(iov), 1, address(&count)) || !count || count > iov[1]) return;
++    text += count;
++    len -= count;
++  }
++}
++void platform_dputs_thread(const char* text, size_t len) { platform_dputs_irq(text, len); }
++void platform_pputc(char c) { platform_dputs_irq(&c, 1); }
++bool platform_serial_enabled() { return true; }
++
++namespace {
++int read_char(char* ch) {
++  uint32_t iov[] = {address(ch), 1};
++  uint32_t count;
++  uint32_t err = wasi_read(0, address(iov), 1, address(&count));
++  if (err == 6) return 0; // WASI EAGAIN
++  if (err || count > 1) return -1;
++  return static_cast<int>(count);
++}
++}
++int platform_dgetc(char* ch, bool wait) {
++  for (;;) {
++    const int result = read_char(ch);
++    if (result || !wait) return result;
++    Thread::Current::SleepRelative(ZX_MSEC(5));
++  }
++}
++int platform_pgetc(char* ch) { return read_char(ch) == 1 ? 0 : -1; }
++
++zx_status_t platform_set_oneshot_timer(zx_ticks_t ticks) {
++  deadline = ticks;
++  return ZX_OK;
++}
++void platform_stop_timer() { deadline = INT64_MAX; }
++void platform_shutdown_timer() { platform_stop_timer(); }
++bool platform_usermode_can_access_tick_registers() { return false; }
++
++void wasm_check_timer() {
++  if (deadline <= static_cast<zx_ticks_t>(arch::Cycles())) {
++    deadline = INT64_MAX;
++    int_handler_saved_state_t state;
++    int_handler_start(&state);
++    timer_tick();
++    if (int_handler_finish(&state)) Thread::Current::Preempt();
++  }
++}
++
++void wasm_user_tick() {
++  wasi_yield();
++  wasm_check_timer();
++}
++
++void ArchIdlePowerThread::EnterIdleState(zx_duration_t) {
++  // WASI preview1 clock subscription. The clock payload starts at byte 16.
++  alignas(8) uint64_t sub[6]{}, event[4]{};
++  uint32_t count;
++  sub[2] = 1; // CLOCK_MONOTONIC
++  sub[5] = 1; // ABSTIME
++  sub[3] = deadline;
++  if (wasi_poll(address(sub), address(event), 1, address(&count))) __builtin_trap();
++  wasm_check_timer();
++}
++
++void platform_early_init() {
++  timer_set_initial_ticks_offset(-static_cast<zx_ticks_t>(arch::Cycles()));
++  timer_set_ticks_to_time_ratio(affine::Ratio(1, 1));
++}
++zx_ticks_t platform_convert_early_ticks(arch::EarlyTicks sample) {
++  return sample.time + timer_get_mono_ticks_offset();
++}
++
++template <GetTicksSyncFlag Flags>
++zx_ticks_t platform_current_raw_ticks_synchronized() {
++  __atomic_signal_fence(__ATOMIC_SEQ_CST);
++  auto ticks = arch::Cycles();
++  __atomic_signal_fence(__ATOMIC_SEQ_CST);
++  return ticks;
++}
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(0)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(1)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(2)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(3)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(4)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(5)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(6)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(7)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(8)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(9)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(10)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(11)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(12)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(13)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(14)>();
++template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(15)>();
 diff --git a/zircon/kernel/arch/wasm64/switch.S b/zircon/kernel/arch/wasm64/switch.S
 new file mode 100644
 index 00000000..7b2631a3
@@ -428,14 +1116,15 @@ index 00000000..7b2631a3
 +  end_function
 diff --git a/zircon/kernel/arch/wasm64/thread.cc b/zircon/kernel/arch/wasm64/thread.cc
 new file mode 100644
-index 00000000..de3b06ad
+index 00000000..138388fd
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/thread.cc
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,45 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/thread.h>
 +#include <arch/current_thread.h>
++#include <kernel/restricted_state.h>
 +
 +extern "C" Thread* wasm_arch_switch(Thread* prev, Thread* next, int fresh, int dead);
 +
@@ -449,6 +1138,8 @@ index 00000000..de3b06ad
 +void arch_context_switch(Thread* prev, Thread* next) {
 +  const bool fresh = next->arch().entry != nullptr;
 +  const bool dead = prev->state() == THREAD_DEATH;
++  auto* restricted = next->restricted_state();
++  arch_set_restricted_flag(restricted && restricted->in_restricted());
 +  arch_set_current_thread(next);
 +  wasm_arch_switch(prev, next, fresh, dead);
 +}
@@ -464,11 +1155,312 @@ index 00000000..de3b06ad
 +}
 +
 +void arch_set_suspended_general_regs(Thread* thread, GeneralRegsSource source, void* regs) {
-+  thread->arch().suspended_regs = regs;
++  ASSERT(source == GeneralRegsSource::Iframe && !thread->arch().suspended_regs);
++  thread->arch().suspended_regs = static_cast<iframe_t*>(regs);
 +  thread->arch().suspended_source = source;
 +}
 +
 +void arch_reset_suspended_general_regs(Thread* thread) { thread->arch().suspended_regs = nullptr; }
++
++// kwemu writes SIMD, FP and TLS state directly into the owning thread.
++void arch_save_user_state(Thread*) {}
++void arch_restore_user_state(Thread*) {}
+diff --git a/zircon/kernel/arch/wasm64/user-copy.cc b/zircon/kernel/arch/wasm64/user-copy.cc
+new file mode 100644
+index 00000000..d2ee1c8c
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/user-copy.cc
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#include <arch/arch_interrupt.h>
++#include <arch/kwcpu.h>
++#include <arch/user_copy.h>
++#include <string.h>
++#include <vm/fault.h>
++
++namespace {
++constexpr uint64_t kLimit = 1ull << 48;
++constexpr uint64_t kPageMask = 4095;
++constexpr uint64_t kPpn = (1ull << 44) - 1;
++
++enum class Faults { Resolve, Capture, CaptureAll };
++
++struct Translation {
++  unsigned char* ptr;
++  uint fault_flags;
++};
++
++Translation translate(const kw_cpu& cpu, uint64_t addr, uint32_t access) {
++  uint64_t table = cpu.pgd;
++  if (addr >= kLimit) return {nullptr, VMM_PF_FLAG_NOT_PRESENT};
++  if (!table) return {nullptr, VMM_PF_FLAG_NOT_PRESENT};
++  for (int shift = 39; shift >= 12; shift -= 9) {
++    const auto* entries = reinterpret_cast<const uint64_t*>(cpu.phys_base + table);
++    uint64_t pte = entries[(addr >> shift) & 511];
++    if (!(pte & 1)) return {nullptr, VMM_PF_FLAG_NOT_PRESENT};
++    table = ((pte >> 10) & kPpn) << 12;
++    if (shift != 12) {
++      if (pte & 14) return {nullptr, VMM_PF_FLAG_NOT_PRESENT};
++      continue;
++    }
++    uint64_t need = 16 | (access == KW_ACCESS_EXEC ? 8 : access == KW_ACCESS_WRITE ? 4 : 2);
++    if ((pte & need) != need) return {nullptr, 0};
++    if (!(pte & 64)) return {nullptr, VMM_PF_FLAG_ACCESS};
++    if (access == KW_ACCESS_WRITE && !(pte & 128)) return {nullptr, 0};
++    return {reinterpret_cast<unsigned char*>(cpu.phys_base + table + (addr & kPageMask)), 0};
++  }
++  __builtin_unreachable();
++}
++
++UserCopyCaptureFaultsResult copy(void* dst, const void* src, size_t len, bool write, Faults faults) {
++  uintptr_t user = reinterpret_cast<uintptr_t>(write ? dst : src);
++  if (user >= kLimit || len > kLimit - user) return UserCopyCaptureFaultsResult{ZX_ERR_INVALID_ARGS};
++  size_t pos = 0;
++  while (pos < len) {
++    // A UP context switch must not recycle the page between lookup and copy.
++    const auto saved = arch_interrupt_save();
++    const auto mapping = translate(*wasm_boot_cpu(), user + pos, write ? KW_ACCESS_WRITE : KW_ACCESS_READ);
++    if (mapping.ptr) {
++      const size_t left = 4096 - ((user + pos) & kPageMask);
++      const size_t size = len - pos < left ? len - pos : left;
++      if (write) memcpy(mapping.ptr, static_cast<const unsigned char*>(src) + pos, size);
++      else memcpy(static_cast<unsigned char*>(dst) + pos, mapping.ptr, size);
++      arch_interrupt_restore(saved);
++      pos += size;
++      continue;
++    }
++    arch_interrupt_restore(saved);
++    const uint flags = mapping.fault_flags | (write ? VMM_PF_FLAG_WRITE : 0);
++    if (faults == Faults::CaptureAll || (faults == Faults::Capture && !(flags & VMM_PF_FLAG_ACCESS)))
++      return {ZX_ERR_INVALID_ARGS, {user + pos, flags}};
++    if (vmm_page_fault_handler(user + pos, flags) != ZX_OK)
++      return UserCopyCaptureFaultsResult{ZX_ERR_INVALID_ARGS};
++  }
++  return UserCopyCaptureFaultsResult{ZX_OK};
++}
++Faults capture(CopyContext ctx) {
++  return ctx == CopyContext::kBlockingAllowed ? Faults::Capture : Faults::CaptureAll;
++}
++}
++
++zx_status_t arch_copy_to_user(void* dst, const void* src, size_t len) {
++  return copy(dst, src, len, true, Faults::Resolve).status;
++}
++zx_status_t arch_copy_from_user(void* dst, const void* src, size_t len) {
++  return copy(dst, src, len, false, Faults::Resolve).status;
++}
++UserCopyCaptureFaultsResult arch_copy_to_user_capture_faults(void* dst, const void* src,
++                                                            size_t len, CopyContext ctx) {
++  return copy(dst, src, len, true, capture(ctx));
++}
++UserCopyCaptureFaultsResult arch_copy_from_user_capture_faults(void* dst, const void* src,
++                                                              size_t len, CopyContext ctx) {
++  return copy(dst, src, len, false, capture(ctx));
++}
++
++uint wasm_fault_flags(const kw_cpu& cpu, vaddr_t addr, uint32_t access) {
++  uint flags = translate(cpu, addr, access).fault_flags;
++  if (access == KW_ACCESS_WRITE) flags |= VMM_PF_FLAG_WRITE;
++  if (access == KW_ACCESS_EXEC) flags |= VMM_PF_FLAG_INSTRUCTION;
++  return flags;
++}
+diff --git a/zircon/kernel/arch/wasm64/user-loop.S b/zircon/kernel/arch/wasm64/user-loop.S
+new file mode 100644
+index 00000000..358fee9b
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/user-loop.S
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (C) 2026 Tsiry Sandratraina */
++.globaltype __stack_pointer, i64
++.tagtype wasm_resume_tag
++.globl wasm_resume_tag
++wasm_resume_tag:
++.functype wasm_run_one() -> ()
++.globl wasm_resume
++wasm_resume:
++  .functype wasm_resume() -> ()
++  throw wasm_resume_tag
++  end_function
++.globl wasm_user_loop
++wasm_user_loop:
++  .functype wasm_user_loop() -> ()
++  .local i64
++  global.get __stack_pointer
++  local.set 0
++  loop
++    try
++      call wasm_run_one
++    catch wasm_resume_tag
++      local.get 0
++      global.set __stack_pointer
++    end_try
++    br 0
++  end_loop
++  end_function
+diff --git a/zircon/kernel/arch/wasm64/user.cc b/zircon/kernel/arch/wasm64/user.cc
+new file mode 100644
+index 00000000..bfd27be6
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/user.cc
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#include <arch/kwcpu.h>
++#include <arch/regs.h>
++#include <dev/timer.h>
++#include <kernel/interrupt.h>
++#include <kernel/restricted.h>
++#include <kernel/thread.h>
++#include <lib/userabi/vdso-arm64.h>
++#include <platform/timer.h>
++#include <syscalls/syscalls.h>
++#include <vm/fault.h>
++#include <zircon/syscalls/exception.h>
++
++void wasm_user_tick();
++syscall_result wasm_dispatch_syscall(const kw_regs& regs);
++extern "C" [[noreturn]] void wasm_resume();
++extern "C" [[noreturn]] void wasm_user_loop();
++
++namespace {
++void restore(kw_regs& regs, const iframe_t& frame) {
++  memcpy(regs.x, frame.r, sizeof(frame.r));
++  regs.x[30] = frame.lr;
++  regs.sp = frame.usp;
++  regs.pc = frame.elr;
++  regs.nzcv = frame.spsr & 0xf0000000;
++}
++
++void exception(iframe_t& frame, zx_excp_type_t type, uint32_t esr, uint64_t far, zx_status_t code) {
++  arch_exception_context_t ctx{.frame = &frame, .far = far, .esr = esr,
++                               .user_synth_code = static_cast<uint32_t>(code)};
++  arch_enable_ints();
++  dispatch_user_exception(type, &ctx);
++  arch_disable_ints();
++}
++}
++
++void arch_setup_uspace_iframe(iframe_t* frame, uintptr_t pc, uintptr_t sp, uintptr_t arg0,
++                              uintptr_t arg1) {
++  *frame = {};
++  frame->r[0] = arg0;
++  frame->r[1] = arg1;
++  frame->usp = sp;
++  frame->elr = pc;
++}
++
++void arch_enter_uspace(iframe_t* frame) {
++  auto& thread = Thread::Current::Get()->arch();
++  restore(thread.regs, *frame);
++  // Restricted entry and exit abandon the calling syscall's kernel frames.
++  // Unwind to this thread's existing wasm loop and restore its linear stack.
++  if (thread.running_user) wasm_resume();
++  thread.running_user = true;
++  wasm_user_loop();
++}
++
++extern "C" void wasm_run_one() {
++  auto* cpu = wasm_boot_cpu();
++  auto& regs = Thread::Current::Get()->arch().regs;
++  cpu->budget = 32768;
++  arch_enable_ints();
++  const uint32_t reason = kw_run(cpu, &regs);
++  arch_disable_ints();
++  iframe_t frame{};
++  memcpy(frame.r, regs.x, sizeof(frame.r));
++  frame.lr = regs.x[30];
++  frame.usp = regs.sp;
++  frame.elr = regs.pc;
++  frame.spsr = regs.nzcv;
++
++  if (reason == KW_EV_SYSCALL) {
++    if (arch_get_restricted_flag()) syscall_from_restricted(&frame);
++    frame.r[0] = wasm_dispatch_syscall(regs).status;
++    frame.elr += ARM64_SYSCALL_SPECULATION_BARRIER_SIZE;
++    kw_clear_reservation(cpu);
++  } else if (reason == KW_EV_FAULT) {
++    const auto ev = cpu->ev;
++    const uint flags = wasm_fault_flags(*cpu, ev.addr, ev.access) | VMM_PF_FLAG_USER;
++    arch_enable_ints();
++    zx_status_t status = vmm_page_fault_handler(ev.addr, flags);
++    arch_disable_ints();
++    if (status != ZX_OK) {
++      // AArch64 lower-EL instruction/data abort, IL=1, translation or permission fault.
++      const uint32_t ec = ev.access == KW_ACCESS_EXEC ? 0x20 : 0x24;
++      uint32_t iss = (flags & VMM_PF_FLAG_NOT_PRESENT) ? 7 : 15;
++      if (ev.access == KW_ACCESS_WRITE) iss |= 1u << 6;
++      exception(frame, ZX_EXCP_FATAL_PAGE_FAULT, (ec << 26) | (1u << 25) | iss, ev.addr, status);
++    }
++  } else if (reason == KW_EV_ILLEGAL || reason == KW_EV_BREAKPOINT || reason == KW_EV_MISALIGNED) {
++    zx_excp_type_t type = reason == KW_EV_BREAKPOINT ? ZX_EXCP_SW_BREAKPOINT :
++                          reason == KW_EV_MISALIGNED ? ZX_EXCP_UNALIGNED_ACCESS :
++                          ZX_EXCP_UNDEFINED_INSTRUCTION;
++    uint32_t esr = 1u << 25;
++    if (reason == KW_EV_BREAKPOINT) esr |= (0x3cu << 26) | ((cpu->ev.insn >> 5) & 65535);
++    exception(frame, type, esr, cpu->ev.addr, ZX_OK);
++  } else if (reason == KW_EV_BUDGET || reason == KW_EV_INTERRUPT) {
++    wasm_user_tick();
++  } else {
++    __builtin_trap();
++  }
++  if (Thread::Current::Get()->IsSignaled())
++    Thread::Current::ProcessPendingSignals(GeneralRegsSource::Iframe, &frame);
++  restore(regs, frame);
++}
+diff --git a/zircon/kernel/lib/console/include/lib/console.h b/zircon/kernel/lib/console/include/lib/console.h
+index 18f99ed0..864f9fdd 100644
+--- a/zircon/kernel/lib/console/include/lib/console.h
++++ b/zircon/kernel/lib/console/include/lib/console.h
+@@ -52,6 +52,11 @@ typedef struct {
+ #define ENABLE_PANIC_SHELL 1
+ #endif
+ 
++#if defined(__wasm64__)
++#define WASM_OR_ELF_COMMANDS "commands"
++#else
++#define WASM_OR_ELF_COMMANDS ".data.rel.ro.commands"
++#endif
+ #if LK_DEBUGLEVEL == 0
+ 
+ #define STATIC_COMMAND_START [[maybe_unused]] static void _cmd_list() {
+@@ -62,7 +67,7 @@ typedef struct {
+ #else  // LK_DEBUGLEVEL != 0
+ 
+ #define STATIC_COMMAND_START \
+-  static const cmd _cmd_list SPECIAL_SECTION(".data.rel.ro.commands", cmd)[] = {
++  static const cmd _cmd_list SPECIAL_SECTION(WASM_OR_ELF_COMMANDS, cmd)[] = {
+ #define STATIC_COMMAND_END(name) \
+   }                              \
+   ;
+diff --git a/zircon/kernel/lib/counters/include/lib/counters.h b/zircon/kernel/lib/counters/include/lib/counters.h
+index 0ac78843..5665674e 100644
+--- a/zircon/kernel/lib/counters/include/lib/counters.h
++++ b/zircon/kernel/lib/counters/include/lib/counters.h
+@@ -215,6 +215,13 @@ class Counter {
+ // with the slots used for this particular counter (that would have terrible
+ // cache effects); it just reserves enough space for counters_init() to dole
+ // out in per-CPU chunks.
++#ifdef __wasm64__
++// wasm-ld has no ELF linker script. The build emits the same ordered
++// descriptor table and CPU arena, with one symbol per referenced counter.
++#define KCOUNTER_DECLARE(var, name, type)                                                 \
++  extern "C" const counters::Descriptor wasm_counter_##var __asm__("wasm_counter." #type "." name); \
++  namespace { constexpr Counter var(&wasm_counter_##var); }
++#else
+ #define KCOUNTER_DECLARE(var, name, type)                                                     \
+   namespace {                                                                                 \
+   static_assert(__INCLUDE_LEVEL__ == 0,                                                       \
+@@ -229,6 +236,8 @@ class Counter {
+   constexpr Counter var(&kcounter_desc_##var);                                                \
+   }  // anonymous namespace
+ 
++#endif
++
+ #define KCOUNTER(var, name) KCOUNTER_DECLARE(var, name, Sum)
+ 
+ inline void kcounter_add(const Counter& counter, int64_t delta) { counter.Add(delta); }
 diff --git a/zircon/kernel/lib/fbl/include/fbl/gparena.h b/zircon/kernel/lib/fbl/include/fbl/gparena.h
 index c6d4e4e0..d78d1bee 100644
 --- a/zircon/kernel/lib/fbl/include/fbl/gparena.h
@@ -514,6 +1506,124 @@ index c6d4e4e0..d78d1bee 100644
  };
  
  // A spinlock protected list for use by GPArena (when LockFreeList is unavailable).
+diff --git a/zircon/kernel/lib/init/include/lk/init.h b/zircon/kernel/lib/init/include/lk/init.h
+index fc6df604..13e85990 100644
+--- a/zircon/kernel/lib/init/include/lk/init.h
++++ b/zircon/kernel/lib/init/include/lk/init.h
+@@ -90,8 +90,13 @@ struct lk_init_struct {
+   const char* name;
+ };
+ 
++#if defined(__wasm64__)
++#define WASM_OR_ELF_LK_INIT "lk_init"
++#else
++#define WASM_OR_ELF_LK_INIT ".data.rel.ro.lk_init"
++#endif
+ #define LK_INIT_HOOK_FLAGS(_name, _hook, _level, _flags)                                   \
+-  static const lk_init_struct _init_struct_##_name SPECIAL_SECTION(".data.rel.ro.lk_init", \
++  static const lk_init_struct _init_struct_##_name SPECIAL_SECTION(WASM_OR_ELF_LK_INIT, \
+                                                                    lk_init_struct) = {     \
+       .level = _level,                                                                     \
+       .flags = _flags,                                                                     \
+diff --git a/zircon/kernel/lib/libc/include/inttypes.h b/zircon/kernel/lib/libc/include/inttypes.h
+index b19e0f52..50d95c30 100644
+--- a/zircon/kernel/lib/libc/include/inttypes.h
++++ b/zircon/kernel/lib/libc/include/inttypes.h
+@@ -13,7 +13,11 @@
+ #define PRId8 __INT8_FMTd__
+ #define PRId16 __INT16_FMTd__
+ #define PRId32 __INT32_FMTd__
++#ifdef __wasm64__
++#define PRId64 "ld"
++#else
+ #define PRId64 __INT64_FMTd__
++#endif
+ 
+ #define PRIdLEAST8 __INT_LEAST8_FMTd__
+ #define PRIdLEAST16 __INT_LEAST16_FMTd__
+@@ -28,7 +32,11 @@
+ #define PRIi8 __INT8_FMTi__
+ #define PRIi16 __INT16_FMTi__
+ #define PRIi32 __INT32_FMTi__
++#ifdef __wasm64__
++#define PRIi64 "li"
++#else
+ #define PRIi64 __INT64_FMTi__
++#endif
+ 
+ #define PRIiLEAST8 __INT_LEAST8_FMTi__
+ #define PRIiLEAST16 __INT_LEAST16_FMTi__
+@@ -43,7 +51,11 @@
+ #define PRIo8 __UINT8_FMTo__
+ #define PRIo16 __UINT16_FMTo__
+ #define PRIo32 __UINT32_FMTo__
++#ifdef __wasm64__
++#define PRIo64 "lo"
++#else
+ #define PRIo64 __UINT64_FMTo__
++#endif
+ 
+ #define PRIoLEAST8 __UINT_LEAST8_FMTo__
+ #define PRIoLEAST16 __UINT_LEAST16_FMTo__
+@@ -58,7 +70,11 @@
+ #define PRIu8 __UINT8_FMTu__
+ #define PRIu16 __UINT16_FMTu__
+ #define PRIu32 __UINT32_FMTu__
++#ifdef __wasm64__
++#define PRIu64 "lu"
++#else
+ #define PRIu64 __UINT64_FMTu__
++#endif
+ 
+ #define PRIuLEAST8 __UINT_LEAST8_FMTu__
+ #define PRIuLEAST16 __UINT_LEAST16_FMTu__
+@@ -73,7 +89,11 @@
+ #define PRIx8 __UINT8_FMTx__
+ #define PRIx16 __UINT16_FMTx__
+ #define PRIx32 __UINT32_FMTx__
++#ifdef __wasm64__
++#define PRIx64 "lx"
++#else
+ #define PRIx64 __UINT64_FMTx__
++#endif
+ 
+ #define PRIxLEAST8 __UINT_LEAST8_FMTx__
+ #define PRIxLEAST16 __UINT_LEAST16_FMTx__
+@@ -88,7 +108,11 @@
+ #define PRIX8 __UINT8_FMTX__
+ #define PRIX16 __UINT16_FMTX__
+ #define PRIX32 __UINT32_FMTX__
++#ifdef __wasm64__
++#define PRIX64 "lX"
++#else
+ #define PRIX64 __UINT64_FMTX__
++#endif
+ 
+ #define PRIXLEAST8 __UINT_LEAST8_FMTX__
+ #define PRIXLEAST16 __UINT_LEAST16_FMTX__
+diff --git a/zircon/kernel/lib/libc/include/stdint.h b/zircon/kernel/lib/libc/include/stdint.h
+index 3cbdfebd..ccec41e1 100644
+--- a/zircon/kernel/lib/libc/include/stdint.h
++++ b/zircon/kernel/lib/libc/include/stdint.h
+@@ -148,11 +148,17 @@
+ typedef __UINT8_TYPE__ uint8_t;
+ typedef __UINT16_TYPE__ uint16_t;
+ typedef __UINT32_TYPE__ uint32_t;
++#if defined(__wasm64__)
++// Match the LP64 type identities used by the arm64 userspace ABI and the kernel.
++typedef unsigned long uint64_t;
++typedef long int64_t;
++#else
+ typedef __UINT64_TYPE__ uint64_t;
++typedef __INT64_TYPE__ int64_t;
++#endif
+ typedef __INT8_TYPE__ int8_t;
+ typedef __INT16_TYPE__ int16_t;
+ typedef __INT32_TYPE__ int32_t;
+-typedef __INT64_TYPE__ int64_t;
+ 
+ #define UINT8_MAX __UINT8_MAX__
+ #define UINT16_MAX __UINT16_MAX__
 diff --git a/zircon/kernel/lib/syscalls/syscalls.cc b/zircon/kernel/lib/syscalls/syscalls.cc
 index 869275a2..430f69f4 100644
 --- a/zircon/kernel/lib/syscalls/syscalls.cc
@@ -550,19 +1660,6 @@ index 869275a2..430f69f4 100644
 +  }
 +}
 +#endif
-diff --git a/zircon/kernel/lib/userabi/userboot.cc b/zircon/kernel/lib/userabi/userboot.cc
-index 94360f33..1392d57e 100644
---- a/zircon/kernel/lib/userabi/userboot.cc
-+++ b/zircon/kernel/lib/userabi/userboot.cc
-@@ -180,7 +180,7 @@ zx_status_t crashlog_to_vmo(fbl::RefPtr<VmObject>* out, size_t* out_size) {
- 
-   size_t size = crashlog.Recover(nullptr);
-   fbl::RefPtr<VmObjectPaged> crashlog_vmo;
--  size_t aligned_size;
-+  uint64_t aligned_size;
-   zx_status_t status = VmObject::RoundSize(size, &aligned_size);
-   if (status != ZX_OK) {
-     return status;
 diff --git a/zircon/kernel/lib/userabi/vdso.cc b/zircon/kernel/lib/userabi/vdso.cc
 index 5bb0a131..e5cea3c4 100644
 --- a/zircon/kernel/lib/userabi/vdso.cc
@@ -576,41 +1673,133 @@ index 5bb0a131..e5cea3c4 100644
    // Fixed-size instructions.  Use 'brk #1' (what __builtin_trap() emits).
    using Insn = uint32_t;
    static constexpr Insn kTrapFill = 0xd4200020;
-diff --git a/zircon/kernel/vm/vm_aspace.cc b/zircon/kernel/vm/vm_aspace.cc
-index 8b666285..81d40e6b 100644
---- a/zircon/kernel/vm/vm_aspace.cc
-+++ b/zircon/kernel/vm/vm_aspace.cc
-@@ -657,7 +657,7 @@ zx_status_t VmAspace::AccessedFault(vaddr_t va) {
-   va = ROUNDDOWN(va, PAGE_SIZE);
-   const uint64_t next_pt_base = ArchVmAspace::NextUserPageTableOffset(va);
-   // Find the minimum between the size of this mapping and the end of the page table.
--  const uint64_t max_mark = ktl::min(next_pt_base, base_ + size_);
-+  const uint64_t max_mark = ktl::min<uint64_t>(next_pt_base, base_ + size_);
-   // Convert this into a number of pages, limiting to the max lookup pages for consistency with the
-   // page fault path.
-   static constexpr uint64_t kMaxPages = 16;
-diff --git a/zircon/kernel/vm/vm_object_paged.cc b/zircon/kernel/vm/vm_object_paged.cc
-index ba813411..1c850346 100644
---- a/zircon/kernel/vm/vm_object_paged.cc
-+++ b/zircon/kernel/vm/vm_object_paged.cc
-@@ -1510,7 +1510,7 @@ zx_status_t VmObjectPaged::ReadWriteInternalLocked(uint64_t offset, size_t len,
-     StatusType status = ZX_OK;
-     while (remaining_pages > 0) {
-       const size_t page_offset = src_offset % PAGE_SIZE;
--      const size_t tocopy = ktl::min(PAGE_SIZE - page_offset, end_offset - src_offset);
-+      const size_t tocopy = ktl::min<uint64_t>(PAGE_SIZE - page_offset, end_offset - src_offset);
+diff --git a/zircon/kernel/top/main.cc b/zircon/kernel/top/main.cc
+index 95cc9ab4..bf655ac3 100644
+--- a/zircon/kernel/top/main.cc
++++ b/zircon/kernel/top/main.cc
+@@ -45,16 +45,24 @@ KCOUNTER(timeline_init, "boot.timeline.init")
  
-       // If we need to wait on pages then we would like to wait on as many as possible, up to the
-       // actual limit of the read/write operation. For a read we can wake up once some pages are
-@@ -1518,7 +1518,7 @@ zx_status_t VmObjectPaged::ReadWriteInternalLocked(uint64_t offset, size_t len,
-       // for writes we cap the maximum number requested.
-       constexpr uint64_t kMaxWriteWaitPages = 16;
-       const uint64_t max_wait_pages = write ? kMaxWriteWaitPages : UINT64_MAX;
--      const uint64_t max_waitable_pages = ktl::min(remaining_pages, max_wait_pages);
-+      const uint64_t max_waitable_pages = ktl::min<uint64_t>(remaining_pages, max_wait_pages);
+ static bool lk_global_constructors_called_flag = false;
  
-       // Attempt to lookup a page
-       __UNINITIALIZED zx::result<VmCowPages::LookupCursor::RequireResult> result =
++#ifdef __wasm64__
++extern "C" void __wasm_call_ctors();
++#else
+ extern void (*const __init_array_start[])();
+ extern void (*const __init_array_end[])();
++#endif
+ 
+ bool lk_global_constructors_called() { return lk_global_constructors_called_flag; }
+ 
+ static void call_constructors() {
++#ifdef __wasm64__
++  __wasm_call_ctors();
++#else
+   for (void (*const* a)() = __init_array_start; a != __init_array_end; a++) {
+     (*a)();
+   }
+ 
++#endif
+   lk_global_constructors_called_flag = true;
+ }
+ 
+diff --git a/zircon/kernel/vm/include/vm/kstack.h b/zircon/kernel/vm/include/vm/kstack.h
+index 2ef09b9f..d2cdc536 100644
+--- a/zircon/kernel/vm/include/vm/kstack.h
++++ b/zircon/kernel/vm/include/vm/kstack.h
+@@ -53,6 +53,9 @@ class KernelStack {
+   // Holds the relevant metadata and pointers for an individual mapping
+   struct Mapping {
+     fbl::RefPtr<VmAddressRegion> vmar_;
++#ifdef __wasm64__
++    void* linear_stack = nullptr;
++#endif
+ 
+     vaddr_t base() const;
+     size_t size() const;
+diff --git a/zircon/kernel/vm/kstack.cc b/zircon/kernel/vm/kstack.cc
+index e36c710a..5bd3d45a 100644
+--- a/zircon/kernel/vm/kstack.cc
++++ b/zircon/kernel/vm/kstack.cc
+@@ -19,6 +19,9 @@
+ #include <fbl/ref_ptr.h>
+ #include <ktl/move.h>
+ #include <vm/vm.h>
++#ifdef __wasm64__
++#include <lib/heap_internal.h>
++#endif
+ #include <vm/vm_address_region.h>
+ #include <vm/vm_aspace.h>
+ #include <vm/vm_object_paged.h>
+@@ -109,15 +112,30 @@ zx_status_t map(const StackType& type, fbl::RefPtr<VmObjectPaged>& vmo, uint64_t
+ 
+ vaddr_t KernelStack::Mapping::base() const {
+   // The actual stack mapping starts after the padding.
++#ifdef __wasm64__
++  return reinterpret_cast<vaddr_t>(linear_stack);
++#else
+   return vmar_ ? vmar_->base() + kStackPaddingSize : 0;
++#endif
+ }
+ 
+ size_t KernelStack::Mapping::size() const {
+   // Remove the padding from the vmar to get the actual stack size.
++#ifdef __wasm64__
++  return linear_stack ? kSafe.size : 0;
++#else
+   return vmar_ ? vmar_->size() - kStackPaddingSize * 2 : 0;
++#endif
+ }
+ 
+ zx_status_t KernelStack::Init() {
++#ifdef __wasm64__
++  ASSERT(!main_map_.linear_stack);
++  main_map_.linear_stack = heap_page_alloc(kSafe.size / PAGE_SIZE);
++  if (!main_map_.linear_stack) return ZX_ERR_NO_MEMORY;
++  vm_kernel_stack_bytes.Add(kSafe.size);
++  return ZX_OK;
++#else
+   // Determine the total VMO size we needed for all stacks.
+   size_t vmo_size = kSafe.size;
+ #if __has_feature(safe_stack)
+@@ -170,6 +188,7 @@ zx_status_t KernelStack::Init() {
+   }
+ #endif
+   return ZX_OK;
++#endif
+ }
+ 
+ void KernelStack::DumpInfo(int debug_level) const {
+@@ -193,6 +212,13 @@ KernelStack::~KernelStack() {
+ }
+ 
+ zx_status_t KernelStack::Teardown() {
++#ifdef __wasm64__
++  if (main_map_.linear_stack) {
++    heap_page_free(main_map_.linear_stack, kSafe.size / PAGE_SIZE);
++    main_map_.linear_stack = nullptr;
++    vm_kernel_stack_bytes.Add(-static_cast<int64_t>(kSafe.size));
++  }
++#endif
+   if (main_map_.vmar_) {
+     LTRACEF("removing vmar at at %#" PRIxPTR "\n", main_map_.vmar_->base());
+     zx_status_t status = main_map_.vmar_->Destroy();
+diff --git a/zircon/system/public/zircon/compiler.h b/zircon/system/public/zircon/compiler.h
+index a34dafb5..4f3f6091 100644
+--- a/zircon/system/public/zircon/compiler.h
++++ b/zircon/system/public/zircon/compiler.h
+@@ -264,7 +264,12 @@
+ #endif
+ 
+ // Return the program counter of the calling function.
++#ifdef __wasm64__
++// Wasm return addresses live on the engine stack.
++#define __GET_CALLER(x) ((void*)0)
++#else
+ #define __GET_CALLER(x) __builtin_return_address(0)
++#endif
+ 
+ // Return the address of the current stack frame.
+ #define __GET_FRAME(x) __builtin_frame_address(0)
 diff --git a/zircon/system/public/zircon/features.h b/zircon/system/public/zircon/features.h
 index 750a4add..599abf2d 100644
 --- a/zircon/system/public/zircon/features.h
