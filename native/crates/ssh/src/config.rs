@@ -28,6 +28,7 @@ pub(super) enum Guest {
     Freebsd,
     Netbsd,
     Openbsd,
+    Zircon,
     Xnu,
 }
 
