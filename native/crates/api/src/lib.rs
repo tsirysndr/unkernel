@@ -11,6 +11,11 @@ mod terminals;
 mod worker;
 pub use worker::Worker;
 
+/// Distributions backed by a read-only Linux image and a private overlay disk.
+pub const LINUX_DISTROS: &[&str] = &[
+    "alpine", "debian", "nixos", "codex", "claude", "opencode", "kiro", "hermes", "openclaw",
+];
+
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,

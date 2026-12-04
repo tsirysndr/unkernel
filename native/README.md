@@ -295,7 +295,7 @@ the machine database in its `.workers` directory.
 
 | Gateway option | Default | Applies to new keys |
 | --- | --- | --- |
-| `--guest` | `alpine` | `alpine`, `debian`, `nixos`, `freebsd`, `netbsd`, `openbsd`, or `xnu` |
+| `--guest` | `alpine` | `alpine`, `debian`, `nixos`, `codex`, `claude`, `opencode`, `kiro`, `hermes`, `openclaw`, `freebsd`, `netbsd`, `openbsd`, or `xnu` |
 | `--cpus` | 1 | Allocated vCPUs |
 | `--memory-mib` | OS boot profile | 256 MiB for Linux and NetBSD, 1024 for FreeBSD and OpenBSD, 2048 for XNU |
 | `--daily-seconds` | 3600 | Running-time allowance per UTC day |
