@@ -1294,10 +1294,10 @@ index 00000000..dc9b5f40
 +}
 diff --git a/zircon/kernel/arch/wasm64/platform.cc b/zircon/kernel/arch/wasm64/platform.cc
 new file mode 100644
-index 00000000..cd011a21
+index 00000000..ed91bed7
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/platform.cc
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,351 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/ops.h>
@@ -1482,7 +1482,18 @@ index 00000000..cd011a21
 +bool platform_usermode_can_access_tick_registers() { return false; }
 +
 +uint32_t pending_ipis[SMP_MAX_CPUS];
++extern "C" {
++alignas(128) volatile uint32_t wasm_host_irqs;
++}
++
 +void wasm_check_timer() {
++  // The host posts wakeups for the polled board devices in this word.
++  // Acknowledge before polling so arrivals during a poll wake the next wait.
++  // Zircon IPIs are delivered separately through pending_ipis.
++  if (!arch_curr_cpu_num()) {
++    constexpr uint32_t console_and_net = (1u << 1) | (1u << 2);
++    __atomic_fetch_and(&wasm_host_irqs, ~console_and_net, __ATOMIC_ACQ_REL);
++  }
 +  poll_network();
 +#if SMP_MAX_CPUS > 1
 +  poll_serial();
@@ -1568,7 +1579,6 @@ index 00000000..cd011a21
 +template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(15)>();
 +
 +extern "C" {
-+alignas(128) volatile uint32_t wasm_host_irqs;
 +WASI(proc_exit) [[noreturn]] void wasm_exit(uint32_t);
 +WASI(random_get) uint32_t wasm_entropy(uint32_t, uint32_t);
 +}
