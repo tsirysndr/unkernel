@@ -38,7 +38,7 @@ vm/kstack.cc vm/pmm.cc vm/pmm_arena.cc vm/pmm_node.cc vm/vm_aspace.cc
 vm/vm_object_paged.cc vm/vm_address_region.cc
 object/channel_dispatcher.cc object/message_packet.cc object/handle.cc object/handle_table.cc
 object/buffer_chain.cc object/process_dispatcher.cc object/thread_dispatcher.cc
-lib/boot-options/boot-options.cc lib/kconcurrent/chainlock_transaction.cc
+lib/boot-options/boot-options.cc lib/boot-options/word-view.cc ../../src/lib/zbitl/checking.cc lib/kconcurrent/chainlock_transaction.cc
 lib/page_cache/page_cache.cc lib/topology/system-topology.cc
 lib/crypto/prng.cc lib/crypto/global_prng.cc lib/crypto/entropy_pool.cc
 lib/crypto/boringssl/zircon-mem.c

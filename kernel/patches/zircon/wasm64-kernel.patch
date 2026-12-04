@@ -88,10 +88,10 @@ index e12db551..1c0eb12b 100644
    iframe_t iframe{};
 diff --git a/zircon/kernel/arch/wasm64/aspace.cc b/zircon/kernel/arch/wasm64/aspace.cc
 new file mode 100644
-index 00000000..f3051fa0
+index 00000000..4451a3c9
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/aspace.cc
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,278 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/aspace.h>
@@ -333,9 +333,12 @@ index 00000000..f3051fa0
 +                                          TerminalAction action) {
 +  if (!Valid(va, count)) return ZX_ERR_INVALID_ARGS;
 +  Guard<Mutex> guard{&lock_};
-+  for (size_t i = 0; i < count; ++i) {
++  // The scanner passes the whole arm64 VA range. Skip an absent Sv48
++  // subtree at its natural boundary instead of visiting every 4 KiB page.
++  vaddr_t next;
++  for (vaddr_t cursor = va; tt_phys_ && cursor < va + count * page; cursor = next) {
 +    uint64_t* leaf;
-+    if (Lookup(va + i * page, false, &leaf) != ZX_OK || !(*leaf & accessed)) continue;
++    if (Lookup(cursor, false, &leaf, &next) != ZX_OK || !(*leaf & accessed)) continue;
 +    if (auto* p = paddr_to_vm_page(physical(*leaf))) {
 +      pmm_page_queues()->MarkAccessedDeferredCount(p);
 +      if (action == TerminalAction::UpdateAgeAndHarvest) *leaf &= ~accessed;
@@ -369,15 +372,16 @@ index 00000000..f3051fa0
 +}
 diff --git a/zircon/kernel/arch/wasm64/boot.cc b/zircon/kernel/arch/wasm64/boot.cc
 new file mode 100644
-index 00000000..061d6bff
+index 00000000..8d1a9e03
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/boot.cc
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,140 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <explicit-memory/bytes.h>
 +#include <lib/boot-options/boot-options.h>
 +#include <lk/main.h>
++#include <lib/zbitl/view.h>
 +#include <phys/handoff.h>
 +#include <vm/physmap.h>
 +#include <platform/debug.h>
@@ -473,7 +477,7 @@ index 00000000..061d6bff
 +  memcpy(reinterpret_cast<void*>(ranges[2].addr), userboot, sizeof(userboot));
 +  memcpy(reinterpret_cast<void*>(ranges[3].addr), vdso, sizeof(vdso));
 +  vmo(h.userboot, ranges[2], sizeof(userboot), "userboot");
-+  vmo(h.vdso, ranges[3], sizeof(vdso), "vdso");
++  vmo(h.vdso, ranges[3], sizeof(vdso), "vdso/next");
 +
 +  uint32_t fd;
 +  uint64_t stat[8]{};
@@ -494,6 +498,13 @@ index 00000000..061d6bff
 +  if (header.type != ZBI_TYPE_CONTAINER || header.extra != ZBI_CONTAINER_MAGIC ||
 +      header.magic != ZBI_ITEM_MAGIC || header.length != len - sizeof(header))
 +    fail("Invalid Zircon data ZBI\n");
++  zbitl::View items(zbitl::ByteView{reinterpret_cast<const std::byte*>(data), len});
++  for (auto [item, payload] : items) {
++    if (item->type == ZBI_TYPE_CMDLINE) {
++      storage.options.SetMany({reinterpret_cast<const char*>(payload.data()), payload.size()});
++    }
++  }
++  if (items.take_error().is_error()) fail("Invalid Zircon boot item\n");
 +  vmo(h.zbi, ranges[4], len, "zbi");
 +  ranges[5] = arena.take(arena.remaining(), memalloc::Type::kFreeRam);
 +  WasmHandoff::init(storage);
