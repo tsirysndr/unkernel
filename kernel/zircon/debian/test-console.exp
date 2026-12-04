@@ -1,11 +1,11 @@
 #!/usr/bin/env expect
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
-set timeout 120
+set timeout 300
 log_user 0
 proc require_output {pattern} {
     expect {
-        -re $pattern {return}
+        -re $pattern {return $expect_out(0,string)}
         timeout {error "Timed out waiting for $pattern"}
         eof {error "VM exited while waiting for $pattern"}
     }
@@ -54,8 +54,25 @@ foreach name {debian operator} uid {1000 1001} {
     if {$name eq "debian"} {
         send -- {for i in {1..20}; do ip -4 route show default | grep -q 10.0.2.2 && break; sleep 1; done; ping -c1 -W3 10.0.2.2; cat /etc/resolv.conf}
         send -- "\r"
+        set reply [require_output {icmp_seq=1[^\r\n]*time[=<][0-9.]+ ms}]
+        regexp {time[=<]([0-9.]+)} $reply _ ms
+        if {$ms <= 0 || $ms >= 3000} {
+            error "implausible gateway RTT: $ms ms"
+        }
         require_output {1 received}
         require_output {nameserver 10[.]0[.]2[.]3}
+        send -- {echo "ble=$BLE_VERSION"; atuin --version; zoxide add /tmp && z tmp && pwd; top -bn1 | head -15; rex version}
+        send -- "\r"
+        require_output {ble=0[.]4}
+        require_output {atuin 18[.]}
+        require_output {[\r\n]/tmp[\r\n]}
+        require_output {PID +USER}
+        require_output {rex 1[.]0[.]1}
+        send -- {script -qec 'stty rows 32 cols 100; timeout 6 btop' /tmp/btop.screen >/dev/null; echo btop-exit=$?; wc -c </tmp/btop.screen}
+        send -- "\r"
+        require_output {btop-exit=124[\r\n]+}
+        set size [require_output {[0-9]+[\r\n]+}]
+        if {[string trim $size] < 1500} {error "btop did not draw its screen"}
         send -- "sudo -n id\r"
     } else {
         send -- "sudo -k id\r"
