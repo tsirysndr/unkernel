@@ -98,7 +98,6 @@ install_common() {
 	install -m 644 "$guest/lib/console-shell-tools.sh" "$1/etc/profile.d/kw-zz-shell-tools.sh"
 	if [ "${2:-}" = bash ]; then
 		"$guest/tools/install-blesh.sh" "$1"
-		install -m 644 "$guest/lib/console-blesh.sh" "$1/etc/profile.d/kw-blesh.sh"
 	fi
 	"${cc_guest[@]}" -o "$1/usr/bin/glimmer" "$guest/src/glimmer.c"
 	chmod 755 "$1/usr/bin/glimmer"

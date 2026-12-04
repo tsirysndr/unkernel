@@ -23,7 +23,6 @@ bin="$stage/usr/local/bin"
 "$guest/tools/install-rex.sh" "$stage" linux-arm64
 "$guest/tools/install-blesh.sh" "$stage"
 "$guest/tools/install-shell-tools.sh" "$stage" linux
-install -m 644 "$guest/lib/console-blesh.sh" "$stage/etc/profile.d/kw-blesh.sh"
 install -m 644 "$guest/lib/console-shell-tools.sh" "$stage/etc/profile.d/kw-zz-shell-tools.sh"
 cache="$build/agent-downloads"
 get() {
