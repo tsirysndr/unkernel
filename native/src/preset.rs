@@ -26,7 +26,7 @@ pub struct Boot {
     #[arg(long, value_enum)]
     os: Option<Os>,
     /// Select a locally built Linux distribution.
-    #[arg(long, value_parser = ["alpine", "debian", "nixos", "none"], conflicts_with = "rootfs")]
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(unkernel_api::LINUX_DISTROS.iter().copied().chain(["none"])), conflicts_with = "rootfs")]
     distro: Option<String>,
     /// Select the Linux console user.
     #[arg(long)]
