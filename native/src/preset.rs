@@ -353,7 +353,11 @@ impl Boot {
                     os => format!("{os:?}{}.wasm", if self.cpus > 1 { "-mp" } else { "" })
                         .to_lowercase(),
                 };
-                crate::assets::local(crate::assets::release(&name)?.into())?
+                if requested == Os::Zircon {
+                    crate::assets::zircon(&name)?
+                } else {
+                    crate::assets::local(crate::assets::release(&name)?.into())?
+                }
             }
         };
         let read = |p: &Path| fs::read(p).with_context(|| format!("read kernel {}", p.display()));
@@ -375,9 +379,7 @@ impl Boot {
         if !base_only && !explicit_disk && !local_first && !rootfs.is_file() {
             rootfs = match info.os {
                 Os::Linux => crate::assets::distro(self.distro.as_deref().unwrap_or("alpine"))?,
-                Os::Zircon => {
-                    anyhow::bail!("supply the Starnix Debian ZBI as the second boot argument")
-                }
+                Os::Zircon => crate::assets::zircon("debian.zbi")?,
                 Os::Xnu => anyhow::bail!("XNU needs your local macOS root image"),
                 os => crate::assets::image(&format!("{os:?}").to_lowercase())?,
             };
