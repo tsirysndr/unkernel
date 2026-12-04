@@ -61,9 +61,9 @@ foreach name {debian operator} uid {1000 1001} {
         }
         require_output {1 received}
         require_output {nameserver 10[.]0[.]2[.]3}
-        send -- {echo "ble=$BLE_VERSION"; atuin --version; zoxide add /tmp && z tmp && pwd; top -bn1 | head -15; rex version}
+        send -- {echo "ble=${BLE_VERSION-unset}"; atuin --version; zoxide add /tmp && z tmp && pwd; top -bn1 | head -15; rex version}
         send -- "\r"
-        require_output {ble=0[.]4}
+        require_output {[\r\n]ble=unset[\r\n]}
         require_output {atuin 18[.]}
         require_output {[\r\n]/tmp[\r\n]}
         require_output {PID +USER}

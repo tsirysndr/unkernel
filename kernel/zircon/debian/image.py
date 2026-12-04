@@ -89,7 +89,6 @@ def accounts(out):
     additions["etc/bash.bashrc"] = b"""
 if [[ $- == *i* && -t 0 && -t 1 ]]; then
     export LANG=${LANG:-C.UTF-8}
-    source /usr/local/share/blesh/ble.sh
     eval "$(atuin init bash)"
     eval "$(zoxide init bash)"
 fi

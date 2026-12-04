@@ -60,7 +60,7 @@ to the login prompt and Ctrl-] to stop the VM. The second account,
 `kernel/zircon.sh debian-zbi` rebuilds the compressed image. The builder
 uses Debian's arm64 dpkg in a temporary Linux wasm instance to preinstall
 sudo, iputils-ping, iproute2, net-tools, procps, btop, Atuin and zoxide.
-Interactive Bash loads ble.sh for completion. Each account has a writable home
+Interactive Bash uses Readline on the Zircon serial console. Each account has a writable home
 for the lifetime of the VM. Start a personal Rex server with `rex server start`
 and check it with `rex ls`. Use `ip link` to list interfaces.
 The console’s `ifconfig` uses iproute2 to display addresses through rtnetlink
