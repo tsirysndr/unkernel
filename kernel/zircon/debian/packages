@@ -21,3 +21,9 @@ f21bb29056e9ede0031cc411ffa3b1272858fa4b950e1cd9e50756c5c2ece97f pool/main/libm/
 300f582e2c9151a8d329568c705cadc76252c417147312fe331c4560d2c7a6c3 pool/main/libt/libtirpc/libtirpc-common_1.3.6+ds-1_all.deb
 ae390ce96435829f0d5252305fb9b22001f5bcc85477e452373ddb2a4fa4dbc1 pool/main/libt/libtirpc/libtirpc3t64_1.3.6+ds-1_arm64.deb
 5198939cdea1c5c055379dea844611aa8fdfe43d017a28647e961f5fcc537d6e pool/main/n/net-tools/net-tools_2.10-1.3_arm64.deb
+74c9717e75bc58005bfc079e56790fd10da52f6afdc66c5ea3bf5e8cb288633a pool/main/b/btop/btop_1.3.2-0.1_arm64.deb
+72121aeb08be2d915da321ddfae74f62a0764286f336279b2c2609ba07496d6d pool/main/n/ncurses/libncursesw6_6.5+20250216-2_arm64.deb
+e81069b58fe82223c71fcd74c760cb0fd3b0e61792fbaf2e5675fd948dc16dba pool/main/p/procps/libproc2-0_4.0.4-9_arm64.deb
+9afd4ad2e8da92322715114fb9555c63ce92f6c72bf72867e76ab2d6a7a3b541 pool/main/p/procps/procps_4.0.4-9_arm64.deb
+eef4a67265337b43f55f1d6932ef19864f28846eb6a7241b8bc0615fb5ef0819 pool/main/a/atuin/atuin_18.6.1-1+b1_arm64.deb
+7f92d8f3212c5d6577b7e3d892fcf474daba5374555888d5a5a4fe171575c21e pool/main/r/rust-zoxide/zoxide_0.9.7-1+b1_arm64.deb

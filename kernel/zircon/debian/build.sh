@@ -44,6 +44,36 @@ fi
 echo "$busybox_sha  $busybox" | shasum -a 256 -c -
 mkdir "$tmp/packages"
 install_neofetch "$tmp/packages/console"
+# F25 lists ctxt immediately after the cpuN records. btop 1.3.2 treats
+# every record starting with c as another CPU, then parses ctxt as an ID.
+btop_src="$root/vendor/downloads/btop_1.3.2.orig.tar.gz"
+fetch_verified "https://deb.debian.org/debian/pool/main/b/btop/${btop_src##*/}" "$btop_src" \
+  331d18488b1dc7f06cfa12cff909230816a24c57790ba3e8224b117e3f0ae03e
+btop_bin="$out/btop-arm64"
+if [[ ! -x "$btop_bin" || "$here/btop-proc-stat.patch" -nt "$btop_bin" || "$here/build.sh" -nt "$btop_bin" ]]; then
+  mkdir "$tmp/btop"
+  tar xzf "$btop_src" --strip-components=1 -C "$tmp/btop"
+  (cd "$tmp/btop" && patch -p1 < "$here/btop-proc-stat.patch" && \
+    zig c++ -target aarch64-linux-gnu.2.39 -O2 -s -std=c++20 -DFMT_CONSTEVAL= -DFMT_HEADER_ONLY \
+    -Wno-deprecated-declarations -Wno-deprecated-literal-operator -Iinclude -Isrc \
+    src/*.cpp src/linux/*.cpp -o btop)
+  mv "$tmp/btop/btop" "$btop_bin"
+fi
+ln -s "$(abspath "$btop_bin")" "$tmp/packages/btop-arm64"
+# F25 netstack and Starnix start their synthetic UTC clocks separately.
+# Measure both ends in the guest process, keeping iputils flags and output.
+printf '#!/bin/sh\nexec /usr/bin/ping -U "$@"\n' > "$tmp/packages/console/usr/local/bin/ping"
+chmod 755 "$tmp/packages/console/usr/local/bin/ping"
+rex="$root/vendor/downloads/rex-1.0.1-linux-arm64.tar.gz"
+fetch_verified "https://blob.superlogical.com/download/rex/stable/fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0/rex-linux-arm64.tar.gz" "$rex" \
+  8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
+tar -xzOf "$rex" rex > "$tmp/packages/console/usr/local/bin/rex"
+chmod 755 "$tmp/packages/console/usr/local/bin/rex"
+ble="$root/vendor/downloads/ble-0.4.0-devel3-2.tar.xz"
+fetch_verified "https://github.com/akinomyoga/ble.sh/releases/download/v0.4.0-devel3/${ble##*/}" "$ble" \
+  bdcdcfff216495403adf82a701fe41675f64b64644dc77caabd3e015871ebd61
+install -d "$tmp/packages/console/usr/local/share/blesh"
+tar -xJf "$ble" --strip-components=1 -C "$tmp/packages/console/usr/local/share/blesh"
 install -d "$tmp/packages/console/usr/local/sbin"
 install -m 755 "$here/ifconfig" "$tmp/packages/console/usr/local/sbin/ifconfig"
 printf 'export PATH="/usr/local/sbin:$PATH:/usr/sbin"\n' > "$tmp/packages/console/etc/profile.d/starnix-network-tools.sh"

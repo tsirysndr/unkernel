@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+--- a/src/linux/btop_collect.cpp
++++ b/src/linux/btop_collect.cpp
+@@ -890,6 +890,7 @@
+ 					if (i == 0) cread.ignore(SSmax, ' ');
+ 					else {
+ 						cread >> cpu_name;
++						if (!cpu_name.starts_with("cpu")) break;
+ 						int cpuNum = std::stoi(cpu_name.substr(3));
+ 						if (cpuNum >= target - 1) target = cpuNum + (cread.peek() == 'c' ? 2 : 1);
+ 

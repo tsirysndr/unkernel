@@ -49,7 +49,7 @@ case "${1:-}" in
     if [[ ! -f "$out/$module.wasm" || "$root/kernel/patches/zircon/wasm64-kernel.patch" -nt "$out/$module.wasm" ]]; then
       "$0" "$target"
     fi
-    for input in "$root/kernel/zircon/debian/"{build.sh,console.c,fidl.h,network.c,ifconfig,console-login.pl,debian.cm,image.py,install-packages.ts,packages,sdk-link.py}; do
+    for input in "$root/kernel/zircon/debian/"{build.sh,btop-proc-stat.patch,console.c,fidl.h,network.c,ifconfig,console-login.pl,debian.cm,image.py,install-packages.ts,packages,sdk-link.py}; do
       if [[ ! -f "$out/debian.zbi" || "$input" -nt "$out/debian.zbi" ]]; then
         "$0" debian-zbi
         break

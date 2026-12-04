@@ -22,6 +22,7 @@ try {
         mount --bind /dev dev
         mount -t proc proc proc
         chroot . /bin/sh -ec 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive; dpkg -i /mnt/*.deb; dpkg --audit; dpkg-query -W bash sudo iputils-ping'
+        cp mnt/btop-arm64 usr/bin/btop
         umount proc dev mnt
         tar czf /tmp/configured.tar.gz .
     `], {user:"root", timeout:240000});
