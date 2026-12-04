@@ -22,7 +22,7 @@ Reconnect with the same SSH key and OS to return to your guest.
 
 const SSH_COMMAND: &str = "ssh alpine@ssh.tsiry-sandratraina.com";
 const NIXOS_COMMAND: &str = "ssh nixos@ssh.tsiry-sandratraina.com";
-const GUESTS: &str = r#"Choose alpine, debian, nixos, freebsd, netbsd, or openbsd as the SSH username.
+const GUESTS: &str = r#"Choose alpine, debian, nixos, freebsd, netbsd, openbsd, or zircon as the SSH username.
 
 "#;
 
