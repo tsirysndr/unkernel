@@ -496,11 +496,14 @@ fn main() -> Result<std::process::ExitCode> {
 }
 
 async fn command() -> Result<std::process::ExitCode> {
-    let cli = if std::env::args_os().len() == 1 {
-        Cli::parse_from(["unkernel", "boot"])
-    } else {
-        Cli::parse()
-    };
+    let mut args: Vec<_> = std::env::args_os().collect();
+    if args
+        .get(1)
+        .is_none_or(|arg| arg == "--os" || arg.as_encoded_bytes().starts_with(b"--os="))
+    {
+        args.insert(1, "boot".into());
+    }
+    let cli = Cli::parse_from(args);
     let result = match cli.command {
         Command::Fetch { socket, url } => {
             use http_body_util::{BodyExt, Full};
