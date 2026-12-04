@@ -1,3 +1,19 @@
+diff --git a/zircon/kernel/arch/arm64/include/arch/vm.h b/zircon/kernel/arch/arm64/include/arch/vm.h
+index fcdb05ba..e92241ca 100644
+--- a/zircon/kernel/arch/arm64/include/arch/vm.h
++++ b/zircon/kernel/arch/arm64/include/arch/vm.h
+@@ -54,7 +54,11 @@ static inline bool is_user_accessible_range(vaddr_t va, size_t len) {
+ // Userspace threads can only set an entry point to userspace addresses, or
+ // the null pointer (for testing a thread that will always fail).
+ static inline bool arch_is_valid_user_pc(vaddr_t pc) {
++#ifdef __wasm64__
++  return pc == 0 || (pc >= USER_ASPACE_BASE && pc - USER_ASPACE_BASE < USER_ASPACE_SIZE);
++#else
+   return (pc == 0) || (is_user_accessible(pc) && !is_kernel_address(pc));
++#endif
+ }
+ 
+ static inline uintptr_t arch_detag_ptr(uintptr_t ptr) { return ptr & ~kTbiMask; }
 diff --git a/zircon/kernel/arch/arm64/restricted.cc b/zircon/kernel/arch/arm64/restricted.cc
 index e12db551..1c0eb12b 100644
 --- a/zircon/kernel/arch/arm64/restricted.cc
@@ -351,15 +367,157 @@ index 00000000..f3051fa0
 +  if (dirty_) kw_flush_tlb_all(wasm_boot_cpu());
 +  dirty_ = false;
 +}
+diff --git a/zircon/kernel/arch/wasm64/boot.cc b/zircon/kernel/arch/wasm64/boot.cc
+new file mode 100644
+index 00000000..061d6bff
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/boot.cc
+@@ -0,0 +1,132 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#include <explicit-memory/bytes.h>
++#include <lib/boot-options/boot-options.h>
++#include <lk/main.h>
++#include <phys/handoff.h>
++#include <vm/physmap.h>
++#include <platform/debug.h>
++#include <platform/boot_timestamps.h>
++#include <string.h>
++
++namespace {
++#define WASI(name) __attribute__((import_module("wasi_snapshot_preview1"), import_name(#name)))
++extern "C" {
++WASI(path_open) uint32_t open_file(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
++                                   uint64_t, uint64_t, uint32_t, uint32_t);
++WASI(fd_read) uint32_t read_file(uint32_t, uint32_t, uint32_t, uint32_t);
++WASI(fd_filestat_get) uint32_t stat_file(uint32_t, uint32_t);
++WASI(fd_close) uint32_t close_file(uint32_t);
++WASI(random_get) uint32_t get_random(uint32_t, uint32_t);
++}
++
++constexpr uint8_t userboot[] = {
++#embed "userboot.load"
++};
++constexpr uint8_t vdso[] = {
++#embed "vdso.load"
++};
++
++[[noreturn]] void fail(const char* message) {
++  platform_dputs_irq(message, strlen(message));
++  __builtin_trap();
++}
++
++uint32_t address(const void* pointer) {
++  const uintptr_t value = reinterpret_cast<uintptr_t>(pointer);
++  if (value > UINT32_MAX) fail("Zircon boot buffer exceeds WASI address space\n");
++  return static_cast<uint32_t>(value);
++}
++
++struct HandoffStorage {
++  PhysHandoff handoff;
++  BootOptions options;
++  memalloc::Range ranges[6];
++};
++
++class Arena {
++ public:
++  Arena() : cursor_(WASM_ALLOC_BASE), end_(__builtin_wasm_memory_size(0) << 16) {}
++  memalloc::Range take(size_t bytes, memalloc::Type type) {
++    if (!bytes || cursor_ > end_ || bytes > end_ - cursor_) fail("Insufficient Zircon boot RAM\n");
++    size_t rounded = (bytes + PAGE_MASK) & ~PAGE_MASK;
++    memalloc::Range range{.addr = cursor_, .size = rounded, .type = type};
++    cursor_ += rounded;
++    return range;
++  }
++  size_t remaining() const { return end_ - cursor_; }
++
++ private:
++  uintptr_t cursor_, end_;
++};
++
++void vmo(PhysVmo& v, const memalloc::Range& r, size_t size, const char* name) {
++  v.addr = r.addr;
++  v.content_size = size;
++  v.set_name(name);
++}
++}  // namespace
++
++class WasmHandoff {
++ public:
++  static void init(HandoffStorage& storage) {
++    auto& handoff = storage.handoff;
++    handoff.boot_options.ptr_ = reinterpret_cast<uintptr_t>(&storage.options);
++    handoff.memory.ptr_.ptr_ = reinterpret_cast<uintptr_t>(storage.ranges);
++    handoff.memory.size_ = sizeof(storage.ranges) / sizeof(storage.ranges[0]);
++  }
++};
++
++arch::EarlyTicks kernel_entry_ticks, kernel_virtual_entry_ticks;
++
++extern "C" void _start() {
++  kernel_entry_ticks = arch::EarlyTicks::Get();
++  Arena arena;
++  auto temporary = arena.take(sizeof(HandoffStorage), memalloc::Type::kTemporaryPhysHandoff);
++  auto& storage = *new (reinterpret_cast<void*>(temporary.addr)) HandoffStorage{};
++  storage.options.cprng_seed_require_hw_rng = true;
++  storage.options.cprng_reseed_require_hw_rng = true;
++  storage.options.cprng_disable_jitterentropy = true;
++  storage.options.bypass_debuglog = true;
++  auto& h = storage.handoff;
++  auto& ranges = storage.ranges;
++  ranges[0] = {.addr = PHYSMAP_BASE, .size = WASM_ALLOC_BASE - PHYSMAP_BASE,
++               .type = memalloc::Type::kKernel};
++  ranges[1] = temporary;
++  ranges[2] = arena.take(sizeof(userboot), memalloc::Type::kUserboot);
++  ranges[3] = arena.take(sizeof(vdso), memalloc::Type::kVdso);
++  memcpy(reinterpret_cast<void*>(ranges[2].addr), userboot, sizeof(userboot));
++  memcpy(reinterpret_cast<void*>(ranges[3].addr), vdso, sizeof(vdso));
++  vmo(h.userboot, ranges[2], sizeof(userboot), "userboot");
++  vmo(h.vdso, ranges[3], sizeof(vdso), "vdso");
++
++  uint32_t fd;
++  uint64_t stat[8]{};
++  if (open_file(3, 0, address("initrd"), 6, 0, (1ull << 21) | 2, 0, 0, address(&fd)) ||
++      stat_file(fd, address(stat))) fail("Missing Zircon data ZBI\n");
++  const size_t len = stat[4];
++  ranges[4] = arena.take(len, memalloc::Type::kDataZbi);
++  auto* data = reinterpret_cast<uint8_t*>(ranges[4].addr);
++  for (size_t pos = 0; pos < len;) {
++    uint32_t count, iov[] = {address(data + pos), static_cast<uint32_t>(len - pos)};
++    if (read_file(fd, address(iov), 1, address(&count)) || !count || count > len - pos)
++      fail("Truncated Zircon data ZBI\n");
++    pos += count;
++  }
++  if (close_file(fd)) fail("Cannot close Zircon data ZBI\n");
++  if (len < sizeof(zbi_header_t)) fail("Invalid Zircon data ZBI\n");
++  const auto& header = *reinterpret_cast<const zbi_header_t*>(data);
++  if (header.type != ZBI_TYPE_CONTAINER || header.extra != ZBI_CONTAINER_MAGIC ||
++      header.magic != ZBI_ITEM_MAGIC || header.length != len - sizeof(header))
++    fail("Invalid Zircon data ZBI\n");
++  vmo(h.zbi, ranges[4], len, "zbi");
++  ranges[5] = arena.take(arena.remaining(), memalloc::Type::kFreeRam);
++  WasmHandoff::init(storage);
++
++  uint8_t seed[32];
++  if (get_random(address(seed), sizeof(seed))) fail("Cannot seed Zircon PRNG\n");
++  h.entropy_pool.emplace().Add(seed);
++  mandatory_memset(seed, 0, sizeof(seed));
++  kernel_virtual_entry_ticks = arch::EarlyTicks::Get();
++  lk_main(temporary.addr);
++}
 diff --git a/zircon/kernel/arch/wasm64/cpu.cc b/zircon/kernel/arch/wasm64/cpu.cc
 new file mode 100644
-index 00000000..85fdda2b
+index 00000000..ded01f61
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/cpu.cc
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,85 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/arch_ops.h>
++#include <arch/defines.h>
++#include <string.h>
++#include <arch/ops.h>
++#include <lk/main.h>
 +#include <arch/spinlock.h>
 +#include <lib/arch/intrin.h>
 +
@@ -426,12 +584,24 @@ index 00000000..85fdda2b
 +  if (cpu != 0) __builtin_trap();
 +  wasm_cpu.high_level_percpu = data;
 +}
++
++extern "C" void arch_zero_page(void* address) { memset(address, 0, PAGE_SIZE); }
++
++void arch_init() { lk_init_secondary_cpus(0); }
++void arch_late_init_percpu() {}
++void arch_prevm_init() {}
++// All data access uses the same linear memory. Flush decoded instructions
++// when the kernel requests instruction visibility after modifying user code.
++void arch_clean_cache_range(vaddr_t, size_t) { __atomic_thread_fence(__ATOMIC_RELEASE); }
++void arch_invalidate_cache_range(vaddr_t, size_t) { __atomic_thread_fence(__ATOMIC_ACQUIRE); }
++void arch_clean_invalidate_cache_range(vaddr_t, size_t) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
++void arch_sync_cache_range(vaddr_t, size_t) { kw_flush_tlb_all(wasm_boot_cpu()); }
 diff --git a/zircon/kernel/arch/wasm64/debugger.cc b/zircon/kernel/arch/wasm64/debugger.cc
 new file mode 100644
-index 00000000..a33a2fd3
+index 00000000..17080a1a
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/debugger.cc
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,165 @@
 +// SPDX-License-Identifier: MIT
 +// Copyright 2016 The Fuchsia Authors
 +// Copyright (C) 2026 Tsiry Sandratraina
@@ -590,6 +760,12 @@ index 00000000..a33a2fd3
 +
 +zx_status_t arch_set_single_step(Thread*, const zx_thread_state_single_step_t* in) {
 +  return *in ? ZX_ERR_NOT_SUPPORTED : ZX_OK;
++}
++
++void arch_dump_exception_context(const arch_exception_context_t* context) {
++  dump_common_exception_context(context);
++  if (context->frame) printf("  arm64 pc %#lx sp %#lx esr %#x far %#lx\n",
++                             context->frame->elr, context->frame->usp, context->esr, context->far);
 +}
 diff --git a/zircon/kernel/arch/wasm64/include/arch/arch_interrupt.h b/zircon/kernel/arch/wasm64/include/arch/arch_interrupt.h
 new file mode 100644
@@ -794,6 +970,32 @@ index 00000000..ad8a3751
 +#define MAX_CACHE_LINE 64
 +#define ARCH_DEFAULT_STACK_SIZE 65536
 +#define ARCH_PHYSMAP_SIZE (1UL << 32)
+diff --git a/zircon/kernel/arch/wasm64/include/arch/hypervisor.h b/zircon/kernel/arch/wasm64/include/arch/hypervisor.h
+new file mode 100644
+index 00000000..a35dbd77
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/include/arch/hypervisor.h
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#pragma once
++// Both ports use Zircon's unsupported-hypervisor implementation.
++#include "../../../riscv64/include/arch/hypervisor.h"
+diff --git a/zircon/kernel/arch/wasm64/include/arch/kernel_aspace.h b/zircon/kernel/arch/wasm64/include/arch/kernel_aspace.h
+new file mode 100644
+index 00000000..a2004f12
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/include/arch/kernel_aspace.h
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#pragma once
++// Linear kernel pointers and translated user addresses belong to separate domains.
++#define KERNEL_ASPACE_BASE 0UL
++#define KERNEL_ASPACE_SIZE (1UL << 32)
++#define USER_ASPACE_BASE 0x200000UL
++#define USER_ASPACE_SIZE (0xffffff000000UL - USER_ASPACE_BASE)
++#define USER_RESTRICTED_ASPACE_SIZE ((1UL << 47) - USER_ASPACE_BASE)
 diff --git a/zircon/kernel/arch/wasm64/include/arch/kwcpu.h b/zircon/kernel/arch/wasm64/include/arch/kwcpu.h
 new file mode 100644
 index 00000000..238ec137
@@ -939,12 +1141,52 @@ index 00000000..8c0d19e4
 +struct ArchPhysHandoff {};
 +inline constexpr uint64_t kArchHandoffVirtualAddress = 0;
 +inline constexpr bool kArchHandoffGenerateUartPeripheralRanges = false;
+diff --git a/zircon/kernel/arch/wasm64/multi3.c b/zircon/kernel/arch/wasm64/multi3.c
+new file mode 100644
+index 00000000..dc9b5f40
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/multi3.c
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: BSD-2-Clause
++// Copyright (C) 2026 Tsiry Sandratraina
++#include <stdint.h>
++
++typedef unsigned __int128 tu_int;
++typedef __int128 ti_int;
++
++/* The low 128 bits of a * b, from 32-bit partial products. */
++ti_int __multi3(ti_int a, ti_int b);
++
++static inline tu_int
++mul64x64(uint64_t a, uint64_t b)
++{
++	uint64_t a0 = (uint32_t)a, a1 = a >> 32;
++	uint64_t b0 = (uint32_t)b, b1 = b >> 32;
++	uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
++	uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
++	uint64_t lo = (mid << 32) | (uint32_t)p00;
++	uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
++
++	return (((tu_int)hi << 64) | lo);
++}
++
++ti_int
++__multi3(ti_int a, ti_int b)
++{
++	tu_int ua = (tu_int)a, ub = (tu_int)b;
++	uint64_t alo = (uint64_t)ua, ahi = (uint64_t)(ua >> 64);
++	uint64_t blo = (uint64_t)ub, bhi = (uint64_t)(ub >> 64);
++	tu_int r = mul64x64(alo, blo);
++
++	r += (tu_int)(alo * bhi + ahi * blo) << 64;
++	return ((ti_int)r);
++}
 diff --git a/zircon/kernel/arch/wasm64/platform.cc b/zircon/kernel/arch/wasm64/platform.cc
 new file mode 100644
-index 00000000..4fddb8cb
+index 00000000..b4cdf577
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/platform.cc
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,199 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/ops.h>
@@ -955,6 +1197,18 @@ index 00000000..4fddb8cb
 +#include <platform.h>
 +#include <platform/debug.h>
 +#include <platform/timer.h>
++#include <phys/handoff.h>
++#include <dev/init.h>
++#include <arch/mp.h>
++#include <zircon/syscalls/smc.h>
++#include <lib/debuglog.h>
++#include <object/resource_dispatcher.h>
++#include <dev/hw_rng.h>
++#include <lib/crypto/entropy/jitterentropy_collector.h>
++#include <kernel/cpu_distance_map.h>
++#include <lib/system-topology.h>
++#include <zircon/boot/crash-reason.h>
++#include <vm/pmm.h>
 +
 +namespace {
 +#define WASI(name) __attribute__((import_module("wasi_snapshot_preview1"), import_name(#name)))
@@ -1039,6 +1293,8 @@ index 00000000..4fddb8cb
 +}
 +
 +void platform_early_init() {
++  dlog_bypass_init();
++  ASSERT(pmm_init(gPhysHandoff->memory.get()) == ZX_OK);
 +  timer_set_initial_ticks_offset(-static_cast<zx_ticks_t>(arch::Cycles()));
 +  timer_set_ticks_to_time_ratio(affine::Ratio(1, 1));
 +}
@@ -1069,6 +1325,67 @@ index 00000000..4fddb8cb
 +template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(13)>();
 +template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(14)>();
 +template zx_ticks_t platform_current_raw_ticks_synchronized<static_cast<GetTicksSyncFlag>(15)>();
++
++extern "C" {
++alignas(128) volatile uint32_t wasm_host_irqs;
++WASI(proc_exit) [[noreturn]] void wasm_exit(uint32_t);
++WASI(random_get) uint32_t wasm_entropy(uint32_t, uint32_t);
++}
++
++bool hw_rng_is_registered() { return true; }
++size_t hw_rng_get_entropy(void* buffer, size_t len) {
++  return len <= UINT32_MAX && !wasm_entropy(address(buffer), static_cast<uint32_t>(len)) ? len : 0;
++}
++
++// The terminal and clock are available as host imports at instantiation.
++void DriverHandoffEarly(const PhysHandoff&) {}
++void DriverHandoffLate(const PhysHandoff&) {}
++void platform_prevm_init() {}
++void platform_init() {
++  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_MMIO, 0, UINT64_MAX) == ZX_OK);
++  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_IRQ, 0, 1) == ZX_OK);
++  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_SMC, 0, 1ull << 32) == ZX_OK);
++  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_SYSTEM, 0, ZX_RSRC_SYSTEM_COUNT) == ZX_OK);
++}
++void platform_panic_start(PanicStartHaltOtherCpus) { arch_disable_ints(); }
++void platform_halt(platform_halt_action, zircon_crash_reason_t reason) {
++  wasm_exit(reason == ZirconCrashReason::NoCrash ? 0 : 1);
++}
++
++void topology_init() {
++  constexpr zbi_topology_node_t boot_cpu = {
++      .entity = {.discriminant = ZBI_TOPOLOGY_ENTITY_PROCESSOR,
++                 .processor = {.architecture_info = {.discriminant = ZBI_TOPOLOGY_ARCHITECTURE_INFO_ARM64,
++                                                     .arm64 = {}},
++                               .logical_ids = {0}, .logical_id_count = 1}},
++      .parent_index = ZBI_TOPOLOGY_NO_PARENT,
++  };
++  ASSERT(system_topology::Graph::InitializeSystemTopology(&boot_cpu, 1) == ZX_OK);
++  CpuDistanceMap::Initialize(1, [](cpu_num_t, cpu_num_t) { return 0; });
++}
++
++// The virtual clock is unsuitable for measuring hardware jitter. WASI provides
++// fresh host randomness for both initial seeding and periodic reseeding.
++zx_status_t crypto::entropy::JitterentropyCollector::GetInstance(Collector** out) {
++  if (!out) return ZX_ERR_INVALID_ARGS;
++  *out = nullptr;
++  return ZX_ERR_NOT_SUPPORTED;
++}
++
++zx_status_t arch_smc_call(const zx_smc_parameters_t*, zx_smc_result_t*) {
++  return ZX_ERR_NOT_SUPPORTED;
++}
++zx_status_t arch_mp_cpu_hotplug(cpu_num_t) { return ZX_ERR_NOT_SUPPORTED; }
++zx_status_t platform_mp_prep_cpu_unplug(cpu_num_t) { return ZX_ERR_NOT_SUPPORTED; }
++zx_status_t platform_mp_cpu_unplug(cpu_num_t) { return ZX_ERR_NOT_SUPPORTED; }
++void arch_flush_state_and_halt(MpUnplugEvent*) { panic("cannot unplug the boot CPU"); }
++void arch_mp_reschedule(cpu_mask_t mask) { DEBUG_ASSERT(mask == 0); }
++void arch_mp_send_ipi(mp_ipi_target_t target, cpu_mask_t mask, mp_ipi_t ipi) {
++  if (target == MP_IPI_TARGET_ALL_BUT_LOCAL || (target == MP_IPI_TARGET_MASK && !(mask & 1))) return;
++  // Generic tasks targeting the calling CPU run inline in mp_sync_exec.
++  // Other interrupt requests are observed on the next kwemu budget exit.
++  if (ipi == MP_IPI_HALT) platform_halt(HALT_ACTION_HALT, ZirconCrashReason::NoCrash);
++}
 diff --git a/zircon/kernel/arch/wasm64/switch.S b/zircon/kernel/arch/wasm64/switch.S
 new file mode 100644
 index 00000000..7b2631a3
@@ -1116,10 +1433,10 @@ index 00000000..7b2631a3
 +  end_function
 diff --git a/zircon/kernel/arch/wasm64/thread.cc b/zircon/kernel/arch/wasm64/thread.cc
 new file mode 100644
-index 00000000..138388fd
+index 00000000..7b658ad9
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/thread.cc
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,56 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/thread.h>
@@ -1165,6 +1482,17 @@ index 00000000..138388fd
 +// kwemu writes SIMD, FP and TLS state directly into the owning thread.
 +void arch_save_user_state(Thread*) {}
 +void arch_restore_user_state(Thread*) {}
++
++extern "C" void arch_iframe_process_pending_signals(iframe_t* frame) {
++  Thread::Current::ProcessPendingSignals(GeneralRegsSource::Iframe, frame);
++}
++
++void arch_dump_thread(const Thread* t) {
++  printf("  arm64 pc %#lx sp %#lx\n", t->arch().regs.pc, t->arch().regs.sp);
++}
++
++// Wasm control frames live on the engine's stack and cannot be walked as C frames.
++vaddr_t arch_thread_get_blocked_fp(Thread*) { return 0; }
 diff --git a/zircon/kernel/arch/wasm64/user-copy.cc b/zircon/kernel/arch/wasm64/user-copy.cc
 new file mode 100644
 index 00000000..d2ee1c8c
@@ -1409,6 +1737,62 @@ index 00000000..bfd27be6
 +    Thread::Current::ProcessPendingSignals(GeneralRegsSource::Iframe, &frame);
 +  restore(regs, frame);
 +}
+diff --git a/zircon/kernel/arch/wasm64/version.cc b/zircon/kernel/arch/wasm64/version.cc
+new file mode 100644
+index 00000000..41e1dddf
+--- /dev/null
++++ b/zircon/kernel/arch/wasm64/version.cc
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Copyright (C) 2026 Tsiry Sandratraina
++#include <lib/version.h>
++
++ktl::string_view VersionString() { return "Fuchsia F25 (unkernel wasm64)"; }
++
++// wasm-ld emits a WebAssembly module. There is no kernel ELF image to register.
++const char* elf_build_id_string() { return ""; }
++ktl::span<const ktl::byte> ElfBuildId() { return {}; }
++void PrintSymbolizerContext(FILE* f) { fprintf(f, "{{{reset}}}\n"); }
++void print_backtrace_version_info(FILE* f) {
++  const auto version = VersionString();
++  fprintf(f, "%.*s\n", static_cast<int>(version.size()), version.data());
++}
++void print_version() { print_backtrace_version_info(stdout); }
+diff --git a/zircon/kernel/include/kernel/brwlock.h b/zircon/kernel/include/kernel/brwlock.h
+index 0a43040a..c7b48c8f 100644
+--- a/zircon/kernel/include/kernel/brwlock.h
++++ b/zircon/kernel/include/kernel/brwlock.h
+@@ -14,6 +14,9 @@
+ #include <lib/zircon-internal/thread_annotations.h>
+ #include <stdint.h>
+ 
++#ifdef __wasm64__
++#include <arch/interrupt.h>
++#endif
+ #include <fbl/canary.h>
+ #include <kernel/lock_trace.h>
+ #include <kernel/lock_validation_guard.h>
+@@ -272,7 +275,20 @@ class TA_CAP("mutex") BrwLock
+           current_state, new_state, ktl::memory_order_acquire, ktl::memory_order_relaxed);
+       return {success, current_state.state_};
+     } else {
++#ifdef __wasm64__
++      static_assert(SMP_MAX_CPUS == 1);
++      InterruptDisableGuard guard;
++      uint64_t previous = ktl::atomic_ref(state_.state_).load(ktl::memory_order_acquire);
++      if (previous != expected_state_bits) return {false, previous};
++      if constexpr (PI == BrwLockEnablePi::Yes) {
++        if (state_.writer_) return {false, previous};
++        state_.writer_ = current_thread;
++      }
++      ktl::atomic_ref(state_.state_).store(kBrwLockWriter, ktl::memory_order_relaxed);
++      return {true, previous};
++#else
+       PANIC_UNIMPLEMENTED;
++#endif
+     }
+   }
+ 
 diff --git a/zircon/kernel/lib/console/include/lib/console.h b/zircon/kernel/lib/console/include/lib/console.h
 index 18f99ed0..864f9fdd 100644
 --- a/zircon/kernel/lib/console/include/lib/console.h
@@ -1461,21 +1845,35 @@ index 0ac78843..5665674e 100644
  #define KCOUNTER(var, name) KCOUNTER_DECLARE(var, name, Sum)
  
  inline void kcounter_add(const Counter& counter, int64_t delta) { counter.Add(delta); }
+diff --git a/zircon/kernel/lib/crashlog/crashlog.cc b/zircon/kernel/lib/crashlog/crashlog.cc
+index 951d70ba..6cb59049 100644
+--- a/zircon/kernel/lib/crashlog/crashlog.cc
++++ b/zircon/kernel/lib/crashlog/crashlog.cc
+@@ -135,6 +135,8 @@ size_t crashlog_to_string(ktl::span<char> target, zircon_crash_reason_t reason)
+     const char* arch = "x86_64";
+ #elif defined(__aarch64__)
+     const char* arch = "aarch64";
++#elif defined(__wasm64__)
++    const char* arch = "wasm64";
+ #elif defined(__riscv)
+     const char* arch = "riscv64";
+ #endif
 diff --git a/zircon/kernel/lib/fbl/include/fbl/gparena.h b/zircon/kernel/lib/fbl/include/fbl/gparena.h
-index c6d4e4e0..d78d1bee 100644
+index c6d4e4e0..1f6f8e14 100644
 --- a/zircon/kernel/lib/fbl/include/fbl/gparena.h
 +++ b/zircon/kernel/lib/fbl/include/fbl/gparena.h
-@@ -7,6 +7,9 @@
+@@ -7,6 +7,10 @@
  #ifndef ZIRCON_KERNEL_LIB_FBL_INCLUDE_FBL_GPARENA_H_
  #define ZIRCON_KERNEL_LIB_FBL_INCLUDE_FBL_GPARENA_H_
  
 +#if defined(__wasm64__)
 +#include <arch/interrupt.h>
++#include <lib/heap_internal.h>
 +#endif
  #include <align.h>
  #include <lib/fit/defer.h>
  
-@@ -23,6 +26,22 @@ template <typename Node>
+@@ -23,6 +27,22 @@ template <typename Node>
  class LockFreeList {
   public:
    // Push |node| onto the list. public:
@@ -1498,7 +1896,7 @@ index c6d4e4e0..d78d1bee 100644
    void Push(Node* node) {
      // Take a local copy/snapshot of the current head node.
      HeadNode head_node = head_node_.load(ktl::memory_order_relaxed);
-@@ -85,6 +104,7 @@ class LockFreeList {
+@@ -85,6 +105,7 @@ class LockFreeList {
    static_assert(sizeof(HeadNode) == 16, "HeadNode must be 16 bytes");
    static_assert(alignof(HeadNode) == 16, "HeadNode must have 16-byte alignment");
  #endif
@@ -1506,6 +1904,72 @@ index c6d4e4e0..d78d1bee 100644
  };
  
  // A spinlock protected list for use by GPArena (when LockFreeList is unavailable).
+@@ -134,6 +155,12 @@ class __OWNER(void) GPArena {
+   GPArena() = default;
+   ~GPArena() {
+     DEBUG_ASSERT(count_ == 0);
++#ifdef __wasm64__
++    if (start_) {
++      Guard<Mutex> guard{TheHeapLock::Get()};
++      heap_page_free(reinterpret_cast<void*>(start_), ROUNDUP(end_ - start_, PAGE_SIZE) / PAGE_SIZE);
++    }
++#else
+     if (vmar_ != nullptr) {
+       // Unmap all of our memory and free our resources.
+       const size_t committed_len = committed_ - start_;
+@@ -144,6 +171,7 @@ class __OWNER(void) GPArena {
+       vmar_.reset();
+     }
+     vmo_.reset();
++#endif
+   }
+ 
+   zx_status_t Init(const char* name, size_t max_count) {
+@@ -151,6 +179,20 @@ class __OWNER(void) GPArena {
+       return ZX_ERR_INVALID_ARGS;
+     }
+ 
++#ifdef __wasm64__
++    if (start_) return ZX_ERR_BAD_STATE;
++    // Handle indices require stable adjacent slots in linear memory.
++    if (max_count > (SIZE_MAX - PAGE_MASK) / ObjectSize) return ZX_ERR_OUT_OF_RANGE;
++    const size_t bytes = max_count * ObjectSize;
++    Guard<Mutex> guard{TheHeapLock::Get()};
++    void* slots = heap_page_alloc(ROUNDUP(bytes, PAGE_SIZE) / PAGE_SIZE);
++    if (!slots) return ZX_ERR_NO_MEMORY;
++    memset(slots, 0, bytes);
++    start_ = reinterpret_cast<uintptr_t>(slots);
++    top_ = start_;
++    end_ = committed_ = start_ + max_count * ObjectSize;
++    return ZX_OK;
++#else
+     if (vmar_) {
+       // Already initialized.
+       return ZX_ERR_BAD_STATE;
+@@ -211,6 +253,7 @@ class __OWNER(void) GPArena {
+     destroy_vmar.cancel();
+ 
+     return ZX_OK;
++#endif
+   }
+ 
+   // Returns a raw pointer and not a reference to an object of type T so that the memory can be
+@@ -271,6 +314,7 @@ class __OWNER(void) GPArena {
+     // parallel.
+     Guard<CriticalMutex> guard{&mapping_lock_};
+ 
++#ifndef __wasm64__
+     DEBUG_ASSERT(vmar_ != nullptr);
+     printf("GPArena<%#zx,%#zx> %s mappings:\n", PersistSize, ObjectSize, vmar_->name());
+     {
+@@ -278,6 +322,7 @@ class __OWNER(void) GPArena {
+       vmar_->DumpLocked(/* depth */ 1, /* verbose */ true);
+     }
+ 
++#endif
+     // |top_|, |committed_|, and |count_| are all atomic variables that can change out from under
+     // this method so it's not possible to guarantee a consistent snapshot.  Instead, we aim for
+     // providing output that's not "obviously wrong".
 diff --git a/zircon/kernel/lib/init/include/lk/init.h b/zircon/kernel/lib/init/include/lk/init.h
 index fc6df604..13e85990 100644
 --- a/zircon/kernel/lib/init/include/lk/init.h
@@ -1525,6 +1989,81 @@ index fc6df604..13e85990 100644
                                                                     lk_init_struct) = {     \
        .level = _level,                                                                     \
        .flags = _flags,                                                                     \
+diff --git a/zircon/kernel/lib/instrumentation/include/lib/instrumentation/kernel-mapped-vmo.h b/zircon/kernel/lib/instrumentation/include/lib/instrumentation/kernel-mapped-vmo.h
+index 2b4caced..d1ea28e2 100644
+--- a/zircon/kernel/lib/instrumentation/include/lib/instrumentation/kernel-mapped-vmo.h
++++ b/zircon/kernel/lib/instrumentation/include/lib/instrumentation/kernel-mapped-vmo.h
+@@ -33,12 +33,22 @@ class KernelMappedVmo {
+   }
+ 
+   // Return the bounds of the mapping in the kernel address space.
++#ifdef __wasm64__
++  vaddr_t base_locking() const { return linear_base_; }
++  size_t size_locking() const { return pinned_vmo_.size(); }
++#else
+   vaddr_t base_locking() const { return mapping_->base_locking(); }
+   size_t size_locking() const { return mapping_->size_locking(); }
+ 
++#endif
++
+  private:
+   PinnedVmObject pinned_vmo_;
++#ifdef __wasm64__
++  vaddr_t linear_base_ = 0;
++#else
+   fbl::RefPtr<VmMapping> mapping_;
++#endif
+ };
+ 
+ #endif  // ZIRCON_KERNEL_LIB_INSTRUMENTATION_INCLUDE_LIB_INSTRUMENTATION_KERNEL_MAPPED_VMO_H_
+diff --git a/zircon/kernel/lib/instrumentation/kernel-mapped-vmo.cc b/zircon/kernel/lib/instrumentation/kernel-mapped-vmo.cc
+index 8b04156d..87e0da2b 100644
+--- a/zircon/kernel/lib/instrumentation/kernel-mapped-vmo.cc
++++ b/zircon/kernel/lib/instrumentation/kernel-mapped-vmo.cc
+@@ -10,6 +10,9 @@
+ #include <ktl/move.h>
+ #include <object/vm_object_dispatcher.h>
+ #include <vm/vm_aspace.h>
++#ifdef __wasm64__
++#include <vm/physmap.h>
++#endif
+ 
+ #include <ktl/enforce.h>
+ 
+@@ -22,6 +25,16 @@ zx_status_t KernelMappedVmo::Init(fbl::RefPtr<VmObject> vmo, size_t offset, size
+   if (status != ZX_OK) {
+     return status;
+   }
++#ifdef __wasm64__
++  paddr_t addr;
++  status = pinned_vmo_.vmo()->LookupContiguous(offset, size, &addr);
++  if (status != ZX_OK) {
++    pinned_vmo_.reset();
++    return status;
++  }
++  linear_base_ = reinterpret_cast<vaddr_t>(paddr_to_physmap(addr));
++  return ZX_OK;
++#else
+   zx::result<VmAddressRegion::MapResult> map_result =
+       VmAspace::kernel_aspace()->RootVmar()->CreateVmMapping(
+           0, size, 0, VMAR_FLAG_CAN_MAP_READ | VMAR_FLAG_CAN_MAP_WRITE, pinned_vmo_.vmo(), offset,
+@@ -31,13 +44,16 @@ zx_status_t KernelMappedVmo::Init(fbl::RefPtr<VmObject> vmo, size_t offset, size
+   }
+   mapping_ = ktl::move(map_result->mapping);
+   return mapping_->MapRange(0, size, true);
++#endif
+ }
+ 
+ KernelMappedVmo::~KernelMappedVmo() {
++#ifndef __wasm64__
+   if (mapping_) {
+     mapping_->Destroy();
+     // pinned_vmo_'s destructor will un-pin the pages just unmapped.
+   }
++#endif
+ }
+ 
+ Handle* KernelMappedVmo::Publish(ktl::string_view vmo_name, size_t content_size) {
 diff --git a/zircon/kernel/lib/libc/include/inttypes.h b/zircon/kernel/lib/libc/include/inttypes.h
 index b19e0f52..50d95c30 100644
 --- a/zircon/kernel/lib/libc/include/inttypes.h
@@ -1660,6 +2199,73 @@ index 869275a2..430f69f4 100644
 +  }
 +}
 +#endif
+diff --git a/zircon/kernel/lib/syscalls/system.cc b/zircon/kernel/lib/syscalls/system.cc
+index 85f7f230..4c3c4beb 100644
+--- a/zircon/kernel/lib/syscalls/system.cc
++++ b/zircon/kernel/lib/syscalls/system.cc
+@@ -293,6 +293,11 @@ static zx_status_t vmo_coalesce_pages(zx_handle_t vmo_hdl, const size_t extra_by
+ // zx_status_t zx_system_mexec_payload_get
+ zx_status_t sys_system_mexec_payload_get(zx_handle_t resource, user_out_ptr<void> user_buffer,
+                                          size_t buffer_size) {
++#ifdef __wasm64__
++  // Kernel text is a wasm module and cannot be replaced through linear RAM.
++  return ZX_ERR_NOT_SUPPORTED;
++#endif
++
+   if (!gBootOptions->enable_debugging_syscalls) {
+     return ZX_ERR_NOT_SUPPORTED;
+   }
+@@ -327,6 +332,11 @@ zx_status_t sys_system_mexec_payload_get(zx_handle_t resource, user_out_ptr<void
+ // zx_status_t zx_system_mexec
+ NO_ASAN zx_status_t sys_system_mexec(zx_handle_t resource, zx_handle_t kernel_vmo,
+                                      zx_handle_t bootimage_vmo) {
++#ifdef __wasm64__
++  // Kernel text is a wasm module and cannot be replaced through linear RAM.
++  return ZX_ERR_NOT_SUPPORTED;
++#endif
++
+   if (!gBootOptions->enable_debugging_syscalls) {
+     return ZX_ERR_NOT_SUPPORTED;
+   }
+diff --git a/zircon/kernel/lib/userabi/include/lib/userabi/userboot.h b/zircon/kernel/lib/userabi/include/lib/userabi/userboot.h
+index 65a4d44c..a96963b3 100644
+--- a/zircon/kernel/lib/userabi/include/lib/userabi/userboot.h
++++ b/zircon/kernel/lib/userabi/include/lib/userabi/userboot.h
+@@ -37,7 +37,7 @@ enum HandleIndex : uint32_t {
+   kIrqResource,
+ #if __x86_64__
+   kIoportResource,
+-#elif __aarch64__
++#elif __aarch64__ || defined(__wasm64__)
+   kSmcResource,
+ #endif
+   kSystemResource,
+diff --git a/zircon/kernel/lib/userabi/resource.cc b/zircon/kernel/lib/userabi/resource.cc
+index fb17d568..a8aa6e2a 100644
+--- a/zircon/kernel/lib/userabi/resource.cc
++++ b/zircon/kernel/lib/userabi/resource.cc
+@@ -46,7 +46,7 @@ HandleOwner get_resource_handle(zx_rsrc_kind_t kind) {
+     case ZX_RSRC_KIND_IRQ:
+ #if ARCH_X86
+     case ZX_RSRC_KIND_IOPORT:
+-#elif ARCH_ARM64
++#elif ARCH_ARM64 || defined(__wasm64__)
+     case ZX_RSRC_KIND_SMC:
+ #endif
+     case ZX_RSRC_KIND_SYSTEM:
+diff --git a/zircon/kernel/lib/userabi/userboot.cc b/zircon/kernel/lib/userabi/userboot.cc
+index 94360f33..cf29400f 100644
+--- a/zircon/kernel/lib/userabi/userboot.cc
++++ b/zircon/kernel/lib/userabi/userboot.cc
+@@ -338,7 +338,7 @@ void userboot_init() {
+ #if ARCH_X86
+   handles[userboot::kIoportResource] = get_resource_handle(ZX_RSRC_KIND_IOPORT).release();
+   ASSERT(handles[userboot::kIoportResource]);
+-#elif ARCH_ARM64
++#elif ARCH_ARM64 || defined(__wasm64__)
+   handles[userboot::kSmcResource] = get_resource_handle(ZX_RSRC_KIND_SMC).release();
+   ASSERT(handles[userboot::kSmcResource]);
+ #endif
 diff --git a/zircon/kernel/lib/userabi/vdso.cc b/zircon/kernel/lib/userabi/vdso.cc
 index 5bb0a131..e5cea3c4 100644
 --- a/zircon/kernel/lib/userabi/vdso.cc
@@ -1673,6 +2279,57 @@ index 5bb0a131..e5cea3c4 100644
    // Fixed-size instructions.  Use 'brk #1' (what __builtin_trap() emits).
    using Insn = uint32_t;
    static constexpr Insn kTrapFill = 0xd4200020;
+diff --git a/zircon/kernel/object/handle.cc b/zircon/kernel/object/handle.cc
+index 5fcb48df..d20e55ef 100644
+--- a/zircon/kernel/object/handle.cc
++++ b/zircon/kernel/object/handle.cc
+@@ -75,7 +75,7 @@ uint32_t HandleValueToIndex(uint32_t value) { return value & kHandleIndexMask; }
+ 
+ HandleTableArena gHandleTableArena;
+ 
+-void Handle::Init() { gHandleTableArena.arena_.Init("handles", kMaxHandleCount); }
++void Handle::Init() { ASSERT(gHandleTableArena.arena_.Init("handles", kMaxHandleCount) == ZX_OK); }
+ 
+ void Handle::set_handle_table_id(zx_koid_t pid) {
+   handle_table_id_.store(pid, ktl::memory_order_relaxed);
+diff --git a/zircon/kernel/phys/include/phys/handoff-ptr.h b/zircon/kernel/phys/include/phys/handoff-ptr.h
+index f2004704..6bbd2351 100644
+--- a/zircon/kernel/phys/include/phys/handoff-ptr.h
++++ b/zircon/kernel/phys/include/phys/handoff-ptr.h
+@@ -122,6 +122,9 @@ class PhysHandoffPtr {
+   using Traits = PhysHandoffPtrTraits<T, Encoding>;
+ 
+   friend class HandoffPrep;
++#ifdef __wasm64__
++  friend class WasmHandoff;
++#endif
+ 
+   typename Traits::ExportType ptr_{};
+ };
+@@ -153,6 +156,9 @@ class PhysHandoffSpan {
+ 
+  private:
+   friend class HandoffPrep;
++#ifdef __wasm64__
++  friend class WasmHandoff;
++#endif
+ 
+   PhysHandoffPtr<T, Encoding, Lifetime> ptr_;
+   size_t size_ = 0;
+diff --git a/zircon/kernel/top/handoff.cc b/zircon/kernel/top/handoff.cc
+index 1a4898e5..44edae10 100644
+--- a/zircon/kernel/top/handoff.cc
++++ b/zircon/kernel/top/handoff.cc
+@@ -154,6 +154,9 @@ HandleOwner CreateStubVmoHandle() {
+ 
+ template <>
+ void* PhysHandoffPtrImportPhysAddr<PhysHandoffPtrEncoding::PhysAddr>(uintptr_t ptr) {
++  #ifdef __wasm64__
++  if (ptr == 0) return nullptr;
++#endif
+   return paddr_to_physmap(ptr);
+ }
+ 
 diff --git a/zircon/kernel/top/main.cc b/zircon/kernel/top/main.cc
 index 95cc9ab4..bf655ac3 100644
 --- a/zircon/kernel/top/main.cc
@@ -1716,6 +2373,92 @@ index 2ef09b9f..d2cdc536 100644
  
      vaddr_t base() const;
      size_t size() const;
+diff --git a/zircon/kernel/vm/include/vm/physmap.h b/zircon/kernel/vm/include/vm/physmap.h
+index 19e57e34..0cb91ba8 100644
+--- a/zircon/kernel/vm/include/vm/physmap.h
++++ b/zircon/kernel/vm/include/vm/physmap.h
+@@ -16,9 +16,18 @@
+ // how much to map but it's usually a fairly large chunk at the base of the kernel
+ // address space.
+ 
++#ifdef __wasm64__
++// The static image and initial stack precede the PMM arena in linear memory.
++extern char __heap_base[];
++#define WASM_ALLOC_BASE ((((uintptr_t)__heap_base) + PAGE_MASK) & ~PAGE_MASK)
++#define PHYSMAP_BASE PAGE_SIZE
++#define PHYSMAP_BASE_PHYS PHYSMAP_BASE
++#define PHYSMAP_SIZE ((__builtin_wasm_memory_size(0) << 16) - PHYSMAP_BASE)
++#else
+ #define PHYSMAP_BASE (KERNEL_ASPACE_BASE)
+ #define PHYSMAP_SIZE (ARCH_PHYSMAP_SIZE)
+ #define PHYSMAP_BASE_PHYS (0)
++#endif
+ 
+ #ifndef __ASSEMBLER__
+ 
+@@ -36,11 +45,7 @@ static inline bool is_physmap_addr(const void* addr) {
+ }
+ 
+ static inline bool is_physmap_phys_addr(paddr_t pa) {
+-  return (
+-#if PHYSMAP_BASE_PHYS != 0
+-      pa >= PHYSMAP_BASE_PHYS &&
+-#endif
+-      pa - PHYSMAP_BASE_PHYS < PHYSMAP_SIZE);
++  return pa >= PHYSMAP_BASE_PHYS && pa - PHYSMAP_BASE_PHYS < PHYSMAP_SIZE;
+ }
+ 
+ // physical to virtual, returning pointer in the big kernel map
+diff --git a/zircon/kernel/vm/include/vm/tri_page_storage.h b/zircon/kernel/vm/include/vm/tri_page_storage.h
+index 0472dcab..631e36a2 100644
+--- a/zircon/kernel/vm/include/vm/tri_page_storage.h
++++ b/zircon/kernel/vm/include/vm/tri_page_storage.h
+@@ -125,11 +125,10 @@ class VmTriPageStorage final : public VmCompressedStorage {
+   static constexpr uint64_t kRefTagShift = CompressedRef::kAlignBits;
+   static constexpr uint64_t kRefTagBits = 2;
+   static constexpr uint64_t kRefPageShift = kRefTagShift + kRefTagBits;
+-  static constexpr uint64_t kRefHighBits = BIT_MASK(kRefPageShift)
++  static constexpr uint64_t kRefHighMask = BIT_MASK(kRefPageShift)
+                                            << ((sizeof(uint64_t) * 8) - kRefPageShift);
+-  // Check that all pointers in the kernel region, that is any value >KERNEL_ASPACE_BASE, will have
+-  // the high bits always set.
+-  static_assert((KERNEL_ASPACE_BASE & kRefHighBits) == kRefHighBits);
++  static constexpr uint64_t kRefHighBits = KERNEL_ASPACE_BASE & kRefHighMask;
++  static_assert(((KERNEL_ASPACE_BASE + (KERNEL_ASPACE_SIZE - 1)) & kRefHighMask) == kRefHighBits);
+   // Check that there are enough tag bits to encode all the possible PageSlots
+   static_assert(1ul << kRefTagBits >= static_cast<uint64_t>(PageSlot::NumSlots));
+ 
+diff --git a/zircon/kernel/vm/include/vm/vm.h b/zircon/kernel/vm/include/vm/vm.h
+index ece3202c..a111e905 100644
+--- a/zircon/kernel/vm/include/vm/vm.h
++++ b/zircon/kernel/vm/include/vm/vm.h
+@@ -58,7 +58,11 @@ static_assert(KERNEL_ASPACE_BASE + (KERNEL_ASPACE_SIZE - 1) > KERNEL_ASPACE_BASE
+ static_assert(USER_ASPACE_BASE + (USER_ASPACE_SIZE - 1) > USER_ASPACE_BASE, "");
+ 
+ // linker script provided variables for various virtual kernel addresses
++#ifdef __wasm64__
++extern const char __executable_start[] __asm__("__global_base");
++#else
+ extern const char __executable_start[];
++#endif
+ extern const char __code_start[];
+ extern const char __code_end[];
+ extern const char __rodata_start[];
+@@ -77,7 +81,14 @@ extern vm_page_t* zero_page;
+ // return the physical address corresponding to _start
+ static inline paddr_t get_kernel_base_phys() { return kernel_base_phys; }
+ 
++#ifdef __wasm64__
++extern char __heap_base[];
++static inline size_t get_kernel_size() {
++  return ROUNDUP((uintptr_t)__heap_base, PAGE_SIZE) - (uintptr_t)__executable_start;
++}
++#else
+ static inline size_t get_kernel_size() { return _end - __executable_start; }
++#endif
+ 
+ // return a pointer to the zero page
+ static inline vm_page_t* vm_get_zero_page(void) { return zero_page; }
 diff --git a/zircon/kernel/vm/kstack.cc b/zircon/kernel/vm/kstack.cc
 index e36c710a..5bd3d45a 100644
 --- a/zircon/kernel/vm/kstack.cc
@@ -1783,6 +2526,65 @@ index e36c710a..5bd3d45a 100644
    if (main_map_.vmar_) {
      LTRACEF("removing vmar at at %#" PRIxPTR "\n", main_map_.vmar_->base());
      zx_status_t status = main_map_.vmar_->Destroy();
+diff --git a/zircon/kernel/vm/vm.cc b/zircon/kernel/vm/vm.cc
+index 637d5084..6c14cdff 100644
+--- a/zircon/kernel/vm/vm.cc
++++ b/zircon/kernel/vm/vm.cc
+@@ -49,6 +49,14 @@ paddr_t kernel_base_phys;
+ // and elsewhere
+ namespace {
+ const ktl::array _kernel_regions = {
++#ifdef __wasm64__
++    kernel_region{
++        .name = "kernel_linear_image",
++        .base = reinterpret_cast<vaddr_t>(__executable_start),
++        .size = get_kernel_size(),
++        .arch_mmu_flags = ARCH_MMU_FLAG_PERM_READ | ARCH_MMU_FLAG_PERM_WRITE,
++    },
++#else
+     kernel_region{
+         .name = "kernel_code",
+         .base = (vaddr_t)__code_start,
+@@ -73,6 +81,7 @@ const ktl::array _kernel_regions = {
+         .size = ROUNDUP((uintptr_t)_end - (uintptr_t)__data_start, PAGE_SIZE),
+         .arch_mmu_flags = ARCH_MMU_FLAG_PERM_READ | ARCH_MMU_FLAG_PERM_WRITE,
+     },
++#endif
+ };
+ }  // namespace
+ const ktl::span<const kernel_region> kernel_regions{_kernel_regions};
+@@ -81,6 +90,13 @@ namespace {
+ 
+ // Declare storage for vmars that make up the statically known initial kernel regions. These are
+ // used to roughly sketch out and reserve portions of the kernel's aspace before we have the heap.
++#ifdef __wasm64__
++// The static image has its own VMAR inside the linear physical mapping.
++const uintptr_t mapped_ram_base = WASM_ALLOC_BASE;
++#else
++constexpr uintptr_t mapped_ram_base = PHYSMAP_BASE;
++#endif
++size_t mapped_ram_size() { return PHYSMAP_BASE + PHYSMAP_SIZE - mapped_ram_base; }
+ lazy_init::LazyInit<VmAddressRegion> kernel_physmap_vmar;
+ lazy_init::LazyInit<VmAddressRegion> kernel_image_vmar;
+ 
+@@ -100,7 +116,7 @@ void vm_init_preheap_vmars() {
+   // the object to get destroyed.
+   fbl::RefPtr<VmAddressRegion> vmar =
+       fbl::AdoptRef<VmAddressRegion>(&kernel_physmap_vmar.Initialize(
+-          *root_vmar, PHYSMAP_BASE, PHYSMAP_SIZE, kKernelVmarFlags, "physmap vmar"));
++          *root_vmar, mapped_ram_base, mapped_ram_size(), kKernelVmarFlags, "physmap vmar"));
+   {
+     Guard<CriticalMutex> guard(kernel_physmap_vmar->lock());
+     kernel_physmap_vmar->Activate();
+@@ -185,7 +201,7 @@ void vm_init() {
+ 
+   // Finishing reserving the physmap
+   zx_status_t status = kernel_physmap_vmar->ReserveSpace(
+-      "physmap", PHYSMAP_BASE, PHYSMAP_SIZE, ARCH_MMU_FLAG_PERM_READ | ARCH_MMU_FLAG_PERM_WRITE);
++      "physmap", mapped_ram_base, mapped_ram_size(), ARCH_MMU_FLAG_PERM_READ | ARCH_MMU_FLAG_PERM_WRITE);
+   ASSERT(status == ZX_OK);
+ 
+   cmpct_set_fill_on_alloc_threshold(gBootOptions->alloc_fill_threshold);
 diff --git a/zircon/system/public/zircon/compiler.h b/zircon/system/public/zircon/compiler.h
 index a34dafb5..4f3f6091 100644
 --- a/zircon/system/public/zircon/compiler.h

@@ -9,7 +9,7 @@ rev=$1
 paths=(zircon/kernel zircon/system/public zircon/system/ulib
   zircon/third_party/lib zircon/third_party/ulib/cksum zircon/third_party/ulib/lz4 sdk/lib/iob zircon/vdso zircon/tools/zither
   sdk/lib/stdcompat sdk/lib/fit sdk/lib/fidl/cpp/wire/include sdk/lib/zbi-format
-  src/performance/lib/fxt src/lib/zbitl src/lib/elfldltl src/zircon/lib
+  build/testing/boot_tests src/lib/llvm-profdata src/performance/lib/fxt src/lib/zbitl src/lib/elfldltl src/zircon/lib
   src/lib/fxl/strings src/lib/fxl/third_party/icu tools/fidl/fidlc/src tools/fidl/fidlc/cmd
   tools/fidl/lib/fidlgen tools/fidl/lib/fidlgen_cpp tools/lib/color tools/lib/logger
   tools/lib/flagmisc tools/lib/isatty)

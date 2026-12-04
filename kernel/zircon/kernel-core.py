@@ -30,7 +30,7 @@ if not libcxx or not (Path(libcxx) / "__config").exists():
     sys.exit("Set LIBCXX_INCLUDE to LLVM 19's libc++ include/c++/v1 directory")
 
 sources = """
-arch/wasm64/cpu.cc arch/wasm64/aspace.cc arch/wasm64/thread.cc arch/wasm64/switch.S arch/wasm64/user-copy.cc
+arch/wasm64/multi3.c arch/wasm64/boot.cc arch/wasm64/cpu.cc arch/wasm64/aspace.cc arch/wasm64/thread.cc arch/wasm64/switch.S arch/wasm64/user-copy.cc
 arch/wasm64/user.cc arch/wasm64/platform.cc arch/wasm64/debugger.cc arch/wasm64/user-loop.S arch/arm64/restricted.cc top/init.cc top/main.cc top/handoff.cc
 kernel/thread.cc kernel/scheduler.cc kernel/event.cc kernel/mutex.cc kernel/percpu.cc
 kernel/restricted.cc kernel/restricted_state.cc
@@ -45,25 +45,45 @@ lib/crypto/boringssl/zircon-mem.c
 ../../third_party/boringssl/src/crypto/chacha/chacha.c
 ../../third_party/boringssl/src/crypto/fipsmodule/sha/sha256.c
 ../../third_party/lz4/lib/lz4.c
-../system/ulib/affine/ratio.cc ../system/ulib/concurrent/copy.cc
+../system/ulib/explicit-memory/bytes.c ../system/ulib/affine/ratio.cc ../system/ulib/concurrent/copy.cc
 ../system/ulib/pretty/sizes.cc ../system/ulib/pretty/hexdump.cc
 vm/compression.cc vm/lz4_compressor.cc vm/vm_mapping.cc
 lib/libc/string/memcpy.c lib/libc/string/memset.c lib/libc/string/strlen.c
 lib/libc/string/strcmp.c lib/libc/string/strlcpy.c lib/libc/string/strnlen.c
 lib/heap/heap_wrapper.cc lib/heap/cmpctmalloc/cmpctmalloc.cc lib/userabi/userboot.cc lib/syscalls/channel.cc lib/syscalls/syscalls.cc lib/userabi/vdso.cc
 """.split()
-# Build each pinned machine-independent production source_set, excluding optional
-# hypervisor objects until this platform has a guest-physical address space.
+# Build each pinned machine-independent production source_set.
 for area in ("kernel", "vm", "object"):
     gn = (kernel / area / "BUILD.gn").read_text()
     source_set = re.search(r"\bsources = \[(.*?)\]", gn, re.S).group(1)
     for name in re.findall(r'"([a-z_0-9]+\.cc)"', source_set):
-        if name not in ("guest_dispatcher.cc", "vcpu_dispatcher.cc"):
-            sources.append(f"{area}/{name}")
+        sources.append(f"{area}/{name}")
 sources += [f"lib/syscalls/{name}.cc" for name in (
     "clock", "debug", "exceptions", "fifo", "futex", "handle_ops", "iob", "object",
     "object_wait", "pager", "port", "profile", "resource", "restricted", "sampler",
     "socket", "stream", "system", "task", "timer", "vmar", "vmo", "zircon")]
+sources += """
+lib/backtrace/backtrace.cc arch/wasm64/version.cc lib/crashlog/crashlog.cc lib/crashlog/panic_buffer.cc
+../../src/lib/llvm-profdata/llvm-profdata.cc lib/console/console.cc
+lib/instrumentation/vmo.cc lib/instrumentation/profile.cc lib/instrumentation/sancov.cc
+dev/iommu/dummy/dummy_iommu.cc dev/pdev/interrupt/interrupt.cc dev/pdev/hw_watchdog/hw_watchdog.cc
+lib/syscalls/hypervisor.cc lib/libc/string/strchr.c lib/libc/strtol.cc lib/libc/strtoul.cc
+../system/ulib/uart/parse.cc lib/io/console.cc lib/mtrace/mtrace.cc lib/ktl/stub-new.cc lib/persistent-debuglog/persistent-debuglog.cc
+lib/crypto/entropy/collector.cc lib/crypto/entropy/hw_rng_collector.cc lib/crypto/entropy/quality_test.cc
+platform/halt_helper.cc platform/hw_reboot_reason.cc phys/lib/memalloc/range.cc
+lib/root_resource_filter/root_resource_filter.cc lib/thread_sampler/thread_sampler.cc
+top/debug.cc lib/userabi/resource.cc lib/userabi/rodso.cc lib/heap/cxx_allocator.cc
+lib/debuglog/debuglog.cc lib/ktrace/ktrace.cc lib/lockup_detector/lockup_detector.cc
+lib/object_cache/object_cache.cc lib/wake-vector/wake-vector.cc
+lib/kconcurrent/seqlock.cc lib/instrumentation/kernel-mapped-vmo.cc
+lib/power-management/energy-model.cc lib/power-management/power-state.cc
+lib/power-management/kernel-registry.cc lib/power-management/port-power-level-controller.cc
+lib/syscalls/ddk.cc lib/syscalls/ddk_pci.cc lib/syscalls/test.cc
+lib/libc/abort.cc lib/libc/ctype.cc lib/libc/cxa_pure_virtual.cc lib/libc/fprintf.cc
+lib/libc/printf.cc lib/libc/rand.cc lib/libc/snprintf.cc lib/libc/string-file.cc
+lib/libc/string/memchr.c lib/libc/string/memcmp.c lib/libc/string/memmove.c
+lib/libc/string/strncmp.c ../system/ulib/region-alloc/region-alloc.cc
+""".split()
 sources = list(dict.fromkeys(sources))
 with tempfile.TemporaryDirectory(dir=out) as tmp:
     build = Path(tmp)
@@ -102,9 +122,11 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
             continue
         includes.append(path)
     includes.append(kernel / "lib/arch/include")
-    flags = ["--target=wasm64-unknown-unknown", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+    boot_test = (src / "build/testing/boot_tests/boot_test.gni").read_text()
+    success = re.search(r'boot_test_success_string\s*=\s*("[^"]+")', boot_test).group(1)
+    flags = [f"-DBOOT_TEST_SUCCESS_STRING={success}", "-DHAVE_SANCOV=0", "-DHAVE_LLVM_PROFDATA=0","--target=wasm64-unknown-unknown", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
              "-fno-threadsafe-statics", "-fno-c++-static-destructors", "-std=c++20", "-nostdinc++", "-Os", "-DLK_DEBUGLEVEL=1",
-             "-mexception-handling", "-D_KERNEL=1", "-DSMP_MAX_CPUS=1", "-DMAX_CPUS=1", "-DWITH_FRAME_POINTERS=1",
+             "-mexception-handling", "-DTARGET_PERSISTENT_DEBUGLOG_SIZE=0", "-D_KERNEL=1", "-DSMP_MAX_CPUS=1", "-DMAX_CPUS=1", "-DWITH_FRAME_POINTERS=1",
              "-DFUTEX_BLOCK_TRACING_ENABLED=0", "-DEXPERIMENTAL_THREAD_SAMPLER_ENABLED=0",
              "-DJTRACE_TARGET_BUFFER_SIZE=0", "-DMMU_GUEST_SIZE_SHIFT=36",
              "-Wno-gnu-string-literal-operator-template", "-Wno-deprecated-declarations",
@@ -116,6 +138,8 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     def compile_one(name):
         obj = build / (name.replace("../", "up-").replace("/", "-") + ".o")
         opts = flags
+        if name == "arch/wasm64/boot.cc":
+            opts = [*opts, "--embed-dir=" + str(build)]
         if name.endswith(".c"):
             opts = [f for f in flags if f not in ("-std=c++20", "-nostdinc++", "-fno-rtti")]
             opts += ["-x", "c", "-std=gnu17"]

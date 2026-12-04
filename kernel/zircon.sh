@@ -1,16 +1,33 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
-# Build the early console bring-up target without syncing Fuchsia's dependency tree.
+# Build Zircon on wasm64 from a sparse, pinned Fuchsia source tree.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 rev=f05013a0637600fff5c29ad1d5402e563925e54a
 cache="$root/vendor/src/zircon-f25"
 out="$root/vendor/build/zircon"
 case "${1:-}" in
-  kernel-core) exec bash "$root/kernel/zircon/kernel-core.sh" "$rev" ;;
+  kernel|kernel-core)
+    bash "$root/kernel/zircon/kernel-core.sh" "$rev"
+    if [[ $1 == kernel-core ]]; then exit 0; fi
+    if [[ ! -f "$root/zig-out/lib/libkwemu.a" ]]; then (cd "$root" && zig build); fi
+    ld=${WASM_LD:-wasm-ld}
+    if [[ $(uname -s) == Darwin ]]; then ld=${WASM_LD:-$(brew --prefix lld@22)/bin/wasm-ld}; fi
+    build=$(mktemp -d "$out/link.XXXXXX")
+    trap 'rm -rf "$build"' EXIT
+    "$ld" -mwasm64 --import-memory --global-base=65536 --export=_start \
+      --export=wasm_host_irqs --export=ret_from_fork --export=__heap_base \
+      --whole-archive "$out/libzircon-core.a" --no-whole-archive "$root/zig-out/lib/libkwemu.a" \
+      -o "$build/zircon.wasm"
+    mv "$build/zircon.wasm" "$out/"
+    exit 0 ;;
+
+  terminal-zbi)
+    mkdir -p "$out"
+    exec python3 "$root/kernel/zircon/userboot-files.py" --terminal "$out/terminal.zbi" ;;
   early-console|restricted-check|elf-check|userboot-entry) ;;
-  *) echo "usage: $0 kernel-core|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
+  *) echo "usage: $0 kernel|kernel-core|terminal-zbi|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
 esac
 mkdir -p "$cache/lk" "$out"
 build=$(mktemp -d "$out/build.XXXXXX")

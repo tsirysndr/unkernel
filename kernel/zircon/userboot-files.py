@@ -13,6 +13,7 @@ import zlib
 
 # terminal.qemu-arm64 25.20241125.0.1100, at the zircon.sh source revision.
 URL = "https://storage.googleapis.com/fuchsia-public-artifacts-release/builds/8725468970692900801/images/fuchsia.zbi"
+IMAGE_SHA256 = "e5a5c90b41a0ec007a70b72ca59d616e9002577c7f690e6df69e0ead9bbcc788"
 OFFSET, LENGTH = 256040, 1625643
 FILES = {
     "userboot": "e3c84379b14e8e81ff94029c5223913ca3af8e9865a64c2064a21f8b3ec72e69",
@@ -74,5 +75,29 @@ def main(cache, build):
                 end = max(end, offset + size)
         (build / f"{name}.load").write_bytes(data[:end])
 
+def terminal_image(dest):
+    def valid(path):
+        if not path.is_file():
+            return False
+        with path.open("rb") as image:
+            digest = hashlib.sha256()
+            for block in iter(lambda: image.read(1 << 20), b""):
+                digest.update(block)
+            return digest.hexdigest() == IMAGE_SHA256
+
+    if valid(dest):
+        return
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        download = Path(temp) / "fuchsia.zbi"
+        subprocess.run(["curl", "-fsSL", "--retry", "2", "--max-filesize", "22000000",
+                        "-o", download, URL], check=True)
+        if not valid(download):
+            raise ValueError("F25 terminal ZBI checksum mismatch")
+        os.replace(download, dest)
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    if sys.argv[1] == "--terminal":
+        terminal_image(Path(sys.argv[2]))
+    else:
+        main(Path(sys.argv[1]), Path(sys.argv[2]))
