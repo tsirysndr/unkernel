@@ -85,13 +85,23 @@ async fn welcome(headers: HeaderMap) -> Response {
         });
 
     let summary = status().await;
+    let rex_url = "https://www.superlogical.com/rex";
+    let message = MESSAGE.replacen(
+        "Rex Server",
+        &if html {
+            format!(r#"<a href="{rex_url}">Rex</a> Server"#)
+        } else {
+            format!("Rex Server ({rex_url})")
+        },
+        1,
+    );
     let body = if html {
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
 <link rel="stylesheet" href="/welcome.css"></head>
 <body><main><pre><span class="accent">{LOGO}</span>
 
-{MESSAGE}Connect with <span class="accent">{SSH_COMMAND}</span>
+{message}Connect with <span class="accent">{SSH_COMMAND}</span>
 For NixOS, use <span class="accent">{NIXOS_COMMAND}</span>
 {GUESTS}{INVITE} <a href="{DISCORD}">Discord</a>.</pre></main>
 <footer aria-label="Public cluster allocations"><strong class="mode">CLUSTER</strong><span id="stats">{summary}</span></footer>
@@ -123,7 +133,7 @@ setInterval(async () => {{
 </script></body></html>"#)).into_response()
     } else {
         format!(
-            "{LOGO}\n\n{MESSAGE}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}{INVITE} Discord at {DISCORD}\n\nCLUSTER  {summary}\n"
+            "{LOGO}\n\n{message}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}{INVITE} Discord at {DISCORD}\n\nCLUSTER  {summary}\n"
         )
         .into_response()
     };
