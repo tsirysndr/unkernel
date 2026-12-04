@@ -31,8 +31,14 @@ static void login_session(int fd, struct winsize size)
 	if (pid == 0) {
 		close(fd);
 		signal(SIGPIPE, SIG_DFL);
+#if defined(__OpenBSD__)
+		/* login otherwise takes TERM from the generic network tty entry. */
+		char *env[] = { "TERM=xterm-256color", NULL };
+		execle("/usr/bin/login", "login", "-p", (char *)NULL, env);
+#else
 		setenv("TERM", "xterm-256color", 1);
 		execl("/usr/bin/login", "login", (char *)NULL);
+#endif
 		_exit(127);
 	}
 	unsigned char opened[HDR + 14] = { T_OPENED, 0, 14, 0 };
