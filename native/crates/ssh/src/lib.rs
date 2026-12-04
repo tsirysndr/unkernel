@@ -127,6 +127,7 @@ pub async fn serve(o: Options) -> Result<()> {
     let memory = |guest: &str| {
         o.memory_mib.unwrap_or(match guest {
             "freebsd" | "openbsd" => 1024,
+            "zircon" => 1920,
             "xnu" => 2048,
             _ => 256,
         })
