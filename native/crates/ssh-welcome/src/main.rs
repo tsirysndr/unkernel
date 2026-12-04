@@ -15,7 +15,7 @@ const LOGO: &str = r#"              __
 /____/____/_/ /_/"#;
 
 const MESSAGE: &str = r#"Welcome to unkernel sandbox! These free SSH sandboxes run real Linux and BSD kernels compiled to WebAssembly.
-Rex Server comes preinstalled in the Alpine, Debian, FreeBSD, and XNU guest images.
+Rex Server comes preinstalled in the Alpine, Debian, and FreeBSD guest images.
 Reconnect with the same SSH key and OS to return to your guest.
 
 "#;
