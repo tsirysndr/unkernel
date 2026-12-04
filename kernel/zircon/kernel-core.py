@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 src, out = map(Path, sys.argv[1:])
+cpus = 4 if os.environ.get("KW_ZIRCON_SMP") == "1" else 1
 kernel = src / "zircon/kernel"
 port = Path(__file__).resolve().parent
 cxx = os.environ.get("CXX")
@@ -84,6 +85,8 @@ lib/libc/printf.cc lib/libc/rand.cc lib/libc/snprintf.cc lib/libc/string-file.cc
 lib/libc/string/memchr.c lib/libc/string/memcmp.c lib/libc/string/memmove.c
 lib/libc/string/strncmp.c ../system/ulib/region-alloc/region-alloc.cc
 """.split()
+if cpus > 1:
+    sources.append("lib/lockup_detector/diagnostics.cc")
 sources = list(dict.fromkeys(sources))
 with tempfile.TemporaryDirectory(dir=out) as tmp:
     build = Path(tmp)
@@ -126,11 +129,13 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     success = re.search(r'boot_test_success_string\s*=\s*("[^"]+")', boot_test).group(1)
     flags = [f"-DBOOT_TEST_SUCCESS_STRING={success}", "-DHAVE_SANCOV=0", "-DHAVE_LLVM_PROFDATA=0","--target=wasm64-unknown-unknown", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
              "-fno-threadsafe-statics", "-fno-c++-static-destructors", "-std=c++20", "-nostdinc++", "-Os", "-DLK_DEBUGLEVEL=1",
-             "-mexception-handling", "-DTARGET_PERSISTENT_DEBUGLOG_SIZE=0", "-D_KERNEL=1", "-DSMP_MAX_CPUS=1", "-DMAX_CPUS=1", "-DWITH_FRAME_POINTERS=1",
+             "-mexception-handling", "-DTARGET_PERSISTENT_DEBUGLOG_SIZE=0", "-D_KERNEL=1", f"-DSMP_MAX_CPUS={cpus}", f"-DMAX_CPUS={cpus}", "-DWITH_FRAME_POINTERS=1",
              "-DFUTEX_BLOCK_TRACING_ENABLED=0", "-DEXPERIMENTAL_THREAD_SAMPLER_ENABLED=0",
              "-DJTRACE_TARGET_BUFFER_SIZE=0", "-DMMU_GUEST_SIZE_SHIFT=36",
              "-Wno-gnu-string-literal-operator-template", "-Wno-deprecated-declarations",
              "-Wno-missing-template-arg-list-after-template-kw"]
+    if cpus > 1:
+        flags.extend(["-matomics", "-mbulk-memory"])
     flags.extend("-I" + str(p) for p in includes)
     flags += ["-isystem", libcxx, "-idirafter", str(kernel / "lib/ktl/include-after"),
               "-idirafter", str(kernel / "lib/libc/include-after")]
@@ -155,11 +160,11 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         objects = list(pool.map(compile_one, sources))
     counters = build / "counter-layout.S"
-    counters.write_text(counter_assembly(bindir / "llvm-nm", objects))
+    counters.write_text(counter_assembly(bindir / "llvm-nm", objects, cpus))
     layout = build / "counter-layout.o"
-    subprocess.run([cxx or "clang++", "--target=wasm64-unknown-unknown", "-c", counters, "-o", layout],
+    subprocess.run([cxx or "clang++", "--target=wasm64-unknown-unknown", "-c", *(["-matomics", "-mbulk-memory"] if cpus > 1 else []), counters, "-o", layout],
                    check=True)
     objects.append(layout)
     archive = build / "libzircon-core.a"
     subprocess.run([bindir / "llvm-ar", "rcs", archive, *objects], check=True)
-    archive.replace(out / archive.name)
+    archive.replace(out / ("libzircon-smp.a" if cpus > 1 else archive.name))

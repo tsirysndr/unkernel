@@ -88,10 +88,10 @@ index e12db551..1c0eb12b 100644
    iframe_t iframe{};
 diff --git a/zircon/kernel/arch/wasm64/aspace.cc b/zircon/kernel/arch/wasm64/aspace.cc
 new file mode 100644
-index 00000000..98fdffd8
+index 00000000..e5a943f1
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/aspace.cc
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,328 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/aspace.h>
@@ -104,8 +104,25 @@ index 00000000..98fdffd8
 +constexpr uint64_t valid = 1, read = 2, write = 4, execute = 8, user = 16;
 +constexpr uint64_t accessed = 64, dirty = 128;
 +constexpr size_t page = 4096;
-+ArchVmAspace* current;
++ArchVmAspace* active_aspaces[SMP_MAX_CPUS];
++#define current active_aspaces[arch_curr_cpu_num()]
 +
++#if SMP_MAX_CPUS > 1
++// Each execution interval is bounded by kwemu's instruction budget or one
++// page of user copy. An odd sequence denotes a CPU using user translations.
++struct alignas(64) TranslationReader { uint64_t sequence; uint64_t generation; };
++TranslationReader readers[SMP_MAX_CPUS];
++uint64_t generation;
++void invalidate_remote() {
++  __atomic_add_fetch(&generation, 1, __ATOMIC_SEQ_CST);
++  for (unsigned i = 0; i < arch_max_num_cpus(); ++i) {
++    const auto seq = __atomic_load_n(&readers[i].sequence, __ATOMIC_SEQ_CST);
++    if (seq & 1) {
++      while (__atomic_load_n(&readers[i].sequence, __ATOMIC_SEQ_CST) == seq) {}
++    }
++  }
++}
++#endif
 +uint64_t* table(paddr_t pa) {
 +  return reinterpret_cast<uint64_t*>(wasm_boot_cpu()->phys_base + pa);
 +}
@@ -128,6 +145,22 @@ index 00000000..98fdffd8
 +  pmm_free_page(paddr_to_vm_page(addr));
 +}
 +}
++
++#if SMP_MAX_CPUS > 1
++void wasm_user_access_begin() {
++  auto& reader = readers[arch_curr_cpu_num()];
++  __atomic_add_fetch(&reader.sequence, 1, __ATOMIC_SEQ_CST);
++  const uint64_t version = __atomic_load_n(&generation, __ATOMIC_SEQ_CST);
++  if (reader.generation != version) {
++    reader.generation = version;
++    if (current) current->RefreshUnified();
++    kw_flush_tlb_all(wasm_boot_cpu());
++  }
++}
++void wasm_user_access_end() {
++  __atomic_add_fetch(&readers[arch_curr_cpu_num()].sequence, 1, __ATOMIC_SEQ_CST);
++}
++#endif
 +
 +ArchVmAspace::ArchVmAspace(vaddr_t base, size_t size, uint flags, page_alloc_fn_t alloc)
 +    : base_(base), size_(size), flags_(flags), alloc_(alloc) {}
@@ -173,8 +206,17 @@ index 00000000..98fdffd8
 +  // Every process owns a root. The lower-level tables remain owned by the
 +  // restricted and shared aspaces, whose lifetimes VmAspace holds.
 +  const size_t split = shared_->base_ >> 39;
++#if SMP_MAX_CPUS > 1
++  // Root entries are installed once and live until their owning aspace dies.
++  for (size_t i = 0; i < 512; ++i) {
++    auto* owner = i < split ? restricted_ : shared_;
++    const auto entry = __atomic_load_n(&table(owner->tt_phys_)[i], __ATOMIC_ACQUIRE);
++    if (entry) __atomic_store_n(&table(tt_phys_)[i], entry, __ATOMIC_RELEASE);
++  }
++#else
 +  memcpy(table(tt_phys_), table(restricted_->tt_phys_), split * sizeof(uint64_t));
 +  memcpy(table(tt_phys_) + split, table(shared_->tt_phys_) + split, page - split * sizeof(uint64_t));
++#endif
 +}
 +
 +void ArchVmAspace::DisableUpdates() {
@@ -203,7 +245,7 @@ index 00000000..98fdffd8
 +      }
 +      zx_status_t status = AllocTable(&pa);
 +      if (status != ZX_OK) return status;
-+      node = ppn(pa) | valid;
++      __atomic_store_n(&node, ppn(pa) | valid, __ATOMIC_RELEASE);
 +      if (shift == 39 && current && (current->shared_ == this || current->restricted_ == this))
 +        table(current->tt_phys_)[(va >> shift) & 511] = node;
 +    } else {
@@ -215,6 +257,9 @@ index 00000000..98fdffd8
 +}
 +
 +void ArchVmAspace::Flush(vaddr_t start, size_t count) {
++#if SMP_MAX_CPUS > 1
++  if (count && !(flags_ & ARCH_ASPACE_FLAG_KERNEL)) invalidate_remote();
++#endif
 +  if (current && (this == current || this == current->shared_ || this == current->restricted_))
 +    kw_flush_tlb_range(wasm_boot_cpu(), start, start + count * page);
 +}
@@ -369,6 +414,9 @@ index 00000000..98fdffd8
 +
 +void ArchVmICacheConsistencyManager::SyncAddr(vaddr_t, size_t len) { dirty_ |= len != 0; }
 +void ArchVmICacheConsistencyManager::Finish() {
++#if SMP_MAX_CPUS > 1
++  if (dirty_) invalidate_remote();
++#endif
 +  if (dirty_) kw_flush_tlb_all(wasm_boot_cpu());
 +  dirty_ = false;
 +}
@@ -520,10 +568,10 @@ index 00000000..8d1a9e03
 +}
 diff --git a/zircon/kernel/arch/wasm64/cpu.cc b/zircon/kernel/arch/wasm64/cpu.cc
 new file mode 100644
-index 00000000..ded01f61
+index 00000000..3f9ad070
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/cpu.cc
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,120 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/arch_ops.h>
@@ -535,8 +583,9 @@ index 00000000..ded01f61
 +#include <lib/arch/intrin.h>
 +
 +class Thread;
-+Thread* wasm_current_thread;
-+WasmCpu wasm_cpu{.ints_disabled = true};
++Thread* wasm_threads[SMP_MAX_CPUS];
++WasmCpu wasm_cpus[SMP_MAX_CPUS]{{.ints_disabled = true}};
++unsigned wasm_cpu_count_online = 1;
 +
 +extern "C" __attribute__((import_module("wasi_snapshot_preview1"), import_name("clock_time_get")))
 +uint32_t wasm_clock_time_get(uint32_t id, uint64_t precision, uint32_t address);
@@ -550,14 +599,18 @@ index 00000000..ded01f61
 +}
 +
 +bool arch_spin_trylock(arch_spin_lock_t* lock) {
-+  if (__atomic_exchange_n(&lock->value, 1, __ATOMIC_ACQUIRE)) return true;
++  unsigned long available = 0;
++  if (!__atomic_compare_exchange_n(&lock->value, &available, wasm_cpu_index + 1, false,
++                                   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return true;
 +  ++wasm_cpu.num_spinlocks;
 +  return false;
 +}
 +
 +void arch_spin_lock_non_instrumented(arch_spin_lock_t* lock) {
-+  // With a single CPU the current owner cannot progress while we spin.
-+  if (arch_spin_trylock(lock)) __builtin_trap();
++  while (arch_spin_trylock(lock)) {
++    if (arch_spin_lock_held(lock)) __builtin_trap();
++    arch::Yield();
++  }
 +}
 +
 +void arch_spin_lock_trace_instrumented(arch_spin_lock_t* lock, spin_tracing::EncodedLockId) {
@@ -585,22 +638,52 @@ index 00000000..ded01f61
 +
 +#include <arch/kwcpu.h>
 +namespace {
-+alignas(16) unsigned char emulator[KW_CPU_SIZE];
++alignas(16) unsigned char emulator[SMP_MAX_CPUS][KW_CPU_SIZE];
 +}
-+kw_cpu* wasm_boot_cpu() { return reinterpret_cast<kw_cpu*>(emulator); }
++kw_cpu* wasm_boot_cpu() { return reinterpret_cast<kw_cpu*>(emulator[wasm_cpu_index]); }
 +
 +void arch_early_init() {
++#if SMP_MAX_CPUS > 1
++  extern unsigned wasm_host_count();
++  wasm_cpu_count_online = __builtin_elementwise_min((unsigned)SMP_MAX_CPUS, wasm_host_count());
++#endif
 +  if (kw_abi_version() != KW_ABI_VERSION) __builtin_trap();
 +  kw_cpu_init(wasm_boot_cpu());
 +}
 +void arch_setup_percpu(cpu_num_t cpu, percpu* data) {
-+  if (cpu != 0) __builtin_trap();
-+  wasm_cpu.high_level_percpu = data;
++  wasm_cpus[cpu].high_level_percpu = data;
 +}
 +
 +extern "C" void arch_zero_page(void* address) { memset(address, 0, PAGE_SIZE); }
 +
-+void arch_init() { lk_init_secondary_cpus(0); }
++#if SMP_MAX_CPUS > 1
++#include <kernel/thread.h>
++#include <lk/init.h>
++#include <arch/mp.h>
++static Thread bootstrap[SMP_MAX_CPUS - 1];
++extern "C" __attribute__((import_module("unkernel"), import_name("wasm_cpu_count"))) unsigned host_cpus();
++extern "C" __attribute__((import_module("unkernel"), import_name("wasm_cpu_start"))) int host_start(unsigned, uintptr_t);
++unsigned wasm_host_count() { return host_cpus(); }
++extern "C" void wasm_start_secondary() {
++  wasm_cpu.ints_disabled = true;
++  kw_cpu_init(wasm_boot_cpu());
++  bootstrap[wasm_cpu_index - 1].SecondaryCpuInitEarly();
++  lk_init_level(LK_INIT_FLAG_SECONDARY_CPUS, LK_INIT_LEVEL_EARLIEST, LK_INIT_LEVEL_THREADING - 1);
++  mp_set_curr_cpu_online(true);
++  lk_secondary_cpu_entry();
++}
++#endif
++void arch_init() {
++  lk_init_secondary_cpus(wasm_cpu_count_online - 1);
++#if SMP_MAX_CPUS > 1
++  mp_set_curr_cpu_online(true);
++  for (unsigned cpu = 1; cpu < wasm_cpu_count_online; ++cpu) {
++    auto& stack = bootstrap[cpu - 1].stack();
++    ASSERT(stack.Init() == ZX_OK);
++    ASSERT(host_start(cpu, stack.top() | cpu) == 0);
++  }
++#endif
++}
 +void arch_late_init_percpu() {}
 +void arch_prevm_init() {}
 +// All data access uses the same linear memory. Flush decoded instructions
@@ -803,10 +886,10 @@ index 00000000..331a2b01
 +}
 diff --git a/zircon/kernel/arch/wasm64/include/arch/arch_ops.h b/zircon/kernel/arch/wasm64/include/arch/arch_ops.h
 new file mode 100644
-index 00000000..5121fb63
+index 00000000..5d773e5e
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/include/arch/arch_ops.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,42 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#pragma once
@@ -821,15 +904,19 @@ index 00000000..5121fb63
 +  bool in_restricted_mode;
 +  percpu* high_level_percpu;
 +};
-+extern WasmCpu wasm_cpu;
++extern "C" unsigned wasm_cpu_id();
++#define wasm_cpu_index (wasm_cpu_id())
++extern WasmCpu wasm_cpus[SMP_MAX_CPUS];
++#define wasm_cpu (wasm_cpus[wasm_cpu_index])
++extern unsigned wasm_cpu_count_online;
 +void arch_setup_percpu(cpu_num_t, percpu*);
 +
 +#define READ_PERCPU_FIELD(field) (wasm_cpu.field)
 +#define WRITE_PERCPU_FIELD(field, value) (wasm_cpu.field = (value))
-+inline cpu_num_t arch_curr_cpu_num() { return 0; }
-+inline unsigned arch_max_num_cpus() { return 1; }
++inline cpu_num_t arch_curr_cpu_num() { return wasm_cpu_index; }
++inline unsigned arch_max_num_cpus() { return wasm_cpu_count_online; }
 +inline unsigned arch_cpu_num_to_cluster_id(cpu_num_t) { return 0; }
-+inline unsigned arch_cpu_num_to_cpu_id(cpu_num_t) { return 0; }
++inline unsigned arch_cpu_num_to_cpu_id(cpu_num_t cpu) { return cpu; }
 +inline void arch_set_restricted_flag(bool value) { wasm_cpu.in_restricted_mode = value; }
 +inline bool arch_get_restricted_flag() { return wasm_cpu.in_restricted_mode; }
 +inline void arch_disable_ints() {
@@ -868,10 +955,10 @@ index 00000000..9aaaa72e
 +};
 diff --git a/zircon/kernel/arch/wasm64/include/arch/aspace.h b/zircon/kernel/arch/wasm64/include/arch/aspace.h
 new file mode 100644
-index 00000000..e01abcfb
+index 00000000..adaa2134
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/include/arch/aspace.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,80 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#pragma once
@@ -923,6 +1010,7 @@ index 00000000..e01abcfb
 +    return ((va >> 21) + 1) << 21;  // 512 leaves of 4 KiB each.
 +  }
 +
++  void RefreshUnified() { if (shared_) Compose(); }
 +  static void ContextSwitch(ArchVmAspace* from, ArchVmAspace* to);
 + private:
 +  DECLARE_MUTEX(ArchVmAspace) lock_;
@@ -953,15 +1041,17 @@ index 00000000..e01abcfb
 +};
 diff --git a/zircon/kernel/arch/wasm64/include/arch/current_thread.h b/zircon/kernel/arch/wasm64/include/arch/current_thread.h
 new file mode 100644
-index 00000000..8a92d17d
+index 00000000..8eec6f4f
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/include/arch/current_thread.h
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,9 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#pragma once
 +
-+extern Thread* wasm_current_thread;
++extern "C" unsigned wasm_cpu_id();
++extern Thread* wasm_threads[SMP_MAX_CPUS];
++#define wasm_current_thread wasm_threads[wasm_cpu_id()]
 +static inline Thread* arch_get_current_thread() { return wasm_current_thread; }
 +static inline void arch_set_current_thread(Thread* thread) { wasm_current_thread = thread; }
 diff --git a/zircon/kernel/arch/wasm64/include/arch/defines.h b/zircon/kernel/arch/wasm64/include/arch/defines.h
@@ -1011,10 +1101,10 @@ index 00000000..a2004f12
 +#define USER_RESTRICTED_ASPACE_SIZE ((1UL << 47) - USER_ASPACE_BASE)
 diff --git a/zircon/kernel/arch/wasm64/include/arch/kwcpu.h b/zircon/kernel/arch/wasm64/include/arch/kwcpu.h
 new file mode 100644
-index 00000000..238ec137
+index 00000000..f9274b91
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/include/arch/kwcpu.h
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,15 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#pragma once
@@ -1022,6 +1112,14 @@ index 00000000..238ec137
 +
 +kw_cpu* wasm_boot_cpu();
 +unsigned wasm_fault_flags(const kw_cpu&, uintptr_t, uint32_t);
++
++#if SMP_MAX_CPUS > 1
++void wasm_user_access_begin();
++void wasm_user_access_end();
++#else
++inline void wasm_user_access_begin() {}
++inline void wasm_user_access_end() {}
++#endif
 diff --git a/zircon/kernel/arch/wasm64/include/arch/regs.h b/zircon/kernel/arch/wasm64/include/arch/regs.h
 new file mode 100644
 index 00000000..8018447b
@@ -1196,10 +1294,10 @@ index 00000000..dc9b5f40
 +}
 diff --git a/zircon/kernel/arch/wasm64/platform.cc b/zircon/kernel/arch/wasm64/platform.cc
 new file mode 100644
-index 00000000..b4cdf577
+index 00000000..fd1c2346
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/platform.cc
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,264 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/ops.h>
@@ -1236,7 +1334,8 @@ index 00000000..b4cdf577
 +  if (value > UINT32_MAX) __builtin_trap();
 +  return static_cast<uint32_t>(value);
 +}
-+zx_ticks_t deadline = INT64_MAX;
++zx_ticks_t cpu_deadlines[SMP_MAX_CPUS];
++#define deadline cpu_deadlines[arch_curr_cpu_num()]
 +}
 +
 +void platform_dputs_irq(const char* text, size_t len) {
@@ -1253,13 +1352,41 @@ index 00000000..b4cdf577
 +bool platform_serial_enabled() { return true; }
 +
 +namespace {
++#if SMP_MAX_CPUS > 1
++char serial_bytes[256];
++uint32_t serial_producer, serial_consumer;
++void poll_serial() {
++  if (arch_curr_cpu_num()) return;
++  const uint32_t head = __atomic_load_n(&serial_producer, __ATOMIC_RELAXED);
++  const uint32_t space = sizeof(serial_bytes) - (head - __atomic_load_n(&serial_consumer, __ATOMIC_ACQUIRE));
++  const uint32_t index = head % sizeof(serial_bytes);
++  const uint32_t limit = sizeof(serial_bytes) - index;
++  uint32_t iov[] = {address(serial_bytes + index), space < limit ? space : limit};
++  uint32_t count = 0;
++  if (iov[1] && !wasi_read(0, address(iov), 1, address(&count)) && count <= iov[1])
++    __atomic_store_n(&serial_producer, head + count, __ATOMIC_RELEASE);
++}
++#endif
 +int read_char(char* ch) {
++#if SMP_MAX_CPUS > 1
++  uint32_t tail = __atomic_load_n(&serial_consumer, __ATOMIC_RELAXED);
++  while (tail != __atomic_load_n(&serial_producer, __ATOMIC_ACQUIRE)) {
++    const char byte = serial_bytes[tail % sizeof(serial_bytes)];
++    if (__atomic_compare_exchange_n(&serial_consumer, &tail, tail + 1, false,
++                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
++      *ch = byte;
++      return 1;
++    }
++  }
++  return 0;
++#else
 +  uint32_t iov[] = {address(ch), 1};
 +  uint32_t count;
 +  uint32_t err = wasi_read(0, address(iov), 1, address(&count));
 +  if (err == 6) return 0; // WASI EAGAIN
 +  if (err || count > 1) return -1;
 +  return static_cast<int>(count);
++#endif
 +}
 +}
 +int platform_dgetc(char* ch, bool wait) {
@@ -1279,12 +1406,24 @@ index 00000000..b4cdf577
 +void platform_shutdown_timer() { platform_stop_timer(); }
 +bool platform_usermode_can_access_tick_registers() { return false; }
 +
++uint32_t pending_ipis[SMP_MAX_CPUS];
 +void wasm_check_timer() {
-+  if (deadline <= static_cast<zx_ticks_t>(arch::Cycles())) {
-+    deadline = INT64_MAX;
++#if SMP_MAX_CPUS > 1
++  poll_serial();
++#endif
++  bool expired = deadline <= static_cast<zx_ticks_t>(arch::Cycles());
++  uint32_t ipis = __atomic_exchange_n(&pending_ipis[arch_curr_cpu_num()], 0, __ATOMIC_ACQUIRE);
++  if (expired || ipis) {
 +    int_handler_saved_state_t state;
 +    int_handler_start(&state);
-+    timer_tick();
++    if (expired) {
++      deadline = INT64_MAX;
++      timer_tick();
++    }
++    if (ipis & (1u << MP_IPI_GENERIC)) mp_mbx_generic_irq(nullptr);
++    if (ipis & (1u << MP_IPI_RESCHEDULE)) mp_mbx_reschedule_irq(nullptr);
++    if (ipis & (1u << MP_IPI_INTERRUPT)) mp_mbx_interrupt_irq(nullptr);
++    if (ipis & (1u << MP_IPI_HALT)) platform_halt(HALT_ACTION_HALT, ZirconCrashReason::NoCrash);
 +    if (int_handler_finish(&state)) Thread::Current::Preempt();
 +  }
 +}
@@ -1300,12 +1439,25 @@ index 00000000..b4cdf577
 +  uint32_t count;
 +  sub[2] = 1; // CLOCK_MONOTONIC
 +  sub[5] = 1; // ABSTIME
++#if SMP_MAX_CPUS > 1
++  if (arch_curr_cpu_num()) {
++    const auto now = static_cast<zx_ticks_t>(arch::Cycles());
++    auto ns = deadline > now ? deadline - now : 0;
++    if (ns > 1000000) ns = 1000000;
++    __builtin_wasm_memory_atomic_wait32(reinterpret_cast<int*>(&pending_ipis[arch_curr_cpu_num()]), 0, ns);
++    wasm_check_timer();
++    return;
++  }
++  sub[3] = __builtin_elementwise_min(deadline, static_cast<zx_ticks_t>(arch::Cycles() + 1000000));
++#else
 +  sub[3] = deadline;
++#endif
 +  if (wasi_poll(address(sub), address(event), 1, address(&count))) __builtin_trap();
 +  wasm_check_timer();
 +}
 +
 +void platform_early_init() {
++  deadline = INT64_MAX;
 +  dlog_bypass_init();
 +  ASSERT(pmm_init(gPhysHandoff->memory.get()) == ZX_OK);
 +  timer_set_initial_ticks_offset(-static_cast<zx_ticks_t>(arch::Cycles()));
@@ -1373,8 +1525,14 @@ index 00000000..b4cdf577
 +                               .logical_ids = {0}, .logical_id_count = 1}},
 +      .parent_index = ZBI_TOPOLOGY_NO_PARENT,
 +  };
-+  ASSERT(system_topology::Graph::InitializeSystemTopology(&boot_cpu, 1) == ZX_OK);
-+  CpuDistanceMap::Initialize(1, [](cpu_num_t, cpu_num_t) { return 0; });
++  zbi_topology_node_t nodes[SMP_MAX_CPUS];
++  for (unsigned i = 0; i < arch_max_num_cpus(); ++i) {
++    nodes[i] = boot_cpu;
++    nodes[i].entity.processor.logical_ids[0] = i;
++    nodes[i].entity.processor.architecture_info.arm64.cpu_id = i;
++  }
++  ASSERT(system_topology::Graph::InitializeSystemTopology(nodes, arch_max_num_cpus()) == ZX_OK);
++  CpuDistanceMap::Initialize(arch_max_num_cpus(), [](cpu_num_t a, cpu_num_t b) { return a == b ? 0 : 1; });
 +}
 +
 +// The virtual clock is unsuitable for measuring hardware jitter. WASI provides
@@ -1392,19 +1550,24 @@ index 00000000..b4cdf577
 +zx_status_t platform_mp_prep_cpu_unplug(cpu_num_t) { return ZX_ERR_NOT_SUPPORTED; }
 +zx_status_t platform_mp_cpu_unplug(cpu_num_t) { return ZX_ERR_NOT_SUPPORTED; }
 +void arch_flush_state_and_halt(MpUnplugEvent*) { panic("cannot unplug the boot CPU"); }
-+void arch_mp_reschedule(cpu_mask_t mask) { DEBUG_ASSERT(mask == 0); }
++void arch_mp_reschedule(cpu_mask_t mask) { arch_mp_send_ipi(MP_IPI_TARGET_MASK, mask, MP_IPI_RESCHEDULE); }
 +void arch_mp_send_ipi(mp_ipi_target_t target, cpu_mask_t mask, mp_ipi_t ipi) {
-+  if (target == MP_IPI_TARGET_ALL_BUT_LOCAL || (target == MP_IPI_TARGET_MASK && !(mask & 1))) return;
-+  // Generic tasks targeting the calling CPU run inline in mp_sync_exec.
-+  // Other interrupt requests are observed on the next kwemu budget exit.
-+  if (ipi == MP_IPI_HALT) platform_halt(HALT_ACTION_HALT, ZirconCrashReason::NoCrash);
++  if (target != MP_IPI_TARGET_MASK) mask = mp_get_online_mask();
++  if (target == MP_IPI_TARGET_ALL_BUT_LOCAL) mask &= ~cpu_num_to_mask(arch_curr_cpu_num());
++  for (unsigned i = 0; i < arch_max_num_cpus(); ++i) {
++    if (!(mask & cpu_num_to_mask(i))) continue;
++    __atomic_fetch_or(&pending_ipis[i], 1u << ipi, __ATOMIC_RELEASE);
++#if SMP_MAX_CPUS > 1
++    __builtin_wasm_memory_atomic_notify(reinterpret_cast<int*>(&pending_ipis[i]), 1);
++#endif
++  }
 +}
 diff --git a/zircon/kernel/arch/wasm64/switch.S b/zircon/kernel/arch/wasm64/switch.S
 new file mode 100644
-index 00000000..7b2631a3
+index 00000000..192a0e69
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/switch.S
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,65 @@
 +/* SPDX-License-Identifier: BSD-2-Clause */
 +/* Copyright (c) 2026 Tsiry Sandratraina */
 +	.globaltype	__stack_pointer, i64
@@ -1444,6 +1607,32 @@ index 00000000..7b2631a3
 +  call wasm_thread_start
 +  unreachable
 +  end_function
++
++.globaltype wasm_cpu_index, i32
++wasm_cpu_index:
++.globl wasm_cpu_id
++wasm_cpu_id:
++  .functype wasm_cpu_id() -> (i32)
++  global.get wasm_cpu_index
++  end_function
++#if SMP_MAX_CPUS > 1
++.functype wasm_start_secondary() -> ()
++.globl kw_secondary_entry
++kw_secondary_entry:
++  .functype kw_secondary_entry(i64) -> ()
++  local.get 0
++  i64.const -16
++  i64.and
++  global.set __stack_pointer
++  local.get 0
++  i32.wrap_i64
++  i32.const 15
++  i32.and
++  global.set wasm_cpu_index
++  call wasm_start_secondary
++  unreachable
++  end_function
++#endif
 diff --git a/zircon/kernel/arch/wasm64/thread.cc b/zircon/kernel/arch/wasm64/thread.cc
 new file mode 100644
 index 00000000..7b658ad9
@@ -1508,10 +1697,10 @@ index 00000000..7b658ad9
 +vaddr_t arch_thread_get_blocked_fp(Thread*) { return 0; }
 diff --git a/zircon/kernel/arch/wasm64/user-copy.cc b/zircon/kernel/arch/wasm64/user-copy.cc
 new file mode 100644
-index 00000000..d2ee1c8c
+index 00000000..b54e7ec6
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/user-copy.cc
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,97 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/arch_interrupt.h>
@@ -1561,16 +1750,19 @@ index 00000000..d2ee1c8c
 +  while (pos < len) {
 +    // A UP context switch must not recycle the page between lookup and copy.
 +    const auto saved = arch_interrupt_save();
++    wasm_user_access_begin();
 +    const auto mapping = translate(*wasm_boot_cpu(), user + pos, write ? KW_ACCESS_WRITE : KW_ACCESS_READ);
 +    if (mapping.ptr) {
 +      const size_t left = 4096 - ((user + pos) & kPageMask);
 +      const size_t size = len - pos < left ? len - pos : left;
 +      if (write) memcpy(mapping.ptr, static_cast<const unsigned char*>(src) + pos, size);
 +      else memcpy(static_cast<unsigned char*>(dst) + pos, mapping.ptr, size);
++      wasm_user_access_end();
 +      arch_interrupt_restore(saved);
 +      pos += size;
 +      continue;
 +    }
++    wasm_user_access_end();
 +    arch_interrupt_restore(saved);
 +    const uint flags = mapping.fault_flags | (write ? VMM_PF_FLAG_WRITE : 0);
 +    if (faults == Faults::CaptureAll || (faults == Faults::Capture && !(flags & VMM_PF_FLAG_ACCESS)))
@@ -1642,10 +1834,10 @@ index 00000000..358fee9b
 +  end_function
 diff --git a/zircon/kernel/arch/wasm64/user.cc b/zircon/kernel/arch/wasm64/user.cc
 new file mode 100644
-index 00000000..bfd27be6
+index 00000000..9717cac4
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/user.cc
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,108 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/kwcpu.h>
@@ -1661,6 +1853,7 @@ index 00000000..bfd27be6
 +#include <zircon/syscalls/exception.h>
 +
 +void wasm_user_tick();
++void wasm_check_timer();
 +syscall_result wasm_dispatch_syscall(const kw_regs& regs);
 +extern "C" [[noreturn]] void wasm_resume();
 +extern "C" [[noreturn]] void wasm_user_loop();
@@ -1707,7 +1900,9 @@ index 00000000..bfd27be6
 +  auto& regs = Thread::Current::Get()->arch().regs;
 +  cpu->budget = 32768;
 +  arch_enable_ints();
++  wasm_user_access_begin();
 +  const uint32_t reason = kw_run(cpu, &regs);
++  wasm_user_access_end();
 +  arch_disable_ints();
 +  iframe_t frame{};
 +  memcpy(frame.r, regs.x, sizeof(frame.r));
@@ -1746,6 +1941,7 @@ index 00000000..bfd27be6
 +  } else {
 +    __builtin_trap();
 +  }
++  if (reason != KW_EV_BUDGET && reason != KW_EV_INTERRUPT) wasm_check_timer();
 +  if (Thread::Current::Get()->IsSignaled())
 +    Thread::Current::ProcessPendingSignals(GeneralRegsSource::Iframe, &frame);
 +  restore(regs, frame);
@@ -1772,7 +1968,7 @@ index 00000000..41e1dddf
 +}
 +void print_version() { print_backtrace_version_info(stdout); }
 diff --git a/zircon/kernel/include/kernel/brwlock.h b/zircon/kernel/include/kernel/brwlock.h
-index 0a43040a..c7b48c8f 100644
+index 0a43040a..eaf981c4 100644
 --- a/zircon/kernel/include/kernel/brwlock.h
 +++ b/zircon/kernel/include/kernel/brwlock.h
 @@ -14,6 +14,9 @@
@@ -1785,12 +1981,11 @@ index 0a43040a..c7b48c8f 100644
  #include <fbl/canary.h>
  #include <kernel/lock_trace.h>
  #include <kernel/lock_validation_guard.h>
-@@ -272,7 +275,20 @@ class TA_CAP("mutex") BrwLock
+@@ -272,7 +275,19 @@ class TA_CAP("mutex") BrwLock
            current_state, new_state, ktl::memory_order_acquire, ktl::memory_order_relaxed);
        return {success, current_state.state_};
      } else {
-+#ifdef __wasm64__
-+      static_assert(SMP_MAX_CPUS == 1);
++#if defined(__wasm64__) && SMP_MAX_CPUS == 1
 +      InterruptDisableGuard guard;
 +      uint64_t previous = ktl::atomic_ref(state_.state_).load(ktl::memory_order_acquire);
 +      if (previous != expected_state_bits) return {false, previous};
@@ -1806,6 +2001,15 @@ index 0a43040a..c7b48c8f 100644
      }
    }
  
+@@ -311,7 +326,7 @@ LOCK_DEP_POLICY_OPTION(BrwLockNoPi, BrwLockNoPi::Reader, BrwLockNoPi::ReaderPoli
+ 
+ }  // namespace internal
+ 
+-#ifdef __riscv
++#if defined(__riscv) || (defined(__wasm64__) && SMP_MAX_CPUS > 1)
+ // TODO(https://fxbug.dev/42075694) Optimally implement BrwLock
+ // Workaround for lack of doubleword CAS in the brwlock implementation on RISC-V that is only
+ // used in the PI path. Simply switch to using the no PI version for this architecture.
 diff --git a/zircon/kernel/include/kernel/restricted_state.h b/zircon/kernel/include/kernel/restricted_state.h
 index ea66e062..a5156476 100644
 --- a/zircon/kernel/include/kernel/restricted_state.h
@@ -1905,6 +2109,21 @@ index daf0bbf0..be5e5959 100644
    state_vmo_->Unpin(0, state_vmo_->size());
  }
  
+diff --git a/zircon/kernel/kernel/scheduler.cc b/zircon/kernel/kernel/scheduler.cc
+index 6c01368d..e516d381 100644
+--- a/zircon/kernel/kernel/scheduler.cc
++++ b/zircon/kernel/kernel/scheduler.cc
+@@ -1768,6 +1768,10 @@ void Scheduler::RescheduleCommon(Thread* const current_thread, SchedTime now,
+     // not going to be available to it.
+     DEBUG_ASSERT(previous_thread_ == nullptr);
+     previous_thread_ = current_thread;
++#if defined(__wasm64__) && SMP_MAX_CPUS > 1
++    // A parked JSPI stack can only resume in the worker that created it.
++    next_thread->scheduler_state().hard_affinity_ = cpu_num_to_mask(this_cpu_);
++#endif
+     arch_context_switch(current_thread, next_thread);
+ 
+     // We made it to the other side of the switch.  We have switched stacks, so
 diff --git a/zircon/kernel/kernel/thread.cc b/zircon/kernel/kernel/thread.cc
 index 3e917da6..da26e8fc 100644
 --- a/zircon/kernel/kernel/thread.cc
@@ -1988,7 +2207,7 @@ index 951d70ba..6cb59049 100644
      const char* arch = "riscv64";
  #endif
 diff --git a/zircon/kernel/lib/fbl/include/fbl/gparena.h b/zircon/kernel/lib/fbl/include/fbl/gparena.h
-index c6d4e4e0..1f6f8e14 100644
+index c6d4e4e0..5fc67077 100644
 --- a/zircon/kernel/lib/fbl/include/fbl/gparena.h
 +++ b/zircon/kernel/lib/fbl/include/fbl/gparena.h
 @@ -7,6 +7,10 @@
@@ -2002,30 +2221,31 @@ index c6d4e4e0..1f6f8e14 100644
  #include <align.h>
  #include <lib/fit/defer.h>
  
-@@ -23,6 +27,22 @@ template <typename Node>
+@@ -23,6 +27,23 @@ template <typename Node>
  class LockFreeList {
   public:
    // Push |node| onto the list. public:
 +#if defined(__wasm64__)
-+  static_assert(SMP_MAX_CPUS == 1);
++
 +  void Push(Node* node) {
-+    InterruptDisableGuard guard;
++    Guard<SpinLock, IrqSave> guard{&wasm_lock_};
 +    node->next = head_;
 +    head_ = node;
 +  }
 +  Node* Pop() {
-+    InterruptDisableGuard guard;
++    Guard<SpinLock, IrqSave> guard{&wasm_lock_};
 +    Node* node = head_;
 +    if (node) head_ = node->next;
 +    return node;
 +  }
 + private:
++  DECLARE_SPINLOCK(LockFreeList) wasm_lock_;
 +  Node* head_ = nullptr;
 +#else
    void Push(Node* node) {
      // Take a local copy/snapshot of the current head node.
      HeadNode head_node = head_node_.load(ktl::memory_order_relaxed);
-@@ -85,6 +105,7 @@ class LockFreeList {
+@@ -85,6 +106,7 @@ class LockFreeList {
    static_assert(sizeof(HeadNode) == 16, "HeadNode must be 16 bytes");
    static_assert(alignof(HeadNode) == 16, "HeadNode must have 16-byte alignment");
  #endif
@@ -2033,7 +2253,7 @@ index c6d4e4e0..1f6f8e14 100644
  };
  
  // A spinlock protected list for use by GPArena (when LockFreeList is unavailable).
-@@ -134,6 +155,12 @@ class __OWNER(void) GPArena {
+@@ -134,6 +156,12 @@ class __OWNER(void) GPArena {
    GPArena() = default;
    ~GPArena() {
      DEBUG_ASSERT(count_ == 0);
@@ -2046,7 +2266,7 @@ index c6d4e4e0..1f6f8e14 100644
      if (vmar_ != nullptr) {
        // Unmap all of our memory and free our resources.
        const size_t committed_len = committed_ - start_;
-@@ -144,6 +171,7 @@ class __OWNER(void) GPArena {
+@@ -144,6 +172,7 @@ class __OWNER(void) GPArena {
        vmar_.reset();
      }
      vmo_.reset();
@@ -2054,7 +2274,7 @@ index c6d4e4e0..1f6f8e14 100644
    }
  
    zx_status_t Init(const char* name, size_t max_count) {
-@@ -151,6 +179,20 @@ class __OWNER(void) GPArena {
+@@ -151,6 +180,20 @@ class __OWNER(void) GPArena {
        return ZX_ERR_INVALID_ARGS;
      }
  
@@ -2075,7 +2295,7 @@ index c6d4e4e0..1f6f8e14 100644
      if (vmar_) {
        // Already initialized.
        return ZX_ERR_BAD_STATE;
-@@ -211,6 +253,7 @@ class __OWNER(void) GPArena {
+@@ -211,6 +254,7 @@ class __OWNER(void) GPArena {
      destroy_vmar.cancel();
  
      return ZX_OK;
@@ -2083,7 +2303,7 @@ index c6d4e4e0..1f6f8e14 100644
    }
  
    // Returns a raw pointer and not a reference to an object of type T so that the memory can be
-@@ -271,6 +314,7 @@ class __OWNER(void) GPArena {
+@@ -271,6 +315,7 @@ class __OWNER(void) GPArena {
      // parallel.
      Guard<CriticalMutex> guard{&mapping_lock_};
  
@@ -2091,7 +2311,7 @@ index c6d4e4e0..1f6f8e14 100644
      DEBUG_ASSERT(vmar_ != nullptr);
      printf("GPArena<%#zx,%#zx> %s mappings:\n", PersistSize, ObjectSize, vmar_->name());
      {
-@@ -278,6 +322,7 @@ class __OWNER(void) GPArena {
+@@ -278,6 +323,7 @@ class __OWNER(void) GPArena {
        vmar_->DumpLocked(/* depth */ 1, /* verbose */ true);
      }
  
@@ -2292,6 +2512,21 @@ index 3cbdfebd..ccec41e1 100644
  
  #define UINT8_MAX __UINT8_MAX__
  #define UINT16_MAX __UINT16_MAX__
+diff --git a/zircon/kernel/lib/lockup_detector/diagnostics.cc b/zircon/kernel/lib/lockup_detector/diagnostics.cc
+index 486b1a89..81b9c412 100644
+--- a/zircon/kernel/lib/lockup_detector/diagnostics.cc
++++ b/zircon/kernel/lib/lockup_detector/diagnostics.cc
+@@ -154,6 +154,10 @@ void DumpRegistersAndBacktrace(cpu_num_t cpu, FILE* output_target) {
+   } while ((target_cpu = remove_cpu_from_mask(remaining_cpus)) != INVALID_CPU);
+ }
+ 
++#elif defined(__wasm64__)
++void DumpRegistersAndBacktrace(cpu_num_t cpu, FILE* output_target) {
++  fprintf(output_target, "CPU-%u: remote wasm stack unavailable\n", cpu);
++}
+ #elif defined(__riscv)
+ 
+ // TODO(eieio): implement me
 diff --git a/zircon/kernel/lib/syscalls/syscalls.cc b/zircon/kernel/lib/syscalls/syscalls.cc
 index 869275a2..430f69f4 100644
 --- a/zircon/kernel/lib/syscalls/syscalls.cc

@@ -5,7 +5,7 @@ import re
 import subprocess
 
 
-def assembly(nm, objects):
+def assembly(nm, objects, cpus=1):
     symbols = subprocess.check_output([nm, "--undefined-only", "--format=posix", *objects], text=True)
     counters = {}
     types = {"Sum": 1, "Min": 2, "Max": 3}
@@ -21,13 +21,13 @@ def assembly(nm, objects):
     size = len(counters) * 64
     lines = ['.section .rodata.zircon_counters,"",@', ".p2align 12"]
     lines += label("k_counter_desc_vmo_begin", size + 24)
-    lines += [".int64 1547273975", ".int64 1", f".int64 {size}"]  # F25 magic, UP, table bytes
+    lines += [".int64 1547273975", f".int64 {cpus}", f".int64 {size}"]  # F25 magic, CPU slots, table bytes
     lines += label("kcountdesc_begin", size)
     for name, kind in sorted(counters.items()):
         lines += label(f"wasm_counter.{kind}.{name}", 64)
         lines += [f'.ascii "{name}"', f".zero {56 - len(name)}", f".int64 {types[kind]}"]
     lines += label("kcountdesc_end", 0) + [".p2align 12"] + label("k_counter_desc_vmo_end", 0)
     lines += ['.section .bss.zircon_counters,"",@', ".p2align 12"]
-    lines += label("kcounters_arena", len(counters) * 8) + [f".zero {len(counters) * 8}"]
+    lines += label("kcounters_arena", len(counters) * cpus * 8) + [f".zero {len(counters) * cpus * 8}"]
     lines += label("kcounters_arena_end", 0) + [".p2align 12"] + label("kcounters_arena_page_end", 0)
     return "\n".join(lines) + "\n"
