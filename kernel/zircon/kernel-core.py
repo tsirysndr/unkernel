@@ -74,7 +74,7 @@ lib/crypto/entropy/collector.cc lib/crypto/entropy/hw_rng_collector.cc lib/crypt
 platform/halt_helper.cc platform/hw_reboot_reason.cc phys/lib/memalloc/range.cc
 lib/root_resource_filter/root_resource_filter.cc lib/thread_sampler/thread_sampler.cc
 top/debug.cc lib/userabi/resource.cc lib/userabi/rodso.cc lib/heap/cxx_allocator.cc
-lib/debuglog/debuglog.cc lib/ktrace/ktrace.cc lib/lockup_detector/lockup_detector.cc
+lib/debuglog/debuglog.cc lib/ktrace/ktrace.cc lib/lockup_detector/lockup_detector.cc lib/lockup_detector/diagnostics.cc
 lib/object_cache/object_cache.cc lib/wake-vector/wake-vector.cc
 lib/kconcurrent/seqlock.cc lib/instrumentation/kernel-mapped-vmo.cc
 lib/power-management/energy-model.cc lib/power-management/power-state.cc
@@ -85,8 +85,6 @@ lib/libc/printf.cc lib/libc/rand.cc lib/libc/snprintf.cc lib/libc/string-file.cc
 lib/libc/string/memchr.c lib/libc/string/memcmp.c lib/libc/string/memmove.c
 lib/libc/string/strncmp.c ../system/ulib/region-alloc/region-alloc.cc
 """.split()
-if cpus > 1:
-    sources.append("lib/lockup_detector/diagnostics.cc")
 sources = list(dict.fromkeys(sources))
 with tempfile.TemporaryDirectory(dir=out) as tmp:
     build = Path(tmp)
