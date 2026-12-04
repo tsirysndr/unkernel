@@ -45,6 +45,22 @@ images. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into
 another output root; the header of `build.sh` lists every variable.
 Downloads are pinned (`build.sh`, `tools/env.sh`, `guest/**/pins.sh`).
 
+## Debian on wasm64 Zircon
+
+From the repository root, run `kernel/zircon.sh debian` in a terminal.
+It builds missing artifacts, starts Starnix and opens a Debian serial login.
+Read the locally generated passwords with `cat vendor/build/zircon/login-passwords`
+in another host terminal. Log in as `debian` or `operator`. Use `exit` to log
+out and Ctrl-] to stop the VM. Home directories and other guest writes last
+until the VM stops.
+
+`kernel/zircon.sh debian-zbi` rebuilds the compressed image. The build reads
+the pinned arm64 Debian tarball directly and downloads four target linker
+inputs from the Fuchsia SDK by byte range. The Debian BusyBox package supplies
+the shadow-password login on the serial PTY. F25 Starnix lacks the audit
+response used by Debian's PAM login. To check both password logins and
+`dpkg-query`, run `expect kernel/zircon/debian/test-console.exp`.
+
 ## Run
 
 ```sh

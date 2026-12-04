@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+{
+    program: {
+        runner: "starnix",
+        features: [ "container", "enable_suid", "rootfs_rw" ],
+        init: [ "/usr/bin/sleep", "infinity" ],
+        init_user: "root:x:0:0",
+        mounts: [
+            "/:remote_bundle:data/system",
+            "/dev:devtmpfs",
+            "/dev/pts:devpts",
+            "/proc:proc",
+            "/sys:sysfs",
+            "/run:tmpfs",
+            "/tmp:tmpfs",
+        ],
+        name: "debian",
+        startup_file_path: "",
+        kernel_cmdline: "",
+    },
+    collections: [ { name: "daemons", environment: "#linux", durability: "single_run" } ],
+    capabilities: [
+        { runner: "starnix_container", path: "/svc/fuchsia.component.runner.ComponentRunner" },
+        { protocol: [ "fuchsia.starnix.container.Controller", "fuchsia.component.runner.ComponentRunner" ] },
+    ],
+    expose: [
+        { protocol: "fuchsia.starnix.container.Controller", from: "self" },
+        { protocol: "fuchsia.component.Binder", from: "framework" },
+    ],
+    environments: [ {
+        name: "linux", extends: "realm",
+        runners: [ { runner: "starnix_container", from: "self" } ],
+    } ],
+}

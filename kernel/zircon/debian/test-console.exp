@@ -1,0 +1,45 @@
+#!/usr/bin/env expect
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+# Exercise the same serial PTY and login program as an interactive user.
+set timeout 120
+log_user 0
+proc require_output {pattern} {
+    expect {
+        -re $pattern {return}
+        timeout {error "Timed out waiting for $pattern"}
+        eof {error "VM exited while waiting for $pattern"}
+    }
+}
+
+cd [file normalize [file join [file dirname [info script]] ../../..]]
+spawn -noecho kernel/zircon.sh debian
+require_output {localhost login:}
+set fp [open "vendor/build/zircon/login-passwords" r]
+set accounts [split [read -nonewline $fp] "\n"]
+close $fp
+
+send -- "debian\r"
+require_output {Password:}
+send -- "deliberately-incorrect\r"
+require_output {Login incorrect}
+set uid 1000
+foreach row $accounts {
+    lassign $row name password
+    require_output {localhost login:}
+    send -- "$name\r"
+    require_output {Password:}
+    send -- "$password\r"
+    require_output {\$ $}
+    send -- "id; pwd; cat /etc/debian_version; dpkg-query -W dash\r"
+    require_output [format {uid=%d\(%s\) gid=%d\(%s\)} $uid $name $uid $name]
+    require_output [format {/home/%s[\r\n]} $name]
+    require_output {13\.7[\r\n]}
+    require_output {dash\s+0\.5\.12-12}
+    puts "Verified $name (UID $uid), home directory and Debian package query"
+    send -- "exit\r"
+    incr uid
+}
+require_output {localhost login:}
+send -- "\035"
+expect eof

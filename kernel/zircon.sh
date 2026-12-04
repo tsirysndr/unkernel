@@ -23,6 +23,14 @@ case "${1:-}" in
     mv "$build/zircon.wasm" "$out/"
     exit 0 ;;
 
+  debian-zbi)
+    exec bash "$root/kernel/zircon/debian/build.sh" "$out" ;;
+  debian)
+    [[ -f "$out/zircon.wasm" ]] || "$0" kernel
+    [[ -f "$out/debian.zbi" ]] || "$0" debian-zbi
+    echo "Debian login credentials: $out/login-passwords" >&2
+    exec node --experimental-wasm-jspi "$root/js/cli.ts" --kernel "$out/zircon.wasm" \
+      --initrd "$out/debian.zbi" --mem 1920 --distro none ;;
   starnix-zbi)
     mkdir -p "$out"
     exec python3 "$root/kernel/zircon/workbench-image.py" "$out" ;;
@@ -30,7 +38,7 @@ case "${1:-}" in
     mkdir -p "$out"
     exec python3 "$root/kernel/zircon/userboot-files.py" --terminal "$out/terminal.zbi" ;;
   early-console|restricted-check|elf-check|userboot-entry) ;;
-  *) echo "usage: $0 kernel|kernel-core|terminal-zbi|starnix-zbi|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
+  *) echo "usage: $0 kernel|kernel-core|terminal-zbi|starnix-zbi|debian-zbi|debian|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
 esac
 mkdir -p "$cache/lk" "$out"
 build=$(mktemp -d "$out/build.XXXXXX")
