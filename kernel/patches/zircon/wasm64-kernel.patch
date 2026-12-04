@@ -1294,10 +1294,10 @@ index 00000000..dc9b5f40
 +}
 diff --git a/zircon/kernel/arch/wasm64/platform.cc b/zircon/kernel/arch/wasm64/platform.cc
 new file mode 100644
-index 00000000..fd1c2346
+index 00000000..cd011a21
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/platform.cc
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,341 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/ops.h>
@@ -1320,6 +1320,81 @@ index 00000000..fd1c2346
 +#include <lib/system-topology.h>
 +#include <zircon/boot/crash-reason.h>
 +#include <vm/pmm.h>
++
++// CPU 0 owns the host network imports. The native Fuchsia bridge publishes
++// frames in a one-page VMO, attached through the privileged board console.
++#include <lib/console.h>
++#include <object/process_dispatcher.h>
++#include <object/vm_object_dispatcher.h>
++#include <vm/physmap.h>
++
++namespace {
++struct NetworkPage {
++  uint32_t tx_len, rx_len;
++  uint8_t mac[6], reserved[2];
++  uint8_t tx[2000], rx[2000];
++};
++static_assert(sizeof(NetworkPage) <= PAGE_SIZE);
++NetworkPage* network_page;
++fbl::RefPtr<VmObject> network_vmo;
++DECLARE_SINGLETON_SPINLOCK(network_lock);
++uint8_t host_mac[6];
++bool network_available;
++
++#define NET_IMPORT(name) __attribute__((import_module("unkernel"), import_name("wasm_driver_net_" #name)))
++extern "C" {
++NET_IMPORT(init) long host_net_init(void*);
++NET_IMPORT(send) long host_net_send(const void*, size_t);
++NET_IMPORT(recv) long host_net_recv(void*, size_t);
++NET_IMPORT(rx_len) long host_net_rx_len();
++}
++
++int attach_network(int argc, const cmd_args* argv, uint32_t) {
++  if (argc != 2 || !network_available) return ZX_ERR_NOT_SUPPORTED;
++  auto* process = ProcessDispatcher::GetCurrent();
++  if (!process) return ZX_ERR_BAD_STATE;
++  fbl::RefPtr<VmObjectDispatcher> disp;
++  auto status = process->handle_table().GetDispatcherWithRights(*process, argv[1].u,
++      ZX_RIGHT_READ | ZX_RIGHT_WRITE, &disp);
++  if (status != ZX_OK) return status;
++  auto vmo = disp->vmo();
++  if (!vmo->is_paged() || vmo->is_user_pager_backed() || vmo->size() != PAGE_SIZE)
++    return ZX_ERR_INVALID_ARGS;
++  status = vmo->CommitRangePinned(0, PAGE_SIZE, true);
++  if (status != ZX_OK) return status;
++  paddr_t pa;
++  status = vmo->LookupContiguous(0, PAGE_SIZE, &pa);
++  if (status != ZX_OK) { vmo->Unpin(0, PAGE_SIZE); return status; }
++  auto* page = static_cast<NetworkPage*>(paddr_to_physmap(pa));
++  {
++    Guard<SpinLock, IrqSave> guard(network_lock::Get());
++    memcpy(page->mac, host_mac, sizeof(host_mac));
++    __atomic_store_n(&network_page, page, __ATOMIC_RELEASE);
++    network_vmo.swap(vmo);
++  }
++  if (vmo) vmo->Unpin(0, PAGE_SIZE);
++  return ZX_OK;
++}
++STATIC_COMMAND_START
++STATIC_COMMAND("kwnet", "attach the host Ethernet frame VMO", attach_network)
++STATIC_COMMAND_END(kwnet)
++
++void poll_network() {
++  if (arch_curr_cpu_num() || !__atomic_load_n(&network_page, __ATOMIC_ACQUIRE)) return;
++  Guard<SpinLock, IrqSave> guard(network_lock::Get());
++  auto* page = __atomic_load_n(&network_page, __ATOMIC_RELAXED);
++  auto len = __atomic_load_n(&page->tx_len, __ATOMIC_ACQUIRE);
++  if (len) {
++    if (len >= 14 && len <= sizeof(page->tx)) host_net_send(page->tx, len);
++    __atomic_store_n(&page->tx_len, 0, __ATOMIC_RELEASE);
++  }
++  if (!__atomic_load_n(&page->rx_len, __ATOMIC_ACQUIRE) && host_net_rx_len() > 0) {
++    long got = host_net_recv(page->rx, sizeof(page->rx));
++    if (got >= 14 && got <= static_cast<long>(sizeof(page->rx)))
++      __atomic_store_n(&page->rx_len, got, __ATOMIC_RELEASE);
++  }
++}
++}
 +
 +namespace {
 +#define WASI(name) __attribute__((import_module("wasi_snapshot_preview1"), import_name(#name)))
@@ -1408,6 +1483,7 @@ index 00000000..fd1c2346
 +
 +uint32_t pending_ipis[SMP_MAX_CPUS];
 +void wasm_check_timer() {
++  poll_network();
 +#if SMP_MAX_CPUS > 1
 +  poll_serial();
 +#endif
@@ -1507,6 +1583,7 @@ index 00000000..fd1c2346
 +void DriverHandoffLate(const PhysHandoff&) {}
 +void platform_prevm_init() {}
 +void platform_init() {
++  network_available = host_net_init(host_mac) == 0;
 +  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_MMIO, 0, UINT64_MAX) == ZX_OK);
 +  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_IRQ, 0, 1) == ZX_OK);
 +  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_SMC, 0, 1ull << 32) == ZX_OK);
