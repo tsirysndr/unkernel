@@ -312,6 +312,7 @@ pub(crate) struct Store {
     pub validate: Validator,
     pub describe: crate::Describe,
     pub closing: bool,
+    pub ssh_cpu_overcommit: bool,
     _owner: File,
 }
 
@@ -357,7 +358,12 @@ impl Store {
         }
         Ok(())
     }
-    pub async fn open(path: &Path, validate: Validator, describe: crate::Describe) -> Result<Self> {
+    pub async fn open(
+        path: &Path,
+        validate: Validator,
+        describe: crate::Describe,
+        ssh_cpu_overcommit: bool,
+    ) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -464,6 +470,7 @@ impl Store {
             validate,
             describe,
             closing: false,
+            ssh_cpu_overcommit,
             _owner: owner,
         })
     }
