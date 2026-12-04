@@ -174,6 +174,10 @@ pub async fn serve(o: Options) -> Result<()> {
         let mut profile = (*backend).clone();
         profile.guest_scope = (name != o.guest).then(|| name.to_owned());
         profile.quota["guest"] = serde_json::json!(name);
+        if name == "zircon" {
+            // The serial Starnix console boots fastest with the UP kernel.
+            profile.quota["cpus"] = serde_json::json!(1);
+        }
         profile.quota["memory_mib"] = serde_json::json!(memory(name));
         profiles.insert(name.to_owned(), Arc::new(profile));
     }
@@ -344,7 +348,7 @@ async fn accept(
             trace: trace.clone(),
             key: None,
             channel: None,
-            task: None,
+            tasks: Default::default(),
             size: (24, 80),
             color_terminal: false,
         };
@@ -385,15 +389,149 @@ struct Client {
     backend: Arc<Backend>,
     key: Option<(String, String)>,
     channel: Option<Channel<Msg>>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    tasks: std::collections::HashMap<ChannelId, tokio::task::JoinHandle<()>>,
     size: (u16, u16),
     color_terminal: bool,
 }
 impl Drop for Client {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
+        for (_, task) in self.tasks.drain() {
             task.abort();
         }
+    }
+}
+impl Client {
+    fn begin_session(
+        &mut self,
+        id: ChannelId,
+        s: &mut Session,
+        operation: Option<&'static str>,
+    ) -> Result<()> {
+        if self
+            .channel
+            .as_ref()
+            .is_none_or(|channel| channel.id() != id)
+        {
+            s.channel_failure(id)?;
+            return Ok(());
+        }
+        let Some(ch) = self.channel.take() else {
+            s.channel_failure(id)?;
+            return Ok(());
+        };
+        s.channel_success(id)?;
+        self.start_channel(ch, operation)
+    }
+
+    fn start_channel(
+        &mut self,
+        mut ch: Channel<Msg>,
+        operation: Option<&'static str>,
+    ) -> Result<()> {
+        let (key, public_key) = self.key.clone().context("missing authenticated key")?;
+        let backend = self.backend.clone();
+        let size = self.size;
+        let color_terminal = self.color_terminal;
+        let trace = self.trace.clone();
+        let id = ch.id();
+        self.tasks.insert(
+            id,
+            tokio::spawn(async move {
+                let result = async {
+                    ensure!(
+                        backend
+                            .state
+                            .admit("key", &key, backend.shells_per_minute)
+                            .await
+                            .context("SSH admission unavailable")?,
+                        "SSH shell rate limit reached"
+                    );
+                    terminal::run(
+                        &mut ch,
+                        backend.clone(),
+                        &key,
+                        &public_key,
+                        size,
+                        color_terminal,
+                        &trace,
+                        operation,
+                    )
+                    .await
+                }
+                .await;
+                let code = match result {
+                    Ok(code) => {
+                        trace.event("shell_closed", Some(&key), None, None).await;
+                        code
+                    }
+                    Err(e) => {
+                        let message = e.to_string();
+                        let reason_text = message
+                            .split_once(". ")
+                            .map_or(message.as_str(), |(first, _)| first);
+                        let (event, reason) = match reason_text {
+                            "SSH admission unavailable" | "SSH coordinator unavailable" => {
+                                ("shell_failed", "admission_unavailable")
+                            }
+                            WORKER_SLOW => ("shell_failed", "worker_response_timeout"),
+                            WORKER_UNAVAILABLE => ("shell_failed", "worker_unavailable"),
+                            "SSH shell rate limit reached" => ("rate_limited", "public_key"),
+                            "resource limit reached: daily running time" => {
+                                ("quota_refused", "daily_running_time")
+                            }
+                            "resource limit reached: new machine registrations per hour" => {
+                                ("quota_refused", "registration_hour")
+                            }
+                            "resource limit reached: new registrations paused" => {
+                                ("quota_refused", "registrations_paused")
+                            }
+                            "resource limit reached: registered machine limit" => {
+                                ("quota_refused", "registration_total")
+                            }
+                            "resource limit reached: no reachable worker can admit this guest" => {
+                                ("quota_refused", "no_eligible_worker")
+                            }
+                            "resource limit reached: disk space" => ("quota_refused", "disk"),
+                            "resource limit reached: vCPUs" => ("quota_refused", "cpu"),
+                            "resource limit reached: memory" => ("quota_refused", "memory"),
+                            m if m.starts_with("resource limit reached: no worker can start ")
+                                && m.contains(" at capacity") =>
+                            {
+                                ("quota_refused", "no_eligible_worker")
+                            }
+                            _ => (
+                                "shell_failed",
+                                e.downcast_ref::<terminal::ClaimError>()
+                                    .map_or("terminal_or_api_error", |error| error.reason),
+                            ),
+                        };
+                        trace.event(event, Some(&key), None, Some(reason)).await;
+                        let display = match reason {
+                            "admission_unavailable" => backend.unavailable_message.as_deref(),
+                            "no_eligible_worker" | "cpu" | "disk" | "memory" => {
+                                backend.capacity_message.as_deref()
+                            }
+                            _ => None,
+                        };
+                        let display = match display {
+                            Some(notice) => terminal::notice(notice, color_terminal),
+                            None => message,
+                        };
+                        let message = format!("unkernel: {display}\r\n").into_bytes();
+                        if operation.is_some() {
+                            let _ = ch.extended_data_bytes(1, message).await;
+                        } else {
+                            let _ = ch.data_bytes(message).await;
+                        }
+                        1
+                    }
+                };
+                let _ = ch.exit_status(code).await;
+                let _ = ch.eof().await;
+                let _ = ch.close().await;
+            }),
+        );
+        Ok(())
     }
 }
 impl server::Handler for Client {
@@ -428,7 +566,7 @@ impl server::Handler for Client {
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<()> {
-        if self.channel.is_none() && self.task.is_none() && self.key.is_some() {
+        if self.channel.is_none() && self.tasks.len() < 16 && self.key.is_some() {
             self.channel = Some(ch);
             reply.accept().await;
         }
@@ -451,111 +589,13 @@ impl server::Handler for Client {
         Ok(())
     }
     async fn shell_request(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
-        let Some(mut ch) = self.channel.take() else {
-            s.channel_failure(id)?;
-            return Ok(());
-        };
-        let (key, public_key) = self.key.clone().context("missing authenticated key")?;
-        let backend = self.backend.clone();
-        let size = self.size;
-        let color_terminal = self.color_terminal;
-        let trace = self.trace.clone();
-        s.channel_success(id)?;
-        self.task = Some(tokio::spawn(async move {
-            let result = async {
-                ensure!(
-                    backend
-                        .state
-                        .admit("key", &key, backend.shells_per_minute)
-                        .await
-                        .context("SSH admission unavailable")?,
-                    "SSH shell rate limit reached"
-                );
-                terminal::run(
-                    &mut ch,
-                    backend.clone(),
-                    &key,
-                    &public_key,
-                    size,
-                    color_terminal,
-                    &trace,
-                )
-                .await
-            }
-            .await;
-            let code = match result {
-                Ok(()) => {
-                    trace.event("shell_closed", Some(&key), None, None).await;
-                    0
-                }
-                Err(e) => {
-                    let message = e.to_string();
-                    let reason_text = message
-                        .split_once(". ")
-                        .map_or(message.as_str(), |(first, _)| first);
-                    let (event, reason) = match reason_text {
-                        "SSH admission unavailable" | "SSH coordinator unavailable" => {
-                            ("shell_failed", "admission_unavailable")
-                        }
-                        WORKER_SLOW => ("shell_failed", "worker_response_timeout"),
-                        WORKER_UNAVAILABLE => ("shell_failed", "worker_unavailable"),
-                        "SSH shell rate limit reached" => ("rate_limited", "public_key"),
-                        "resource limit reached: daily running time" => {
-                            ("quota_refused", "daily_running_time")
-                        }
-                        "resource limit reached: new machine registrations per hour" => {
-                            ("quota_refused", "registration_hour")
-                        }
-                        "resource limit reached: new registrations paused" => {
-                            ("quota_refused", "registrations_paused")
-                        }
-                        "resource limit reached: registered machine limit" => {
-                            ("quota_refused", "registration_total")
-                        }
-                        "resource limit reached: no reachable worker can admit this guest" => {
-                            ("quota_refused", "no_eligible_worker")
-                        }
-                        "resource limit reached: disk space" => ("quota_refused", "disk"),
-                        "resource limit reached: vCPUs" => ("quota_refused", "cpu"),
-                        "resource limit reached: memory" => ("quota_refused", "memory"),
-                        m if m.starts_with("resource limit reached: no worker can start ")
-                            && m.contains(" at capacity") =>
-                        {
-                            ("quota_refused", "no_eligible_worker")
-                        }
-                        _ => (
-                            "shell_failed",
-                            e.downcast_ref::<terminal::ClaimError>()
-                                .map_or("terminal_or_api_error", |error| error.reason),
-                        ),
-                    };
-                    trace.event(event, Some(&key), None, Some(reason)).await;
-                    let display = match reason {
-                        "admission_unavailable" => backend.unavailable_message.as_deref(),
-                        "no_eligible_worker" | "cpu" | "disk" | "memory" => {
-                            backend.capacity_message.as_deref()
-                        }
-                        _ => None,
-                    };
-                    let display = match display {
-                        Some(notice) => terminal::notice(notice, color_terminal),
-                        None => message,
-                    };
-                    let _ = ch
-                        .data_bytes(format!("unkernel: {display}\r\n").into_bytes())
-                        .await;
-                    1
-                }
-            };
-            let _ = ch.exit_status(code).await;
-            let _ = ch.eof().await;
-            let _ = ch.close().await;
-        }));
-        Ok(())
+        self.begin_session(id, s, None)
     }
-    async fn channel_close(&mut self, _: ChannelId, _: &mut Session) -> Result<()> {
-        self.channel = None;
-        if let Some(task) = self.task.take() {
+    async fn channel_close(&mut self, id: ChannelId, _: &mut Session) -> Result<()> {
+        if self.channel.as_ref().is_some_and(|ch| ch.id() == id) {
+            self.channel = None;
+        }
+        if let Some(task) = self.tasks.remove(&id) {
             task.abort();
         }
         Ok(())
@@ -570,8 +610,32 @@ impl server::Handler for Client {
         s.channel_failure(id)?;
         Ok(())
     }
-    async fn exec_request(&mut self, id: ChannelId, _: &[u8], s: &mut Session) -> Result<()> {
-        s.channel_failure(id)?;
+    async fn exec_request(&mut self, id: ChannelId, command: &[u8], s: &mut Session) -> Result<()> {
+        // Rex 1.x probes POSIX over SSH, with a direct status command as fallback.
+        let operation = match command {
+            br#"sh -c 'case "${REX_AUTOSTART-}" in ""|1|t|T|true|TRUE|True) GODEBUG= rex server start --json;; *) GODEBUG= rex server status --json;; esac'"# |
+            b"rex __internal autostart-status" => "status",
+            b"rex __internal dial-stdio" => "dial",
+            _ => { s.channel_failure(id)?; return Ok(()); }
+        };
+        self.begin_session(id, s, Some(operation))
+    }
+
+    async fn channel_open_direct_streamlocal(
+        &mut self,
+        ch: Channel<Msg>,
+        path: &str,
+        reply: server::ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<()> {
+        // Only the guest's Rex service is reachable. The supplied path is never opened.
+        if self.key.is_some()
+            && self.tasks.len() < 16
+            && (path.ends_with("/rex/server.sock") || path.ends_with("/rex/run/server.sock"))
+        {
+            reply.accept().await;
+            self.start_channel(ch, Some("dial"))?;
+        }
         Ok(())
     }
     async fn subsystem_request(&mut self, id: ChannelId, _: &str, s: &mut Session) -> Result<()> {
