@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Tsiry Sandratraina
+--- a/zx_status_get_string.cc
++++ b/zx_status_get_string.cc
+@@ -2,11 +2,10 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-#include <zircon/status.h>
++#include <stdint.h>
++#include <zircon/errors.h>
+ 
+-#include "private.h"
+-
+-__EXPORT const char* _zx_status_get_string(zx_status_t status) {
++extern "C" const char* zx_status_get_string(int32_t status) {
+   switch (status) {
+     case ZX_OK:
+       return "ZX_OK";
+@@ -105,7 +104,6 @@
+   }
+ }
+ 
+-VDSO_INTERFACE_FUNCTION(zx_status_get_string);
+ 
+ // Generated with:
+ #if 0

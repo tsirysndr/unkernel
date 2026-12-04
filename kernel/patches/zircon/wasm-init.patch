@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Tsiry Sandratraina
+--- a/init.cc
++++ b/init.cc
+@@ -12,12 +12,20 @@
+  */
+ #include "lk/init.h"
+ 
++#ifdef __wasm__
++#include <stddef.h>
++#define ASSERT(x) do { if (!(x)) __builtin_trap(); } while (0)
++#define LTRACEF(...) ((void)0)
++#define dprintf(...) ((void)0)
++#else
+ #include <assert.h>
+ #include <debug.h>
+ #include <trace.h>
+ #include <zircon/compiler.h>
+ 
+ #include <arch/ops.h>
++
++#endif
+ 
+ #define LOCAL_TRACE 0
+ 
+--- a/lk/init.h
++++ b/lk/init.h
+@@ -8,8 +8,15 @@
+ #ifndef ZIRCON_KERNEL_LIB_INIT_INCLUDE_LK_INIT_H_
+ #define ZIRCON_KERNEL_LIB_INIT_INCLUDE_LK_INIT_H_
+ 
++#ifdef __wasm__
++#include <limits.h>
++using uint = unsigned int;
++// wasm-ld synthesizes __start_lk_init and __stop_lk_init for this section.
++#define SPECIAL_SECTION(name, type) __attribute__((section("lk_init"), used, aligned(alignof(type))))
++#else
+ #include <lib/special-sections/special-sections.h>
+ #include <sys/types.h>
++#endif
+ 
+ /*
+  * LK's init system
