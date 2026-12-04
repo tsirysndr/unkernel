@@ -15,7 +15,7 @@ max-registered-machines = 100
 log-level = "info"
 
 # Optional welcome notice shown before the guest prompt on every SSH shell.
-# welcome-message = "Welcome to unkernel! These free SSH sandboxes run real Linux, BSD, and Darwin kernels compiled to WebAssembly. Try a shell script, compare commands across operating systems, compile a small program, or explore tools like ps and sysctl. Reconnect with the same SSH key and OS to return to your guest. Share feedback and request features on Discord at https://discord.gg/4rekw95cNX"
+# welcome-message = "Welcome to unkernel! These free SSH sandboxes run real Linux, BSD, and Darwin kernels compiled to WebAssembly. Rex Server comes preinstalled in the Alpine, Debian, FreeBSD, and XNU guest images. Reconnect with the same SSH key and OS to return to your guest. Share feedback and request features on Discord at https://discord.gg/4rekw95cNX"
 
 # Optional notice shown to clients when worker capacity runs out.
 # capacity-message = "All guest slots are currently in use. Please try again later or request more resources at https://discord.gg/4rekw95cNX"
