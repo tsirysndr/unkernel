@@ -23,11 +23,14 @@ case "${1:-}" in
     mv "$build/zircon.wasm" "$out/"
     exit 0 ;;
 
+  starnix-zbi)
+    mkdir -p "$out"
+    exec python3 "$root/kernel/zircon/workbench-image.py" "$out" ;;
   terminal-zbi)
     mkdir -p "$out"
     exec python3 "$root/kernel/zircon/userboot-files.py" --terminal "$out/terminal.zbi" ;;
   early-console|restricted-check|elf-check|userboot-entry) ;;
-  *) echo "usage: $0 kernel|kernel-core|terminal-zbi|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
+  *) echo "usage: $0 kernel|kernel-core|terminal-zbi|starnix-zbi|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
 esac
 mkdir -p "$cache/lk" "$out"
 build=$(mktemp -d "$out/build.XXXXXX")
