@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+# F25 exposes interface addresses through rtnetlink. Its SIOCGIFCONF
+# and /proc/net/dev paths used by Debian net-tools are incomplete.
+case "$#" in
+    0) exec /usr/sbin/ip address show up ;;
+    1) case "$1" in
+        -a) exec /usr/sbin/ip address show ;;
+        -*) ;;
+        *) exec /usr/sbin/ip address show dev "$1" ;;
+    esac ;;
+esac
+exec /usr/sbin/ifconfig "$@"

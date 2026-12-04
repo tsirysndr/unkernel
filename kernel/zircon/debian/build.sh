@@ -42,7 +42,9 @@ fi
 echo "$busybox_sha  $busybox" | shasum -a 256 -c -
 mkdir "$tmp/packages"
 install_neofetch "$tmp/packages/console"
-printf 'export PATH="$PATH:/usr/sbin"\n' > "$tmp/packages/console/etc/profile.d/starnix-network-tools.sh"
+install -d "$tmp/packages/console/usr/local/sbin"
+install -m 755 "$here/ifconfig" "$tmp/packages/console/usr/local/sbin/ifconfig"
+printf 'export PATH="/usr/local/sbin:$PATH:/usr/sbin"\n' > "$tmp/packages/console/etc/profile.d/starnix-network-tools.sh"
 printf '127.0.0.1 localhost\n::1 localhost\n' > "$tmp/packages/console/etc/hosts"
 ln -s "$(abspath "$archive")" "$tmp/packages/rootfs.tar.gz"
 while read -r digest member; do

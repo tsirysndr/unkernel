@@ -59,7 +59,9 @@ to the login prompt and Ctrl-] to stop the VM. The second account,
 `kernel/zircon.sh debian-zbi` rebuilds the compressed image. The builder
 uses Debian's arm64 dpkg in a temporary Linux wasm instance to preinstall
 sudo, iputils-ping, iproute2 and net-tools. Use `ip link` to list interfaces.
-F25 Starnix lacks the interface-list ioctl used by `ifconfig -a`. The build uses the local Linux bundle, or a pinned published
+The console’s `ifconfig` uses iproute2 to display addresses through rtnetlink
+and delegates configuration requests to Debian net-tools. The build uses the
+local Linux bundle, or a pinned published
 bundle when building from a fresh checkout. Starnix runs the resulting image
 on wasm64 Zircon. Debian BusyBox supplies the serial login. The console
 reports the unavailable F25 netlink audit protocol to libaudit. Verify login,
