@@ -213,7 +213,7 @@ pub(super) async fn capacity(
     new_disk: u64,
 ) -> Result<(), Error> {
     let resources = available_resources(store).await?;
-    if i128::from(cpus) > resources.0 {
+    if !store.ssh_cpu_overcommit && i128::from(cpus) > resources.0 {
         return Err(full("vCPUs"));
     }
     if u64::from(memory) * 1024 * 1024 > resources.1 {
@@ -229,7 +229,7 @@ pub(crate) async fn resources(State(app): State<App>) -> Result<Json<serde_json:
     let store = app.lock().await;
     let (cores, memory, disk) = available_resources(&store).await?;
     Ok(Json(
-        serde_json::json!({"cpus":cores.max(0) as u64,"memory_bytes":memory,"disk_bytes":disk.max(0) as u64}),
+        serde_json::json!({"cpus":cores.max(0) as u64,"cpu_overcommit":store.ssh_cpu_overcommit,"memory_bytes":memory,"disk_bytes":disk.max(0) as u64}),
     ))
 }
 async fn available_resources(store: &Store) -> Result<(i128, u64, i128), Error> {
