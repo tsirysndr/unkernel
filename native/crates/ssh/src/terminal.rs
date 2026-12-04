@@ -234,7 +234,13 @@ pub async fn run(
                 Some(Message::Binary(bytes)) if operation.is_none() => {
                     if let Some(welcome) = &backend.welcome_message {
                         ch.data_bytes(
-                            format!("\r\n{}\r\n\r\n", notice(welcome, color_terminal)).into_bytes(),
+                            format!("\r\n{}\r\n\r\n", notice(welcome, color_terminal).replacen(
+                                "Rex Server",
+                                if color_terminal {
+                                    "\x1b]8;;https://www.superlogical.com/rex\x1b\\\x1b[38;5;50mRex\x1b[39m\x1b]8;;\x1b\\ Server"
+                                } else {
+                                    "Rex Server (https://www.superlogical.com/rex)"
+                                }, 1)).into_bytes(),
                         )
                         .await?;
                     }
