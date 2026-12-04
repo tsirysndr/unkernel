@@ -53,3 +53,101 @@
 .cluster-table th {
   color: var(--muted);
 }
+.activity-chart {
+  padding: 18px;
+  border: 1px solid var(--line);
+}
+.chart-head,
+.series-controls,
+.cluster-filters,
+.chart-axis {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.chart-head,
+.chart-axis {
+  justify-content: space-between;
+}
+.chart-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.series-controls {
+  margin: 16px 0 24px;
+}
+.series-controls [aria-pressed=true] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.chart-plot {
+  height: 116px;
+  display: flex;
+  gap: 3px;
+  align-items: end;
+  border-bottom: 1px solid var(--line);
+  background: repeating-linear-gradient(to top, transparent 0 24%,var(--line)
+    25%);
+}
+.chart-column {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: end;
+  position: relative;
+}
+.chart-bar {
+  width: 100%;
+  background: var(--accent);
+  transition: height .25s;
+}
+.chart-tooltip {
+  display: none;
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 1;
+  background: var(--accent);
+  color: var(--color-canvas);
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+.chart-column:nth-last-child(-n+3) .chart-tooltip {
+  right: 0;
+  left: auto;
+}
+.chart-column:is(:hover,:focus-visible) .chart-tooltip {
+  display: block;
+}
+.chart-axis {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.cluster-filters {
+  margin: 12px 0;
+}
+.cluster-filters label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.os-meter {
+  display: inline-block;
+  height: 5px;
+  width: 70px;
+  margin-left: 12px;
+  background: var(--line);
+  vertical-align: middle;
+}
+.os-meter i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chart-bar {
+    transition: none;
+  }
+}

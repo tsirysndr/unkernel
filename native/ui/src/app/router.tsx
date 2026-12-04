@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import {
+  createHashHistory,
   createRootRoute,
   createRoute,
   createRouter,
-  createHashHistory,
 } from "@tanstack/react-router";
 import { ClusterWorkspace } from "../cluster/ClusterWorkspace";
 import { Shell } from "./Shell";
@@ -13,7 +13,9 @@ import { NewMachine } from "../machines/NewMachine";
 import { MachineDetails } from "../machines/MachineDetails";
 
 const rootRoute = createRootRoute({
-  component: location.pathname === "/cluster" ? ClusterWorkspace : Shell,
+  component: ["/cluster", "/admin", "/admin/"].includes(location.pathname)
+    ? ClusterWorkspace
+    : Shell,
 });
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,

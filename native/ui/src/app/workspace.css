@@ -13,7 +13,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #000;
+  background: var(--color-canvas);
 }
 .content {
   min-height: 0;
@@ -21,7 +21,7 @@
   flex: 1;
 }
 .sidebar {
-  background: #090909;
+  background: var(--color-panel);
   border-right: 1px solid var(--line);
   display: flex;
   min-height: 0;
@@ -37,7 +37,7 @@
   justify-content: space-between;
   padding: 0 12px 0 20px;
   border-bottom: 1px solid var(--line);
-  background: #090909;
+  background: var(--color-panel);
 }
 .layoutbar .brand {
   font-size: 17px;
@@ -58,7 +58,7 @@
   color: var(--muted);
 }
 .layoutbar button:hover {
-  background: #222;
+  background: var(--color-hover);
   color: var(--fg);
 }
 .layoutbar button[aria-pressed="true"] {
@@ -106,7 +106,7 @@
 }
 .sidebar nav a:hover,
 .sidefoot button:hover {
-  background: #1b1b1b;
+  background: var(--color-raised);
   color: white;
 }
 .sidebar nav a.active {
@@ -119,8 +119,8 @@
   position: sticky;
   top: 0;
   z-index: 2;
-  background: #090909;
-  box-shadow: 0 4px #090909;
+  background: var(--color-panel);
+  box-shadow: 0 4px var(--color-panel);
   margin-bottom: 6px;
 }
 .guest-filter-field > svg {
@@ -168,7 +168,7 @@
   position: absolute;
   right: 3px;
   top: 6px;
-  background: #101010;
+  background: var(--color-panel);
 }
 .sidebar-machine-actions {
   display: flex;
@@ -257,7 +257,7 @@ td svg {
   height: clamp(160px, 36dvh, 480px);
   border-top: 1px solid #626262;
   min-height: 0;
-  background: #000;
+  background: var(--color-canvas);
 }
 .dock.expanded {
   height: 68dvh;
@@ -290,7 +290,7 @@ td svg {
   align-items: center;
   height: 35px;
   flex: none;
-  background: #121212;
+  background: var(--color-raised);
   border-bottom: 1px solid var(--line);
   padding: 0 12px;
 }
@@ -386,7 +386,7 @@ td svg {
   align-items: stretch;
   font-size: 11px;
   line-height: 26px;
-  background: #1a1a1a;
+  background: var(--color-panel);
   color: #d6d6d6;
   border-top: 1px solid #404040;
   overflow: hidden;
@@ -421,7 +421,7 @@ td svg {
 dialog {
   margin: auto;
   width: min(380px, 92vw);
-  background: #0d0d0d;
+  background: var(--color-panel);
   border: 1px solid #717171;
   color: var(--fg);
 }
