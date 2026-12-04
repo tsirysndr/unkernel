@@ -339,6 +339,10 @@ API. Each bucket starts with a full minute of capacity and refills continuously.
 Rate-limit state survives gateway restarts. Behind the example Caddy TCP proxy,
 connections share Caddy's peer-IP bucket. The per-key limit still applies individually.
 
+Run a worker with `unkernel serve --ssh-cpu-overcommit` to allow SSH guest starts and
+relocations to share its CPUs once their reservations exceed the host CPU count.
+The worker still enforces available memory and disk space.
+
 First-machine admission defaults to 10 new keys per rolling hour and 100
 registered keys in total. Configure `new-machines-per-hour` and
 `max-registered-machines` on the coordinator (or standalone gateway).
