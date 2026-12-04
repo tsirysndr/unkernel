@@ -57,11 +57,15 @@ def configure(far):
 
     # The last occurrences are the declarations after the routing tables.
     flag = cm.rindex(b"fuchsia.fshost.RamdiskImage") + 56
+    # Use the serial PTY only. The Workbench default also attaches a shell
+    # to the graphical virtual console, whose PTY can disappear on this board.
+    disable_virtcon = cm.rindex(b"fuchsia.virtcon.Disable") + 48
     ids = cm.rindex(b"fuchsia.platform.bus.SoftwareDeviceIds") + 72
     names = cm.rindex(b"fuchsia.platform.bus.SoftwareDeviceNames") + 72
-    if cm[flag] or word(ids) != 1 or word(names) != 1 or word(ids + 16) != 0x2f:
+    if cm[flag] or cm[disable_virtcon] or word(ids) != 1 or word(names) != 1 or word(ids + 16) != 0x2f:
         raise ValueError("unexpected platform device declarations")
     cm[flag] = 1
+    cm[disable_virtcon] = 1
     add(ids, 1)
     struct.pack_into("<I", cm, ids + 20, 0x2d)  # PDEV_DID_RAM_DISK
 
