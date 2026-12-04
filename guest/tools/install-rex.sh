@@ -41,4 +41,10 @@ tmp=$(mktemp "$dest/usr/local/bin/.rex.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 tar -xzOf "$archive" rex > "$tmp"
 chmod 755 "$tmp"
-mv "$tmp" "$dest/usr/local/bin/rex"
+if [[ $target == freebsd-arm64 ]]; then
+    install -d "$dest/usr/local/libexec"
+    mv "$tmp" "$dest/usr/local/libexec/rex"
+    install -m 755 "$root/guest/tools/rex-freebsd.sh" "$dest/usr/local/bin/rex"
+else
+    mv "$tmp" "$dest/usr/local/bin/rex"
+fi
