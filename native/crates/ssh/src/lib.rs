@@ -616,10 +616,12 @@ impl server::Handler for Client {
             br#"sh -c 'case "${REX_AUTOSTART-}" in ""|1|t|T|true|TRUE|True) GODEBUG= rex server start --json;; *) GODEBUG= rex server status --json;; esac'"# |
             b"rex __internal autostart-status" => "status",
             b"rex __internal dial-stdio" => "dial",
-            // The macOS client wraps the guest socket from the status probe in sh -c.
-            // Translate it to the fixed guest operation without evaluating shell input.
-            cmd if cmd.strip_prefix(b"sh -c 'GODEBUG= exec rex -S /")
-                .and_then(|s| s.strip_suffix(b" __internal dial-stdio'"))
+            // Both Rex transports name the socket returned by the guest status probe.
+            // Route either spelling to the fixed guest operation.
+            cmd if cmd.strip_prefix(b"rex -S /")
+                .and_then(|s| s.strip_suffix(b" __internal dial-stdio"))
+                .or_else(|| cmd.strip_prefix(b"sh -c 'GODEBUG= exec rex -S /")
+                    .and_then(|s| s.strip_suffix(b" __internal dial-stdio'")))
                 .is_some_and(|path| path.ends_with(b"/rex/run/server.sock")
                     && path.iter().all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(c))) => "dial",
             _ => { s.channel_failure(id)?; return Ok(()); }
