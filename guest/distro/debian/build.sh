@@ -206,7 +206,7 @@ printf '127.0.0.1\tlocalhost\n127.0.1.1\tunkernel\n::1\tlocalhost ip6-localhost 
 	{ echo "debian: expected /sbin -> usr/sbin and no /usr/sbin/init" >&2; exit 1; }
 install_tree "$here/rootfs" "$stage"
 chmod 440 "$stage/etc/sudoers.d/kw-user"
-install_common "$stage"
+install_common "$stage" bash
 # wland's relay (pins.sh), for the kw layer's /usr/lib/kw/bin/wland: Wayland
 # apps as windows in the page. The layer has no /usr/lib/kw/wlandr, so this
 # one shows through its /usr/lib/kw in the merged root.

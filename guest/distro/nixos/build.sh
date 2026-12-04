@@ -6,6 +6,8 @@
 set -euo pipefail
 . "$(dirname "$0")/../../lib/env.sh"
 . "$guest/lib/stage.sh"
+# Fragment packing in mkfs.erofs crashes on this Nix store tar stream.
+: "${KW_EROFS_OPTS:=-C131072}"
 . "$guest/lib/image.sh"
 . "$guest/distro/nixos/pins.sh"
 umask 022
@@ -36,6 +38,12 @@ for tool in "$stage$system_path"/bin/*; do
 		ln -s "/nix/var/nix/profiles/system/sw/bin/$name" "$stage/usr/bin/$name"
 done
 ln -sfn /run/wrappers/bin/sudo "$stage/usr/bin/sudo"
-install_common "$stage"
+# Use the same glibc as the system shell. The upstream /lib loader is a stub.
+"$guest/tools/install-rex.sh" "$stage" linux-arm64
+shell=$(readlink "$stage/bin/bash")
+loader=$(patchelf --print-interpreter "$stage$shell")
+test -f "$stage$loader"
+patchelf --set-interpreter "$loader" --set-rpath "${loader%/*}" "$stage/usr/local/bin/rex"
+install_common "$stage" bash
 chmod 700 "$stage/home/user"
 distro_images nixos "$stage" "$NIXOS_TARBALL" "nixos-$NIXOS_VERSION" --owner home/user=1000:100

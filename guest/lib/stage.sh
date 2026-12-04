@@ -9,7 +9,7 @@
 #                            /usr/lib/kw-distro (NAME)
 #   install_tree SRC DEST    the files of the mirror tree SRC (initramfs/,
 #                            rootfs/) into DEST at the same paths
-#   install_common DEST      what every distro image has and the base's kw
+#   install_common DEST [bash]      what every distro image has and the base's kw
 #                            layer (RAM-resident) leaves out: the game and
 #                            display self-test, /usr/bin/glimmer
 #   install_user DEST SHELL GROUP...
@@ -91,9 +91,15 @@ install_neofetch() {
 	install -m 644 "$guest/lib/console-neofetch.sh" "$1/etc/profile.d/kw-neofetch.sh"
 }
 
-# install_common DEST
+# install_common DEST [bash]
 install_common() {
 	install_neofetch "$1"
+	"$guest/tools/install-shell-tools.sh" "$1" linux
+	install -m 644 "$guest/lib/console-shell-tools.sh" "$1/etc/profile.d/kw-zz-shell-tools.sh"
+	if [ "${2:-}" = bash ]; then
+		"$guest/tools/install-blesh.sh" "$1"
+		install -m 644 "$guest/lib/console-blesh.sh" "$1/etc/profile.d/kw-blesh.sh"
+	fi
 	"${cc_guest[@]}" -o "$1/usr/bin/glimmer" "$guest/src/glimmer.c"
 	chmod 755 "$1/usr/bin/glimmer"
 }

@@ -113,6 +113,8 @@ for d in bin sbin usr/bin usr/sbin usr/libexec usr/lib usr/share; do
 	say "/$d"
 	cp -RPp "/$d" "$mnt/usr/../$d" 2>/dev/null || true
 done
+say "Atuin and zoxide"
+"$here/../../guest/tools/install-shell-tools.sh" "$mnt" darwin
 say "Rex server"
 "$here/../../guest/tools/install-rex.sh" "$mnt" darwin-arm64
 # The few programs only root can read (sudo, visudo): from a copy root
@@ -219,6 +221,13 @@ if [ -d /opt/homebrew/.git ]; then
 	git -c safe.directory='*' clone -q --depth 1 "file:///opt/homebrew" "$mnt/opt/homebrew"
 	git -c safe.directory='*' -C "$mnt/opt/homebrew" remote set-url origin https://github.com/Homebrew/brew
 fi
+cat >> "$mnt/private/etc/zshrc" <<'ZSHRC'
+
+if [[ -o interactive ]]; then
+    eval "$(/usr/local/bin/atuin init zsh)"
+    eval "$(/usr/local/bin/zoxide init zsh)"
+fi
+ZSHRC
 # neofetch, from this Mac's Homebrew (brew install neofetch: a script in its
 # Cellar and the bin link), run when an interactive zsh starts (/etc/zshrc).
 if [ -d /opt/homebrew/Cellar/neofetch ] && [ -d "$mnt/opt/homebrew" ]; then

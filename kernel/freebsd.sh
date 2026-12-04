@@ -252,7 +252,7 @@ PY
 # Install sudo and optional IMAGE_PKGS in the guest, then provision its console user.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo $IMAGE_PKGS"
+	local packages="sudo atuin zoxide zsh $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing $packages with pkg in a boot of freebsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \

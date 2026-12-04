@@ -48,4 +48,5 @@ RUN set -eu; \
 ENV PATH=/usr/lib/llvm-22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     ZIG_GLOBAL_CACHE_DIR=/kw/zig-cache/global \
     ZIG_LOCAL_CACHE_DIR=/kw/zig-cache/local
+RUN apt-get update && apt-get install -y --no-install-recommends patchelf && rm -rf /var/lib/apt/lists/*
 WORKDIR /work

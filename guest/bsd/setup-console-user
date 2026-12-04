@@ -4,13 +4,14 @@
 set -eu
 PATH=/usr/pkg/sbin:/usr/local/sbin:/usr/sbin:/usr/pkg/bin:/usr/local/bin:/usr/bin:/bin
 export PATH
+shell=$(command -v zsh)
 case $(uname -s) in
 FreeBSD)
-    pw useradd unkernel -m -s /bin/sh -w none
+    pw useradd unkernel -m -s "$shell" -w none
     sudoers=/usr/local/etc/sudoers
     ;;
 NetBSD)
-    useradd -m -s /bin/sh unkernel
+    useradd -m -s "$shell" unkernel
     # NetBSD useradd rejects an empty encrypted password. Install the empty
     # field through pwd_mkdb so the text and binary databases agree.
     master=$(mktemp /etc/master.passwd.XXXXXXXX)
@@ -20,13 +21,26 @@ NetBSD)
     sudoers=/usr/pkg/etc/sudoers
     ;;
 OpenBSD)
-    useradd -m -s /bin/sh -p '' unkernel
+    useradd -m -s "$shell" -p '' unkernel
     sudoers=/etc/sudoers
     ;;
 *) exit 1 ;;
 esac
-# Append as the account so a newly created profile belongs to its user.
-su unkernel -c 'printf "\n. /usr/libexec/console-neofetch.sh\n" >> /home/unkernel/.profile'
+# Create the rc as its owner so the user can customize it after first login.
+su unkernel -c 'cat >> /home/unkernel/.zshrc' <<'ZSHRC'
+
+typeset -U path
+path=(/usr/local/bin /usr/pkg/bin $path)
+if [[ -o login ]]; then
+    . /usr/libexec/console-neofetch.sh
+fi
+if (( $+commands[atuin] )); then
+    eval "$(atuin init zsh)"
+fi
+if (( $+commands[zoxide] )); then
+    eval "$(zoxide init zsh)"
+fi
+ZSHRC
 # Validate the complete policy before replacing the installed file.
 tmp=$(mktemp "${sudoers}.XXXXXXXX")
 trap 'rm -f "$tmp"' EXIT

@@ -288,7 +288,7 @@ PROFILE
 # Install the unflavored sudo package and optional IMAGE_PKGS in the guest.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo-- $IMAGE_PKGS"
+	local packages="sudo-- atuin zsh $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing $packages with pkg_add in a boot of openbsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \

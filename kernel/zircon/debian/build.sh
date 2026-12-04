@@ -65,11 +65,7 @@ ln -s "$(abspath "$btop_bin")" "$tmp/packages/btop-arm64"
 printf '#!/bin/sh\nexec /usr/bin/ping -U "$@"\n' > "$tmp/packages/console/usr/local/bin/ping"
 chmod 755 "$tmp/packages/console/usr/local/bin/ping"
 "$root/guest/tools/install-rex.sh" "$tmp/packages/console" linux-arm64
-ble="$root/vendor/downloads/ble-0.4.0-devel3-2.tar.xz"
-fetch_verified "https://github.com/akinomyoga/ble.sh/releases/download/v0.4.0-devel3/${ble##*/}" "$ble" \
-  bdcdcfff216495403adf82a701fe41675f64b64644dc77caabd3e015871ebd61
-install -d "$tmp/packages/console/usr/local/share/blesh"
-tar -xJf "$ble" --strip-components=1 -C "$tmp/packages/console/usr/local/share/blesh"
+"$root/guest/tools/install-blesh.sh" "$tmp/packages/console"
 install -d "$tmp/packages/console/usr/local/sbin"
 install -m 755 "$here/ifconfig" "$tmp/packages/console/usr/local/sbin/ifconfig"
 printf 'export PATH="/usr/local/sbin:$PATH:/usr/sbin"\n' > "$tmp/packages/console/etc/profile.d/starnix-network-tools.sh"
