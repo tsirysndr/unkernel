@@ -366,7 +366,13 @@ profiles they should host under their machine API working directory.
 
 With one public IP and SSH port, enable `guest-username = true` on the gateway
 that manages the placement database. Clients can use `ssh debian@ssh.example.com`
-or select `alpine`, `freebsd`, `openbsd`, `netbsd`, or `xnu` the same way.
+or select `alpine`, `freebsd`, `openbsd`, `netbsd`, `zircon`, or `xnu` the same way.
+Zircon opens the machine’s Starnix Debian serial console. Its root lives in RAM
+for the duration of the boot. Place `zircon.wasm` and `debian.zbi` under
+`vendor/build/zircon` on the worker.
+For Alpine and Debian guests with Rex installed, use
+`rex -S ssh://debian@ssh.example.com ls` (or `alpine`). The gateway uses the
+authenticated key’s guest for Rex server discovery and socket forwarding.
 Other usernames use the listener’s configured guest. Username and listener
 selection reconnect the same key to the same guest for that OS.
 To restrict an OS to a registered worker, set
