@@ -48,18 +48,19 @@ Downloads are pinned (`build.sh`, `tools/env.sh`, `guest/**/pins.sh`).
 ## Debian on wasm64 Zircon
 
 From the repository root, run `kernel/zircon.sh debian` in a terminal.
-It builds missing artifacts, starts Starnix and opens a Debian serial login.
-Read the locally generated passwords with `cat vendor/build/zircon/login-passwords`
-in another host terminal. Log in as `debian` or `operator`. Use `exit` to log
-out and Ctrl-] to stop the VM. Home directories and other guest writes last
-until the VM stops.
+It builds missing artifacts and opens a Bash console as `debian` with
+passwordless sudo. Neofetch runs at interactive login. Use `exit` to return
+to the login prompt and Ctrl-] to stop the VM. The second account,
+`operator`, authenticates for login and sudo with its password in
+`vendor/build/zircon/login-passwords`. Guest writes last until the VM stops.
 
-`kernel/zircon.sh debian-zbi` rebuilds the compressed image. The build reads
-the pinned arm64 Debian tarball directly and downloads four target linker
-inputs from the Fuchsia SDK by byte range. The Debian BusyBox package supplies
-the shadow-password login on the serial PTY. F25 Starnix lacks the audit
-response used by Debian's PAM login. To check both password logins and
-`dpkg-query`, run `expect kernel/zircon/debian/test-console.exp`.
+`kernel/zircon.sh debian-zbi` rebuilds the compressed image. The builder
+uses Debian's arm64 dpkg in a temporary Linux wasm instance to preinstall
+sudo and iputils-ping. It uses the local Linux bundle, or a pinned published
+bundle when building from a fresh checkout. Starnix runs the resulting image
+on wasm64 Zircon. Debian BusyBox supplies the serial login. The console
+reports the unavailable F25 netlink audit protocol to libaudit. Verify login,
+sudo, Neofetch and loopback ping with `expect kernel/zircon/debian/test-console.exp`.
 
 ## Run
 

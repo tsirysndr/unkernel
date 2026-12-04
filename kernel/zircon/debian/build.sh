@@ -5,6 +5,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 out=$1
+source "$root/guest/lib/env.sh"
+source "$root/guest/lib/stage.sh"
 source "$root/guest/distro/debian/pins.sh"
 mkdir -p "$out" "$root/vendor/downloads"
 tmp=$(mktemp -d "$out/debian.XXXXXX")
@@ -38,4 +40,34 @@ if [[ ! -f "$busybox" ]]; then
   mv "$tmp/busybox" "$busybox"
 fi
 echo "$busybox_sha  $busybox" | shasum -a 256 -c -
-python3 "$here/image.py" "$out" "$archive" "$tmp/console" "$busybox"
+mkdir "$tmp/packages"
+install_neofetch "$tmp/packages/console"
+printf '127.0.0.1 localhost\n::1 localhost\n' > "$tmp/packages/console/etc/hosts"
+ln -s "$(abspath "$archive")" "$tmp/packages/rootfs.tar.gz"
+while read -r digest member; do
+  [[ $digest != \#* && -n $digest ]] || continue
+  file="$root/vendor/downloads/debian-pool/debian/$member"
+  if [[ ! -f "$file" ]]; then
+    mkdir -p "$(dirname "$file")"
+    curl -fsSL --retry 2 "https://deb.debian.org/debian/$member" -o "$tmp/download" ||
+      curl -fsSL --retry 2 "https://snapshot.debian.org/archive/debian/$DEBIAN_LISTS_SNAPSHOT/$member" -o "$tmp/download"
+    echo "$digest  $tmp/download" | shasum -a 256 -c -
+    mv "$tmp/download" "$file"
+  fi
+  echo "$digest  $file" | shasum -a 256 -c -
+  ln -s "$file" "$tmp/packages/${file##*/}"
+done < "$here/packages"
+COPYFILE_DISABLE=1 tar -chf "$tmp/packages.tar" -C "$tmp/packages" .
+installer=${KW_PACKAGE_KERNEL:-"$root/js/unkernel.wasm"}
+if [[ ! -f "$installer" && -z ${KW_PACKAGE_KERNEL:-} ]]; then
+  installer="$out/package-kernel.wasm"
+  expected=afc466ff6a95373c20806ca3f78def37481f80556c396cddfec0cf6cd9e80fae
+  if [[ ! -f "$installer" || $(sha256_of "$installer") != "$expected" ]]; then
+    curl -fsSL --retry 2 https://registry.npmjs.org/unkernel/-/unkernel-0.3.0-261202-b033dc7.tgz |
+      tar -xzO package/dist/unkernel.wasm > "$tmp/kernel.wasm"
+    echo "$expected  $tmp/kernel.wasm" | shasum -a 256 -c -
+    mv "$tmp/kernel.wasm" "$installer"
+  fi
+fi
+node --experimental-wasm-jspi "$here/install-packages.ts" "$installer" "$tmp/packages.tar" "$tmp/installed.tar.gz"
+python3 "$here/image.py" "$out" "$tmp/installed.tar.gz" "$tmp/console" "$busybox"

@@ -103,7 +103,7 @@ static void *pump(void *v) {
   return 0;
 }
 static int login(void) {
-  const char *argv[] = {"/usr/lib/busybox", "login"};
+  const char *argv[] = {"/usr/bin/perl", "/usr/lib/starnix-console-login"};
   size_t argc = sizeof(argv) / sizeof(argv[0]);
 
   unsigned query, server, dir, ctrl;

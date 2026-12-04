@@ -74,13 +74,11 @@ def far(files):
 
 
 def accounts(out):
-    # Keep passwords across image rebuilds. Publish the file only after both
-    # records are written, even if two builds initialize the directory at once.
+    # Keep the operator password across rebuilds, including older two-user files.
     path = out / "login-passwords"
     if not path.exists():
         with tempfile.NamedTemporaryFile(mode="w", dir=out, delete=False) as tmp:
-            for name in ("debian", "operator"):
-                print(name, secrets.token_urlsafe(16), file=tmp)
+            print("operator", secrets.token_urlsafe(16), file=tmp)
         try:
             os.link(tmp.name, path)
         except FileExistsError:
@@ -88,14 +86,12 @@ def accounts(out):
         finally:
             os.unlink(tmp.name)
     additions = defaultdict(bytes)
-    lines = path.read_text().splitlines()
-    if [line.split()[0] for line in lines] != ["debian", "operator"]:
-        raise ValueError(f"invalid local account file {path}")
-    for uid, line in enumerate(lines, 1000):
-        name, password = line.split()
-        digest = subprocess.check_output(["openssl", "passwd", "-6", "-stdin"],
-                                         input=password.encode() + b"\n").strip().decode()
-        additions["etc/passwd"] += f"{name}:x:{uid}:{uid}::/home/{name}:/bin/sh\n".encode()
+    records = dict(line.split() for line in path.read_text().splitlines())
+    operator_password = records["operator"]
+    operator_hash = subprocess.check_output(["openssl", "passwd", "-6", "-stdin"],
+                                            input=operator_password.encode() + b"\n").strip().decode()
+    for uid, (name, digest) in enumerate((("debian", ""), ("operator", operator_hash)), 1000):
+        additions["etc/passwd"] += f"{name}:x:{uid}:{uid}::/home/{name}:/bin/bash\n".encode()
         additions["etc/shadow"] += f"{name}:{digest}:20000:0::7:::\n".encode()
         additions["etc/group"] += f"{name}:x:{uid}:\n".encode()
     return additions
@@ -117,6 +113,10 @@ def debian_package(files, rootfs, additions, busybox):
             if member.isfile():
                 kind, mode = 1, 0o100000
                 data = archive.extractfile(member).read() + additions.get(name, b"")
+                if name == "etc/group":
+                    data = data.replace(b"sudo:x:27:\n", b"sudo:x:27:debian,operator\n")
+                if name == "etc/gshadow":
+                    data = data.replace(b"sudo:*::\n", b"sudo:*::debian,operator\n")
                 contents[f"data/system/{inode}"] = add_blob(files, data)
             elif member.isdir():
                 kind, mode = 0, 0o040000
@@ -134,6 +134,15 @@ def debian_package(files, rootfs, additions, busybox):
     payload = subprocess.check_output(["ar", "p", busybox, "data.tar.xz"])
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
         contents[f"data/system/{inode}"] = add_blob(files, archive.extractfile("./usr/bin/busybox").read())
+    inode = len(nodes) + 2
+    ids["usr/lib/starnix-console-login"] = inode
+    nodes[inode] = (1, b"", 0o100755, 0, 0)
+    contents[f"data/system/{inode}"] = add_blob(files, (HERE / "console-login.pl").read_bytes())
+    # Debian is the passwordless local console administrator.
+    inode = len(nodes) + 2
+    ids["etc/sudoers.d/console"] = inode
+    nodes[inode] = (1, b"", 0o100440, 0, 0)
+    contents[f"data/system/{inode}"] = add_blob(files, b"debian ALL=(ALL:ALL) NOPASSWD: ALL\n")
     for uid, name in enumerate(("debian", "operator"), 1000):
         inode = len(nodes) + 2
         ids[f"home/{name}"] = inode

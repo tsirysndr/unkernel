@@ -28,7 +28,7 @@ case "${1:-}" in
   debian)
     [[ -f "$out/zircon.wasm" ]] || "$0" kernel
     [[ -f "$out/debian.zbi" ]] || "$0" debian-zbi
-    echo "Debian login credentials: $out/login-passwords" >&2
+    echo "Operator login password file: $out/login-passwords" >&2
     exec node --experimental-wasm-jspi "$root/js/cli.ts" --kernel "$out/zircon.wasm" \
       --initrd "$out/debian.zbi" --mem 1920 --distro none ;;
   starnix-zbi)
