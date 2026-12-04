@@ -64,11 +64,7 @@ ln -s "$(abspath "$btop_bin")" "$tmp/packages/btop-arm64"
 # Measure both ends in the guest process, keeping iputils flags and output.
 printf '#!/bin/sh\nexec /usr/bin/ping -U "$@"\n' > "$tmp/packages/console/usr/local/bin/ping"
 chmod 755 "$tmp/packages/console/usr/local/bin/ping"
-rex="$root/vendor/downloads/rex-1.0.1-linux-arm64.tar.gz"
-fetch_verified "https://blob.superlogical.com/download/rex/stable/fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0/rex-linux-arm64.tar.gz" "$rex" \
-  8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
-tar -xzOf "$rex" rex > "$tmp/packages/console/usr/local/bin/rex"
-chmod 755 "$tmp/packages/console/usr/local/bin/rex"
+"$root/guest/tools/install-rex.sh" "$tmp/packages/console" linux-arm64
 ble="$root/vendor/downloads/ble-0.4.0-devel3-2.tar.xz"
 fetch_verified "https://github.com/akinomyoga/ble.sh/releases/download/v0.4.0-devel3/${ble##*/}" "$ble" \
   bdcdcfff216495403adf82a701fe41675f64b64644dc77caabd3e015871ebd61

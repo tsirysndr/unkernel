@@ -190,6 +190,7 @@ do_image() {
 	mkdir -p "$stage"
 	tar xf "$out/base.txz" -C "$stage" 2>/dev/null || true
 	chmod -R u+rwX "$stage"
+	"$root/guest/tools/install-rex.sh" "$stage" freebsd-arm64
 	cp "$src/sys/sys/vsock.h" "$stage/usr/include/sys/vsock.h"
 	"$LLVM_BIN/clang" --target=aarch64-unknown-freebsd15 --sysroot="$stage" \
 	    -O2 -Wall -Werror -static -fuse-ld=lld "$root/guest/src/kwforward.c" -lutil -o "$stage/usr/libexec/kwforward"
