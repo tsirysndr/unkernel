@@ -6,6 +6,27 @@ set -euo pipefail
 
 dest=$1
 target=$2
+# The macOS signature covers the helper bundle's Info.plist and resources.
+if [[ "$target" == darwin-arm64 ]]; then
+    dmg="$vendor/downloads/rex-macos-2275.dmg"
+    fetch_verified https://dl.superlogical.com/public/rex-app/stable/Rex-1.0.0-2275.dmg "$dmg" \
+        6c3919eec1b5cca825a98fcbbcc49369d9663ae091cf3ec81db4a14d40a46dbd
+    mnt=$(mktemp -d)
+    trap 'rmdir "$mnt"' EXIT
+    hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mnt" "$dmg"
+    trap 'hdiutil detach -quiet "$mnt" && rmdir "$mnt"' EXIT
+    helper="Rex Server.rex"
+    src="$mnt/Rex.app/Contents/Helpers/$helper"
+    libexec="$dest/usr/local/libexec/rex-2275"
+    lipo "$src/Contents/MacOS/rex" -verify_arch arm64
+    codesign --verify "$src"
+    mkdir -p "$libexec" "$dest/usr/local/bin"
+    ditto "$src" "$libexec/$helper"
+    codesign --verify "$libexec/$helper"
+    ln -sf "../libexec/rex-2275/$helper/Contents/MacOS/rex" "$dest/usr/local/bin/rex"
+    exit 0
+fi
+
 case "$target" in
 	linux-arm64) sum=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea ;;
 	linux-arm64-musl) sum=771ed5ca4d622cea9b92ad0d7e68a16f56248ad558dc9ec18f15a560b9537d49 ;;

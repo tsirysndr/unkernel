@@ -113,6 +113,8 @@ for d in bin sbin usr/bin usr/sbin usr/libexec usr/lib usr/share; do
 	say "/$d"
 	cp -RPp "/$d" "$mnt/usr/../$d" 2>/dev/null || true
 done
+say "Rex server"
+"$here/../../guest/tools/install-rex.sh" "$mnt" darwin-arm64
 # The few programs only root can read (sudo, visudo): from a copy root
 # made readable (XNU_PRIV, `kernel/xnu.sh priv` says how); the manifest
 # below gives them their modes back.
