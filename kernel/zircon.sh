@@ -37,6 +37,22 @@ case "${1:-}" in
     mv "$build/$module.wasm" "$out/"
     exit 0 ;;
 
+  starnix-patch)
+    src=${2:-"$root/vendor/src/fuchsia-f25"}
+    patchfile="$root/kernel/patches/zircon/starnix-vsock.patch"
+    if [[ $(git -C "$src" rev-parse HEAD) != "$rev" ]]; then
+      echo "Starnix requires Fuchsia revision $rev" >&2
+      exit 1
+    fi
+    while IFS=$'\t' read -r added removed path; do
+      if [[ ! -e "$src/$path" && $(git -C "$src" ls-files -t -- "$path") == "S $path" ]]; then
+        git -C "$src" restore --worktree --ignore-skip-worktree-bits -- "$path"
+      fi
+    done < <(git apply --numstat "$patchfile")
+    if ! git -C "$src" apply --reverse --check "$patchfile" 2>/dev/null; then
+      git -C "$src" apply "$patchfile"
+    fi
+    exit 0 ;;
   debian-zbi)
     exec bash "$root/kernel/zircon/debian/build.sh" "$out" ;;
   debian)
@@ -65,7 +81,7 @@ case "${1:-}" in
     mkdir -p "$out"
     exec python3 "$root/kernel/zircon/userboot-files.py" --terminal "$out/terminal.zbi" ;;
   early-console|restricted-check|elf-check|userboot-entry) ;;
-  *) echo "usage: $0 kernel|kernel-smp|kernel-core|terminal-zbi|starnix-zbi|debian-zbi|debian|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
+  *) echo "usage: $0 kernel|kernel-smp|kernel-core|terminal-zbi|starnix-zbi|starnix-patch|debian-zbi|debian|early-console|restricted-check|elf-check|userboot-entry" >&2; exit 2 ;;
 esac
 mkdir -p "$cache/lk" "$out"
 build=$(mktemp -d "$out/build.XXXXXX")

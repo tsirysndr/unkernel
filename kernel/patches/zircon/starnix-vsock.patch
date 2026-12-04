@@ -1,0 +1,463 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Tsiry Sandratraina
+diff --git a/src/starnix/kernel/BUILD.gn b/src/starnix/kernel/BUILD.gn
+index edc1b2edf41989dd923ef505d8a49b5f413e1106..947adf661bfa96ebaeeb62bd2c04dc06f65e64fe 100644
+--- a/src/starnix/kernel/BUILD.gn
++++ b/src/starnix/kernel/BUILD.gn
+@@ -304,6 +304,7 @@ rustc_library("starnix_core") {
+     "//sdk/fidl/fuchsia.netpol.socketproxy:fuchsia.netpol.socketproxy_rust",
+     "//sdk/fidl/fuchsia.posix:fuchsia.posix_rust",
+     "//sdk/fidl/fuchsia.posix.socket:fuchsia.posix.socket_rust",
++    "//sdk/fidl/fuchsia.vsock:fuchsia.vsock_rust",
+     "//sdk/fidl/fuchsia.posix.socket.packet:fuchsia.posix.socket.packet_rust",
+     "//sdk/fidl/fuchsia.posix.socket.raw:fuchsia.posix.socket.raw_rust",
+     "//sdk/fidl/fuchsia.power.broker:fuchsia.power.broker_rust",
+diff --git a/src/starnix/kernel/meta/starnix_kernel.cml b/src/starnix/kernel/meta/starnix_kernel.cml
+index d429dc06f58eccd864807c612105f04e9b301eff..b8d210ecd332ce78239190f9e7c610fd79f0ba88 100644
+--- a/src/starnix/kernel/meta/starnix_kernel.cml
++++ b/src/starnix/kernel/meta/starnix_kernel.cml
+@@ -112,6 +112,7 @@
+                 "fuchsia.ui.policy.DeviceListenerRegistry",
+                 "fuchsia.ui.scenic.Scenic",
+                 "fuchsia.ui.test.input.Registry",
++                "fuchsia.vsock.Connector",
+                 "fuchsia.vulkan.loader.Loader",
+                 "fuchsia.wlan.wlanix.Wlanix",
+             ],
+diff --git a/src/starnix/kernel/task/kernel.rs b/src/starnix/kernel/task/kernel.rs
+index 78b7712e2c3e33565bf2ef132af28669bc9d757c..414587c639a1c2fa107cd40e08a375c73d710e59 100644
+--- a/src/starnix/kernel/task/kernel.rs
++++ b/src/starnix/kernel/task/kernel.rs
+@@ -336,7 +336,7 @@ impl Kernel {
+     ) -> Result<Arc<Kernel>, zx::Status> {
+         let unix_address_maker =
+             Box::new(|x: FsString| -> SocketAddress { SocketAddress::Unix(x) });
+-        let vsock_address_maker = Box::new(|x: u32| -> SocketAddress { SocketAddress::Vsock(x) });
++        let vsock_address_maker = Box::new(|x: u32| -> SocketAddress { SocketAddress::Vsock { cid: u32::MAX, port: x } });
+         let framebuffer =
+             Framebuffer::new(framebuffer_aspect_ratio).expect("Failed to create framebuffer");
+ 
+diff --git a/src/starnix/kernel/vfs/socket/socket_types.rs b/src/starnix/kernel/vfs/socket/socket_types.rs
+index fb27d4ae1ce553848d45cafbe993f23ab4b5fb8a..20310ac548c9c6f87604e3267bc875ba65a6c013 100644
+--- a/src/starnix/kernel/vfs/socket/socket_types.rs
++++ b/src/starnix/kernel/vfs/socket/socket_types.rs
+@@ -167,8 +167,8 @@ pub enum SocketAddress {
+     /// A `Unix` socket address contains the filesystem path that was used to bind the socket.
+     Unix(FsString),
+ 
+-    /// An AF_VSOCK socket is just referred to by its listening port on the client
+-    Vsock(u32),
++    /// Linux addresses include both a context ID and a 32-bit port.
++    Vsock { cid: u32, port: u32 },
+ 
+     /// AF_INET socket addresses are passed through as a sockaddr* to zxio.
+     Inet(Vec<u8>),
+@@ -190,7 +190,7 @@ impl SocketAddress {
+     pub fn default_for_domain(domain: SocketDomain) -> SocketAddress {
+         match domain {
+             SocketDomain::Unix => SocketAddress::Unix(FsString::default()),
+-            SocketDomain::Vsock => SocketAddress::Vsock(0xffff),
++            SocketDomain::Vsock => SocketAddress::Vsock { cid: u32::MAX, port: u32::MAX },
+             SocketDomain::Inet => {
+                 SocketAddress::Inet(uapi::sockaddr_in::default().as_bytes().to_vec())
+             }
+@@ -239,7 +239,7 @@ impl SocketAddress {
+             AF_VSOCK => {
+                 let vsock_address = sockaddr_vm::read_from_bytes(&*address);
+                 if let Ok(address) = vsock_address {
+-                    SocketAddress::Vsock(address.svm_port)
++                    SocketAddress::Vsock { cid: address.svm_cid, port: address.svm_port }
+                 } else {
+                     SocketAddress::Unspecified
+                 }
+@@ -274,7 +274,7 @@ impl SocketAddress {
+         match self {
+             SocketAddress::Unspecified => false,
+             SocketAddress::Unix(_) => domain == SocketDomain::Unix,
+-            SocketAddress::Vsock(_) => domain == SocketDomain::Vsock,
++            SocketAddress::Vsock { .. } => domain == SocketDomain::Vsock,
+             SocketAddress::Inet(_) => domain == SocketDomain::Inet,
+             SocketAddress::Inet6(_) => domain == SocketDomain::Inet6,
+             SocketAddress::Netlink(_) => domain == SocketDomain::Netlink,
+@@ -318,10 +318,14 @@ impl SocketAddress {
+                     AF_UNIX.to_ne_bytes().to_vec()
+                 }
+             }
+-            SocketAddress::Vsock(port) => {
++            SocketAddress::Vsock { cid, port } => {
+                 let mut bytes = vec![0u8; std::mem::size_of::<sockaddr_vm>()];
+-                let vm_addr =
+-                    sockaddr_vm { svm_family: AF_VSOCK, svm_port: *port, ..sockaddr_vm::default() };
++                let vm_addr = sockaddr_vm {
++                    svm_family: AF_VSOCK,
++                    svm_cid: *cid,
++                    svm_port: *port,
++                    ..sockaddr_vm::default()
++                };
+                 let _ = vm_addr.write_to(&mut bytes[..]);
+                 bytes
+             }
+diff --git a/src/starnix/kernel/vfs/socket/socket_vsock.rs b/src/starnix/kernel/vfs/socket/socket_vsock.rs
+index 39cc4f6586c964c136902f68cdf05fdd52cd49f1..0a4f165e9037f5d399efde5579ff992eaadcaa37 100644
+--- a/src/starnix/kernel/vfs/socket/socket_vsock.rs
++++ b/src/starnix/kernel/vfs/socket/socket_vsock.rs
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++use crate::fs::fuchsia::create_fuchsia_pipe;
+ use crate::task::{CurrentTask, EventHandler, WaitCanceler, WaitQueue, Waiter};
+ use crate::vfs::buffers::{AncillaryData, InputBuffer, MessageReadInfo, OutputBuffer};
+ use crate::vfs::socket::{
+@@ -9,11 +10,17 @@ use crate::vfs::socket::{
+     SocketPeer, SocketProtocol, SocketShutdownFlags, SocketType, DEFAULT_LISTEN_BACKLOG,
+ };
+ use crate::vfs::FileHandle;
++use fidl::endpoints::{create_endpoints, ClientEnd};
++use fidl_fuchsia_vsock as fvsock;
++use fuchsia_component::client::connect_to_protocol;
++use futures::future::{abortable, AbortHandle};
+ use starnix_sync::{FileOpsCore, LockEqualOrBefore, Locked, Mutex};
+ use starnix_uapi::errors::Errno;
+ use starnix_uapi::open_flags::OpenFlags;
+ use starnix_uapi::vfs::FdEvents;
+-use starnix_uapi::{errno, error, ucred};
++use starnix_uapi::{errno, error, from_status_like_fdio, ucred, SOL_SOCKET, SO_ERROR};
++use std::sync::Arc;
++use zx::HandleBased;
+ 
+ // An implementation of AF_VSOCK.
+ // See https://man7.org/linux/man-pages/man7/vsock.7.html
+@@ -31,11 +38,21 @@ struct VsockSocketInner {
+ 
+     // state of the vsock. Contains a handle to a ZxioBackedSocket when connected.
+     state: VsockSocketState,
++    outbound: Option<Outbound>,
++}
++
++struct Outbound {
++    peer: SocketAddress,
++    data: zx::Socket,
++    // The service releases the connection when its control channel closes.
++    _control: ClientEnd<fvsock::ConnectionMarker>,
+ }
+ 
+ enum VsockSocketState {
+     /// The socket has not been connected.
+     Disconnected,
++    Connecting(AbortHandle),
++    Failed(Errno),
+ 
+     /// The socket has had `listen` called and can accept incoming connections.
+     Listening(AcceptQueue),
+@@ -60,6 +77,7 @@ impl VsockSocket {
+         VsockSocket {
+             inner: Mutex::new(VsockSocketInner {
+                 address: None,
++                outbound: None,
+                 waiters: WaitQueue::default(),
+                 state: VsockSocketState::Disconnected,
+             }),
+@@ -73,15 +91,98 @@ impl VsockSocket {
+ }
+ 
+ impl SocketOps for VsockSocket {
+-    // Connect with Vsock sockets is not allowed as
+-    // we only connect from the enclosing OK.
+     fn connect(
+         &self,
+-        _socket: &SocketHandle,
+-        _current_task: &CurrentTask,
+-        _peer: SocketPeer,
++        socket: &SocketHandle,
++        current_task: &CurrentTask,
++        peer: SocketPeer,
+     ) -> Result<(), Errno> {
+-        error!(EPROTOTYPE)
++        let SocketPeer::Address(SocketAddress::Vsock { cid, port }) = peer else {
++            return error!(EAFNOSUPPORT);
++        };
++        if socket.socket_type != SocketType::Stream {
++            return error!(EOPNOTSUPP);
++        }
++        let connector =
++            connect_to_protocol::<fvsock::ConnectorMarker>().map_err(|_| errno!(ENODEV))?;
++        let (data, remote) = zx::Socket::create_stream();
++        let file = create_fuchsia_pipe(
++            current_task,
++            data.duplicate_handle(zx::Rights::SAME_RIGHTS)
++                .map_err(|s| from_status_like_fdio!(s))?,
++            OpenFlags::RDWR | OpenFlags::NONBLOCK,
++        )?;
++        let (control, con) = create_endpoints::<fvsock::ConnectionMarker>();
++        let mut inner = self.lock();
++        match inner.state {
++            VsockSocketState::Connecting(_) => return error!(EALREADY),
++            VsockSocketState::Connected(_) => return error!(EISCONN),
++            VsockSocketState::Disconnected | VsockSocketState::Failed(_) => {}
++            _ => return error!(EINVAL),
++        }
++        // Connector allocates its own ephemeral port; it cannot honor a prior bind.
++        if inner.address.is_some() {
++            return error!(EOPNOTSUPP);
++        }
++        let socket = Arc::downgrade(socket);
++        let (attempt, cancel) = abortable(async move {
++            let result = connector
++                .connect(cid, port, fvsock::ConnectionTransport { data: remote, con })
++                .await
++                .map_err(|_| errno!(ENODEV))
++                .and_then(|result| {
++                    result.map_err(|s| from_status_like_fdio!(zx::Status::from_raw(s)))
++                });
++            let Some(socket) = socket.upgrade() else { return };
++            let mut inner = downcast_socket_to_vsock(&socket).lock();
++            if !matches!(inner.state, VsockSocketState::Connecting(_)) {
++                return;
++            }
++            match result {
++                Ok(local_port) => {
++                    // The unkernel vsock board allocates CID 3 to this guest.
++                    inner.address = Some(SocketAddress::Vsock { cid: 3, port: local_port });
++                    inner.outbound = Some(Outbound {
++                        peer: SocketAddress::Vsock { cid, port },
++                        data,
++                        _control: control,
++                    });
++                    inner.state = VsockSocketState::Connected(file);
++                    inner.waiters.notify_fd_events(FdEvents::POLLOUT);
++                }
++                Err(error) => {
++                    inner.state = VsockSocketState::Failed(error);
++                    inner.waiters.notify_fd_events(FdEvents::POLLOUT | FdEvents::POLLERR);
++                }
++            }
++        });
++        inner.state = VsockSocketState::Connecting(cancel);
++        drop(inner);
++        current_task.kernel().kthreads.spawn_future(async move {
++            let _ = attempt.await;
++        });
++        error!(EINPROGRESS)
++    }
++
++    fn getsockopt(
++        &self,
++        _socket: &Socket,
++        level: u32,
++        optname: u32,
++        _len: u32,
++    ) -> Result<Vec<u8>, Errno> {
++        if level != SOL_SOCKET || optname != SO_ERROR {
++            return error!(ENOPROTOOPT);
++        }
++        let mut inner = self.lock();
++        let code = if let VsockSocketState::Failed(error) = &inner.state {
++            let code = error.code.error_code() as i32;
++            inner.state = VsockSocketState::Disconnected;
++            code
++        } else {
++            0
++        };
++        Ok(code.to_ne_bytes().to_vec())
+     }
+ 
+     fn listen(&self, _socket: &Socket, backlog: i32, _credentials: ucred) -> Result<(), Errno> {
+@@ -122,11 +223,11 @@ impl SocketOps for VsockSocket {
+         socket_address: SocketAddress,
+     ) -> Result<(), Errno> {
+         match socket_address {
+-            SocketAddress::Vsock(_) => {}
++            SocketAddress::Vsock { .. } => {}
+             _ => return error!(EINVAL),
+         }
+         let mut inner = self.lock();
+-        if inner.address.is_some() {
++        if inner.address.is_some() || !matches!(inner.state, VsockSocketState::Disconnected) {
+             return error!(EINVAL);
+         }
+         inner.address = Some(socket_address);
+@@ -205,14 +306,24 @@ impl SocketOps for VsockSocket {
+         self.lock().query_events(locked, current_task)
+     }
+ 
+-    fn shutdown(&self, _socket: &Socket, _how: SocketShutdownFlags) -> Result<(), Errno> {
+-        self.lock().state = VsockSocketState::Closed;
++    fn shutdown(&self, _socket: &Socket, how: SocketShutdownFlags) -> Result<(), Errno> {
++        let mut inner = self.lock();
++        if let Some(outbound) = &inner.outbound {
++            let disabled = zx::SocketWriteDisposition::Disabled;
++            return outbound
++                .data
++                .set_disposition(
++                    how.contains(SocketShutdownFlags::WRITE).then_some(disabled),
++                    how.contains(SocketShutdownFlags::READ).then_some(disabled),
++                )
++                .map_err(|s| from_status_like_fdio!(s));
++        }
++        inner.close();
+         Ok(())
+     }
+ 
+-    fn close(&self, socket: &Socket) {
+-        // Call to shutdown should never fail, so unwrap is OK
+-        self.shutdown(socket, SocketShutdownFlags::READ | SocketShutdownFlags::WRITE).unwrap();
++    fn close(&self, _socket: &Socket) {
++        self.lock().close();
+     }
+ 
+     fn getsockname(&self, socket: &Socket) -> Result<SocketAddress, Errno> {
+@@ -228,6 +339,9 @@ impl SocketOps for VsockSocket {
+         let inner = self.lock();
+         match &inner.state {
+             VsockSocketState::Connected(_) => {
++                if let Some(outbound) = &inner.outbound {
++                    return Ok(outbound.peer.clone());
++                }
+                 // Do not know how to get the peer address at the moment,
+                 // so just return the default address.
+                 Ok(SocketAddress::default_for_domain(socket.domain))
+@@ -240,6 +354,15 @@ impl SocketOps for VsockSocket {
+ }
+ 
+ impl VsockSocket {
++    pub(super) fn connect_result(&self) -> Result<(), Errno> {
++        match &self.lock().state {
++            VsockSocketState::Connected(_) => Ok(()),
++            VsockSocketState::Failed(e) => Err(e.clone()),
++            VsockSocketState::Connecting(_) => error!(EINPROGRESS),
++            _ => error!(ENOTCONN),
++        }
++    }
++
+     pub fn remote_connection(
+         &self,
+         socket: &Socket,
+@@ -280,6 +403,15 @@ impl VsockSocket {
+ }
+ 
+ impl VsockSocketInner {
++    fn close(&mut self) {
++        if let VsockSocketState::Connecting(attempt) = &self.state {
++            attempt.abort();
++        }
++        self.outbound = None;
++        self.state = VsockSocketState::Closed;
++        self.waiters.notify_fd_events(FdEvents::POLLHUP | FdEvents::POLLOUT);
++    }
++
+     fn query_events<L>(
+         &self,
+         locked: &mut Locked<'_, L>,
+@@ -289,7 +421,8 @@ impl VsockSocketInner {
+         L: LockEqualOrBefore<FileOpsCore>,
+     {
+         Ok(match &self.state {
+-            VsockSocketState::Disconnected => FdEvents::empty(),
++            VsockSocketState::Disconnected | VsockSocketState::Connecting(_) => FdEvents::empty(),
++            VsockSocketState::Failed(_) => FdEvents::POLLOUT | FdEvents::POLLERR,
+             VsockSocketState::Connected(file) => file.query_events(locked, current_task)?,
+             VsockSocketState::Listening(queue) => {
+                 if !queue.sockets.is_empty() {
+@@ -316,6 +449,34 @@ mod tests {
+     use syncio::Zxio;
+     use zx::HandleBased;
+ 
++    #[::fuchsia::test]
++    fn vsock_sockaddr_preserves_cid_and_full_width_port() {
++        let address = SocketAddress::Vsock { cid: 2, port: 0x1234_fffe };
++        let bytes = address.to_bytes();
++        assert_eq!(&bytes[4..8], &0x1234_fffeu32.to_ne_bytes());
++        assert_eq!(&bytes[8..12], &2u32.to_ne_bytes());
++        assert_eq!(SocketAddress::from_bytes(bytes).unwrap(), address);
++    }
++
++    #[::fuchsia::test]
++    fn failed_connect_is_writable_and_so_error_is_consumed_once() {
++        let (_kernel, current_task, mut locked) = create_kernel_task_and_unlocked();
++        let socket = Socket::new(
++            &current_task,
++            SocketDomain::Vsock,
++            SocketType::Stream,
++            SocketProtocol::default(),
++        )
++        .unwrap();
++        downcast_socket_to_vsock(&socket).lock().state =
++            VsockSocketState::Failed(errno!(ECONNREFUSED));
++        let events = socket.query_events(&mut locked, &current_task).unwrap();
++        assert!(events.contains(FdEvents::POLLOUT | FdEvents::POLLERR));
++        let expected = errno!(ECONNREFUSED).code.error_code() as i32;
++        assert_eq!(socket.getsockopt(SOL_SOCKET, SO_ERROR, 4).unwrap(), expected.to_ne_bytes());
++        assert_eq!(socket.getsockopt(SOL_SOCKET, SO_ERROR, 4).unwrap(), 0i32.to_ne_bytes());
++    }
++
+     #[::fuchsia::test]
+     async fn test_vsock_socket() {
+         let (_kernel, current_task, mut locked) = create_kernel_task_and_unlocked();
+diff --git a/src/starnix/kernel/vfs/socket/syscalls.rs b/src/starnix/kernel/vfs/socket/syscalls.rs
+index e849631ed968add91a4ff3fb824df55b710dbd5a..6be7a913ca6157a05cfdd96c7c4341181b66d1b6 100644
+--- a/src/starnix/kernel/vfs/socket/syscalls.rs
++++ b/src/starnix/kernel/vfs/socket/syscalls.rs
+@@ -211,7 +211,7 @@ pub fn sys_bind(
+                     .map_err(|errno| if errno == EEXIST { errno!(EADDRINUSE) } else { errno })?;
+             }
+         }
+-        SocketAddress::Vsock(port) => {
++        SocketAddress::Vsock { port, .. } => {
+             current_task.abstract_vsock_namespace.bind(current_task, port, socket)?;
+         }
+         SocketAddress::Inet(_)
+@@ -296,8 +296,10 @@ pub fn sys_connect(
+             }
+             SocketPeer::Handle(resolve_unix_socket_address(locked, current_task, name.as_ref())?)
+         }
+-        // Connect not available for AF_VSOCK
+-        SocketAddress::Vsock(_) => return error!(ENOSYS),
++        SocketAddress::Vsock { .. } if client_socket.domain == SocketDomain::Vsock => {
++            SocketPeer::Address(address)
++        }
++        SocketAddress::Vsock { .. } => return error!(EAFNOSUPPORT),
+         SocketAddress::Inet(ref addr) | SocketAddress::Inet6(ref addr) => {
+             log_trace!("connect to inet socket named {:?}", addr);
+             SocketPeer::Address(address)
+@@ -330,6 +332,10 @@ pub fn sys_connect(
+             if !client_socket.query_events(locked, current_task)?.contains(FdEvents::POLLOUT) {
+                 waiter.wait(current_task)?;
+             }
++            if let Some(vsock) = client_socket.downcast_socket::<crate::vfs::socket::VsockSocket>()
++            {
++                return vsock.connect_result();
++            }
+             client_socket.connect(current_task, peer)
+         }
+         // TODO(tbodt): Support blocking when the UNIX domain socket queue fills up. This one's
+diff --git a/src/starnix/runner/meta/starnix_runner.cml b/src/starnix/runner/meta/starnix_runner.cml
+index 9b271cad26f3a277361176bf5ab23e6f9691b6b4..e0b08de6aa8b44712a08d082f985a096e7fe9633 100644
+--- a/src/starnix/runner/meta/starnix_runner.cml
++++ b/src/starnix/runner/meta/starnix_runner.cml
+@@ -91,6 +91,7 @@
+         {
+             protocol: [
+                 "fuchsia.hardware.sockettunnel.Device",
++                "fuchsia.vsock.Connector",
+                 "fuchsia.net.stack.Stack",
+                 "fuchsia.power.battery.BatteryManager",
+                 "fuchsia.power.broker.Topology",
+diff --git a/src/starnix/runner/meta/starnix_runner.core_shard.cml b/src/starnix/runner/meta/starnix_runner.core_shard.cml
+index c70f529342b4b9962ad15e7ae7c65b49c3da2163..e4f0d512482a9a414a147fdb7ae4c2b546b0a149 100644
+--- a/src/starnix/runner/meta/starnix_runner.core_shard.cml
++++ b/src/starnix/runner/meta/starnix_runner.core_shard.cml
+@@ -157,6 +157,13 @@
+             to: "#starnix_runner",
+             availability: "optional",
+         },
++        {
++            protocol: "fuchsia.vsock.Connector",
++            from: "#vsock",
++            to: "#starnix_runner",
++            availability: "optional",
++            source_availability: "unknown",
++        },
+         {
+             protocol: "fuchsia.hardware.sockettunnel.Device",
+             from: "#sockettunnel",

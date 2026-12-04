@@ -73,6 +73,12 @@ on wasm64 Zircon. Debian BusyBox supplies the serial login. The console
 reports the unavailable F25 netlink audit protocol to libaudit. Verify login,
 sudo, Neofetch, loopback and gateway ping with `expect kernel/zircon/debian/test-console.exp`.
 
+Apply the outbound AF_VSOCK source patch to a pinned F25 checkout with
+`kernel/zircon.sh starnix-patch [checkout]`. It connects Linux stream
+sockets through the Fuchsia vsock connector. The Debian boot image uses
+prebuilt Workbench components. Activating the change requires rebuilding
+the Starnix kernel and runner and providing a board vsock device.
+
 ## Run
 
 ```sh
