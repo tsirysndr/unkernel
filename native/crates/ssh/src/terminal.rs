@@ -137,7 +137,8 @@ pub async fn run(
     (rows, cols): (u16, u16),
     color_terminal: bool,
     trace: &super::Connection,
-) -> Result<()> {
+    operation: Option<&str>,
+) -> Result<u32> {
     let owner = match &backend.guest_scope {
         Some(guest) => format!(
             "{:x}",
@@ -174,15 +175,17 @@ pub async fn run(
                         | "machine placement is changing; reconnect to its gateway"
                 ) =>
         {
-            ch.data_bytes(b"unkernel: checking another worker for your guest\r\n".to_vec())
-                .await?;
+            if operation.is_none() {
+                ch.data_bytes(b"unkernel: checking another worker for your guest\r\n".to_vec())
+                    .await?;
+            }
             let origin = backend.node_id.clone().context("missing source worker")?;
             let moving = router.overflow(&owner, &origin);
             tokio::pin!(moving);
             backend = loop {
                 tokio::select! {
                     result=&mut moving=>break result?,
-                    _=tokio::time::sleep(Duration::from_secs(30))=>ch.data_bytes(b"unkernel: moving your stopped guest; waiting for its private disk\r\n".to_vec()).await?,
+                    _=tokio::time::sleep(Duration::from_secs(30)), if operation.is_none()=>ch.data_bytes(b"unkernel: moving your stopped guest; waiting for its private disk\r\n".to_vec()).await?,
                 }
             };
             claim(backend.clone(), owner.clone()).await?
@@ -202,9 +205,11 @@ pub async fn run(
         Err(e) => return Err(e),
     };
     trace.assigned(key, public_key, &id).await;
-    let mut url = backend.api.join(&format!(
-        "/v1/machines/{id}/terminals?rows={rows}&cols={cols}"
-    ))?;
+    let endpoint = match operation {
+        Some(op) => format!("/v1/machines/{id}/rex/{op}"),
+        None => format!("/v1/machines/{id}/terminals?rows={rows}&cols={cols}"),
+    };
+    let mut url = backend.api.join(&endpoint)?;
     url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
         .unwrap();
     let mut request = url.as_str().into_client_request()?;
@@ -223,7 +228,10 @@ pub async fn run(
                 }
             };
             match ws.next().await.transpose()? {
-                Some(Message::Binary(bytes)) => {
+                Some(Message::Text(ready)) if operation.is_some() && ready == "ready" => {
+                    return Ok::<_, anyhow::Error>(ws);
+                }
+                Some(Message::Binary(bytes)) if operation.is_none() => {
                     if let Some(welcome) = &backend.welcome_message {
                         ch.data_bytes(
                             format!("\r\n{}\r\n\r\n", notice(welcome, color_terminal)).into_bytes(),
@@ -250,7 +258,8 @@ pub async fn run(
         tokio::select! {
             event=ch.wait()=>match event{
                 Some(ChannelMsg::Data{data})=>ws.send(Message::Binary(data)).await?,
-                Some(ChannelMsg::WindowChange{col_width,row_height,..})=>{let (rows,cols)=size(col_width,row_height);ws.send(Message::Text(serde_json::json!({"rows":rows,"cols":cols}).to_string().into())).await?;},
+                Some(ChannelMsg::WindowChange{col_width,row_height,..}) if operation.is_none()=>{let (rows,cols)=size(col_width,row_height);ws.send(Message::Text(serde_json::json!({"rows":rows,"cols":cols}).to_string().into())).await?;},
+                Some(ChannelMsg::Eof) if operation.is_some()=>ws.send(Message::Text("eof".into())).await?,
                 Some(ChannelMsg::Eof)=>ws.send(Message::Binary(vec![4].into())).await?,
                 Some(ChannelMsg::Close)|None=>break,
                 _=>{}
@@ -258,11 +267,13 @@ pub async fn run(
             event=ws.next()=>match event{
                 Some(Err(e))=>{backend.check_state(&owner).await?;return Err(e.into())},
                 Some(Ok(Message::Binary(bytes)))=>ch.data_bytes(bytes).await?,
+                Some(Ok(Message::Text(msg))) if operation.is_some() && msg.starts_with("exit:")=>return Ok(msg[5..].parse()?),
+                Some(Ok(Message::Text(msg))) if operation.is_some() && msg.starts_with("stderr:")=>ch.extended_data_bytes(1,msg.as_bytes()[7..].to_vec()).await?,
                 Some(Ok(Message::Text(err)))=>{backend.check_state(&owner).await?;bail!("{err}")},
                 Some(Ok(Message::Close(_)))|None=>{backend.check_state(&owner).await?;break},
                 _=>{}
             }
         }
     }
-    Ok(())
+    Ok(0)
 }

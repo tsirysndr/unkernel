@@ -590,6 +590,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             get(inspect).put(replace).delete(remove),
         )
         .route("/v1/machines/{id}/terminals", get(terminals::open))
+        .route("/v1/machines/{id}/rex/{operation}", get(terminals::rex))
         .route("/v1/machines/{id}/branch", post(branch))
         .route("/v1/machines/{id}/config", get(config))
         .route("/v1/machines/{id}/logs", get(logs))

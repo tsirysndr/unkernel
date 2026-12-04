@@ -170,10 +170,10 @@ impl Machine {
         let mut status = self.status.clone();
         status.can_branch = self.branch_source().is_some();
         status.can_open_shell = status.state == "running"
-            && self
-                .live
-                .as_ref()
-                .is_some_and(|l| l.sockets.path().join("tty.sock").exists());
+            && self.live.as_ref().is_some_and(|l| {
+                l.sockets.path().join("tty.sock").exists()
+                    || status.metadata.as_ref().and_then(|m| m.os) == Some("Zircon")
+            });
         status
     }
 
