@@ -4,6 +4,7 @@ mod admin;
 mod admin_resources;
 mod cluster;
 mod relocation;
+mod rex_boot;
 pub use cluster::Join;
 mod config;
 mod coordinator;
@@ -462,8 +463,19 @@ impl Client {
                     } else {
                         admit().await?;
                     }
+                    if let Some(op) = operation {
+                        return rex_boot::serve(
+                            &mut ch,
+                            backend.clone(),
+                            &key,
+                            &public_key,
+                            trace.clone(),
+                            op,
+                        )
+                        .await;
+                    }
                     terminal::run(
-                        &mut ch,
+                        terminal::Transport::Ssh(&mut ch),
                         backend.clone(),
                         &key,
                         &public_key,
@@ -633,7 +645,7 @@ impl server::Handler for Client {
         let operation = match command {
             br#"sh -c 'case "${REX_AUTOSTART-}" in ""|1|t|T|true|TRUE|True) GODEBUG= rex server start --json;; *) GODEBUG= rex server status --json;; esac'"# |
             b"rex __internal autostart-status" => "status",
-            b"rex __internal dial-stdio" => "dial",
+            b"rex __internal dial-stdio" | b"sh -c 'GODEBUG= exec rex __internal dial-stdio'" => "dial",
             // Both Rex transports name the socket returned by the guest status probe.
             // Route either spelling to the fixed guest operation.
             cmd if cmd.strip_prefix(b"rex -S /")

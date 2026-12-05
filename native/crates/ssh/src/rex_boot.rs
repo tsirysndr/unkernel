@@ -1,0 +1,739 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+use super::{Backend, Connection, terminal};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use futures_util::{SinkExt, StreamExt};
+use russh::{Channel, server::Msg};
+use serde_json::{Value as V, json};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
+    sync::{OnceCell, watch},
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        Message,
+        client::IntoClientRequest,
+        handshake::server::{Request, Response},
+        http::HeaderValue,
+    },
+};
+
+const CONTROL: &str = "rex.control.v1";
+const DATA: &str = "rex.data.terminal.v1";
+type Ws = WebSocketStream<DuplexStream>;
+type Status = Result<V, String>;
+
+#[derive(Clone)]
+struct Guest {
+    backend: Arc<Backend>,
+    key: String,
+    public: String,
+    trace: Arc<Connection>,
+}
+impl Guest {
+    fn open(&self, op: &'static str) -> (DuplexStream, tokio::task::JoinHandle<Result<u32>>) {
+        let (stream, peer) = tokio::io::duplex(65536);
+        let guest = self.clone();
+        let task = tokio::spawn(async move {
+            terminal::run(
+                terminal::Transport::Rex(peer),
+                guest.backend,
+                &guest.key,
+                &guest.public,
+                (24, 80),
+                false,
+                &guest.trace,
+                Some(op),
+            )
+            .await
+        });
+        (stream, task)
+    }
+    async fn websocket(&self, path: &str, protocol: &str) -> Result<Ws> {
+        let (stream, _) = self.open("dial");
+        let mut request = format!("ws://localhost/api/{path}").into_client_request()?;
+        request
+            .headers_mut()
+            .insert("Sec-WebSocket-Protocol", HeaderValue::from_str(protocol)?);
+        Ok(tokio_tungstenite::client_async(request, stream).await?.0)
+    }
+    async fn discover(&self) -> Result<V> {
+        let (stream, task) = self.open("status");
+        let mut bytes = Vec::new();
+        stream.take(65537).read_to_end(&mut bytes).await?;
+        ensure!(
+            bytes.len() <= 65536 && task.await?? == 0,
+            "guest discovery failed"
+        );
+        let status: V = serde_json::from_slice(&bytes)?;
+        ensure!(
+            status["host_id"].is_string() && status["endpoint"].is_string(),
+            "invalid guest discovery"
+        );
+        Ok(status)
+    }
+}
+fn uuid() -> String {
+    let n = (rand::random::<u128>() & !(0xf000_u128 << 64 | 0xc000_u128 << 48))
+        | (0x4000_u128 << 64 | 0x8000_u128 << 48);
+    let s = format!("{n:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &s[..8],
+        &s[8..12],
+        &s[12..16],
+        &s[16..20],
+        &s[20..]
+    )
+}
+struct Ids {
+    session: String,
+    window: String,
+    block: String,
+    layer: String,
+}
+impl Ids {
+    fn new() -> Self {
+        Self {
+            session: format!("session:{}", uuid()),
+            window: format!("window:{}", uuid()),
+            block: format!("block:{}", uuid()),
+            layer: format!("layer:{}", uuid()),
+        }
+    }
+}
+// The registry is private to the authenticated host profile and key. Connections
+// hold a strong reference to their own boot, including across SSH multiplexers.
+struct Boot {
+    guest: Guest,
+    name: String,
+    host: OnceCell<String>,
+    instance: String,
+    ids: Ids,
+    status: watch::Sender<Option<Status>>,
+    cold: AtomicBool,
+    real: OnceCell<Ids>,
+    opened: watch::Sender<bool>,
+    terminal_ready: AtomicBool,
+    tickets: Mutex<HashMap<[u8; 16], Instant>>,
+}
+type Entries = HashMap<(String, String, String), (Arc<Boot>, Instant)>;
+static BOOTS: OnceLock<Mutex<Entries>> = OnceLock::new();
+fn boot(guest: Guest) -> Result<Arc<Boot>> {
+    let name = guest.backend.quota["guest"]
+        .as_str()
+        .unwrap_or("alpine")
+        .to_owned();
+    let key = (
+        guest.backend.api.to_string(),
+        name.clone(),
+        guest.key.clone(),
+    );
+    let mut entries = BOOTS.get_or_init(Default::default).lock().unwrap();
+    entries.retain(|_, (b, t)| Arc::strong_count(b) > 1 || t.elapsed() < Duration::from_secs(60));
+    if let Some((b, t)) = entries.get_mut(&key) {
+        *t = Instant::now();
+        return Ok(b.clone());
+    }
+    ensure!(entries.len() < 512, "too many active Rex guests");
+    let (tx, _) = watch::channel(None);
+    let b = Arc::new(Boot {
+        guest,
+        name,
+        host: OnceCell::new(),
+        instance: uuid(),
+        ids: Ids::new(),
+        status: tx,
+        cold: AtomicBool::new(false),
+        real: OnceCell::new(),
+        opened: watch::channel(false).0,
+        terminal_ready: AtomicBool::new(false),
+        tickets: Default::default(),
+    });
+    b.discover();
+    entries.insert(key, (b.clone(), Instant::now()));
+    Ok(b)
+}
+async fn status(boot: &Boot) -> Result<V> {
+    let mut rx = boot.status.subscribe();
+    let v = rx.wait_for(|s| s.is_some()).await?.clone().unwrap();
+    v.map_err(|e| anyhow!(e))
+}
+fn discovery(b: &Boot) -> V {
+    json!({"host_id":b.host.get(),"instance_id":b.instance,"pid":1,"started_at":"1970-01-01T00:00:00Z","endpoint":"unix:///run/rex/server.sock","listeners":[{"endpoint":"unix:///run/rex/server.sock","addresses":["/run/rex/server.sock"],"transport":"unix","admission":"peer_credentials","primary":true}],"api_revision":31,"rex_version":"1.0.1","config":{"generation":1,"hash":"unkernel-boot"},"tailscale":{"state":"disabled","allow_tailnet_members":false},"session_count":1,"exit_empty":false,"started":false})
+}
+pub(super) async fn serve(
+    ch: &mut Channel<Msg>,
+    backend: Arc<Backend>,
+    key: &str,
+    public: &str,
+    trace: Arc<Connection>,
+    op: &'static str,
+) -> Result<u32> {
+    let b = boot(Guest {
+        backend,
+        key: key.into(),
+        public: public.into(),
+        trace,
+    })?;
+    if !b.cold.load(Ordering::Acquire) {
+        match tokio::time::timeout(Duration::from_secs(3), status(&b)).await {
+            Ok(Ok(mut v)) if !b.cold.load(Ordering::Acquire) => {
+                let actual = v["host_id"].as_str().context("missing Rex host ID")?;
+                let canonical = b.identity(actual).await?;
+                let alias = actual != canonical;
+                v["host_id"] = json!(canonical);
+                if op == "status" {
+                    ch.data_bytes(serde_json::to_vec(&v)?).await?;
+                    return Ok(0);
+                }
+                if alias {
+                    return channel(ch, b, true).await;
+                }
+                return terminal::run(
+                    terminal::Transport::Ssh(ch),
+                    b.guest.backend.clone(),
+                    key,
+                    public,
+                    (24, 80),
+                    false,
+                    &b.guest.trace,
+                    Some(op),
+                )
+                .await;
+            }
+            Ok(Err(_)) => b.cold.store(true, Ordering::Release),
+            _ => b.cold.store(true, Ordering::Release),
+        }
+    }
+    b.identity(&uuid()).await?;
+    if op == "status" {
+        ch.data_bytes(serde_json::to_vec(&discovery(&b))?).await?;
+        return Ok(0);
+    }
+    channel(ch, b, false).await
+}
+async fn channel(ch: &mut Channel<Msg>, b: Arc<Boot>, alias_only: bool) -> Result<u32> {
+    let (mut bridge, stream) = tokio::io::duplex(65536);
+    let (mut rx, mut tx) = tokio::io::split(&mut bridge);
+    let mut output = ch.make_writer();
+    let mut input = ch.make_reader();
+    let relay = async {
+        let to_guest = async {
+            tokio::io::copy(&mut input, &mut tx).await?;
+            tx.shutdown().await?;
+            Ok::<(), std::io::Error>(())
+        };
+        let from_guest = async {
+            tokio::io::copy(&mut rx, &mut output).await?;
+            Ok::<(), std::io::Error>(())
+        };
+        tokio::try_join!(to_guest, from_guest)?;
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::select! {r=front(b,stream,alias_only)=>r?,r=relay=>r?}
+    Ok(0)
+}
+async fn front(b: Arc<Boot>, stream: DuplexStream, alias_only: bool) -> Result<()> {
+    let mut data = false;
+    let ws = tokio_tungstenite::accept_hdr_async_with_config(
+        stream,
+        |req: &Request, mut res: Response| {
+            let protocol = match req.uri().path() {
+                "/api/control" => CONTROL,
+                "/api/data" => {
+                    data = true;
+                    DATA
+                }
+                _ => "",
+            };
+            if protocol.is_empty()
+                || req
+                    .headers()
+                    .get("Sec-WebSocket-Protocol")
+                    .and_then(|v| v.to_str().ok())
+                    != Some(protocol)
+            {
+                return Err(tokio_tungstenite::tungstenite::http::Response::builder()
+                    .status(400)
+                    .body(None)
+                    .unwrap());
+            }
+            res.headers_mut()
+                .insert("Sec-WebSocket-Protocol", HeaderValue::from_static(protocol));
+            Ok(res)
+        },
+        Some(
+            tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+                .max_message_size(Some(1048576)),
+        ),
+    )
+    .await?;
+    if data {
+        data_stream(&b, ws).await
+    } else {
+        control(&b, ws, alias_only).await
+    }
+}
+async fn send(ws: &mut Ws, v: &V) -> Result<()> {
+    ws.send(Message::Text(v.to_string().into())).await?;
+    Ok(())
+}
+async fn recv(ws: &mut Ws) -> Result<V> {
+    loop {
+        match ws.next().await.context("Rex stream closed")?? {
+            Message::Text(s) => return Ok(serde_json::from_str(&s)?),
+            Message::Ping(_) | Message::Pong(_) => {}
+            _ => bail!("Rex control stream closed"),
+        }
+    }
+}
+async fn upstream(b: &Boot, hello: &V) -> Result<Ws> {
+    let mut ws = b.guest.websocket("control", CONTROL).await?;
+    let mut hello = hello.clone();
+    hello
+        .as_object_mut()
+        .context("expected hello")?
+        .remove("reconnect_token");
+    send(&mut ws, &hello).await?;
+    ensure!(
+        recv(&mut ws).await?["type"] == "welcome",
+        "guest refused handshake"
+    );
+    Ok(ws)
+}
+fn hello() -> V {
+    json!({"type":"hello","protocol_version":1,"api_revision":31,"api_min_revision":0,"client":{"kind":"app","name":"unkernel boot"}})
+}
+async fn call(ws: &mut Ws, method: &str, payload: V) -> Result<V> {
+    let id = uuid();
+    send(
+        ws,
+        &json!({"type":"request","id":id,"method":method,"payload":payload}),
+    )
+    .await?;
+    loop {
+        let v = recv(ws).await?;
+        if v["type"] == "response" && v["id"] == id {
+            ensure!(v["error"].is_null(), "guest {method}: {}", v["error"]);
+            return Ok(v["payload"].clone());
+        }
+    }
+}
+async fn real(b: &Boot) -> Result<&Ids> {
+    let mut state = b.status.subscribe();
+    state.wait_for(|s| matches!(s, Some(Ok(_)))).await?;
+    let mut opened = b.opened.subscribe();
+    opened.wait_for(|opened| *opened).await?;
+    b.real
+        .get_or_try_init(|| async {
+            let mut ws = upstream(b, &hello()).await?;
+            // Reuse this boot's session if its create reply was interrupted.
+            let label = format!("{} {}", b.name, &b.instance[..8]);
+            let list = call(&mut ws, "session.list", json!({})).await?;
+            let sessions = list["sessions"]
+                .as_array()
+                .context("missing guest sessions")?;
+            let prior = sessions.iter().find(|s| s["label"] == label);
+            let session = if let Some(prior) = prior {
+                prior["session_id"]
+                    .as_str()
+                    .context("missing session")?
+                    .to_owned()
+            } else {
+                let layout = json!({"block":{"flavor":"com.superlogical.terminal.shell"}});
+                let created = call(
+                    &mut ws,
+                    "session.create",
+                    json!({"label":label,"initial_windows":[{"layout":layout}]}),
+                )
+                .await?;
+                created["session_id"]
+                    .as_str()
+                    .context("missing created session")?
+                    .to_owned()
+            };
+            let reply = call(&mut ws, "session.attach", json!({"session_id":session})).await?;
+            let window = &reply["view"]["windows"][0];
+            Ok::<_, anyhow::Error>(Ids {
+                session,
+                window: window["window_id"]
+                    .as_str()
+                    .context("missing window")?
+                    .to_owned(),
+                block: window["focused_block_id"]
+                    .as_str()
+                    .context("missing block")?
+                    .to_owned(),
+                layer: window["layers"][0]["layer_id"]
+                    .as_str()
+                    .context("missing layer")?
+                    .to_owned(),
+            })
+        })
+        .await
+}
+fn translate(v: &mut V, from: &Ids, to: &Ids) {
+    match v {
+        V::Object(fields) => {
+            for (k, v) in fields {
+                if k.ends_with("_id") || k.ends_with("_ids") || v.is_object() || v.is_array() {
+                    translate(v, from, to)
+                }
+            }
+        }
+        V::Array(items) => {
+            for v in items {
+                translate(v, from, to)
+            }
+        }
+        V::String(s) => {
+            for (a, b) in [
+                (&from.session, &to.session),
+                (&from.window, &to.window),
+                (&from.block, &to.block),
+                (&from.layer, &to.layer),
+            ] {
+                if s == a {
+                    s.clone_from(b);
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+impl Boot {
+    async fn identity(&self, candidate: &str) -> Result<&String> {
+        self.host
+            .get_or_try_init(|| async {
+                let owner = format!("{}:{}", self.name, self.guest.key);
+                self.guest.backend.state.rex_host(&owner, candidate).await
+            })
+            .await
+    }
+    fn discover(&self) {
+        let guest = self.guest.clone();
+        let status = self.status.clone();
+        tokio::spawn(async move {
+            let result = guest.discover().await.map_err(|e| e.to_string());
+            status.send_replace(Some(result));
+        });
+    }
+    fn retry(&self) {
+        if self.status.send_if_modified(|s| {
+            if matches!(s, Some(Err(_))) {
+                *s = None;
+                true
+            } else {
+                false
+            }
+        }) {
+            self.discover();
+        }
+    }
+    fn label(&self) -> String {
+        if let Some(Err(e)) = &*self.status.borrow() {
+            format!("{}: {} — press Enter to retry", self.name, e)
+        } else {
+            format!("Starting {}…", self.name)
+        }
+    }
+    fn ticket(&self) -> Result<String> {
+        let mut tickets = self.tickets.lock().unwrap();
+        tickets.retain(|_, t| t.elapsed() < Duration::from_secs(60));
+        ensure!(tickets.len() < 64, "too many pending Rex tickets");
+        let token = rand::random::<[u8; 16]>();
+        tickets.insert(token, Instant::now());
+        Ok(B64.encode(token))
+    }
+    fn view(&self, label: &str) -> V {
+        let i = &self.ids;
+        json!({"revision":1,"session_id":i.session,"label":label,"active_window_id":i.window,"windows":[{"window_id":i.window,"label":label,"focused_block_id":i.block,"layers":[{"layer_id":i.layer,"kind":"tiled","bounds":[0,0,1,1],"layout":{"rect":[0,0,1,1],"block_id":i.block},"blocks":[{"block_id":i.block,"label":label,"creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell","host_id":self.host.get()}]}]}]})
+    }
+    fn reply(&self, client: &str, method: &str, args: &V) -> Result<V> {
+        let label = self.label();
+        let i = &self.ids;
+        let session = json!({"session_id":i.session,"label":label});
+        ensure!(
+            args["session_id"].is_null() || args["session_id"] == i.session,
+            "guest session is not ready"
+        );
+        ensure!(
+            args["block_id"].is_null() || args["block_id"] == i.block,
+            "guest block is not ready"
+        );
+        let view = self.view(&label);
+        if matches!(
+            method,
+            "session.attach" | "session.bootstrap" | "data.connect"
+        ) {
+            self.opened.send_replace(true);
+        }
+        Ok(match method {
+            "session.create" => {
+                let windows = args["initial_windows"].as_array();
+                ensure!(
+                    windows.is_some_and(|w| w.len() == 1
+                        && w[0]["layout"]["block"]["flavor"] == "com.superlogical.terminal.shell"
+                        && w[0]["layout"]["block"]["options"]
+                            .as_object()
+                            .is_none_or(|m| m.is_empty())),
+                    "guest is booting; custom sessions can start once it is ready"
+                );
+                self.opened.send_replace(true);
+                json!({"session_id":i.session,"initial_windows":[{"window_id":i.window,"block_ids":[i.block],"revision":1}]})
+            }
+            "server.status" => discovery(self),
+            "server.version" => json!({"version":"1.0.1","api_revision":31}),
+            "session.list" | "session.attach_all" => json!({"sessions":[session]}),
+            "session.attach" => json!({"client_id":client,"view":view}),
+            "session.view" => view,
+            "session.bootstrap" => {
+                let mut result = json!({"client_id":client,"server_status":discovery(self),"attach_all":{"sessions":[session]},"selected_session":{"session":session,"view":view}});
+                let selected = json!({"session":session,"view":view});
+                let show = if let Some(ids) = args["attach_session_ids"].as_array() {
+                    result["selected_session"] = V::Null;
+                    let attach = ids.iter().any(|id| *id == i.session);
+                    result["attached_sessions"] =
+                        if attach { json!([selected]) } else { json!([]) };
+                    attach
+                } else {
+                    true
+                };
+                if show
+                    && args["data_tickets"].as_array().is_some_and(|a| {
+                        a.iter().any(|r| {
+                            r["creator_name"] == "com.superlogical.terminal"
+                                && r["data_ref_id"] == "terminal"
+                        })
+                    })
+                {
+                    result["data_tickets"] = json!([{"session_id":i.session,"block_id":i.block,"data_ref_id":"terminal","subprotocol":DATA,"ticket":self.ticket()?,"expires_in_ms":60000}]);
+                }
+                result
+            }
+            "session.own_block" => json!({"blocks":[{"block_id":i.block,"owner":client}]}),
+            "data.connect" => {
+                ensure!(
+                    args["session_id"] == i.session
+                        && args["block_id"] == i.block
+                        && args["data_ref_id"] == "terminal"
+                        && (args["subprotocol"].is_null() || args["subprotocol"] == DATA),
+                    "invalid terminal"
+                );
+                json!({"ticket":self.ticket()?,"expires_in_ms":60000})
+            }
+            "block.method" if args["method"] == "write" => {
+                if matches!(args["args"]["data"].as_str(), Some("\r" | "\n" | "\r\n")) {
+                    self.retry();
+                }
+                json!({})
+            }
+            "block.method" if args["method"] == "resize" => json!({}),
+            "block.event" => json!({}),
+            "hosts.list" => json!({"hosts":[]}),
+            _ => bail!(
+                "{} is booting; {method} will be available when ready",
+                self.name
+            ),
+        })
+    }
+}
+async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
+    let h = recv(&mut ws).await?;
+    ensure!(
+        h["type"] == "hello" && h["protocol_version"].as_u64().unwrap_or(1) == 1,
+        "invalid Rex hello"
+    );
+    // A new control connection after handoff starts directly on the guest.
+    let ready_without_tab = matches!(&*b.status.borrow(), Some(Ok(_))) && !*b.opened.borrow();
+    if alias_only || ready_without_tab || b.real.get().is_some() {
+        let mut guest = b.guest.websocket("control", CONTROL).await?;
+        send(&mut guest, &h).await?;
+        let welcome = recv(&mut guest).await?;
+        send(&mut ws, &welcome).await?;
+        return controls(&mut ws, &mut guest, b).await;
+    }
+    let client = format!("client:{}", uuid());
+    send(&mut ws,&json!({"type":"welcome","protocol":CONTROL,"limits":{"max_message_bytes":1048576},"client":{"id":client},"api_revision":31,"api_server_revision":31})).await?;
+    let mut updates = b.status.subscribe();
+    let mut own = false;
+    let mut attached = false;
+    let mut scope = None;
+    let connect = async {
+        let ids = real(b).await?;
+        let up = upstream(b, &h).await?;
+        Ok::<_, anyhow::Error>((ids, up))
+    };
+    tokio::pin!(connect);
+    let (ids, mut guest) = loop {
+        tokio::select! {
+            v=recv(&mut ws)=>{
+                let v=v?;ensure!(v["type"]=="request","expected Rex request");let method=v["method"].as_str().unwrap_or("");let a=&v["payload"];
+                let mut resp=json!({"type":"response","id":v["id"]});
+                match b.reply(&client,method,a){ Ok(payload)=>{
+                    attached|=matches!(method,"session.bootstrap"|"session.attach");
+                    own|=method=="session.own_block";
+                    if matches!(method,"session.bootstrap"|"session.attach_all"){scope=Some(a["event_scope"].as_str().unwrap_or("session").to_owned());}
+                    resp["payload"]=payload;
+                },Err(e)=>resp["error"]=json!({"code":"unavailable","status":503,"message":e.to_string()})}
+                send(&mut ws,&resp).await?;
+            }
+            changed=updates.changed()=> {
+                changed?;
+                if attached { label_event(&mut ws,&b.ids,&b.label()).await?; }
+            }
+            result=&mut connect=>break result?,
+        }
+    };
+    if let Some(scope) = scope {
+        call(
+            &mut guest,
+            "session.attach_all",
+            json!({"event_scope":scope}),
+        )
+        .await?;
+    }
+    if attached || own {
+        call(
+            &mut guest,
+            "session.attach",
+            json!({"session_id":ids.session}),
+        )
+        .await?;
+    }
+    if own {
+        call(
+            &mut guest,
+            "session.own_block",
+            json!({"session_id":ids.session}),
+        )
+        .await?;
+    }
+    if attached {
+        label_event(&mut ws, &b.ids, &b.name).await?;
+    }
+    controls(&mut ws, &mut guest, b).await
+}
+async fn label_event(ws: &mut Ws, ids: &Ids, label: &str) -> Result<()> {
+    send(ws,&json!({"type":"event","payload":{"type":"session_event","payload":{"session_id":ids.session,"event":{"type":"window_label_changed","payload":{"window_id":ids.window,"label":label}}}}})).await
+}
+fn rewrite_host(value: &mut V, from: &str, to: &str) {
+    match value {
+        V::Object(fields) => {
+            for (key, value) in fields {
+                if key == "host_id" && value.as_str() == Some(from) {
+                    *value = json!(to);
+                } else {
+                    rewrite_host(value, from, to);
+                }
+            }
+        }
+        V::Array(items) => {
+            for item in items {
+                rewrite_host(item, from, to)
+            }
+        }
+        _ => {}
+    }
+}
+async fn controls(ws: &mut Ws, guest: &mut Ws, b: &Boot) -> Result<()> {
+    let status = status(b).await?;
+    let host = status["host_id"]
+        .as_str()
+        .context("missing guest identity")?;
+    let canonical = b.host.get().context("missing proxy identity")?;
+    loop {
+        tokio::select! {
+            v=recv(ws)=>{
+                let mut v=v?;
+                if v["payload"]["block_id"]==b.ids.block && !b.terminal_ready.load(Ordering::Acquire) &&
+                    ((v["method"]=="block.method" && v["payload"]["method"]=="write") || v["method"]=="block.event") {
+                    send(ws,&json!({"type":"response","id":v["id"],"payload":{}})).await?;
+                    continue;
+                }
+                if let Some(ids)=b.real.get(){translate(&mut v,&b.ids,ids);}
+                rewrite_host(&mut v,canonical,host);
+                send(guest,&v).await?
+            }
+            v=recv(guest)=>{
+                let mut v=v?;
+                if let Some(ids)=b.real.get(){translate(&mut v,ids,&b.ids);}
+                rewrite_host(&mut v,host,canonical);
+                send(ws,&v).await?
+            }
+        }
+    }
+}
+async fn data_stream(b: &Boot, mut ws: Ws) -> Result<()> {
+    let first = ws.next().await.context("missing terminal ticket")??;
+    let bytes = first.clone().into_data();
+    let local = bytes.len() == 17
+        && bytes[0] == 1
+        && b.tickets
+            .lock()
+            .unwrap()
+            .remove(<&[u8; 16]>::try_from(&bytes[1..]).unwrap())
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+    let mut control = None;
+    let mut guest;
+    if local {
+        // Keep the terminal tab alive. Its window title carries the boot status.
+        // The guest snapshot must be the first terminal payload the client sees.
+        let mut welcome = vec![0; 32];
+        welcome[0] = 0x81;
+        welcome[24..].copy_from_slice(&rand::random::<u64>().to_le_bytes());
+        ws.send(Message::Binary(welcome.into())).await?;
+        let connect = async {
+            let ids = real(b).await?;
+            let mut ctrl = upstream(b, &hello()).await?;
+            call(
+                &mut ctrl,
+                "session.attach",
+                json!({"session_id":ids.session}),
+            )
+            .await?;
+            let ticket=call(&mut ctrl,"data.connect",json!({"session_id":ids.session,"block_id":ids.block,"data_ref_id":"terminal","subprotocol":DATA})).await?;
+            let mut hello = vec![1];
+            hello.extend(B64.decode(ticket["ticket"].as_str().context("missing ticket")?)?);
+            let mut g = b.guest.websocket("data", DATA).await?;
+            g.send(Message::Binary(hello.into())).await?;
+            let frame = g.next().await.context("guest disconnected")??.into_data();
+            ensure!(
+                frame.len() == 32 && frame[0] == 0x81,
+                "guest rejected terminal"
+            );
+            Ok::<_, anyhow::Error>((ctrl, g))
+        };
+        tokio::pin!(connect);
+        loop {
+            tokio::select! {
+                v=ws.next()=>match v.transpose()?{None|Some(Message::Close(_))=>return Ok(()),_=>{}},
+                r=&mut connect=>{let(c,g)=r?;control=Some(c);guest=g;break}
+            }
+        }
+    } else {
+        status(b).await?;
+        guest = b.guest.websocket("data", DATA).await?;
+        guest.send(first).await?;
+    }
+    let _control = control;
+    loop {
+        tokio::select! {
+            v=ws.next()=>match v.transpose()?{Some(m)=>guest.send(m).await?,None=>break},
+            v=guest.next()=>match v.transpose()?{Some(m)=>{let snapshot=m.is_binary();ws.send(m).await?;if snapshot {b.terminal_ready.store(true,Ordering::Release);}},None=>break}
+        }
+    }
+    Ok(())
+}

@@ -186,8 +186,35 @@ where
     }
 }
 
-pub async fn run(
-    ch: &mut Channel<Msg>,
+// Internal byte streams run the same authenticated worker placement and lease
+// checks as an SSH Rex channel. Only SSH channels carry PTY events.
+pub(super) enum Transport<'a> {
+    Ssh(&'a mut Channel<Msg>),
+    Rex(tokio::io::DuplexStream),
+}
+impl Transport<'_> {
+    async fn data_bytes(&mut self, data: impl AsRef<[u8]>) -> Result<()> {
+        match self {
+            Self::Ssh(ch) => ch.data_bytes(data.as_ref().to_vec()).await?,
+            Self::Rex(stream) => tokio::io::AsyncWriteExt::write_all(stream, data.as_ref()).await?,
+        }
+        Ok(())
+    }
+    async fn wait(&mut self) -> Result<Option<ChannelMsg>> {
+        match self {
+            Self::Ssh(ch) => Ok(ch.wait().await),
+            Self::Rex(stream) => {
+                let mut buffer = [0; 16384];
+                let n = tokio::io::AsyncReadExt::read(stream, &mut buffer).await?;
+                Ok((n > 0).then(|| ChannelMsg::Data {
+                    data: buffer[..n].to_vec().into(),
+                }))
+            }
+        }
+    }
+}
+pub(super) async fn run(
+    mut ch: Transport<'_>,
     backend: Arc<Backend>,
     key: &str,
     public_key: &str,
@@ -342,7 +369,7 @@ pub async fn run(
         .await;
     loop {
         tokio::select! {
-            event=ch.wait()=>match event{
+            event=ch.wait()=>match event?{
                 Some(ChannelMsg::Data{data})=>ws.send(Message::Binary(data)).await?,
                 Some(ChannelMsg::WindowChange{col_width,row_height,..}) if operation.is_none()=>{let (rows,cols)=size(col_width,row_height);ws.send(Message::Text(serde_json::json!({"rows":rows,"cols":cols}).to_string().into())).await?;},
                 Some(ChannelMsg::Eof) if legacy_login=>{},
@@ -355,7 +382,7 @@ pub async fn run(
                 Some(Err(e))=>{backend.check_state(&owner).await?;return Err(e.into())},
                 Some(Ok(Message::Binary(bytes)))=>ch.data_bytes(bytes).await?,
                 Some(Ok(Message::Text(msg))) if operation.is_some() && msg.starts_with("exit:")=>return Ok(msg[5..].parse()?),
-                Some(Ok(Message::Text(msg))) if operation.is_some() && msg.starts_with("stderr:")=>ch.extended_data_bytes(1,msg.as_bytes()[7..].to_vec()).await?,
+                Some(Ok(Message::Text(msg))) if operation.is_some() && msg.starts_with("stderr:")=>{if let Transport::Ssh(ch)=&mut ch {ch.extended_data_bytes(1,msg.as_bytes()[7..].to_vec()).await?;}},
                 Some(Ok(Message::Text(err)))=>{backend.check_state(&owner).await?;bail!("{err}")},
                 Some(Ok(Message::Close(_)))|None=>{backend.check_state(&owner).await?;break},
                 _=>{}
