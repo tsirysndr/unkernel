@@ -87,16 +87,10 @@ async fn welcome(headers: HeaderMap) -> Response {
 
     let summary = status().await;
     let rex_url = "https://www.superlogical.com/rex";
-    let message = MESSAGE.replacen(
-        "Rex Server",
-        &if html {
-            format!(r#"<a href="{rex_url}" target="_blank" rel="noopener">Rex</a> Server"#)
-        } else {
-            format!("Rex Server ({rex_url})")
-        },
-        1,
-    );
     let body = if html {
+        let rex = format!(r#"<a href="{rex_url}" target="_blank" rel="noopener">Rex</a>"#);
+        let message = MESSAGE.replace("Rex", &rex);
+        let guests = GUESTS.replace("Rex", &rex);
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
 <link rel="stylesheet" href="/welcome.css"></head>
@@ -104,8 +98,8 @@ async fn welcome(headers: HeaderMap) -> Response {
 
 {message}Connect with <span class="accent">{SSH_COMMAND}</span>
 For NixOS, use <span class="accent">{NIXOS_COMMAND}</span>
-{GUESTS}<strong>Connect from the Rex app</strong>
-In Rex, choose Add Host and enter <code class="accent">ssh://alpine@ssh.tsiry-sandratraina.com</code>.
+{guests}<strong>Connect from the {rex} app</strong>
+In {rex}, choose Add Host and enter <code class="accent">ssh://alpine@ssh.tsiry-sandratraina.com</code>.
 Connect with your SSH key, then open the guest terminal.
 For Debian, use <code class="accent">ssh://debian@ssh.tsiry-sandratraina.com</code>. Use the same key on return visits.
 
@@ -138,6 +132,7 @@ setInterval(async () => {{
 }}, 30000);
 </script></body></html>"#)).into_response()
     } else {
+        let message = MESSAGE.replacen("Rex Server", &format!("Rex Server ({rex_url})"), 1);
         format!(
             "{LOGO}\n\n{message}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}{INVITE} Discord at {DISCORD}\n\nCLUSTER  {summary}\n"
         )
