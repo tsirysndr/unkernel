@@ -313,6 +313,7 @@ pub(crate) struct Store {
     pub describe: crate::Describe,
     pub closing: bool,
     pub ssh_cpu_overcommit: bool,
+    pub ssh_guest_cpus: Option<u32>,
     _owner: File,
 }
 
@@ -363,6 +364,7 @@ impl Store {
         validate: Validator,
         describe: crate::Describe,
         ssh_cpu_overcommit: bool,
+        ssh_guest_cpus: Option<u32>,
     ) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::DirBuilder::new()
@@ -471,6 +473,7 @@ impl Store {
             describe,
             closing: false,
             ssh_cpu_overcommit,
+            ssh_guest_cpus,
             _owner: owner,
         })
     }

@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
-clap.workspace = true
+clap = { workspace = true, features = ["env"] }
 getrandom.workspace = true
 rustix.workspace = true
 serde = { version = "1", features = ["derive"] }

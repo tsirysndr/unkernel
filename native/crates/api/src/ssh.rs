@@ -103,7 +103,13 @@ pub(crate) async fn admission(
     let store = app.lock().await;
     store.available()?;
     let (_, bytes) = q.disk()?;
-    capacity(&store, q.cpus, q.memory_mib, bytes).await?;
+    capacity(
+        &store,
+        store.ssh_guest_cpus.unwrap_or(q.cpus),
+        q.memory_mib,
+        bytes,
+    )
+    .await?;
     Ok(Json(node_id(&store).await?))
 }
 
@@ -355,8 +361,9 @@ pub(crate) async fn connect(
         let target = imported
             .map(PathBuf::from)
             .unwrap_or_else(|| private_disk(&store.locks, &key, &q.guest));
+        let cpus = store.ssh_guest_cpus.unwrap_or(q.cpus);
         let mut args = vec![
-            format!("--cpus={}", q.cpus),
+            format!("--cpus={cpus}"),
             format!("--mem={}", q.memory_mib),
             if q.network {
                 "--net=user"
@@ -388,7 +395,7 @@ pub(crate) async fn connect(
         }
         capacity(
             &store,
-            q.cpus,
+            cpus,
             q.memory_mib,
             if account.is_some() { 0 } else { size },
         )
