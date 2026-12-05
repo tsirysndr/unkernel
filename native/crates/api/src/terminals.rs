@@ -59,6 +59,78 @@ pub(crate) async fn open(
     upgrade(state, selector, ws, Some(size), &[]).await
 }
 
+pub(crate) async fn tcp(
+    State(state): State<App>,
+    Path((selector, port)): Path<(String, u16)>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, Error> {
+    if port == 0 {
+        return Err(Error::bad("Invalid guest port."));
+    }
+    let (path, lease) = {
+        let store = state.lock().await;
+        let id = store.resolve(&selector)?;
+        let machine = store.machines.get(&id).ok_or_else(Error::missing)?;
+        let live = machine
+            .live
+            .as_ref()
+            .ok_or_else(|| Error::conflict("Machine is not running."))?;
+        (live.sockets.path().join("tty.sock"), live.access.terminal())
+    };
+    Ok(ws
+        .max_message_size(65536)
+        .on_upgrade(move |mut web| async move {
+            let _lease = lease;
+            let result = async {
+                let mut stream = UnixStream::connect(path).await?;
+                stream.write_all(&tty::open(&[], Some(port))?).await?;
+                let (kind, body) =
+                    tokio::time::timeout(Duration::from_secs(10), frame(&mut stream)).await??;
+                tty::opened(kind, &body)?;
+                web.send(Message::Text("ready".into())).await?;
+                let (mut read, mut write) = stream.into_split();
+                let (mut out, mut input) = (&mut web).split();
+                let upstream = async {
+                    while let Some(msg) = input.next().await {
+                        match msg? {
+                            Message::Binary(bytes) => write.write_all(&bytes).await?,
+                            Message::Text(text) if text == "eof" => {
+                                write.shutdown().await?;
+                            }
+                            Message::Close(_) => break,
+                            _ => {}
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                let downstream = async {
+                    let mut buf = [0; 16384];
+                    loop {
+                        let n = read.read(&mut buf).await?;
+                        if n == 0 {
+                            out.send(Message::Text("eof".into())).await?;
+                            return Ok::<_, anyhow::Error>(());
+                        }
+                        out.send(Message::Binary(buf[..n].to_vec().into())).await?;
+                    }
+                };
+                tokio::pin!(upstream);
+                tokio::select! {
+                    result = &mut upstream => result,
+                    result = downstream => {
+                        result?;
+                        upstream.await
+                    }
+                }
+            }
+            .await;
+            if let Err(e) = result {
+                let _ = web.send(Message::Text(e.to_string().into())).await;
+            }
+            let _ = web.send(Message::Close(None)).await;
+        }))
+}
+
 pub(crate) async fn rex(
     State(state): State<App>,
     Path((selector, operation)): Path<(String, String)>,

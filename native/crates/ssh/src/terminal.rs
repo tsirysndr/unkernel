@@ -213,16 +213,13 @@ impl Transport<'_> {
         }
     }
 }
-pub(super) async fn run(
-    mut ch: Transport<'_>,
+async fn claim_guest(
     backend: Arc<Backend>,
     key: &str,
     public_key: &str,
-    (rows, cols): (u16, u16),
-    color_terminal: bool,
     trace: &super::Connection,
-    operation: Option<&str>,
-) -> Result<u32> {
+    mut ch: Option<&mut Transport<'_>>,
+) -> Result<(Arc<Backend>, String, String)> {
     let owner = match &backend.guest_scope {
         Some(guest) => format!(
             "{:x}",
@@ -259,7 +256,7 @@ pub(super) async fn run(
                         | "machine placement is changing; reconnect to its gateway"
                 ) =>
         {
-            if operation.is_none() {
+            if let Some(ch) = ch.as_deref_mut() {
                 ch.data_bytes(b"unkernel: checking another worker for your guest\r\n".to_vec())
                     .await?;
             }
@@ -269,7 +266,7 @@ pub(super) async fn run(
             backend = loop {
                 tokio::select! {
                     result=&mut moving=>break result?,
-                    _=tokio::time::sleep(Duration::from_secs(30)), if operation.is_none()=>ch.data_bytes(b"unkernel: moving your stopped guest; waiting for its private disk\r\n".to_vec()).await?,
+                    _=tokio::time::sleep(Duration::from_secs(30)), if ch.is_some()=>ch.as_deref_mut().unwrap().data_bytes(b"unkernel: moving your stopped guest; waiting for its private disk\r\n".to_vec()).await?,
                 }
             };
             claim(backend.clone(), owner.clone()).await?
@@ -289,6 +286,86 @@ pub(super) async fn run(
         Err(e) => return Err(e),
     };
     trace.assigned(key, public_key, &id).await;
+    Ok((backend, owner, id))
+}
+
+pub(super) async fn forward(
+    mut channel: Channel<Msg>,
+    reply: russh::server::ChannelOpenHandle,
+    port: u16,
+    backend: Arc<Backend>,
+    key: &str,
+    public_key: &str,
+    trace: &super::Connection,
+) -> Result<()> {
+    let (backend, _, id) = claim_guest(backend, key, public_key, trace, None).await?;
+    let mut url = backend.api.join(&format!("/v1/machines/{id}/tcp/{port}"))?;
+    url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+        .unwrap();
+    let mut request = url.as_str().into_client_request()?;
+    request.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {}", backend.token).parse()?,
+    );
+    let mut ws = tokio::time::timeout(Duration::from_secs(30), async {
+        let (mut ws, _) = connect_async(request).await?;
+        ensure!(
+            matches!(ws.next().await.transpose()?, Some(Message::Text(msg)) if msg == "ready"),
+            "guest loopback connection failed"
+        );
+        Ok::<_, anyhow::Error>(ws)
+    })
+    .await??;
+    reply.accept().await;
+    let (mut sent_eof, mut got_eof) = (false, false);
+    while !(sent_eof && got_eof) {
+        tokio::select! {
+            msg = channel.wait() => match msg {
+                Some(ChannelMsg::Data { data }) => ws.send(Message::Binary(data)).await?,
+                Some(ChannelMsg::Eof) if !sent_eof => {
+                    ws.send(Message::Text("eof".into())).await?;
+                    sent_eof = true;
+                }
+                Some(ChannelMsg::Close) | None => break,
+                _ => {}
+            },
+            msg = ws.next() => match msg.transpose()? {
+                Some(Message::Binary(bytes)) => channel.data_bytes(bytes).await?,
+                Some(Message::Text(text)) if text == "eof" => {
+                    channel.eof().await?;
+                    got_eof = true;
+                }
+                Some(Message::Close(_) | Message::Text(_)) | None => break,
+                _ => {}
+            }
+        }
+    }
+    channel.close().await?;
+    Ok(())
+}
+
+pub(super) async fn run(
+    mut ch: Transport<'_>,
+    backend: Arc<Backend>,
+    key: &str,
+    public_key: &str,
+    (rows, cols): (u16, u16),
+    color_terminal: bool,
+    trace: &super::Connection,
+    operation: Option<&str>,
+) -> Result<u32> {
+    let (backend, owner, id) = claim_guest(
+        backend,
+        key,
+        public_key,
+        trace,
+        if operation.is_none() {
+            Some(&mut ch)
+        } else {
+            None
+        },
+    )
+    .await?;
     let login_user = match (operation, backend.quota["guest"].as_str()) {
         (Some(_), Some("freebsd")) => Some("unkernel"),
         (Some(_), Some("xnu")) => Some("mac"),

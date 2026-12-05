@@ -139,6 +139,14 @@ def check(root, template):
             assert machine["metadata"]["distro"] == "alpine"
             result = ssh(root, port, "alice", "echo original > $HOME/ssh-owner && sync && echo FILE_'WRITTEN'; exit\n")
             assert result.returncode == 0 and "FILE_WRITTEN" in result.stdout, result.stdout
+            launched = ssh(root, port, "alice",
+                           "setsid /run/kw-lower/bin/busybox nc -l -s 127.0.0.1 -p 18080 "
+                           "-e /bin/cat </dev/null >/dev/null 2>&1 & sleep 1; exit\n")
+            assert launched.returncode == 0, launched.stdout
+            forwarded = ssh(root, port, "alice", "LOOPBACK_OK\n", options=("-W", "localhost:18080"))
+            assert forwarded.returncode == 0 and "LOOPBACK_OK" in forwarded.stdout, forwarded.stdout
+            refused = ssh(root, port, "alice", options=("-W", "192.0.2.1:18080"))
+            assert refused.returncode != 0, refused.stdout
             result = ssh(root, port, "bob", "test ! -e $HOME/ssh-owner && echo OTHER_'DISK'; exit\n")
             assert "OTHER_DISK" in result.stdout, result.stdout
             assert len(server.call("GET")) == 2
