@@ -556,7 +556,10 @@ async fn command() -> Result<std::process::ExitCode> {
                 |argv| {
                     let cli = Cli::try_parse_from(argv).map_err(|err| err.to_string())?;
                     Ok(match cli.command {
-                        Command::Boot(boot) => boot.session.save,
+                        Command::Boot(boot) => {
+                            boot.check_profile()?;
+                            boot.session.save
+                        }
                         Command::Run(run) => run.session.save,
                         _ => None,
                     })
