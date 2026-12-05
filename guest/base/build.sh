@@ -130,6 +130,7 @@ done
 rm -rf "$obj"
 ln -s /kw/layer/usr/bin/kwbox "$stage/usr/bin/kwbox"   # for the base shell
 ln -s ../../bin/kwbox "$layer/usr/lib/kw/kwwasi"
+"$guest/tools/install-eza.sh" "$stage" linux
 install_tree "$src/rootfs" "$layer"
 # Guest Vulkan's ICD (vk/icd/build.sh, .agents/vk.md): the Vulkan loader's
 # driver for the SDK's `vk` option, in the layer for the reason vtest-bridge

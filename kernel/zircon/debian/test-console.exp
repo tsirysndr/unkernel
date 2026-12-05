@@ -61,11 +61,13 @@ foreach name {debian operator} uid {1000 1001} {
         }
         require_output {1 received}
         require_output {nameserver 10[.]0[.]2[.]3}
-        send -- {echo "ble=${BLE_VERSION-unset}"; atuin --version; zoxide add /tmp && z tmp && pwd; top -bn1 | head -15; rex version}
+        send -- {echo "ble=${BLE_VERSION-unset}"; atuin --version; zoxide add /tmp && z tmp && pwd; alias ls; ls --color=never -d /usr/local/bin/eza; top -bn1 | head -15; rex version}
         send -- "\r"
         require_output {[\r\n]ble=unset[\r\n]}
         require_output {atuin 18[.]}
         require_output {[\r\n]/tmp[\r\n]}
+        require_output {alias ls='eza -l'}
+        require_output {/usr/local/bin/eza}
         require_output {PID +USER}
         require_output {rex 1[.]0[.]1}
         send -- {script -qec 'stty rows 32 cols 100; timeout 6 btop' /tmp/btop.screen >/dev/null; echo btop-exit=$?; wc -c </tmp/btop.screen}
