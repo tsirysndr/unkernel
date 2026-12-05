@@ -3,6 +3,25 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 use strict;
 use warnings;
+use Socket qw(AF_UNIX SOCK_STREAM sockaddr_un SHUT_WR);
+
+sub copy_stream {
+    my ($from, $to) = @_;
+    while (1) {
+        my $n = sysread($from, my $bytes, 16384);
+        next if !defined($n) && $!{EINTR};
+        last unless $n;
+        my $off = 0;
+        while ($off < $n) {
+            my $sent = syswrite($to, $bytes, $n - $off, $off);
+            next if !defined($sent) && $!{EINTR};
+            return unless $sent;
+            $off += $sent;
+        }
+    }
+    shutdown($to, SHUT_WR);
+}
+
 
 # F25 Starnix opens a placeholder NETLINK_AUDIT socket which cannot accept
 # records. Tell libaudit that this protocol is unavailable. Syslog and the
@@ -110,10 +129,26 @@ if ($first && defined($child = fork()) && !$child) {
                     exit 0;
                 }
             }
+            if ($op) {
+                # Forward to the same Debian user's Rex socket. Launching a
+                # second emulated Rex CLI per WebSocket exceeds desktop timeouts.
+                socket(my $rex, AF_UNIX, SOCK_STREAM, 0) or exit 1;
+                connect($rex, sockaddr_un($socket)) or exit 1;
+                my $reader = fork();
+                defined $reader or exit 1;
+                if (!$reader) {
+                    copy_stream($peer, $rex);
+                    exit 0;
+                }
+                copy_stream($rex, $peer);
+                kill 'TERM', $reader;
+                waitpid($reader, 0);
+                exit 0;
+            }
             open STDIN, '<&', $peer or die $!;
             open STDOUT, '>&', $peer or die $!;
             close $peer;
-            exec '/usr/local/bin/rex', '__internal', $op ? 'dial-stdio' : 'autostart-status';
+            exec '/usr/local/bin/rex', '__internal', 'autostart-status';
             exit 127;
         }
         close $peer;
