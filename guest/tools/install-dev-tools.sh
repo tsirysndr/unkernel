@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+# Install ARM64 release binaries without running target programs on the builder.
+set -euo pipefail
+. "$(dirname "$0")/../../kernel/tools/env.sh"
+dest=${1:?image root required}
+platform=${2:?platform required}
+bin=$dest/usr/local/bin
+mkdir -p "$bin"
+case "$platform" in
+    darwin)
+        rg_target=aarch64-apple-darwin
+        rg_sum=5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1
+        fzf_target=darwin_arm64
+        fzf_sum=1e76698eb481436e42119bea6aa6e2bd9552ff090789d769c286e3c3a4e0ded6
+        bun_target=darwin-aarch64
+        bun_sum=b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10 ;;
+    linux|linux-musl|starnix)
+        rg_target=aarch64-unknown-linux-musl
+        rg_sum=374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110
+        fzf_target=linux_arm64
+        fzf_sum=bd0717badb6a5620387e014bb94209aac4d9eab6ab77b5348eabb0833aeb4d59
+        bun_target=linux-aarch64
+        bun_sum=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+        if [[ $platform == linux-musl ]]; then
+            bun_target=linux-aarch64-musl
+            bun_sum=d655765d3a0c0fdf707e27c7aa1a4f2c84f1bbc1f759db7e6e3d3c5be414396c
+        fi ;;
+    *) echo "unsupported guest tool platform: $platform" >&2; exit 2 ;;
+esac
+# The caller passes a versioned filename for caches even when the upstream
+# release uses the same asset name for every version (Bun).
+release_file() {
+    local repo=$1 tag=$2 name=$3 sum=$4 cache=${5:-$3}
+    archive=$vendor/downloads/$cache
+    fetch_verified "https://github.com/$repo/releases/download/$tag/$name" "$archive" "$sum"
+}
+rg_dir=ripgrep-16.0.0-$rg_target
+release_file BurntSushi/ripgrep 16.0.0 "$rg_dir.tar.gz" "$rg_sum"
+tar -xzOf "$archive" "$rg_dir/rg" > "$bin/rg"
+release_file junegunn/fzf v0.75.0 "fzf-0.75.0-$fzf_target.tar.gz" "$fzf_sum"
+tar -xzOf "$archive" fzf > "$bin/fzf"
+release_file oven-sh/bun bun-v1.4.5 "bun-$bun_target.zip" "$bun_sum" "bun-v1.4.5-bun-$bun_target.zip"
+python3 - "$archive" "bun-$bun_target/bun" "$bin/bun" <<'PY'
+import shutil, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[2]) as src, open(sys.argv[3], "wb") as dst:
+    shutil.copyfileobj(src, dst)
+PY
+chmod 755 "$bin"/{rg,fzf,bun}
+ln -sfn bun "$bin/bunx"
+if [[ $platform != darwin ]]; then
+    release_file jdx/mise v2026.12.3 mise-v2026.12.3-linux-arm64-musl.tar.xz 6531c55e9d0959cb958a87bf3511a46ed91a9c9c0e4d56343c4f75e97935fda3
+    tar -xJOf "$archive" mise/bin/mise > "$bin/mise"
+    chmod 755 "$bin/mise"
+fi

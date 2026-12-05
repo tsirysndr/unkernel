@@ -20,6 +20,7 @@ stage=$work/root
 "$tools/fsck.erofs" --extract="$stage" "$base" >/dev/null
 [ "$(cat "$stage/usr/lib/kw-distro")" = debian ]
 bin="$stage/usr/local/bin"
+"$guest/tools/install-dev-tools.sh" "$stage" linux
 "$guest/tools/install-rex.sh" "$stage" linux-arm64
 "$guest/tools/install-blesh.sh" "$stage"
 "$guest/tools/install-shell-tools.sh" "$stage" linux
