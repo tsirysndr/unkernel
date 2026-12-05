@@ -127,7 +127,7 @@ The WSL systemd boot and `nixos-rebuild switch` are outside this profile.
 ## ARM64 console images
 
 Use `kernel/build.sh distro NAME` with `ubuntu`, `fedora`, `alma`, `rocky`,
-`arch`, `gentoo`, or `slackware`. Set `KW_DISTRO_FORMATS=erofs` to build
+`arch`, `gentoo`, `opensuse`, or `slackware`. Set `KW_DISTRO_FORMATS=erofs` to build
 only the compressed image. The console logs in as `user` with Bash.
 The images include zoxide, Atuin, Neofetch and Rex Server.
 
