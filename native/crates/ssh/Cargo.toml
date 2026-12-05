@@ -28,3 +28,4 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 sha2.workspace = true
 subtle = "2"
 unkernel-ui = { path = "../ui" }
+base64 = "0.22"
