@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+
+export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+exec </dev/null >>/var/log/docker.log 2>&1
+# On a cold emulated CPU, containerd can take longer to initialize than
+# dockerd's deadline for starting its own managed containerd.
+containerd &
+pid=$!
+socket=/run/containerd/containerd.sock
+until [ -S "$socket" ] && ctr --address "$socket" version >/dev/null 2>&1; do
+    kill -0 "$pid" 2>/dev/null || exit 1
+    sleep 1
+done
+exec dockerd --containerd="$socket" --group="$1"
