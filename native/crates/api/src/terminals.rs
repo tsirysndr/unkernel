@@ -64,12 +64,21 @@ pub(crate) async fn rex(
     Path((selector, operation)): Path<(String, String)>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
-    let args: &[&str] = match operation.as_str() {
-        "status" => &["/usr/local/bin/rex", "__internal", "autostart-status"],
-        "dial" => &["/usr/local/bin/rex", "__internal", "dial-stdio"],
+    // The emulated guest can take longer than Rex's default ten seconds
+    // to start its first server under load.
+    let subcommand = match operation.as_str() {
+        "status" => "autostart-status",
+        "dial" => "dial-stdio",
         _ => return Err(Error::missing()),
     };
-    upgrade(state, selector, ws, None, args).await
+    let args = [
+        "/usr/local/bin/rex",
+        "--timeout",
+        "120s",
+        "__internal",
+        subcommand,
+    ];
+    upgrade(state, selector, ws, None, &args).await
 }
 
 async fn upgrade(
