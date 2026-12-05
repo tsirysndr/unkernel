@@ -126,12 +126,8 @@ pub async fn serve(o: Options) -> Result<()> {
         ..Default::default()
     });
     let memory = |guest: &str| {
-        o.memory_mib.unwrap_or(match guest {
-            "freebsd" | "openbsd" => 1024,
-            "zircon" => 1920,
-            "xnu" | "codex" | "claude" | "opencode" | "kiro" | "hermes" | "openclaw" => 2048,
-            _ => 256,
-        })
+        o.memory_mib
+            .unwrap_or(if guest == "zircon" { 1920 } else { 512 })
     };
     let backend = Arc::new(Backend {
         worker_memory_mib: o.worker_memory_mib,

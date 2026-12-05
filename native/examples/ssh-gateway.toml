@@ -23,8 +23,8 @@ log-level = "info"
 # Optional SSH disconnect notice when the gateway is full or admission cannot run.
 # unavailable-message = "The SSH gateway is temporarily unable to accept connections. Please reconnect shortly or request more resources at https://discord.gg/4rekw95cNX"
 
-# Omit memory-mib to use the guest's boot profile.
-# memory-mib = 256
+# New guests use 512 MiB, except Zircon, which uses 1920 MiB.
+# memory-mib = 512
 
 # Relative gateway paths resolve from this file's directory.
 # host-key = "state/ssh_host_ed25519_key"
