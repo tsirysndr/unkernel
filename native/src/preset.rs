@@ -200,6 +200,15 @@ fn cached_prepare(path: &Path, bytes: &[u8], smp_checkpoint: bool) -> Result<Pat
     fs::create_dir_all(dir)?;
     let output = dir.join(format!("{:x}.wasm", Sha256::digest(bytes)));
     if !output.is_file() {
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(output.with_extension("lock"))?;
+        lock.lock()?;
+        if output.is_file() {
+            return Ok(output);
+        }
         eprintln!("Preparing {} for Wasmtime", path.display());
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         temp.write_all(&if smp_checkpoint {
