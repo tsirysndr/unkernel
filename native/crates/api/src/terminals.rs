@@ -80,14 +80,16 @@ async fn upgrade(
     args: &[&str],
 ) -> Result<Response, Error> {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let (socket, lease) = {
+    let (socket, lease, rex_stream) = {
         let store = state.lock().await;
         let id = store.resolve(&selector)?;
         let m = store.machines.get(&id).ok_or_else(Error::missing)?;
         if m.status.state != "running" {
             return Err(Error::conflict("Machine is not running."));
         }
-        if size.is_none() && m.status.metadata.as_ref().and_then(|meta| meta.os) != Some("Linux") {
+        let os = m.status.metadata.as_ref().and_then(|meta| meta.os);
+        let rex_stream = size.is_none() && matches!(os, Some("FreeBSD" | "XNU"));
+        if size.is_none() && !rex_stream && os != Some("Linux") {
             return Err(Error::bad(
                 "Rex transport requires the Linux guest process service",
             ));
@@ -105,14 +107,24 @@ async fn upgrade(
                 },
             ));
         }
-        (live.sockets.path().join("tty.sock"), lease)
+        (live.sockets.path().join("tty.sock"), lease, rex_stream)
     };
     Ok(ws
         .protocols(["kwtty"])
         .max_message_size(65536)
         .on_upgrade(move |mut web| async move {
             let _lease = lease;
-            if let Err(e) = relay(&mut web, socket, size, &args).await {
+            let result = if rex_stream {
+                relay_rex(
+                    &mut web,
+                    socket,
+                    args.last().is_some_and(|x| x == "dial-stdio"),
+                )
+                .await
+            } else {
+                relay(&mut web, socket, size, &args).await
+            };
+            if let Err(e) = result {
                 let _ = web.send(Message::Text(e.to_string().into())).await;
             }
             let _ = web.send(Message::Close(None)).await;
@@ -157,6 +169,46 @@ pub(crate) async fn frame(r: &mut (impl AsyncReadExt + Unpin)) -> io::Result<(u8
     let mut body = vec![0; u16::from_le_bytes([header[2], header[3]]) as usize];
     r.read_exact(&mut body).await?;
     Ok((header[0], body))
+}
+
+// BSD and XNU kwforward expose only the two fixed Rex operations. After
+// OPENED, the socket carries the original bytes of the guest connection.
+async fn relay_rex(web: &mut WebSocket, path: PathBuf, dial: bool) -> Result<()> {
+    let mut stream = UnixStream::connect(path).await?;
+    stream.write_all(&tty::rex(dial)?).await?;
+    let (kind, body) = tokio::time::timeout(Duration::from_secs(10), frame(&mut stream)).await??;
+    tty::opened(kind, &body)?;
+    web.send(Message::Text("ready".into())).await?;
+    let (mut reader, mut writer) = stream.into_split();
+    let (mut output, mut input) = web.split();
+    let to_guest = async {
+        while let Some(msg) = input.next().await {
+            match msg? {
+                Message::Binary(bytes) => writer.write_all(&bytes).await?,
+                Message::Text(text) if text == "eof" => writer.shutdown().await?,
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    let from_guest = async {
+        let mut buf = [0; 16384];
+        let mut received = false;
+        loop {
+            let n = reader.read(&mut buf).await?;
+            if n == 0 {
+                let status = if dial || received { "exit:0" } else { "exit:1" };
+                output.send(Message::Text(status.into())).await?;
+                return Ok(());
+            }
+            received = true;
+            output
+                .send(Message::Binary(buf[..n].to_vec().into()))
+                .await?;
+        }
+    };
+    tokio::select! { result=to_guest=>result, result=from_guest=>result }
 }
 
 async fn relay(
