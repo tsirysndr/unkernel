@@ -89,24 +89,25 @@ impl Guest {
             status["host_id"].is_string() && status["endpoint"].is_string(),
             "invalid guest discovery"
         );
-        // Starnix serves cached discovery metadata before the live daemon
-        // can accept desktop connections. Wait for its control handshake.
-        if self.backend.quota["guest"] == "zircon" {
-            loop {
-                let probe = async {
-                    let mut control = self.websocket("control", CONTROL).await?;
-                    send(&mut control, &hello()).await?;
-                    ensure!(
-                        recv(&mut control).await?["type"] == "welcome",
-                        "guest refused Rex hello"
-                    );
-                    Ok::<_, anyhow::Error>(())
-                };
-                if probe.await.is_ok() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+        // A worker can return cached discovery while its guest is restarting.
+        // Confirm that the desktop protocol can complete a live handshake.
+        loop {
+            let probe = async {
+                let mut control = self.websocket("control", CONTROL).await?;
+                send(&mut control, &hello()).await?;
+                ensure!(
+                    recv(&mut control).await?["type"] == "welcome",
+                    "guest refused Rex hello"
+                );
+                Ok::<_, anyhow::Error>(())
+            };
+            if matches!(
+                tokio::time::timeout(Duration::from_secs(90), probe).await,
+                Ok(Ok(()))
+            ) {
+                break;
             }
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
         Ok(status)
     }
@@ -177,6 +178,9 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
         if !probe || b.created.elapsed() < Duration::from_secs(30) || b.cold.load(Ordering::Acquire)
         {
             *t = Instant::now();
+            if probe {
+                b.retry();
+            }
             return Ok(b.clone());
         }
     }
@@ -230,7 +234,7 @@ pub(super) async fn serve(
         op == "status",
     )?;
     if !b.cold.load(Ordering::Acquire) {
-        match tokio::time::timeout(Duration::from_secs(3), status(&b)).await {
+        match tokio::time::timeout(Duration::from_millis(750), status(&b)).await {
             Ok(Ok(mut v)) if !b.cold.load(Ordering::Acquire) => {
                 let actual = v["host_id"].as_str().context("missing Rex host ID")?;
                 let canonical = b.identity(actual).await?;
@@ -479,12 +483,31 @@ impl Boot {
         let guest = self.guest.clone();
         let status = self.status.clone();
         tokio::spawn(async move {
-            let result =
-                match tokio::time::timeout(Duration::from_secs(600), guest.discover()).await {
-                    Ok(result) => result.map_err(|e| e.to_string()),
-                    Err(_) => Err("Rex did not answer within ten minutes".to_owned()),
-                };
-            status.send_replace(Some(result));
+            let mut delay = Duration::from_secs(2);
+            loop {
+                let result =
+                    match tokio::time::timeout(Duration::from_secs(600), guest.discover()).await {
+                        Ok(result) => result.map_err(|e| e.to_string()),
+                        Err(_) => Err("Rex did not answer within ten minutes".to_owned()),
+                    };
+                let retry = result.is_err() && status.receiver_count() > 0;
+                status.send_replace(Some(result));
+                if !retry {
+                    break;
+                }
+                tokio::time::sleep(delay).await;
+                if !status.send_if_modified(|s| {
+                    if matches!(s, Some(Err(_))) {
+                        *s = None;
+                        true
+                    } else {
+                        false
+                    }
+                }) {
+                    break;
+                }
+                delay = (delay * 2).min(Duration::from_secs(30));
+            }
         });
     }
     fn retry(&self) {
@@ -551,6 +574,15 @@ impl Boot {
                 self.opened.send_replace(true);
                 json!({"session_id":i.session,"initial_windows":[{"window_id":i.window,"block_ids":[i.block],"revision":1}]})
             }
+            "server.whoami" => {
+                json!({"account":self.name,"principal":{"kind":"ssh","transport":"ssh","display":self.name}})
+            }
+            "block_creator.list" => {
+                json!({"creators":[{"name":"com.superlogical.terminal","title":"Terminal","description":"Guest console","host_id":self.host.get(),"api":{"methods":{},"events":{}},"flavors":[{"name":"shell","flavor":"com.superlogical.terminal.shell","title":"Shell","description":"Guest shell","options_schema":{"type":"object"}}]}]})
+            }
+            "client.keymap" => {
+                json!({"bindings":[],"diagnostics":[],"actions":[],"config":{"path":"","exists":false,"generation":1,"instance_id":self.instance,"hash":"unkernel-boot"}})
+            }
             "server.status" => discovery(self),
             "server.version" => json!({"version":"1.0.1","api_revision":31}),
             "session.list" | "session.attach_all" => json!({"sessions":[session]}),
@@ -612,6 +644,19 @@ impl Boot {
                 json!({})
             }
             "block.method" if args["method"] == "resize" => json!({}),
+            "block.method" => match args["method"].as_str() {
+                Some("title") => json!({"title":label}),
+                Some("pwd") => json!({}),
+                Some("process") => json!({"last_exit":null}),
+                Some("program_status" | "program_resume_records") => json!({"records":[]}),
+                Some("ports") => json!({"status":"unsupported","ports":[],"processes":[]}),
+                Some("input_mode") => json!({"echo":false,"canonical":false,"signals":false}),
+                Some("modes") => json!({"screen":"primary","modes":[]}),
+                Some("size") => {
+                    json!({"columns":80,"rows":24,"cell_width_px":0,"cell_height_px":0,"owner":null,"desired":[]})
+                }
+                _ => bail!("guest terminal operation is unavailable during boot"),
+            },
             "block.event" => json!({}),
             "hosts.list" => json!({"hosts":[]}),
             _ => bail!(
@@ -637,11 +682,19 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
     // A new control connection after handoff starts directly on the guest.
     let ready_without_tab = matches!(&*b.status.borrow(), Some(Ok(_))) && !*b.opened.borrow();
     if alias_only || ready_without_tab || b.real.get().is_some() {
-        let mut guest = b.guest.websocket("control", CONTROL).await?;
-        send(&mut guest, &h).await?;
-        let welcome = recv(&mut guest).await?;
-        send(&mut ws, &welcome).await?;
-        return controls(&mut ws, &mut guest, b, None).await;
+        let connect = async {
+            let mut guest = b.guest.websocket("control", CONTROL).await?;
+            send(&mut guest, &h).await?;
+            let welcome = recv(&mut guest).await?;
+            Ok::<_, anyhow::Error>((guest, welcome))
+        };
+        if let Ok(Ok((mut guest, welcome))) =
+            tokio::time::timeout(Duration::from_secs(1), connect).await
+        {
+            send(&mut ws, &welcome).await?;
+            return controls(&mut ws, &mut guest, b, None).await;
+        }
+        b.cold.store(true, Ordering::Release);
     }
     let client = prior.unwrap_or_else(|| format!("client:{}", uuid()));
     let token = B64.encode(rand::random::<[u8; 16]>());
