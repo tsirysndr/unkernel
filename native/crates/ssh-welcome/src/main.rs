@@ -104,7 +104,12 @@ async fn welcome(headers: HeaderMap) -> Response {
 
 {message}Connect with <span class="accent">{SSH_COMMAND}</span>
 For NixOS, use <span class="accent">{NIXOS_COMMAND}</span>
-{GUESTS}{INVITE} <a href="{DISCORD}">Discord</a>.</pre></main>
+{GUESTS}<strong>Connect from the Rex app</strong>
+In Rex, choose Add Host and enter <code class="accent">ssh://alpine@ssh.tsiry-sandratraina.com</code>.
+Connect with your SSH key, then open the guest terminal.
+For Debian, use <code class="accent">ssh://debian@ssh.tsiry-sandratraina.com</code>. Use the same key on return visits.
+
+{INVITE} <a href="{DISCORD}">Discord</a>.</pre></main>
 <footer aria-label="Public cluster allocations"><strong class="mode">CLUSTER</strong><span id="stats">{summary}</span></footer>
 <script>
 const stats = document.getElementById("stats");
