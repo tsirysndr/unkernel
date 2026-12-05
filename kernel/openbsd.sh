@@ -271,6 +271,18 @@ ntpd_flags=NO
 RC
 	echo "inet autoconf" > "$stage/etc/hostname.kwnet0"
 	echo "https://cdn.openbsd.org/pub/OpenBSD" > "$stage/etc/installurl"   # pkg_add's mirror
+	# The native CLIs use base libraries. Only uv's Python build backend
+	# needs the Python interpreter pulled in by the complete ports package.
+	uv_pkg="$out/uv-0.12.16.tgz"
+	fetch_set "$uv_pkg" "https://cdn.openbsd.org/pub/OpenBSD/8.0/packages/aarch64/uv-0.12.16.tgz" \
+	    3b82dbe29de4b45c42694d942da0f0e829497efd942c3401a42844bb3990d51a
+	mkdir -p "$stage/usr/local/share/licenses/uv"
+	tar xzf "$uv_pkg" -C "$stage/usr/local" bin/uv bin/uvx bin/uv-build \
+	    share/bash-completion/completions/uv share/fish/vendor_completions.d/uv.fish share/zsh/site-functions/_uv
+	for license in LICENSE-APACHE LICENSE-MIT; do
+		tar -xzOf "$uv_pkg" "lib/python3.14/site-packages/uv_build-0.12.16.dist-info/licenses/$license" \
+		    > "$stage/usr/local/share/licenses/uv/$license"
+	done
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
@@ -289,14 +301,14 @@ PROFILE
 # Install the unflavored sudo package and optional IMAGE_PKGS in the guest.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo-- atuin eza ripgrep fzf zsh git github-cli tig uv $IMAGE_PKGS"
+	local packages="sudo-- atuin eza ripgrep fzf zsh git github-cli tig $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing $packages with pkg_add in a boot of openbsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		$(kernel_args) --initrd none --disk "$out/openbsd.img" \
 		--distro none --mem "$MEM" \
 		--timeout 1500 --input "root
-PKG_PATH=https://cdn.openbsd.org/pub/OpenBSD/8.0/packages/aarch64 pkg_add -I $packages && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; halt -p
+PKG_PATH=https://cdn.openbsd.org/pub/OpenBSD/8.0/packages/aarch64 pkg_add -I $packages && /usr/local/bin/uv --version && /usr/local/bin/uvx --help >/dev/null && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; halt -p
 " --input-delay 120 < /dev/null > "$log" 2>&1) || true
 	# The marker is quoted in the typed (echoed) command, whole in the output.
 	grep -q '^KW-PKGS-OK' "$log" || { echo "image: configuring the default console user or installing $packages failed (see $log)" >&2; exit 1; }
