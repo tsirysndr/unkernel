@@ -628,7 +628,12 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
         ensure!(clients.len() < 512, "too many pending Rex clients");
         clients.insert(token.clone(), (client.clone(), Instant::now()));
     }
-    send(&mut ws,&json!({"type":"welcome","protocol":CONTROL,"limits":{"max_message_bytes":1048576},"client":{"id":client,"reconnect_token":token},"api_revision":31,"api_server_revision":31})).await?;
+    let revision = h["api_revision"].as_u64().unwrap_or(0).min(31);
+    ensure!(
+        h["api_min_revision"].as_u64().unwrap_or(0) <= revision,
+        "no compatible Rex API revision"
+    );
+    send(&mut ws,&json!({"type":"welcome","protocol":CONTROL,"limits":{"max_message_bytes":1048576},"client":{"id":client,"reconnect_token":token},"api_revision":revision,"api_server_revision":31})).await?;
     let mut updates = b.status.subscribe();
     let mut own = false;
     let mut attached = false;
