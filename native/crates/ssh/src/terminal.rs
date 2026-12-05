@@ -271,7 +271,9 @@ pub async fn run(
     let rex_endpoint = operation.map(|op| format!("/v1/machines/{id}/rex/{op}"));
     let mut legacy_login = false;
     // The worker and the guest's PTY service start after the machine is admitted.
-    let mut ws = tokio::time::timeout(Duration::from_secs(180), async {
+    // An emulated guest can take several minutes to start its Rex listener.
+    let readiness_timeout = Duration::from_secs(if operation.is_some() { 600 } else { 180 });
+    let mut ws = tokio::time::timeout(readiness_timeout, async {
         loop {
             let endpoint = if legacy_login {
                 &terminal_endpoint
