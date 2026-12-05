@@ -454,7 +454,7 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
 - **Docker (Debian)**: `/usr/local/bin/docker` (ahead of `/usr/bin` on
   PATH, run for every call) uses the preinstalled docker.io, docker-cli
   and crun packages. It installs missing packages on older images and
-  starts the service on demand. It writes
+  starts the service when invoked by kw-init at boot or by a user. It writes
   `/etc/docker/daemon.json` when missing. It uses Docker's IPv4 bridge
   with Debian's `iptables-nft`, turns off ip6tables, sets cgroupns
   host (no CGROUP_NS), and puts the data root outside the

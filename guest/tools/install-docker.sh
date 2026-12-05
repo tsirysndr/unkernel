@@ -31,3 +31,10 @@ cat > "$dest/etc/docker/daemon.json" <<'JSON'
   "runtimes": { "kw-crun": { "path": "/usr/local/libexec/kw-docker-runtime" } }
 }
 JSON
+# BusyBox init runs once actions after sysinit and leaves the console available.
+# The console user's private group owns the socket. Minimal Alpine builds
+# can have only a root account.
+group=root
+if grep -q '^user:' "$dest/etc/group"; then group=user; fi
+entry="::once:/usr/local/bin/dockerd --group=$group >>/var/log/docker.log 2>&1"
+grep -Fxq "$entry" "$dest/etc/inittab" || echo "$entry" >> "$dest/etc/inittab"

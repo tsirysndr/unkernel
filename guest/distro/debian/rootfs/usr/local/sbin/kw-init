@@ -56,6 +56,11 @@ rc() {
 	RUNLEVEL=$2 PREVLEVEL=$1 /etc/init.d/rc "$2"
 }
 rc N 2
+# The launcher prepares Docker storage for this boot before starting the
+# packaged service. Finish setup before the first console command can also start the service.
+if [ -x /usr/sbin/dockerd ] && [ -x /usr/bin/docker ] && [ -x /usr/bin/crun ]; then
+	/usr/local/bin/docker info </dev/null >/dev/null 2>>/var/log/kw-docker.log
+fi
 
 action=
 trap 'action=poweroff' USR1
