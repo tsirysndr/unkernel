@@ -146,6 +146,7 @@ struct Boot {
     opened: watch::Sender<bool>,
     terminal_ready: AtomicBool,
     tickets: Mutex<HashMap<[u8; 16], Instant>>,
+    clients: Mutex<HashMap<String, (String, Instant)>>,
 }
 type Entries = HashMap<(String, String, String), (Arc<Boot>, Instant)>;
 static BOOTS: OnceLock<Mutex<Entries>> = OnceLock::new();
@@ -188,6 +189,7 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
         opened: watch::channel(false).0,
         terminal_ready: AtomicBool::new(false),
         tickets: Default::default(),
+        clients: Default::default(),
     });
     b.discover();
     entries.insert(key, (b.clone(), Instant::now()));
@@ -597,11 +599,18 @@ impl Boot {
     }
 }
 async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
-    let h = recv(&mut ws).await?;
+    let mut h = recv(&mut ws).await?;
     ensure!(
         h["type"] == "hello" && h["protocol_version"].as_u64().unwrap_or(1) == 1,
         "invalid Rex hello"
     );
+    // Bootstrap reconnect tokens belong only to this SSH key and guest.
+    let prior = h["reconnect_token"]
+        .as_str()
+        .and_then(|token| b.clients.lock().unwrap().remove(token).map(|(id, _)| id));
+    if prior.is_some() {
+        h.as_object_mut().unwrap().remove("reconnect_token");
+    }
     // A new control connection after handoff starts directly on the guest.
     let ready_without_tab = matches!(&*b.status.borrow(), Some(Ok(_))) && !*b.opened.borrow();
     if alias_only || ready_without_tab || b.real.get().is_some() {
@@ -611,8 +620,15 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
         send(&mut ws, &welcome).await?;
         return controls(&mut ws, &mut guest, b, None).await;
     }
-    let client = format!("client:{}", uuid());
-    send(&mut ws,&json!({"type":"welcome","protocol":CONTROL,"limits":{"max_message_bytes":1048576},"client":{"id":client},"api_revision":31,"api_server_revision":31})).await?;
+    let client = prior.unwrap_or_else(|| format!("client:{}", uuid()));
+    let token = B64.encode(rand::random::<[u8; 16]>());
+    {
+        let mut clients = b.clients.lock().unwrap();
+        clients.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(600));
+        ensure!(clients.len() < 512, "too many pending Rex clients");
+        clients.insert(token.clone(), (client.clone(), Instant::now()));
+    }
+    send(&mut ws,&json!({"type":"welcome","protocol":CONTROL,"limits":{"max_message_bytes":1048576},"client":{"id":client,"reconnect_token":token},"api_revision":31,"api_server_revision":31})).await?;
     let mut updates = b.status.subscribe();
     let mut own = false;
     let mut attached = false;
