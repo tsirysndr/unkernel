@@ -88,6 +88,7 @@ def accounts(out):
     additions = defaultdict(bytes)
     additions["etc/bash.bashrc"] = b"""
 if [[ $- == *i* && -t 0 && -t 1 ]]; then
+    command -v eza >/dev/null 2>&1 && alias ls='eza -l'
     export LANG=${LANG:-C.UTF-8}
     eval "$(atuin init bash)"
     eval "$(zoxide init bash)"

@@ -113,7 +113,7 @@ for d in bin sbin usr/bin usr/sbin usr/libexec usr/lib usr/share; do
 	say "/$d"
 	cp -RPp "/$d" "$mnt/usr/../$d" 2>/dev/null || true
 done
-say "Atuin and zoxide"
+say "Atuin, zoxide and eza"
 "$here/../../guest/tools/install-shell-tools.sh" "$mnt" darwin
 say "Rex server"
 "$here/../../guest/tools/install-rex.sh" "$mnt" darwin-arm64
@@ -224,6 +224,7 @@ fi
 cat >> "$mnt/private/etc/zshrc" <<'ZSHRC'
 
 if [[ -o interactive ]]; then
+    command -v eza >/dev/null 2>&1 && alias ls='eza -l'
     eval "$(/usr/local/bin/atuin init zsh)"
     eval "$(/usr/local/bin/zoxide init zsh)"
 fi

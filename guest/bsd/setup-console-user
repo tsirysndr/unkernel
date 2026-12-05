@@ -31,6 +31,7 @@ su unkernel -c 'cat >> /home/unkernel/.zshrc' <<'ZSHRC'
 
 typeset -U path
 path=(/usr/local/bin /usr/pkg/bin $path)
+command -v eza >/dev/null 2>&1 && alias ls='eza -l'
 if [[ -o login ]]; then
     . /usr/libexec/console-neofetch.sh
 fi
