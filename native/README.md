@@ -337,7 +337,8 @@ Configure the pool with `--max-unauthenticated` and the deadline with
 Two token buckets protect admission. `--connections-per-minute` defaults to 60
 TCP connections per peer IP, checked before SSH negotiation. `--shells-per-minute`
 defaults to 20 shell requests per verified key, checked before contacting the machine
-API. Each bucket starts with a full minute of capacity and refills continuously.
+API. The Rex control and terminal channels on one authenticated SSH transport share
+one admission. Interactive SSH shells each use their own admission. Each bucket starts with a full minute of capacity and refills continuously.
 Rate-limit state survives gateway restarts. Behind the example Caddy TCP proxy,
 connections share Caddy's peer-IP bucket. The per-key limit still applies individually.
 
