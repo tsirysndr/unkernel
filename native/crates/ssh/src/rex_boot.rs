@@ -80,6 +80,25 @@ impl Guest {
             status["host_id"].is_string() && status["endpoint"].is_string(),
             "invalid guest discovery"
         );
+        // Starnix serves cached discovery metadata before the live daemon
+        // can accept desktop connections. Wait for its control handshake.
+        if self.backend.quota["guest"] == "zircon" {
+            loop {
+                let probe = async {
+                    let mut control = self.websocket("control", CONTROL).await?;
+                    send(&mut control, &hello()).await?;
+                    ensure!(
+                        recv(&mut control).await?["type"] == "welcome",
+                        "guest refused Rex hello"
+                    );
+                    Ok::<_, anyhow::Error>(())
+                };
+                if probe.await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
         Ok(status)
     }
 }
@@ -119,6 +138,7 @@ struct Boot {
     name: String,
     host: OnceCell<String>,
     instance: String,
+    created: Instant,
     ids: Ids,
     status: watch::Sender<Option<Status>>,
     cold: AtomicBool,
@@ -129,7 +149,7 @@ struct Boot {
 }
 type Entries = HashMap<(String, String, String), (Arc<Boot>, Instant)>;
 static BOOTS: OnceLock<Mutex<Entries>> = OnceLock::new();
-fn boot(guest: Guest) -> Result<Arc<Boot>> {
+fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
     let name = guest.backend.quota["guest"]
         .as_str()
         .unwrap_or("alpine")
@@ -142,16 +162,25 @@ fn boot(guest: Guest) -> Result<Arc<Boot>> {
     let mut entries = BOOTS.get_or_init(Default::default).lock().unwrap();
     entries.retain(|_, (b, t)| Arc::strong_count(b) > 1 || t.elapsed() < Duration::from_secs(60));
     if let Some((b, t)) = entries.get_mut(&key) {
-        *t = Instant::now();
-        return Ok(b.clone());
+        // A fresh SSH status probe may follow a worker or guest restart.
+        // Keep pending boot tickets on their original handoff.
+        if !probe || b.created.elapsed() < Duration::from_secs(30) || b.cold.load(Ordering::Acquire)
+        {
+            *t = Instant::now();
+            return Ok(b.clone());
+        }
     }
-    ensure!(entries.len() < 512, "too many active Rex guests");
+    ensure!(
+        entries.contains_key(&key) || entries.len() < 512,
+        "too many active Rex guests"
+    );
     let (tx, _) = watch::channel(None);
     let b = Arc::new(Boot {
         guest,
         name,
         host: OnceCell::new(),
         instance: uuid(),
+        created: Instant::now(),
         ids: Ids::new(),
         status: tx,
         cold: AtomicBool::new(false),
@@ -180,12 +209,15 @@ pub(super) async fn serve(
     trace: Arc<Connection>,
     op: &'static str,
 ) -> Result<u32> {
-    let b = boot(Guest {
-        backend,
-        key: key.into(),
-        public: public.into(),
-        trace,
-    })?;
+    let b = boot(
+        Guest {
+            backend,
+            key: key.into(),
+            public: public.into(),
+            trace,
+        },
+        op == "status",
+    )?;
     if !b.cold.load(Ordering::Acquire) {
         match tokio::time::timeout(Duration::from_secs(3), status(&b)).await {
             Ok(Ok(mut v)) if !b.cold.load(Ordering::Acquire) => {
