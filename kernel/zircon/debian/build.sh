@@ -66,6 +66,7 @@ ln -s "$(abspath "$btop_bin")" "$tmp/packages/btop-arm64"
 # Measure both ends in the guest process, keeping iputils flags and output.
 printf '#!/bin/sh\nexec /usr/bin/ping -U "$@"\n' > "$tmp/packages/console/usr/local/bin/ping"
 chmod 755 "$tmp/packages/console/usr/local/bin/ping"
+"$root/guest/tools/install-console-tools.sh" "$tmp/packages/console" starnix /root
 "$root/guest/tools/install-eza.sh" "$tmp/packages/console" starnix
 "$root/guest/tools/install-rex.sh" "$tmp/packages/console" linux-arm64
 "$root/guest/tools/install-blesh.sh" "$tmp/packages/console"

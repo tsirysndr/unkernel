@@ -222,6 +222,8 @@ if [ -d /opt/homebrew/.git ]; then
 	git -c safe.directory='*' clone -q --depth 1 "file:///opt/homebrew" "$mnt/opt/homebrew"
 	git -c safe.directory='*' -C "$mnt/opt/homebrew" remote set-url origin https://github.com/Homebrew/brew
 fi
+"$here/../../guest/tools/install-console-tools.sh" "$mnt" darwin /private/var/root "/Users/$user"
+"$here/../../guest/tools/darwin-console-tools.sh" "$mnt"
 cat >> "$mnt/private/etc/zshrc" <<'ZSHRC'
 
 if [[ -o interactive ]]; then
