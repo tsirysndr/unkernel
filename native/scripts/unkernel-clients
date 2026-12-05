@@ -67,7 +67,8 @@ def report():
         raise ValueError("no registered workers to inventory")
 
     clients = defaultdict(dict)
-    reporting = 0
+    worker_profiles = {}
+    worker_running = Counter()
     if sys.stderr.isatty():
         print(f"Querying {len(workers)} workers…", file=sys.stderr, flush=True)
     # A slow response body, DNS lookup, or long series of account lookups must
@@ -84,13 +85,19 @@ def report():
             if any(owner not in owners or owners[owner][0] != slot for owner in accounts):
                 print(f"Worker {slot}: inventory and placement disagree", file=sys.stderr)
                 continue
-            reporting += 1
+            profiles = Counter()
+            worker_profiles[slot] = profiles
             for owner, state in accounts.items():
                 _, fingerprint, guest = owners[owner]
                 if guest in clients[fingerprint]:
                     raise ValueError("duplicate guest profile for an SSH key")
                 clients[fingerprint][guest] = state
+                if state is not None:
+                    profiles[guest] += 1
+                    if state == "running":
+                        worker_running[slot] += 1
 
+    reporting = len(worker_profiles)
     print(f"Workers reporting: {reporting}/{len(workers)}")
     if not reporting:
         sys.exit("unkernel-clients: no worker inventories available; counts unknown")
@@ -108,6 +115,16 @@ def report():
         current.update(os_name for os_name, state in guests.items() if state is not None)
 
     print(f"\nDistinct clients: {len(clients)}    Current machines: {sum(current.values())}")
+    width = max(len("WORKER"), *(len(w[0]) for w in workers))
+    print(f"\n{'WORKER':{width}} {'CURRENT MACHINES':>16} {'RUNNING':>8}  MACHINES BY OS")
+    for slot, *_ in sorted(workers):
+        if slot not in worker_profiles:
+            print(f"{slot:{width}} {'?':>16} {'?':>8}  inventory unavailable")
+            continue
+        profiles = worker_profiles[slot]
+        breakdown = ", ".join(f"{guest} ({count})" for guest, count in sorted(profiles.items()))
+        print(f"{slot:{width}} {sum(profiles.values()):16} {worker_running[slot]:8}  {breakdown or '-'}")
+
     print(f"\n{'OS':10} {'CLIENTS THAT SPAWNED':>20} {'CURRENT MACHINES':>17}")
     for guest in sorted(set(created) | {"alpine", "debian", "nixos", "freebsd", "netbsd", "openbsd", "xnu"}):
         print(f"{guest:10} {created[guest]:20} {current[guest]:17}")
