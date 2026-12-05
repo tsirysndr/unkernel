@@ -6,7 +6,7 @@ built without root privileges from an unprivileged extraction (STAGE) and
 the distro's upstream tarball.
 
     mktree.py STAGE UPSTREAM.tar.gz OUT.tar --id PREFIX [--debugfs FILE]
-              [--keep-mtime DIR]... [--owner PATH=UID:GID]...
+              [--omit-special] [--keep-mtime DIR]... [--owner PATH=UID:GID]...
     mktree.py --first LIST IN.tar OUT.tar
 
 Every file, directory and symlink under STAGE becomes one entry, in path
@@ -18,7 +18,7 @@ order (parents first):
   - hard links: files that share an inode in STAGE (tar -x keeps the
     tarball's) become link entries to the first path;
   - device nodes and FIFOs of the upstream tarball, which an unprivileged
-    extraction cannot create, are taken from it as they are;
+    extraction cannot create, are taken from it unless --omit-special is given;
   - mtime: the upstream tarball's where STAGE still has it (an unchanged
     upstream file), else the newest mtime in the upstream tarball (files
     the build added or changed), so the result does not depend on when it
@@ -99,6 +99,7 @@ def main():
     args = sys.argv[1:]
     if args[:1] == ["--first"] and len(args) == 4:
         return first(*args[1:])
+    restore_special = True
     debugfs = None
     prefix = None
     keep = []
@@ -108,6 +109,8 @@ def main():
         a = args.pop(0)
         if a == "--debugfs":
             debugfs = args.pop(0)
+        elif a == "--omit-special":
+            restore_special = False
         elif a == "--id":
             prefix = args.pop(0)
         elif a == "--keep-mtime":
@@ -170,7 +173,7 @@ def main():
     # exist in STAGE, or the upstream tarball would not be a root fs).
     have = {p for p, _, _ in entries}
     for p, u in sorted(up.items()):
-        if p not in have and (u.ischr() or u.isblk() or u.isfifo()):
+        if restore_special and p not in have and (u.ischr() or u.isblk() or u.isfifo()):
             i = tarfile.TarInfo("./" + p)
             i.type, i.mode, i.uid, i.gid, i.mtime = u.type, u.mode & 0o7777, u.uid, u.gid, u.mtime
             i.devmajor, i.devminor = u.devmajor, u.devminor

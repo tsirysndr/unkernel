@@ -1,0 +1,5 @@
+#!/run/kw-lower/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+
+exec /run/kw-lower/bin/busybox init

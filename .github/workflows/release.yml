@@ -308,7 +308,8 @@ jobs:
             if (j.abi !== want) fail(`abi ${j.abi}, include/kw_emu.h has ${want}`);
             if (!j.base) fail("no base id");
             const names = j.distros.map((d) => d.name).sort().join(",");
-            if (names !== "alpine,debian") fail(`distros ${names}, expected alpine,debian`);
+            const expected = fs.readdirSync("guest/distro").filter(n => fs.existsSync(`guest/distro/${n}/build.sh`)).sort().join(",");
+            if (names !== expected) fail(`distros ${names}, expected ${expected}`);
             for (const d of j.distros) {
               if (!/^[a-z0-9]+\.erofs$/.test(d.file)) fail(`${d.name}: ${d.file} is not an erofs image`);
               const b = fs.readFileSync(`vendor/build/distro/${d.file}`);

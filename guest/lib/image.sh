@@ -125,10 +125,10 @@ distro_images() {
 			# only the structure).
 			rm -rf "$distro_out/$name.erofs.x"
 			"$bin/fsck.erofs" --extract="$distro_out/$name.erofs.x" --no-preserve "$distro_out/$name.erofs.tmp" >/dev/null
+			# The verification copy can contain mode-000 shadow files.
+			chmod -R u+rwX "$distro_out/$name.erofs.x"
 			diff -r --no-dereference "$stage" "$distro_out/$name.erofs.x" >&2 ||
 				{ echo "distro: $name.erofs does not read back as $stage" >&2; exit 1; }
-			# Upstream Nix store directories are read-only, even for their owner.
-			find "$distro_out/$name.erofs.x" -type d -exec chmod u+rwx {} +
 			rm -rf "$distro_out/$name.erofs.x"
 			if [ "${KW_DISTRO_HINT:-1}" != 0 ]; then
 				distro_hint "$distro_out/$name.erofs.tmp" "$(cat "$stage/usr/lib/kw-distro" 2>/dev/null || echo "$name")" "$id" "$bin" \
