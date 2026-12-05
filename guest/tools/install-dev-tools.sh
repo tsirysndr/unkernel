@@ -36,6 +36,30 @@ release_file() {
     archive=$vendor/downloads/$cache
     fetch_verified "https://github.com/$repo/releases/download/$tag/$name" "$archive" "$sum"
 }
+uv_version=0.13.13
+if [[ $platform == darwin ]]; then
+    uv_dir=uv-aarch64-apple-darwin
+    uv_sum=9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5
+else
+    uv_dir=uv-aarch64-unknown-linux-musl
+    uv_sum=f6eab0649a3544e687ef5ecacac27130054fbbb53251f9bc97302bd10cd95fbe
+fi
+release_file astral-sh/uv "$uv_version" "$uv_dir.tar.gz" "$uv_sum" "$uv_version-$uv_dir.tar.gz"
+for cmd in uv uvx; do
+    tar -xzOf "$archive" "$uv_dir/$cmd" > "$bin/$cmd"
+    chmod 755 "$bin/$cmd"
+done
+gh_version=2.106.1
+if [[ $platform == darwin ]]; then
+    gh_dir=gh_${gh_version}_macOS_arm64
+    release_file cli/cli "v$gh_version" "$gh_dir.zip" 629e8b6ea3d0e915091e65ef6477515c839885eba7c188383dc8773702c746d1
+    unzip -p "$archive" "$gh_dir/bin/gh" > "$bin/gh"
+else
+    gh_dir=gh_${gh_version}_linux_arm64
+    release_file cli/cli "v$gh_version" "$gh_dir.tar.gz" b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
+    tar -xzOf "$archive" "$gh_dir/bin/gh" > "$bin/gh"
+fi
+chmod 755 "$bin/gh"
 rg_dir=ripgrep-16.0.0-$rg_target
 release_file BurntSushi/ripgrep 16.0.0 "$rg_dir.tar.gz" "$rg_sum"
 tar -xzOf "$archive" "$rg_dir/rg" > "$bin/rg"
