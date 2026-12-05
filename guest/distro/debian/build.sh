@@ -358,9 +358,11 @@ policy="$stage/usr/sbin/policy-rc.d"
 # in every shell: the two exact lines become no-ops, so that a change
 # upstream fails the build.
 grep -q '^input:' "$stage/etc/group" || {
-	! awk -F: '$3 == 101 { f = 1 } END { exit !f }' "$stage/etc/group" ||
-		{ echo "debian: gid 101 is taken: pick another for the input group" >&2; exit 1; }
-	echo "input:x:101:" >> "$stage/etc/group"
+	gid=$(awk -F: '{ used[$3] = 1 } END {
+		for (gid = 101; gid < 1000; gid++) if (!(gid in used)) { print gid; exit }
+		exit 1
+	}' "$stage/etc/group") || { echo "debian: no free system gid for input" >&2; exit 1; }
+	echo "input:x:$gid:" >> "$stage/etc/group"
 	echo "input:!::" >> "$stage/etc/gshadow"
 }
 python3 -I - "$stage/etc/skel/.bashrc" <<'EOF'
