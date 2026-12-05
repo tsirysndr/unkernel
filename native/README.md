@@ -124,7 +124,11 @@ Wasmtime compiles the kernel before starting the network helper and caches
 the native code for later boots. Kernel loading reports progress only if it takes
 ten seconds. To do the first compilation ahead of time, run
 `"$runner" precompile vendor/build/freebsd/freebsd32.wasm` on the boot host.
-Pass the SMP kernel to precompile when using multiple CPUs.
+For worker upgrades, run
+`native/scripts/install-worker-kernel "$runner" STAGED_KERNEL ACTIVE_KERNEL`
+from the service working directory with its user and cache environment. The
+installer precompiles the staged bytes before replacing the active kernel.
+Install each changed UP and SMP variant on each worker before restarting guests.
 Each gvproxy or QEMU session owns its backend and private socket directory. A supervisor
 reaps that backend and removes the directory when the runner exits, including
 after a crash or SIGKILL.

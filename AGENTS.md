@@ -77,6 +77,10 @@ These cut across areas; each area file lists its own invariants.
   (kernel.md). On macOS the kernel builds in a Linux container and the
   tree is a Docker volume: do this in `kernel/build.sh shell`
   (toolchain.md).
+- **Worker kernel upgrades**: on each worker, install every changed UP and SMP
+  kernel with `native/scripts/install-worker-kernel RUNNER STAGED_KERNEL ACTIVE_KERNEL`.
+  Run from the worker service's working directory as its user, using its runner
+  and cache environment. Complete precompilation before restarting guests.
 - **wasm-ld**: commit in `vendor/src/llvm22`, run `kernel/build.sh
   toolchain`, and re-export (toolchain.md).
 - **Guest image**: `kernel/build.sh base` (the base initramfs and the

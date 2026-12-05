@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+set -eu
+if [ "$#" -ne 3 ]; then
+    echo "usage: install-worker-kernel RUNNER STAGED_KERNEL ACTIVE_KERNEL" >&2
+    exit 2
+fi
+runner=$1
+source=$2
+target=$3
+test -f "$source"
+test ! -d "$target"
+temp=$(mktemp "$(dirname "$target")/.kernel.XXXXXXXX")
+trap 'rm -f "$temp"' EXIT
+trap 'exit 1' HUP INT TERM
+cp "$source" "$temp"
+chmod 644 "$temp"
+"$runner" precompile "$temp"
+mv -f "$temp" "$target"
