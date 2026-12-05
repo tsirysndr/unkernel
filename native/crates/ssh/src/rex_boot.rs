@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use russh::{Channel, server::Msg};
 use serde_json::{Value as V, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -141,6 +141,34 @@ struct Ids {
     layer: String,
 }
 impl Ids {
+    fn needs_guest(&self, method: &str, args: &V) -> bool {
+        method == "target.resolve"
+            || args["session_id"]
+                .as_str()
+                .is_some_and(|id| id != self.session)
+            || args["block_id"].as_str().is_some_and(|id| id != self.block)
+    }
+
+    fn route_request(&self, request: &mut V, guest: &Ids) {
+        translate(request, self, guest);
+        if request["method"] == "target.resolve" {
+            let args = &mut request["payload"];
+            // The bootstrap advertised this session as the client's default.
+            if (args["context"].is_null() || args["context"].is_object())
+                && args["context"]["session_id"].is_null()
+            {
+                args["context"]["session_id"] = json!(guest.session);
+            }
+            if let Some(scope) = args["scope"].as_object_mut() {
+                for key in ["session", "window"] {
+                    if let Some(selector) = scope.get_mut(key) {
+                        translate(selector, self, guest);
+                    }
+                }
+            }
+        }
+    }
+
     fn new() -> Self {
         Self {
             session: format!("session:{}", uuid()),
@@ -163,7 +191,6 @@ struct Boot {
     cold: AtomicBool,
     real: OnceCell<Ids>,
     opened: watch::Sender<bool>,
-    terminal_ready: AtomicBool,
     tickets: Mutex<HashMap<[u8; 16], Instant>>,
     clients: Mutex<HashMap<String, (String, Instant)>>,
 }
@@ -209,7 +236,6 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
         cold: AtomicBool::new(false),
         real: OnceCell::new(),
         opened: watch::channel(false).0,
-        terminal_ready: AtomicBool::new(false),
         tickets: Default::default(),
         clients: Default::default(),
     });
@@ -388,28 +414,60 @@ async fn call(ws: &mut Ws, method: &str, payload: V) -> Result<V> {
         }
     }
 }
+// Keep the first canonical session and reserve distinct labels for any
+// additional sessions created by an earlier boot or label migration.
+fn migration_labels(sessions: &[V], old: &str, new: &str) -> Vec<Option<String>> {
+    let mut used: HashSet<String> = sessions
+        .iter()
+        .filter_map(|s| s["label"].as_str().map(str::to_owned))
+        .collect();
+    let mut kept = false;
+    let mut suffix = 2;
+    sessions
+        .iter()
+        .map(|session| {
+            let label = session["label"].as_str()?;
+            if label == new && !kept {
+                kept = true;
+                return None;
+            }
+            if label != new && label != old {
+                return None;
+            }
+            if used.insert(new.to_owned()) {
+                return Some(new.to_owned());
+            }
+            loop {
+                let next = format!("{new} ({suffix})");
+                suffix += 1;
+                if used.insert(next.clone()) {
+                    return Some(next);
+                }
+            }
+        })
+        .collect()
+}
+
 async fn migrate_labels(ws: &mut Ws, old: &str, new: &str) -> Result<()> {
     let list = call(ws, "session.list", json!({})).await?;
-    for session in list["sessions"]
+    let sessions = list["sessions"]
         .as_array()
-        .context("missing guest sessions")?
-    {
-        if session["label"] != old {
-            continue;
-        }
+        .context("missing guest sessions")?;
+    for (session, label) in sessions.iter().zip(migration_labels(sessions, old, new)) {
+        let Some(label) = label else { continue };
         let id = session["session_id"]
             .as_str()
             .context("missing session ID")?;
-        let view = call(ws, "session.view", json!({"session_id":id})).await?;
-        for window in view["windows"]
+        let attached = call(ws, "session.attach", json!({"session_id":id})).await?;
+        for window in attached["view"]["windows"]
             .as_array()
             .context("missing session windows")?
         {
-            if window["label"] == old {
+            if window["label"] == session["label"] {
                 call(
                     ws,
                     "session.set_window_label",
-                    json!({"session_id":id,"window_id":window["window_id"],"label":new}),
+                    json!({"session_id":id,"window_id":window["window_id"],"label":label}),
                 )
                 .await?;
             }
@@ -418,7 +476,7 @@ async fn migrate_labels(ws: &mut Ws, old: &str, new: &str) -> Result<()> {
         call(
             ws,
             "session.set_label",
-            json!({"session_id":id,"label":new}),
+            json!({"session_id":id,"label":label}),
         )
         .await?;
     }
@@ -483,6 +541,8 @@ async fn real(b: &Boot) -> Result<&Ids> {
             Ok(ids) => return Ok(ids),
             Err(e) => {
                 b.status.send_replace(Some(Err(e.to_string())));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                b.retry();
             }
         }
     }
@@ -742,7 +802,7 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
             Ok::<_, anyhow::Error>((guest, welcome))
         };
         if let Ok(Ok((mut guest, welcome))) =
-            tokio::time::timeout(Duration::from_secs(1), connect).await
+            tokio::time::timeout(Duration::from_secs(8), connect).await
         {
             send(&mut ws, &welcome).await?;
             return controls(&mut ws, &mut guest, b, None).await;
@@ -773,10 +833,18 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
         Ok::<_, anyhow::Error>((ids, up))
     };
     tokio::pin!(connect);
+    let mut deferred = None;
     let (ids, (mut guest, real_client)) = loop {
         tokio::select! {
             v=recv(&mut ws)=>{
                 let v=v?;ensure!(v["type"]=="request","expected Rex request");let method=v["method"].as_str().unwrap_or("");let a=&v["payload"];
+                // A client may reconnect with a real session ID, or resolve a
+                // target before attaching any window. Both need the guest.
+                if b.ids.needs_guest(method, a) {
+                    b.opened.send_replace(true);
+                    deferred = Some(v);
+                    break connect.await?;
+                }
                 let mut resp=json!({"type":"response","id":v["id"]});
                 match b.reply(&client,method,a){ Ok(payload)=>{
                     attached|=matches!(method,"session.bootstrap"|"session.attach");
@@ -822,6 +890,16 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
         send(&mut ws, &json!({"type":"event","payload":{"type":"session_event","payload":{"session_id":b.ids.session,"event":{"type":"session_label_changed","payload":{"label":label}}}}})).await?;
         label_event(&mut ws, &b.ids, &label).await?;
     }
+    if let Some(mut request) = deferred {
+        b.ids.route_request(&mut request, ids);
+        rewrite_field(
+            &mut request,
+            &["client_id", "owner", "owner_client_id"],
+            &client,
+            &real_client,
+        );
+        send(&mut guest, &request).await?;
+    }
     controls(&mut ws, &mut guest, b, Some((&client, &real_client))).await
 }
 async fn label_event(ws: &mut Ws, ids: &Ids, label: &str) -> Result<()> {
@@ -861,12 +939,7 @@ async fn controls(
         tokio::select! {
             v=recv(ws)=>{
                 let mut v=v?;
-                if v["payload"]["block_id"]==b.ids.block && !b.terminal_ready.load(Ordering::Acquire) &&
-                    ((v["method"]=="block.method" && v["payload"]["method"]=="write") || v["method"]=="block.event") {
-                    send(ws,&json!({"type":"response","id":v["id"],"payload":{}})).await?;
-                    continue;
-                }
-                if let Some(ids)=b.real.get(){translate(&mut v,&b.ids,ids);}
+                if let Some(ids)=b.real.get(){b.ids.route_request(&mut v,ids);}
                 rewrite_field(&mut v,&["host_id"],canonical,host);
                 if let Some((local,real))=client{rewrite_field(&mut v,&["client_id","owner","owner_client_id"],local,real); }
                 send(guest,&v).await?
@@ -937,8 +1010,52 @@ async fn data_stream(b: &Boot, mut ws: Ws) -> Result<()> {
     loop {
         tokio::select! {
             v=ws.next()=>match v.transpose()?{Some(m)=>guest.send(m).await?,None=>break},
-            v=guest.next()=>match v.transpose()?{Some(m)=>{let snapshot=matches!(&m,Message::Binary(data) if data.starts_with(b"GHOSTSNP"));ws.send(m).await?;if snapshot {b.terminal_ready.store(true,Ordering::Release);}},None=>break}
+            v=guest.next()=>match v.transpose()?{Some(m)=>ws.send(m).await?,None=>break}
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_preserves_sessions_and_allocates_unused_labels() {
+        let list =
+            ["old", "new", "new", "new (2)", "custom", "old"].map(|name| json!({"label":name}));
+        assert_eq!(
+            migration_labels(&list, "old", "new"),
+            [
+                Some("new (3)".into()),
+                None,
+                Some("new (4)".into()),
+                None,
+                None,
+                Some("new (5)".into())
+            ]
+        );
+        assert_eq!(
+            migration_labels(&[json!({"label":"old"})], "old", "new"),
+            [Some("new".into())]
+        );
+    }
+
+    #[test]
+    fn resolve_before_attach_and_reconnect_with_guest_ids() {
+        let boot = Ids::new();
+        let guest = Ids::new();
+        let mut query = json!({"method":"target.resolve","payload":{"kinds":["block"],
+            "queries":[boot.block],"scope":{"session":boot.session,"window":boot.window}}});
+        boot.route_request(&mut query, &guest);
+        assert_eq!(query["payload"]["queries"][0], guest.block);
+        assert_eq!(query["payload"]["scope"]["session"], guest.session);
+        assert_eq!(query["payload"]["scope"]["window"], guest.window);
+        assert_eq!(query["payload"]["context"]["session_id"], guest.session);
+        assert!(boot.needs_guest("target.resolve", &json!({})));
+        assert!(boot.needs_guest("session.attach", &json!({"session_id":guest.session})));
+        assert!(boot.needs_guest("block.method", &json!({"block_id":guest.block})));
+        assert!(!boot.needs_guest("session.bootstrap", &json!({})));
+        assert!(!boot.needs_guest("session.attach", &json!({"session_id":boot.session})));
+    }
 }
