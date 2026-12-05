@@ -88,7 +88,7 @@ async fn upgrade(
             return Err(Error::conflict("Machine is not running."));
         }
         let os = m.status.metadata.as_ref().and_then(|meta| meta.os);
-        let rex_stream = size.is_none() && matches!(os, Some("FreeBSD" | "XNU"));
+        let rex_stream = size.is_none() && matches!(os, Some("FreeBSD" | "XNU" | "Zircon"));
         if size.is_none() && !rex_stream && os != Some("Linux") {
             return Err(Error::bad(
                 "Rex transport requires the Linux guest process service",
