@@ -11,10 +11,6 @@ FreeBSD)
     sudoers=/usr/local/etc/sudoers
     ;;
 NetBSD)
-    for tool in uv uvx; do
-        test -x "/usr/pkg/bin/$tool-3.13"
-        ln -sf "$tool-3.13" "/usr/pkg/bin/$tool"
-    done
     useradd -m -s "$shell" unkernel
     # NetBSD useradd rejects an empty encrypted password. Install the empty
     # field through pwd_mkdb so the text and binary databases agree.
