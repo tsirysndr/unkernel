@@ -11,6 +11,18 @@ mod terminals;
 mod worker;
 pub use worker::Worker;
 
+/// Check the worker's guest profile exclusions before allocating guest resources.
+pub fn check_guest_enabled(guest: &str) -> std::result::Result<(), String> {
+    if std::env::var("UNKERNEL_DISABLED_GUESTS")
+        .unwrap_or_default()
+        .split(',')
+        .any(|name| name.trim().eq_ignore_ascii_case(guest))
+    {
+        return Err(format!("{guest} is disabled on this worker"));
+    }
+    Ok(())
+}
+
 /// Distributions backed by a read-only Linux image and a private overlay disk.
 pub const LINUX_DISTROS: &[&str] = &[
     "alpine",

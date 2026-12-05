@@ -115,6 +115,7 @@ pub(crate) async fn admission(
 
 impl Quota {
     fn disk(&self) -> Result<(PathBuf, u64), Error> {
+        super::check_guest_enabled(&self.guest).map_err(Error::bad)?;
         match self.guest.as_str() {
             guest if crate::LINUX_DISTROS.contains(&guest) => {
                 let template = self
