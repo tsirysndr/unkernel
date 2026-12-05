@@ -68,14 +68,23 @@ impl Guest {
         Ok(tokio_tungstenite::client_async(request, stream).await?.0)
     }
     async fn discover(&self) -> Result<V> {
-        let (stream, task) = self.open("status");
-        let mut bytes = Vec::new();
-        stream.take(65537).read_to_end(&mut bytes).await?;
-        ensure!(
-            bytes.len() <= 65536 && task.await?? == 0,
-            "guest discovery failed"
-        );
-        let status: V = serde_json::from_slice(&bytes)?;
+        // Rex can report a startup timeout while its daemon is still booting.
+        // Keep the desktop session attached while the guest finishes starting.
+        let mut retries = 0;
+        let status: V = loop {
+            let (stream, task) = self.open("status");
+            let mut bytes = Vec::new();
+            stream.take(65537).read_to_end(&mut bytes).await?;
+            ensure!(bytes.len() <= 65536, "oversized guest discovery response");
+            match task.await?? {
+                0 => break serde_json::from_slice(&bytes)?,
+                1 if retries < 2 => {
+                    retries += 1;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                code => anyhow::bail!("guest discovery exited with status {code}"),
+            }
+        };
         ensure!(
             status["host_id"].is_string() && status["endpoint"].is_string(),
             "invalid guest discovery"
