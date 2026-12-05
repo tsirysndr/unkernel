@@ -96,9 +96,10 @@ async fn welcome(headers: HeaderMap) -> Response {
 <link rel="stylesheet" href="/welcome.css"></head>
 <body><main><pre><span class="accent">{LOGO}</span>
 
-{message}Connect with <span class="accent">{SSH_COMMAND}</span>
+{message}<strong role="heading" aria-level="2"># SSH</strong>
+Connect with <span class="accent">{SSH_COMMAND}</span>
 For NixOS, use <span class="accent">{NIXOS_COMMAND}</span>
-{guests}<strong>Connect from the {rex} app</strong>
+{guests}<strong role="heading" aria-level="2"># {rex}</strong>
 In {rex}, choose 'Add Host' and enter <code class="accent">ssh://alpine@ssh.tsiry-sandratraina.com</code>.
 Connect with your SSH key, then open the guest terminal.
 For Debian, use <code class="accent">ssh://debian@ssh.tsiry-sandratraina.com</code>. Use the same key on return visits.
