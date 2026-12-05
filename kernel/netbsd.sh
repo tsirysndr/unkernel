@@ -49,6 +49,10 @@ SETS_URL=${SETS_URL:-https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/evbarm-aarch6
 # the quarterly branch, which a file fetch follows).
 PKGS_URL=${PKGS_URL:-ftp://ftp.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.1/All}
 PKGIN_URL=${PKGIN_URL:-http://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.1/All}
+# NetBSD's uv and uvx are native executables linked against the base set.
+# The pkgsrc archive also carries Python bindings and declares Python for them.
+UV_PKG=py313-uv-0.12.13.tgz
+UV_SHA512=a354ce2d681bfbfbb16fd5eccae43a45a0e14e629a602251b9bb7a7d0daf06abf62fa95d5e674d9f939ca11049f8aab65e8ef979e95cf82191bbae139e3c20b1
 BASE_SHA512=e39dd71119b207c8dedd03875ec2eac6b11674acfba1ba33312ac98ed0aa77726a24b16e19db1bd1013dad64c399f6a68aaccedc8c3a2aa1d5ac2e2bcac391fe
 COMP_SHA512=20be5927ec646f4483c56ed43e4c638556e16d847d152dd0516d9bd31a1cbf91e83f7d6ab426aa43ef7682f800ae157c5898fd062572959720699887a85ba58b
 ETC_SHA512=d2254b0d1e7f9cbf643959afb03e7145228af57eab355888c2c0328bc2f2edecf8dcdf47ced8594bf43d111f625dbf79da2994b79409d8c75c871c65939de194
@@ -230,6 +234,18 @@ do_image() {
 	    -O2 -Wall -Werror -fuse-ld=lld -nodefaultlibs "$root/guest/src/kwforward.c" \
 	    -L"$stage/usr/lib" -L"$stage/lib" -lutil -lc -o "$stage/usr/libexec/kwforward"
 	install -m 755 "$root/guest/bsd/kwforward" "$stage/etc/rc.d/kwforward"
+	# Extract on the host before makefs, avoiding a Python installation under
+	# emulation just to provide the two command-line tools.
+	fetch "${UV_PKG_URL:-https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.1/All/$UV_PKG}" "$out/$UV_PKG" "$UV_SHA512"
+	mkdir -p "$stage/usr/local/bin" "$stage/usr/local/share/licenses/uv"
+	for cmd in uv uvx; do
+		tar -xzOf "$out/$UV_PKG" "bin/$cmd-3.13" > "$stage/usr/local/bin/$cmd"
+		chmod 755 "$stage/usr/local/bin/$cmd"
+	done
+	for license in LICENSE-APACHE LICENSE-MIT; do
+		tar -xzOf "$out/$UV_PKG" "lib/python3.13/site-packages/uv-0.12.13.dist-info/licenses/$license" \
+		    > "$stage/usr/local/share/licenses/uv/$license"
+	done
 	install -m 755 "$root/guest/netbsd/kw9p" "$stage/etc/rc.d/kw9p"
 	mkdir -p "$stage/dev/fd" "$stage/dev/pts" "$stage/kern" "$stage/proc"
 	cat >> "$stage/etc/rc.conf" <<'RC'
@@ -288,14 +304,14 @@ PROFILE
 # runs neofetch at login.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux py313-uv $IMAGE_PKGS"
+	local packages="sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing pkgin with pkg_add, then $packages with pkgin, in a boot of netbsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		$(kernel_args) --initrd none --disk "$out/netbsd.img" \
 		--append "root=ld0a" --distro none --mem 512 \
 		--timeout 5400 --input "root
-pkg_add pkgin && pkgin -y update && pkgin -y install $packages && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
+pkg_add pkgin && pkgin -y update && pkgin -y install $packages && /usr/local/bin/uv --version && /usr/local/bin/uvx --version && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
 " --input-delay 90 < /dev/null > "$log" 2>&1) || true
 	# The marker is quoted in the typed (echoed) command, whole in the output.
 	grep -q '^KW-PKGS-OK' "$log" || { echo "image: configuring the default console user or installing $packages failed (see $log)" >&2; exit 1; }
