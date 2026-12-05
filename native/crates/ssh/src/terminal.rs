@@ -190,20 +190,22 @@ where
 // checks as an SSH Rex channel. Only SSH channels carry PTY events.
 pub(super) enum Transport<'a> {
     Ssh(&'a mut Channel<Msg>),
-    Rex(tokio::io::DuplexStream),
+    Rex(tokio::io::DuplexStream, &'a std::sync::OnceLock<String>),
 }
 impl Transport<'_> {
     async fn data_bytes(&mut self, data: impl AsRef<[u8]>) -> Result<()> {
         match self {
             Self::Ssh(ch) => ch.data_bytes(data.as_ref().to_vec()).await?,
-            Self::Rex(stream) => tokio::io::AsyncWriteExt::write_all(stream, data.as_ref()).await?,
+            Self::Rex(stream, _) => {
+                tokio::io::AsyncWriteExt::write_all(stream, data.as_ref()).await?
+            }
         }
         Ok(())
     }
     async fn wait(&mut self) -> Result<Option<ChannelMsg>> {
         match self {
             Self::Ssh(ch) => Ok(ch.wait().await),
-            Self::Rex(stream) => {
+            Self::Rex(stream, _) => {
                 let mut buffer = [0; 16384];
                 let n = tokio::io::AsyncReadExt::read(stream, &mut buffer).await?;
                 Ok((n > 0).then(|| ChannelMsg::Data {
@@ -366,6 +368,9 @@ pub(super) async fn run(
         },
     )
     .await?;
+    if let Transport::Rex(_, machine) = &ch {
+        machine.get_or_init(|| id.clone());
+    }
     let login_user = match (operation, backend.quota["guest"].as_str()) {
         (Some(_), Some("freebsd")) => Some("unkernel"),
         (Some(_), Some("xnu")) => Some("mac"),
