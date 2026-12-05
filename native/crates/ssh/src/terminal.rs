@@ -129,6 +129,63 @@ impl Backend {
             .into())
     }
 }
+// Older BSD guest disks offer a fresh login PTY for each connection. Switch
+// only that PTY to raw mode and consume its login dialogue before relaying Rex.
+async fn login_rex<S>(
+    ws: &mut tokio_tungstenite::WebSocketStream<S>,
+    user: &str,
+    operation: &str,
+) -> Result<Vec<u8>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let subcommand = match operation {
+        "status" => "autostart-status",
+        "dial" => "dial-stdio",
+        _ => bail!("unknown Rex operation"),
+    };
+    let mut tail = Vec::new();
+    let mut phase = 0;
+    const MARK: &[u8] = b"\x1eREX\x1f";
+    loop {
+        match ws.next().await.transpose()? {
+            Some(Message::Binary(bytes)) => tail.extend_from_slice(&bytes),
+            Some(Message::Text(error)) => bail!("guest login: {error}"),
+            Some(Message::Close(_)) | None => bail!("guest login closed before Rex started"),
+            _ => continue,
+        }
+        match phase {
+            0 if tail.ends_with(b"login: ") || tail.ends_with(b"login:") => {
+                ws.send(Message::Binary(format!("{user}\r").into_bytes().into()))
+                    .await?;
+                tail.clear();
+                phase = 1;
+            }
+            1 if [b"$ ".as_slice(), b"% "]
+                .iter()
+                .any(|p| tail.windows(p.len()).any(|w| w == *p)) =>
+            {
+                let command = format!(
+                    "exec /bin/sh -c 'stty raw -echo || exit 1; printf \"\\036REX\\037\"; exec /usr/local/bin/rex __internal {subcommand} 2>/dev/null'\r"
+                );
+                ws.send(Message::Binary(command.into_bytes().into()))
+                    .await?;
+                tail.clear();
+                phase = 2;
+            }
+            2 => {
+                if let Some(i) = tail.windows(MARK.len()).position(|w| w == MARK) {
+                    return Ok(tail.split_off(i + MARK.len()));
+                }
+            }
+            _ => {}
+        }
+        if tail.len() > 8192 {
+            tail.drain(..tail.len() - 256);
+        }
+    }
+}
+
 pub async fn run(
     ch: &mut Channel<Msg>,
     backend: Arc<Backend>,
@@ -205,28 +262,44 @@ pub async fn run(
         Err(e) => return Err(e),
     };
     trace.assigned(key, public_key, &id).await;
-    let endpoint = match operation {
-        Some(op) => format!("/v1/machines/{id}/rex/{op}"),
-        None => format!("/v1/machines/{id}/terminals?rows={rows}&cols={cols}"),
+    let login_user = match (operation, backend.quota["guest"].as_str()) {
+        (Some(_), Some("freebsd")) => Some("unkernel"),
+        (Some(_), Some("xnu")) => Some("mac"),
+        _ => None,
     };
-    let mut url = backend.api.join(&endpoint)?;
-    url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
-        .unwrap();
-    let mut request = url.as_str().into_client_request()?;
-    request.headers_mut().insert(
-        "Authorization",
-        format!("Bearer {}", backend.token).parse()?,
-    );
+    let terminal_endpoint = format!("/v1/machines/{id}/terminals?rows={rows}&cols={cols}");
+    let rex_endpoint = operation.map(|op| format!("/v1/machines/{id}/rex/{op}"));
+    let mut legacy_login = false;
     // The worker and the guest's PTY service start after the machine is admitted.
     let mut ws = tokio::time::timeout(Duration::from_secs(180), async {
         loop {
-            let (mut ws, _) = match connect_async(request.clone()).await {
+            let endpoint = if legacy_login {
+                &terminal_endpoint
+            } else {
+                rex_endpoint.as_ref().unwrap_or(&terminal_endpoint)
+            };
+            let mut url = backend.api.join(endpoint)?;
+            url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" }).unwrap();
+            let mut request = url.as_str().into_client_request()?;
+            request.headers_mut().insert("Authorization", format!("Bearer {}", backend.token).parse()?);
+            let (mut ws, _) = match connect_async(request).await {
                 Ok(pair) => pair,
+                Err(tokio_tungstenite::tungstenite::Error::Http(ref response))
+                    if !legacy_login && login_user.is_some()
+                        && matches!(response.status().as_u16(), 400 | 404) => {
+                    legacy_login = true;
+                    continue;
+                }
                 Err(e) => {
                     backend.check_state(&owner).await?;
                     return Err(e.into());
                 }
             };
+            if let (Some(user), Some(op)) = (login_user.filter(|_| legacy_login), operation) {
+                let buffered = login_rex(&mut ws, user, op).await?;
+                if !buffered.is_empty() { ch.data_bytes(buffered).await?; }
+                return Ok(ws);
+            }
             match ws.next().await.transpose()? {
                 Some(Message::Text(ready)) if operation.is_some() && ready == "ready" => {
                     return Ok::<_, anyhow::Error>(ws);
@@ -247,6 +320,11 @@ pub async fn run(
                     ch.data_bytes(bytes).await?;
                     return Ok::<_, anyhow::Error>(ws);
                 }
+                Some(Message::Text(msg)) if !legacy_login && login_user.is_some()
+                    && (msg.contains("unsupported guest session request") ||
+                        msg.contains("expected a loopback connection or a login PTY")) => {
+                    legacy_login = true;
+                }
                 Some(Message::Text(_)) | Some(Message::Close(_)) | None => {
                     backend.check_state(&owner).await?;
                     tokio::time::sleep(Duration::from_millis(500)).await
@@ -265,6 +343,7 @@ pub async fn run(
             event=ch.wait()=>match event{
                 Some(ChannelMsg::Data{data})=>ws.send(Message::Binary(data)).await?,
                 Some(ChannelMsg::WindowChange{col_width,row_height,..}) if operation.is_none()=>{let (rows,cols)=size(col_width,row_height);ws.send(Message::Text(serde_json::json!({"rows":rows,"cols":cols}).to_string().into())).await?;},
+                Some(ChannelMsg::Eof) if legacy_login=>{},
                 Some(ChannelMsg::Eof) if operation.is_some()=>ws.send(Message::Text("eof".into())).await?,
                 Some(ChannelMsg::Eof)=>ws.send(Message::Binary(vec![4].into())).await?,
                 Some(ChannelMsg::Close)|None=>break,
