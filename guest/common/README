@@ -25,8 +25,7 @@ Things to try
                     need the data disk or plenty of memory).
 @if debian
   docker run --rm -it alpine
-                    Docker is installed and starts the first time you
-                    run docker. Containers use the guest's network.
+                    Docker starts automatically at boot. Containers use the guest's network.
 @end
   glimmer           A tiny game, with graphics and sound.
 @if debian
