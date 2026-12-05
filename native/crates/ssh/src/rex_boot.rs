@@ -523,10 +523,10 @@ impl Boot {
         }
     }
     fn label(&self) -> String {
-        if let Some(Err(e)) = &*self.status.borrow() {
-            format!("{}: {} — press Enter to retry", self.name, e)
-        } else {
-            format!("Starting {}…", self.name)
+        match &*self.status.borrow() {
+            Some(Ok(_)) => self.name.clone(),
+            Some(Err(e)) => format!("{}: {} — press Enter to retry", self.name, e),
+            None => format!("Starting {}…", self.name),
         }
     }
     fn ticket(&self) -> Result<String> {
@@ -539,12 +539,12 @@ impl Boot {
     }
     fn view(&self, label: &str) -> V {
         let i = &self.ids;
-        json!({"revision":1,"session_id":i.session,"label":label,"active_window_id":i.window,"windows":[{"window_id":i.window,"label":label,"focused_block_id":i.block,"layers":[{"layer_id":i.layer,"kind":"tiled","bounds":[0,0,1,1],"layout":{"rect":[0,0,1,1],"block_id":i.block},"blocks":[{"block_id":i.block,"label":label,"creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell","host_id":self.host.get()}]}]}]})
+        json!({"revision":1,"session_id":i.session,"label":self.name,"active_window_id":i.window,"windows":[{"window_id":i.window,"label":label,"focused_block_id":i.block,"layers":[{"layer_id":i.layer,"kind":"tiled","bounds":[0,0,1,1],"layout":{"rect":[0,0,1,1],"block_id":i.block},"blocks":[{"block_id":i.block,"label":self.name,"creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell","host_id":self.host.get()}]}]}]})
     }
     fn reply(&self, client: &str, method: &str, args: &V) -> Result<V> {
         let label = self.label();
         let i = &self.ids;
-        let session = json!({"session_id":i.session,"label":label});
+        let session = json!({"session_id":i.session,"label":self.name});
         ensure!(
             args["session_id"].is_null() || args["session_id"] == i.session,
             "guest session is not ready"
@@ -645,7 +645,7 @@ impl Boot {
             }
             "block.method" if args["method"] == "resize" => json!({}),
             "block.method" => match args["method"].as_str() {
-                Some("title") => json!({"title":label}),
+                Some("title") => json!({"title":self.name}),
                 Some("pwd") => json!({}),
                 Some("process") => json!({"last_exit":null}),
                 Some("program_status" | "program_resume_records") => json!({"records":[]}),
