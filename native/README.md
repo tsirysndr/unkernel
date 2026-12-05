@@ -372,8 +372,8 @@ or select `alpine`, `freebsd`, `openbsd`, `netbsd`, `zircon`, or `xnu` the same 
 Zircon opens the machine’s Starnix Debian serial console. Its root lives in RAM
 for the duration of the boot. Place `zircon.wasm` and `debian.zbi` under
 `vendor/build/zircon` on the worker.
-For Alpine and Debian guests with Rex installed, use
-`rex -S ssh://debian@ssh.example.com ls` (or `alpine`). The gateway uses the
+For Alpine, Debian, FreeBSD, XNU and Zircon guests with Rex installed, use
+`rex -S ssh://debian@ssh.example.com ls` with the guest’s SSH username. The gateway uses the
 authenticated key’s guest for Rex server discovery and socket forwarding.
 Other usernames use the listener’s configured guest. Username and listener
 selection reconnect the same key to the same guest for that OS.
