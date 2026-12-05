@@ -14,8 +14,7 @@ const LOGO: &str = r#"              __
  (__  |__  ) / / /
 /____/____/_/ /_/"#;
 
-const MESSAGE: &str = r#"Welcome to unkernel sandbox! These free SSH sandboxes run real Linux and BSD kernels compiled to WebAssembly.
-Rex Server comes preinstalled in the Alpine, Debian, NixOS, and FreeBSD guest images.
+const MESSAGE: &str = r#"Welcome to Unkernel Sandbox! Free, instant SSH sandboxes running real Linux and BSD kernels compiled to WebAssembly, with Superlogical Rex preinstalled. No signup, no setup, no configuration.
 Reconnect with the same SSH key and OS to return to your guest.
 
 "#;
@@ -132,9 +131,8 @@ setInterval(async () => {{
 }}, 30000);
 </script></body></html>"#)).into_response()
     } else {
-        let message = MESSAGE.replacen("Rex Server", &format!("Rex Server ({rex_url})"), 1);
         format!(
-            "{LOGO}\n\n{message}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}{INVITE} Discord at {DISCORD}\n\nCLUSTER  {summary}\n"
+            "{LOGO}\n\n{MESSAGE}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}Superlogical Rex: {rex_url}\n{INVITE} Discord at {DISCORD}\n\nCLUSTER  {summary}\n"
         )
         .into_response()
     };
