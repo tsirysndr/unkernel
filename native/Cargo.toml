@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 anyhow.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["env"] }
 sha2.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

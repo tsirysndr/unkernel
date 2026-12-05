@@ -54,6 +54,9 @@ pub struct Options {
     /// Coordinator dashboard URL to show in the machine dashboard sidebar.
     #[arg(long)]
     cluster_dashboard: Option<url::Url>,
+    /// Override the gateway CPU default for new SSH guests on this worker.
+    #[arg(long, env = "UNKERNEL_GUEST_CPUS", value_parser = clap::value_parser!(u32).range(1..=256))]
+    ssh_guest_cpus: Option<u32>,
     /// Allow SSH guests to share host CPUs beyond the physical reservation budget.
     #[arg(long)]
     ssh_cpu_overcommit: bool,
@@ -572,7 +575,14 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             .join("unkernel/machines.sqlite3"),
     };
     let state = Arc::new(Mutex::new(
-        Store::open(&db, validate, describe, options.ssh_cpu_overcommit).await?,
+        Store::open(
+            &db,
+            validate,
+            describe,
+            options.ssh_cpu_overcommit,
+            options.ssh_guest_cpus,
+        )
+        .await?,
     ));
     let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     let dashboard = options

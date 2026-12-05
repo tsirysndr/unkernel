@@ -31,7 +31,7 @@ pub struct Boot {
     /// Select the Linux console user.
     #[arg(long)]
     user: Option<String>,
-    #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=256))]
+    #[arg(long, env="UNKERNEL_GUEST_CPUS", default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=256))]
     cpus: u32,
     /// Guest RAM in MiB (defaults to the OS boot profile).
     #[arg(long)]
