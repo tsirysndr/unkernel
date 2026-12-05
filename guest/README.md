@@ -162,3 +162,5 @@ The images include zoxide, Atuin, Neofetch and Rex Server.
    NAME`; `test/distro.test.ts` lists the distros it runs. Once a release
    carries it (distros.json lists every image built), `fetchDistro("NAME")`
    and `npx unkernel --distro NAME` find it.
+
+Alpine, Fedora and Ubuntu include Docker Engine and its CLI. Start `dockerd` as root, then run the CLI in a second root shell. Use `docker run --network host` or `--network none` on these images. Debian uses its packaged daemon through the existing `docker` launcher.

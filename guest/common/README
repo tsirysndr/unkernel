@@ -19,13 +19,13 @@ Things to try
   htop              Or just type the command: if it is missing, the
                     package that provides it is installed for you
                     (@AUTO@=0 turns that off).
-  claude, opencode, fx, node, bun, uv
+  claude, opencode, fx, node, uv
                     Installed into ~/.local/bin the first time you run
                     one (claude and opencode are 250-360 MB, so they
                     need the data disk or plenty of memory).
 @if debian
   docker run --rm -it alpine
-                    Docker is installed and started the first time you
+                    Docker is installed and starts the first time you
                     run docker. Containers use the guest's network.
 @end
   glimmer           A tiny game, with graphics and sound.

@@ -32,8 +32,8 @@
 #   /usr/lib/kw-commands      "NAME PACKAGE" per command of main, for
 #                             kw-apt-install (command not found:
 #                             etc/profile.d/kw-apt.sh; tools/commands.py)
-#   /usr/local/bin/docker     the docker shim: installs docker.io, docker-cli
-#                             and crun on first use, writes daemon.json for
+#   /usr/local/bin/docker     the docker shim uses the preinstalled packages,
+#                             writes daemon.json for
 #                             this kernel, starts the service, and defaults
 #                             to IPv4 bridge networking; its runtime is
 #                             /usr/local/libexec/kw-docker-runtime (crun
@@ -237,7 +237,7 @@ chmod 755 "$stage/usr/lib/kw/xwayland-satellite"
 # starts at boot (the system bus is the package dbus).
 # libxcb-cursor0, libfontconfig1: xwayland-satellite's libraries (with
 # fontconfig's DejaVu fonts, about 7 MiB installed).
-DEBIAN_PACKAGES="curl wget ca-certificates unzip procps less vim-tiny xz-utils zstd iproute2 htop tmux sudo libatomic1 sysv-rc dbus-daemon libxcb-cursor0 libfontconfig1"
+DEBIAN_PACKAGES="curl wget ca-certificates unzip procps less vim-tiny xz-utils zstd iproute2 htop tmux sudo libatomic1 sysv-rc dbus-daemon libxcb-cursor0 libfontconfig1 docker.io docker-cli crun"
 # Both are made by the image's own programs: the tree as it is at that
 # point becomes a first image (erofs, uncompressed), which boots on the
 # distroless bundle (guest/tools/vm-run.ts); files come out over exec's
@@ -316,7 +316,7 @@ else
 	echo "debian: installing $DEBIAN_PACKAGES ($n packages) in the image" >&2
 	genimage
 	u=/run/kw-lower/kw/tmp/upper
-	node "$guest/tools/vm-run.ts" "$kernel" "$distro_out/$gen.erofs" --timeout 900 \
+	node "$guest/tools/vm-run.ts" "$kernel" "$distro_out/$gen.erofs" --mem 1536 --timeout 1500 \
 		--get /tmp/kw-pkgs.tar="$distro_out/$gen.pkgs.tar" --get /tmp/kw-gone="$distro_out/$gen.gone" "
 		set -e
 		[ -d $u ]
@@ -325,6 +325,7 @@ else
 			$DEBIAN_PACKAGES > /tmp/kw-log 2>&1 ||
 			{ cat /tmp/kw-log; exit 1; }
 		[ \"\$(dpkg-query -W -f '\${db:Status-Abbrev}\n' $DEBIAN_PACKAGES | sort -u)\" = 'ii ' ]
+		update-rc.d docker disable >> /tmp/kw-log 2>&1 || { cat /tmp/kw-log; exit 1; }
 		update-rc.d sudo disable >> /tmp/kw-log 2>&1 || { cat /tmp/kw-log; exit 1; }
 		cd $u
 		find . -mindepth 1 -cnewer /tmp/kw-stamp -type c | sort > /tmp/kw-gone
@@ -378,7 +379,7 @@ printf '\n%s\n%s\n' '# unkernel: the kw profile files in interactive shells that
 	'[ -r /usr/lib/kw/shrc ] && . /usr/lib/kw/shrc' >> "$stage/etc/bash.bashrc"
 # Without sudo (no bundle or node: no packages) every session stays root's.
 if [ -x "$stage/usr/bin/sudo" ]; then
-	install_user "$stage" /bin/bash sudo audio video input users
+	install_user "$stage" /bin/bash sudo audio video input users docker
 	install_readme "$stage" debian NAME=Debian USERLAND="glibc, GNU coreutils, bash" PKG="apt install" \
 		MIRROR="Debian's" AUTO=KW_AUTO_APT DISTRO=debian REPO=https://github.com/pithings/unkernel
 fi

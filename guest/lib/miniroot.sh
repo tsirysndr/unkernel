@@ -42,6 +42,9 @@ fi
 install_user "$stage" /bin/bash
 install_common "$stage"
 chmod 755 "$stage"/etc/profile.d/kw-{neofetch,zz-shell-tools}.sh
+if [[ $KW_DISTRO == fedora || $KW_DISTRO == ubuntu ]]; then
+	"$guest/tools/install-docker.sh" "$stage"
+fi
 "$guest/tools/install-dev-tools.sh" "$stage" linux
 "$guest/tools/install-rex.sh" "$stage" linux-arm64
 distro_images "$KW_DISTRO" "$stage" "$archive" "$KW_DISTRO-${ROOT_SHA256:0:12}" --omit-special "${user_owner[@]}"
