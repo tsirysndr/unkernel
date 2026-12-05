@@ -6,8 +6,9 @@
 set -euo pipefail
 . "$(dirname "$0")/../../lib/env.sh"
 . "$guest/lib/stage.sh"
-# Fragment packing in mkfs.erofs crashes on this Nix store tar stream.
-: "${KW_EROFS_OPTS:=-C131072}"
+# Limit compression memory while packing the large Nix store tar stream.
+: "${KW_EROFS_COMPRESS:=zstd,level=8}"
+: "${KW_EROFS_OPTS:=-C131072 --workers=1}"
 . "$guest/lib/image.sh"
 . "$guest/distro/nixos/pins.sh"
 umask 022
