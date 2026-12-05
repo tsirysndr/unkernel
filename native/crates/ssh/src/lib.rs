@@ -347,10 +347,9 @@ async fn accept(
             backend: backend.clone(),
             trace: trace.clone(),
             key: None,
-            channel: None,
+            pending: Default::default(),
+            rex_admission: Default::default(),
             tasks: Default::default(),
-            size: (24, 80),
-            color_terminal: false,
         };
         let config = config.clone();
         tokio::spawn(async move {
@@ -388,10 +387,23 @@ struct Client {
     trace: Arc<Connection>,
     backend: Arc<Backend>,
     key: Option<(String, String)>,
-    channel: Option<Channel<Msg>>,
+    pending: std::collections::HashMap<ChannelId, PendingChannel>,
+    rex_admission: Arc<tokio::sync::OnceCell<()>>,
     tasks: std::collections::HashMap<ChannelId, tokio::task::JoinHandle<()>>,
+}
+struct PendingChannel {
+    channel: Channel<Msg>,
     size: (u16, u16),
     color_terminal: bool,
+}
+impl PendingChannel {
+    fn new(channel: Channel<Msg>) -> Self {
+        Self {
+            channel,
+            size: (24, 80),
+            color_terminal: false,
+        }
+    }
 }
 impl Drop for Client {
     fn drop(&mut self) {
@@ -407,45 +419,49 @@ impl Client {
         s: &mut Session,
         operation: Option<&'static str>,
     ) -> Result<()> {
-        if self
-            .channel
-            .as_ref()
-            .is_none_or(|channel| channel.id() != id)
-        {
-            s.channel_failure(id)?;
-            return Ok(());
-        }
-        let Some(ch) = self.channel.take() else {
+        let Some(pending) = self.pending.remove(&id) else {
             s.channel_failure(id)?;
             return Ok(());
         };
         s.channel_success(id)?;
-        self.start_channel(ch, operation)
+        self.start_channel(pending, operation)
     }
 
     fn start_channel(
         &mut self,
-        mut ch: Channel<Msg>,
+        pending: PendingChannel,
         operation: Option<&'static str>,
     ) -> Result<()> {
         let (key, public_key) = self.key.clone().context("missing authenticated key")?;
         let backend = self.backend.clone();
-        let size = self.size;
-        let color_terminal = self.color_terminal;
+        let PendingChannel {
+            channel: mut ch,
+            size,
+            color_terminal,
+        } = pending;
+        let rex_admission = self.rex_admission.clone();
         let trace = self.trace.clone();
         let id = ch.id();
         self.tasks.insert(
             id,
             tokio::spawn(async move {
                 let result = async {
-                    ensure!(
-                        backend
-                            .state
-                            .admit("key", &key, backend.shells_per_minute)
-                            .await
-                            .context("SSH admission unavailable")?,
-                        "SSH shell rate limit reached"
-                    );
+                    let admit = || async {
+                        ensure!(
+                            backend
+                                .state
+                                .admit("key", &key, backend.shells_per_minute)
+                                .await
+                                .context("SSH admission unavailable")?,
+                            "SSH shell rate limit reached"
+                        );
+                        Ok::<(), anyhow::Error>(())
+                    };
+                    if operation.is_some() {
+                        rex_admission.get_or_try_init(admit).await?;
+                    } else {
+                        admit().await?;
+                    }
                     terminal::run(
                         &mut ch,
                         backend.clone(),
@@ -566,8 +582,8 @@ impl server::Handler for Client {
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<()> {
-        if self.channel.is_none() && self.tasks.len() < 16 && self.key.is_some() {
-            self.channel = Some(ch);
+        if self.pending.len() + self.tasks.len() < 16 && self.key.is_some() {
+            self.pending.insert(ch.id(), PendingChannel::new(ch));
             reply.accept().await;
         }
         Ok(())
@@ -583,8 +599,12 @@ impl server::Handler for Client {
         _: &[(russh::Pty, u32)],
         s: &mut Session,
     ) -> Result<()> {
-        self.size = terminal::size(w, h);
-        self.color_terminal = !term.is_empty() && term != "dumb";
+        let Some(pending) = self.pending.get_mut(&id) else {
+            s.channel_failure(id)?;
+            return Ok(());
+        };
+        pending.size = terminal::size(w, h);
+        pending.color_terminal = !term.is_empty() && term != "dumb";
         s.channel_success(id)?;
         Ok(())
     }
@@ -592,9 +612,7 @@ impl server::Handler for Client {
         self.begin_session(id, s, None)
     }
     async fn channel_close(&mut self, id: ChannelId, _: &mut Session) -> Result<()> {
-        if self.channel.as_ref().is_some_and(|ch| ch.id() == id) {
-            self.channel = None;
-        }
+        self.pending.remove(&id);
         if let Some(task) = self.tasks.remove(&id) {
             task.abort();
         }
@@ -638,11 +656,11 @@ impl server::Handler for Client {
     ) -> Result<()> {
         // Only the guest's Rex service is reachable. The supplied path is never opened.
         if self.key.is_some()
-            && self.tasks.len() < 16
+            && self.pending.len() + self.tasks.len() < 16
             && (path.ends_with("/rex/server.sock") || path.ends_with("/rex/run/server.sock"))
         {
             reply.accept().await;
-            self.start_channel(ch, Some("dial"))?;
+            self.start_channel(PendingChannel::new(ch), Some("dial"))?;
         }
         Ok(())
     }
