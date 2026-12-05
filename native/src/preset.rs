@@ -446,7 +446,11 @@ impl Boot {
                 if let Some(image) = disk.first_mut() {
                     image.push_str(":ro");
                 }
-                if !info.initrd {
+                if let Some(path) = std::env::var_os("UNKERNEL_LINUX_INITRD") {
+                    let path = PathBuf::from(path);
+                    ensure!(path.is_file(), "missing Linux initramfs {}", path.display());
+                    initrd = Some(path);
+                } else if !info.initrd {
                     let sibling = kernel
                         .parent()
                         .unwrap_or(Path::new("."))
