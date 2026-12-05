@@ -25,10 +25,9 @@ try {
         mv mnt/btop-arm64 usr/bin/btop
         umount proc dev mnt
         rm -rf /tmp/stage
-        tar czf /tmp/configured.tar.gz .
     `], {user:"root", timeout:240000});
     if (install.exitCode !== 0) throw new Error(install.stdout + install.stderr);
-    const result = await vm.exec("cat", ["/tmp/configured.tar.gz"], {user:"root", encoding:"buffer", maxBuffer:256 << 20, timeout:120000});
+    const result = await vm.exec("tar", ["-C", "/tmp/root", "-czf", "-", "."], {user:"root", encoding:"buffer", maxBuffer:512 << 20, timeout:120000});
     if (result.exitCode !== 0) throw new Error("cannot read installed rootfs");
     writeFileSync(output, result.stdout);
 } finally {
