@@ -255,12 +255,16 @@ IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
 	local packages="sudo atuin eza ripgrep fzf zoxide zsh git gh tig tmux uv $IMAGE_PKGS"
 	local log=$out/pkgs.log
+	# The default tools all live in ports. Custom package lists may also
+	# select modules from the separate kmods repository.
+	local repo=
+	case "$IMAGE_PKGS" in neofetch|"") repo="-r FreeBSD-ports" ;; esac
 	echo "image: installing $packages with pkg in a boot of freebsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		$(kernel_args) --initrd none --disk "$out/freebsd.img" \
 		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" --distro none --mem 1024 \
 		--timeout 1500 --input "root
-{10}pkg install -y $packages && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
+{10}pkg install -y $repo $packages && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
 " --input-delay 120 < /dev/null > "$log" 2>&1) || true
 	# The marker is quoted in the typed (echoed) command, whole in the output.
 	grep -q '^KW-PKGS-OK' "$log" || { echo "image: configuring the default console user or installing $packages failed (see $log)" >&2; exit 1; }
