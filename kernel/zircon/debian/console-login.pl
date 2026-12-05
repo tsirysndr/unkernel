@@ -45,6 +45,9 @@ for my $name (qw(debian operator)) {
         mkdir $dir, 0700 or die "mkdir $dir: $!";
         chown $uid, $gid, $dir or die "chown $dir: $!";
     }
+    for my $file (qw(.tmux.conf .tmux.conf.local)) {
+        symlink "/usr/local/share/oh-my-tmux/$file", "$home/$file" or die "symlink $file: $!";
+    }
     my $path = "$home/.config/neofetch/config.conf";
     open my $config, '>', $path or die "open $path: $!";
     print $config 'get_cpu() { cpu="kwemu AArch64 ($(nproc))"; }', "\n";

@@ -208,6 +208,7 @@ RC
 /dev/kwblk0	/		ufs	rw	1	1
 FSTAB
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
+	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	cat >> "$stage/root/.profile" <<'PROFILE'
 
@@ -252,7 +253,7 @@ PY
 # Install sudo and optional IMAGE_PKGS in the guest, then provision its console user.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo atuin eza ripgrep fzf zoxide zsh $IMAGE_PKGS"
+	local packages="sudo atuin eza ripgrep fzf zoxide zsh git gh tig tmux uv $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing $packages with pkg in a boot of freebsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \

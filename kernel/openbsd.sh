@@ -272,6 +272,7 @@ RC
 	echo "inet autoconf" > "$stage/etc/hostname.kwnet0"
 	echo "https://cdn.openbsd.org/pub/OpenBSD" > "$stage/etc/installurl"   # pkg_add's mirror
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
+	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	cat >> "$stage/root/.profile" <<'PROFILE'
 
@@ -288,7 +289,7 @@ PROFILE
 # Install the unflavored sudo package and optional IMAGE_PKGS in the guest.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo-- atuin eza ripgrep fzf zsh $IMAGE_PKGS"
+	local packages="sudo-- atuin eza ripgrep fzf zsh git github-cli tig uv $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing $packages with pkg_add in a boot of openbsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \

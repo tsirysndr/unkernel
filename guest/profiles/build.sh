@@ -20,6 +20,11 @@ stage=$work/root
 "$tools/fsck.erofs" --extract="$stage" "$base" >/dev/null
 [ "$(cat "$stage/usr/lib/kw-distro")" = debian ]
 bin="$stage/usr/local/bin"
+platform=debian
+if [[ ! -x $stage/usr/bin/git || ! -x $stage/usr/bin/tig || ! -x $stage/usr/bin/tmux ]]; then
+    platform=linux
+fi
+"$guest/tools/install-console-tools.sh" "$stage" "$platform" /root /home/user /etc/skel
 "$guest/tools/install-dev-tools.sh" "$stage" linux
 "$guest/tools/install-rex.sh" "$stage" linux-arm64
 "$guest/tools/install-blesh.sh" "$stage"
