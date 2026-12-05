@@ -23,7 +23,7 @@ Reconnect with the same SSH key and OS to return to your guest.
 const SSH_COMMAND: &str = "ssh alpine@ssh.tsiry-sandratraina.com";
 const NIXOS_COMMAND: &str = "ssh nixos@ssh.tsiry-sandratraina.com";
 const GUESTS: &str = r#"Choose alpine, debian, nixos, ubuntu, fedora, alma, rocky, arch, gentoo, opensuse, slackware, freebsd, netbsd, openbsd, or zircon as the SSH username.
-For Debian with a preinstalled tool and Rex Server, use codex, claude, opencode, kiro, hermes, or openclaw.
+For Debian with a preinstalled tool, use codex, claude, opencode, kiro, hermes, or openclaw.
 
 "#;
 
@@ -90,7 +90,6 @@ async fn welcome(headers: HeaderMap) -> Response {
     let body = if html {
         let rex = format!(r#"<a href="{rex_url}" target="_blank" rel="noopener">Rex</a>"#);
         let message = MESSAGE.replace("Rex", &rex);
-        let guests = GUESTS.replace("Rex", &rex);
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
 <link rel="stylesheet" href="/welcome.css"></head>
@@ -99,7 +98,7 @@ async fn welcome(headers: HeaderMap) -> Response {
 {message}<strong role="heading" aria-level="2"># SSH</strong>
 Connect with <span class="accent">{SSH_COMMAND}</span>
 For NixOS, use <span class="accent">{NIXOS_COMMAND}</span>
-{guests}<strong role="heading" aria-level="2"># Rex</strong>
+{GUESTS}<strong role="heading" aria-level="2"># Rex</strong>
 In {rex}, choose 'Add Host' and enter <code class="accent">ssh://alpine@ssh.tsiry-sandratraina.com</code>.
 Connect with your SSH key, then open the guest terminal.
 For Debian, use <code class="accent">ssh://debian@ssh.tsiry-sandratraina.com</code>. Use the same key on return visits.
