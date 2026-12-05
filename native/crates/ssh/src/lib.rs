@@ -414,6 +414,13 @@ impl Drop for Client {
     }
 }
 impl Client {
+    fn channel_available(&mut self) -> bool {
+        // When we close first, russh can consume the peer's close acknowledgement
+        // without calling channel_close. Only live tasks occupy channel slots.
+        self.tasks.retain(|_, task| !task.is_finished());
+        self.key.is_some() && self.pending.len() + self.tasks.len() < 16
+    }
+
     fn begin_session(
         &mut self,
         id: ChannelId,
@@ -594,7 +601,7 @@ impl server::Handler for Client {
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<()> {
-        if self.pending.len() + self.tasks.len() < 16 && self.key.is_some() {
+        if self.channel_available() {
             self.pending.insert(ch.id(), PendingChannel::new(ch));
             reply.accept().await;
         }
@@ -667,8 +674,7 @@ impl server::Handler for Client {
         _: &mut Session,
     ) -> Result<()> {
         // Only the guest's Rex service is reachable. The supplied path is never opened.
-        if self.key.is_some()
-            && self.pending.len() + self.tasks.len() < 16
+        if self.channel_available()
             && (path.ends_with("/rex/server.sock") || path.ends_with("/rex/run/server.sock"))
         {
             reply.accept().await;
