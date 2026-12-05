@@ -88,7 +88,9 @@ async fn welcome(headers: HeaderMap) -> Response {
     let rex_url = "https://www.superlogical.com/rex";
     let body = if html {
         let rex = format!(r#"<a href="{rex_url}" target="_blank" rel="noopener">Rex</a>"#);
-        let message = MESSAGE.replace("Rex", &rex);
+        let message = MESSAGE
+            .replacen("Unkernel", r#"<a href="https://unkernel.dev" target="_blank" rel="noopener">Unkernel</a>"#, 1)
+            .replace("Rex", &rex);
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
 <link rel="stylesheet" href="/welcome.css"></head>
