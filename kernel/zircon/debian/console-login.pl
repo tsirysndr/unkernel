@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 use strict;
 use warnings;
-use Socket qw(AF_UNIX SOCK_STREAM sockaddr_un SHUT_WR);
+use Socket qw(AF_INET AF_UNIX SOCK_STREAM inet_aton sockaddr_in sockaddr_un SHUT_WR);
 
 sub copy_stream {
     my ($from, $to) = @_;
@@ -56,7 +56,7 @@ my $first = mkdir('/run/console-started', 0700);
 my $child;
 if ($first && defined($child = fork()) && !$child) {
     # Controller.VsockConnect supplies a private stream for each host request.
-    # Only the fixed Rex status and dial requests are accepted on this port.
+    # Requests select a guest loopback TCP port or one of the two Rex operations.
     open STDIN, '<', '/dev/null' or die $!;
     open STDOUT, '>', '/dev/null' or die $!;
     open STDERR, '>', '/dev/null' or die $!;
@@ -115,10 +115,27 @@ if ($first && defined($child = fork()) && !$child) {
             while (length($request) < 18) {
                 sysread($peer, $request, 18 - length($request), length($request)) or exit 1;
             }
+            my $ack = pack('CCv v x8 V', 1, 0, 14, 1, 0xffffffff);
+            if (substr($request, 0, 17) eq pack('CCv v x8 Cv', 1, 0, 15, 1, 0x86, 2)) {
+                sysread($peer, $request, 1, 18) == 1 or exit 1;
+                my $port = unpack('v', substr($request, 17));
+                $port or exit 1;
+                socket(my $tcp, AF_INET, SOCK_STREAM, 0) or exit 1;
+                connect($tcp, sockaddr_in($port, inet_aton('127.0.0.1'))) or exit 1;
+                syswrite($peer, $ack) == length($ack) or exit 1;
+                my $sender = fork();
+                defined $sender or exit 1;
+                if (!$sender) {
+                    copy_stream($peer, $tcp);
+                    exit 0;
+                }
+                copy_stream($tcp, $peer);
+                waitpid($sender, 0);
+                exit 0;
+            }
             my $op = unpack('C', substr($request, 17));
             exit 1 unless $op <= 1 &&
                 $request eq pack('CCv v x8 CvC', 1, 0, 14, 1, 0x8b, 1, $op);
-            my $ack = pack('CCv v x8 V', 1, 0, 14, 1, 0xffffffff);
             syswrite($peer, $ack) == length($ack) or exit 1;
             if (!$op && open(my $cached, '<', $status)) {
                 my $inode = <$cached>;
