@@ -90,6 +90,7 @@ KW_WARM_FILES="${KW_WARM_FILES:-}"
 
 distro_out="$(abspath "${KW_DISTRO_OUT:-$build/distro}")"
 
+# KW_DISTRO_REPORT=0 skips the optional recompression measurements.
 # distro_report FILE: raw size and what it takes to download compressed.
 distro_report() {
 	local f=$1 gz zs
@@ -147,7 +148,9 @@ distro_images() {
 	# it says the images are complete.
 	echo "$id" > "$distro_out/$name.id"
 	echo "distro $name ($id):"
-	for fmt in $KW_DISTRO_FORMATS; do distro_report "$distro_out/$name.$fmt"; done
+	if [[ ${KW_DISTRO_REPORT:-1} != 0 ]]; then
+		for fmt in $KW_DISTRO_FORMATS; do distro_report "$distro_out/$name.$fmt"; done
+	fi
 }
 
 # distro_erofs NAME TAR UUID EPOCH EROFS-BIN: $distro_out/NAME.erofs.tmp
