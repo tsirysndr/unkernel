@@ -287,7 +287,7 @@ PROFILE
 # runs neofetch at login.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo zoxide eza zsh $IMAGE_PKGS"
+	local packages="sudo zoxide eza ripgrep fzf zsh $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing pkgin with pkg_add, then $packages with pkgin, in a boot of netbsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \

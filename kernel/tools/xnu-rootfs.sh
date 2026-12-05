@@ -114,6 +114,7 @@ for d in bin sbin usr/bin usr/sbin usr/libexec usr/lib usr/share; do
 	cp -RPp "/$d" "$mnt/usr/../$d" 2>/dev/null || true
 done
 say "Atuin, zoxide and eza"
+"$here/../../guest/tools/install-dev-tools.sh" "$mnt" darwin
 "$here/../../guest/tools/install-shell-tools.sh" "$mnt" darwin
 say "Rex server"
 "$here/../../guest/tools/install-rex.sh" "$mnt" darwin-arm64

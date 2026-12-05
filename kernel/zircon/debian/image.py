@@ -105,7 +105,7 @@ fi
     return additions
 
 
-def debian_package(files, rootfs, additions, busybox):
+def debian_package(files, rootfs, additions, busybox, tools):
     nodes, ids, links, contents = {}, {}, {}, {}
     children = defaultdict(dict)
     with tarfile.open(rootfs, "r|gz") as archive:
@@ -153,6 +153,19 @@ def debian_package(files, rootfs, additions, busybox):
     contents[f"data/system/{inode}"] = add_blob(files, b"debian ALL=(ALL:ALL) NOPASSWD: ALL\n")
     for name, target in links.items():
         ids[name] = ids[target]
+    # Add the release binaries directly to the remote bundle. Copying them
+    # through the dpkg VM would hold multiple copies in its initramfs.
+    for tool in sorted(tools.iterdir()):
+        name = "usr/local/bin/" + tool.name
+        if name in ids or name in links:
+            raise ValueError(f"duplicate guest tool: {name}")
+        inode = len(nodes) + 2
+        ids[name] = inode
+        if tool.is_symlink():
+            nodes[inode] = (2, string(os.readlink(tool).encode()), 0o120777, 0, 0)
+        else:
+            nodes[inode] = (1, b"", 0o100755, 0, 0)
+            contents[f"data/system/{inode}"] = add_blob(files, tool.read_bytes())
     for path, inode in ids.items():
         if path:
             parent, _, name = path.rpartition("/")
@@ -217,7 +230,7 @@ def configure_console(files, console):
     files["data/bootfs_packages"] = index.replace(old_far.encode(), new_far.encode())
 
 
-def build(out, rootfs, console, busybox):
+def build(out, rootfs, console, busybox, tools):
     image = (out / "starnix.zbi").read_bytes()
     result = bytearray(image[:32])
     pos = 32
@@ -229,7 +242,7 @@ def build(out, rootfs, console, busybox):
             files = unpack_bootfs(data)
             configure_console(files, console.read_bytes())
             files["config/component_manager"] = without_display(files["config/component_manager"])
-            package = debian_package(files, rootfs, accounts(out), busybox)
+            package = debian_package(files, rootfs, accounts(out), busybox, tools)
             files["data/bootfs_packages"] += f"debian/0={package}\n".encode()
             result.extend(compressed_item(kind, pack_bootfs(files)))
         else:

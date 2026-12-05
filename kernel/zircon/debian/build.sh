@@ -101,4 +101,5 @@ if [[ ! -f "$installer" && -z ${KW_PACKAGE_KERNEL:-} ]]; then
   fi
 fi
 node --experimental-wasm-jspi "$here/install-packages.ts" "$installer" "$tmp/packages.tar" "$tmp/installed.tar.gz"
-python3 "$here/image.py" "$out" "$tmp/installed.tar.gz" "$tmp/console" "$busybox"
+"$root/guest/tools/install-dev-tools.sh" "$tmp/tools" starnix
+python3 "$here/image.py" "$out" "$tmp/installed.tar.gz" "$tmp/console" "$busybox" "$tmp/tools/usr/local/bin"
