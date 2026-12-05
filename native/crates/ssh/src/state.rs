@@ -68,6 +68,7 @@ impl State {
                 fingerprint TEXT PRIMARY KEY, admitted_at INTEGER NOT NULL DEFAULT (unixepoch()));
             CREATE INDEX IF NOT EXISTS ssh_registrations_time ON ssh_registrations(admitted_at);
             CREATE INDEX IF NOT EXISTS ssh_placements_slot ON ssh_placements(slot);
+            CREATE TABLE IF NOT EXISTS ssh_rex_names (number INTEGER PRIMARY KEY, machine TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS ssh_rex_hosts (owner TEXT PRIMARY KEY, host TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_events (
             id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL DEFAULT (unixepoch()), connection TEXT NOT NULL,
@@ -84,6 +85,22 @@ impl State {
             Self::Local(db) => Ok(db),
             Self::Remote(_) => anyhow::bail!("local coordinator database required"),
         }
+    }
+
+    pub(super) async fn rex_name(&self, machine: &str) -> Result<String> {
+        if let Self::Remote(remote) = self {
+            return remote.call("rex-name", serde_json::json!(machine)).await;
+        }
+        let db = self.db()?;
+        sqlx::query("INSERT INTO ssh_rex_names(machine) VALUES(?) ON CONFLICT(machine) DO NOTHING")
+            .bind(machine)
+            .execute(db)
+            .await?;
+        let number: i64 = sqlx::query_scalar("SELECT number FROM ssh_rex_names WHERE machine=?")
+            .bind(machine)
+            .fetch_one(db)
+            .await?;
+        Ok(rex_machine_name(number))
     }
 
     pub(super) async fn rex_host(&self, owner: &str, candidate: &str) -> Result<String> {
@@ -203,5 +220,58 @@ impl Connection {
         if let Err(e) = result {
             tracing::error!(error=%e,"gateway event write failed");
         }
+    }
+}
+
+// These lists and their order are part of the persistent name format.
+fn rex_machine_name(number: i64) -> String {
+    const FIRST: [&str; 16] = [
+        "amber", "brisk", "calm", "coral", "dusky", "golden", "green", "lunar", "misty", "quiet",
+        "silver", "snowy", "solar", "swift", "tawny", "velvet",
+    ];
+    const LAST: [&str; 16] = [
+        "badger", "crane", "dolphin", "falcon", "finch", "fox", "gecko", "heron", "ibis", "lynx",
+        "otter", "owl", "panda", "raven", "seal", "wren",
+    ];
+    let index = (number - 1) as u64;
+    let cycle = (FIRST.len() * LAST.len()) as u64;
+    // A permutation spreads consecutive assignments across both word lists.
+    let pair = ((index % cycle) * 37 % cycle) as usize;
+    let mut name = format!("{}-{}", FIRST[pair / LAST.len()], LAST[pair % LAST.len()]);
+    if index >= cycle {
+        name.push_str(&format!("-{}", index / cycle + 1));
+    }
+    name
+}
+
+#[cfg(test)]
+mod rex_name_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[tokio::test]
+    async fn reservations_survive_races_and_reopens() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("unkernel-rex-{}.db", rand::random::<u128>()));
+        let state = State::open(&path).await?;
+        let (first, again, other) = tokio::try_join!(
+            state.rex_name("12345678-one"),
+            state.rex_name("12345678-one"),
+            state.rex_name("12345678-two")
+        )?;
+        assert_eq!(first, again);
+        assert_ne!(first, other);
+        state.db()?.close().await;
+        let reopened = State::open(&path).await?;
+        assert_eq!(first, reopened.rex_name("12345678-one").await?);
+        reopened.db()?.close().await;
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn numbered_cycles_remain_unique() {
+        let names: HashSet<_> = (1..=65536).map(rex_machine_name).collect();
+        assert_eq!(names.len(), 65536);
+        assert_eq!(rex_machine_name(257), "amber-badger-2");
     }
 }

@@ -169,6 +169,18 @@ fn internal(e: anyhow::Error) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
+async fn rex_name(
+    State(c): State<Coordinator>,
+    Json(machine): Json<String>,
+) -> Result<Json<String>, StatusCode> {
+    c.backend
+        .state
+        .rex_name(&machine)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
 async fn rex_host(
     State(c): State<Coordinator>,
     Json([owner, candidate]): Json<[String; 2]>,
@@ -337,6 +349,7 @@ pub(super) async fn listen(
 ) -> Result<()> {
     let hash: [u8; 32] = Sha256::digest(token()?.as_bytes()).into();
     let app = Router::new()
+        .route("/v1/cluster/rex-name", post(rex_name))
         .route("/v1/cluster/rex-host", post(rex_host))
         .route("/v1/cluster/admit", post(admit))
         .route("/v1/cluster/place", post(place))
