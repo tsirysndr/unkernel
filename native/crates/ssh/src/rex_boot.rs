@@ -556,6 +556,20 @@ impl Boot {
             "session.list" | "session.attach_all" => json!({"sessions":[session]}),
             "session.attach" => json!({"client_id":client,"view":view}),
             "session.view" => view,
+            // The boot session has one window and one focused block. Selecting
+            // either again leaves the advertised view and its revision intact.
+            "session.focus_window" | "session.focus_block" => {
+                let target_matches = if method == "session.focus_window" {
+                    args["window_id"] == i.window
+                } else {
+                    args["block_id"] == i.block
+                };
+                ensure!(
+                    args["session_id"] == i.session && target_matches,
+                    "unknown boot focus target"
+                );
+                json!({"revision":view["revision"]})
+            }
             "session.bootstrap" => {
                 let mut result = json!({"client_id":client,"server_status":discovery(self),"attach_all":{"sessions":[session]},"selected_session":{"session":session,"view":view}});
                 let selected = json!({"session":session,"view":view});
