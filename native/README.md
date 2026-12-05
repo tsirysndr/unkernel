@@ -301,7 +301,7 @@ the machine database in its `.workers` directory.
 | --- | --- | --- |
 | `--guest` | `alpine` | `alpine`, `debian`, `nixos`, `codex`, `claude`, `opencode`, `kiro`, `hermes`, `openclaw`, `freebsd`, `netbsd`, `openbsd`, or `xnu` |
 | `--cpus` | 1 | Allocated vCPUs |
-| `--memory-mib` | OS boot profile | 256 MiB for Linux and NetBSD, 1024 for FreeBSD and OpenBSD, 2048 for XNU |
+| `--memory-mib` | OS boot profile | 512 MiB for new guests, 1920 MiB for Zircon |
 | `--daily-seconds` | 3600 | Running-time allowance per UTC day |
 | `--data-template` | Project `kwdata.kwsparse.gz` | Linux private disk size, 4 GiB with the default template |
 | `--network` | Off | Enable user-mode guest networking |
