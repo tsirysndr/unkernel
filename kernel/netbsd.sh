@@ -294,7 +294,7 @@ install_pkgs() {
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		$(kernel_args) --initrd none --disk "$out/netbsd.img" \
 		--append "root=ld0a" --distro none --mem 512 \
-		--timeout 1500 --input "root
+		--timeout 5400 --input "root
 pkg_add pkgin && pkgin -y update && pkgin -y install $packages && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
 " --input-delay 90 < /dev/null > "$log" 2>&1) || true
 	# The marker is quoted in the typed (echoed) command, whole in the output.
