@@ -35,6 +35,7 @@ type Status = Result<V, String>;
 
 #[derive(Clone)]
 struct Guest {
+    machine: Arc<OnceLock<String>>,
     backend: Arc<Backend>,
     key: String,
     public: String,
@@ -46,7 +47,7 @@ impl Guest {
         let guest = self.clone();
         let task = tokio::spawn(async move {
             terminal::run(
-                terminal::Transport::Rex(peer),
+                terminal::Transport::Rex(peer, &guest.machine),
                 guest.backend,
                 &guest.key,
                 &guest.public,
@@ -226,6 +227,7 @@ pub(super) async fn serve(
 ) -> Result<u32> {
     let b = boot(
         Guest {
+            machine: Default::default(),
             backend,
             key: key.into(),
             public: public.into(),
@@ -389,7 +391,7 @@ async fn real(b: &Boot) -> Result<&Ids> {
             .get_or_try_init(|| async {
                 let (mut ws, _) = upstream(b, &hello()).await?;
                 // Reuse this boot's session if its create reply was interrupted.
-                let label = format!("{} {}", b.name, &b.instance[..8]);
+                let label = b.guest_label();
                 let list = call(&mut ws, "session.list", json!({})).await?;
                 let sessions = list["sessions"]
                     .as_array()
@@ -405,7 +407,7 @@ async fn real(b: &Boot) -> Result<&Ids> {
                     let created = call(
                         &mut ws,
                         "session.create",
-                        json!({"label":label,"initial_windows":[{"layout":layout}]}),
+                        json!({"label":label,"initial_windows":[{"window_label":label,"layout":layout}]}),
                     )
                     .await?;
                     created["session_id"]
@@ -522,9 +524,15 @@ impl Boot {
             self.discover();
         }
     }
+    fn guest_label(&self) -> String {
+        match self.guest.machine.get() {
+            Some(id) => format!("{} {:.8}", self.name, id),
+            None => self.name.clone(),
+        }
+    }
     fn label(&self) -> String {
         match &*self.status.borrow() {
-            Some(Ok(_)) => self.name.clone(),
+            Some(Ok(_)) => self.guest_label(),
             Some(Err(e)) => format!("{}: {} — press Enter to retry", self.name, e),
             None => format!("Starting {}…", self.name),
         }
@@ -539,12 +547,12 @@ impl Boot {
     }
     fn view(&self, label: &str) -> V {
         let i = &self.ids;
-        json!({"revision":1,"session_id":i.session,"label":self.name,"active_window_id":i.window,"windows":[{"window_id":i.window,"label":label,"focused_block_id":i.block,"layers":[{"layer_id":i.layer,"kind":"tiled","bounds":[0,0,1,1],"layout":{"rect":[0,0,1,1],"block_id":i.block},"blocks":[{"block_id":i.block,"label":self.name,"creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell","host_id":self.host.get()}]}]}]})
+        json!({"revision":1,"session_id":i.session,"label":self.guest_label(),"active_window_id":i.window,"windows":[{"window_id":i.window,"label":label,"focused_block_id":i.block,"layers":[{"layer_id":i.layer,"kind":"tiled","bounds":[0,0,1,1],"layout":{"rect":[0,0,1,1],"block_id":i.block},"blocks":[{"block_id":i.block,"label":self.guest_label(),"creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell","host_id":self.host.get()}]}]}]})
     }
     fn reply(&self, client: &str, method: &str, args: &V) -> Result<V> {
         let label = self.label();
         let i = &self.ids;
-        let session = json!({"session_id":i.session,"label":self.name});
+        let session = json!({"session_id":i.session,"label":self.guest_label()});
         ensure!(
             args["session_id"].is_null() || args["session_id"] == i.session,
             "guest session is not ready"
@@ -645,7 +653,7 @@ impl Boot {
             }
             "block.method" if args["method"] == "resize" => json!({}),
             "block.method" => match args["method"].as_str() {
-                Some("title") => json!({"title":self.name}),
+                Some("title") => json!({"title":self.guest_label()}),
                 Some("pwd") => json!({}),
                 Some("process") => json!({"last_exit":null}),
                 Some("program_status" | "program_resume_records") => json!({"records":[]}),
@@ -765,7 +773,9 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
         .await?;
     }
     if attached {
-        label_event(&mut ws, &b.ids, &b.name).await?;
+        let label = b.guest_label();
+        send(&mut ws, &json!({"type":"event","payload":{"type":"session_event","payload":{"session_id":b.ids.session,"event":{"type":"session_label_changed","payload":{"label":label}}}}})).await?;
+        label_event(&mut ws, &b.ids, &label).await?;
     }
     controls(&mut ws, &mut guest, b, Some((&client, &real_client))).await
 }
