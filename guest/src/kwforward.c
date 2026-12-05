@@ -109,8 +109,13 @@ static void rex_session(int fd, int dial)
 {
 #if defined(__APPLE__)
 	struct passwd *pw = getpwuid(501);
+	/* Darwin login(1) also consults the process session's login name. */
+	if (!pw || setsid() < 0 || setlogin(pw->pw_name) < 0)
+		refuse(fd, "cannot create Rex login session");
+	const char *socket_dir = "Library/Application Support/rex";
 #else
 	struct passwd *pw = getpwnam("unkernel");
+	const char *socket_dir = ".local/state/rex/run";
 #endif
 	if (!pw || !pw->pw_uid || initgroups(pw->pw_name, pw->pw_gid) < 0 ||
 	    setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0 || chdir(pw->pw_dir) < 0)
@@ -123,11 +128,10 @@ static void rex_session(int fd, int dial)
 	unsigned char opened[HDR + 14] = { T_OPENED, 0, 14, 0 };
 	put16(opened + HDR, KWTTY_VERSION);
 	put32(opened + HDR + 10, NO_PTS);
-#if defined(__FreeBSD__)
 	if (dial) {
 		struct sockaddr_un addr = { .sun_family = AF_UNIX };
 		int n = snprintf(addr.sun_path, sizeof(addr.sun_path),
-		    "%s/.local/state/rex/run/server.sock", pw->pw_dir);
+		    "%s/%s/server.sock", pw->pw_dir, socket_dir);
 		int sock = socket(AF_UNIX, SOCK_STREAM, 0);
 		addr.sun_len = sizeof(addr);
 		if (n < 0 || (size_t)n >= sizeof(addr.sun_path) || sock < 0 ||
@@ -137,15 +141,13 @@ static void rex_session(int fd, int dial)
 		if (send_all(fd, opened, sizeof(opened), now_ms() + OPEN_MS)) _exit(1);
 		relay(fd, sock);
 	}
-#endif
 	if (access("/usr/local/bin/rex", X_OK) < 0)
 		refuse(fd, "Rex executable unavailable");
 	if (send_all(fd, opened, sizeof(opened), now_ms() + OPEN_MS) ||
 	    fcntl(fd, F_SETFL, 0) < 0 || dup2(fd, STDIN_FILENO) < 0 ||
 	    dup2(fd, STDOUT_FILENO) < 0) _exit(1);
 	if (fd > STDERR_FILENO) close(fd);
-	execl("/usr/local/bin/rex", "rex", "__internal",
-	    dial ? "dial-stdio" : "autostart-status", (char *)NULL);
+	execl("/usr/local/bin/rex", "rex", "__internal", "autostart-status", (char *)NULL);
 	_exit(127);
 }
 #endif
