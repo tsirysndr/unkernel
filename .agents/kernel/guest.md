@@ -452,12 +452,9 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
   `/usr/local/libexec/kw-binfmt`, which installs box64 and the
   architecture's libc6, libgcc-s1 and libstdc++6 on first use (x64.md).
 - **Docker (Debian)**: `/usr/local/bin/docker` (ahead of `/usr/bin` on
-  PATH, run for every call, described at its top) installs docker.io,
-  docker-cli (a Recommends in trixie) and crun on first use (apt-get,
-  through `sudo -n`; exit 127 offline), adds the user to the group docker
-  (until the next login it runs the CLI through `sudo -n -E -u USER`),
-  starts the service when dockerd is not running and waits for its
-  socket; sysv-rc starts it at every boot after that. It writes
+  PATH, run for every call) uses the preinstalled docker.io, docker-cli
+  and crun packages. It installs missing packages on older images and
+  starts the service on demand. It writes
   `/etc/docker/daemon.json` when missing. It uses Docker's IPv4 bridge
   with Debian's `iptables-nft`, turns off ip6tables, sets cgroupns
   host (no CGROUP_NS), and puts the data root outside the
