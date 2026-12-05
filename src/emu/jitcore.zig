@@ -22,6 +22,8 @@
 //!       import shared, with the largest maximum of its type); bit 4: the
 //!       host also offers the kernel's function table as env.table, which a
 //!       module may import to call kwemu functions (`Emit.callTable`).
+//!       Bits 5..10: SIMD, fused multiply-add, cheap tail calls, module
+//!       format v2, chaining, signed and unsigned wide multiply.
 //!       Called by kw_cpu_init (and kw_host_reset).
 //!   kw_host_jit_compile(ptr, len, slot: u32, flags: u32) -> i32
 //!       Compile the `len` bytes at `ptr` (a module importing env.memory,
@@ -122,6 +124,8 @@ pub const cap_v2: u32 = 256;
 /// module that leaves towards a compiled block enters that block's module
 /// itself, as `run` would (needs cap_tail and cap_table).
 pub const cap_chain: u32 = 512;
+/// The engine compiles both WebAssembly wide multiply instructions.
+pub const cap_wide_mul: u32 = 1024;
 /// Exits that stay in compiled code (`chainOut`) cost little, so a region
 /// grows along them only after 2^chain_grow_shift times as many exits as
 /// along exits through `run` (each grow compiles the region again).
@@ -925,12 +929,13 @@ pub const Error = error{ Unsupported, Overflow };
 // on host addresses, generations or the pool entry: a revalidated member
 // keeps its code. Regions are formed when a block gets hot (`compile`):
 // that block, the members of an open region of its page that has room
-// (which is then replaced, so a page tends to have one module), the blocks
-// of its page that have counted a quarter of the threshold (`pageWarm`:
-// otherwise each of them, when hot, compiles the region again), then
-// blocks reachable from those through branch and call-return targets
-// (`I.targets`) that are already decoded, valid under their page's current
-// fill and not compiled elsewhere, on any page, in breadth-first order.
+// (replaced; with chaining, only regions with one live home or stale
+// code in that block's slot), the blocks of its page that have counted a
+// quarter of the threshold (`pageWarm`: otherwise each of them, when hot,
+// compiles the region again), then blocks reachable from those through
+// branch and call-return targets (`I.targets`) that are already decoded,
+// valid under their page's current fill and not compiled elsewhere, on any
+// page, in breadth-first order.
 // They grow later along hot exits (`noteHot`): a block compiled in another
 // region (a self-loop's own module included), on any page, that `run`
 // often enters right after the region left joins it as a guest. A member that is re-decoded only loses its own
@@ -978,7 +983,8 @@ inline fn memberSt(i: usize, m: usize) u32 {
 }
 
 /// Pool entry of an open region of b's page with room for another member
-/// whose live (home) members on that page are on b's host page.
+/// whose live (home) members on that page are on b's host page; with
+/// chaining, one with a single live member or stale code in b's slot.
 fn findRegion(cpu: *Cpu, b: *const Block, limit: usize) ?usize {
     const st = &cpu.priv.jit;
     for (0..npool) |i| {
@@ -986,14 +992,24 @@ fn findRegion(cpu: *Cpu, b: *const Block, limit: usize) ?usize {
         var n: usize = 0;
         var live: usize = 0;
         var same = true;
+        var stale = false;
         for (st.members[i]) |m| {
             if (m == 0) continue;
             n += 1;
             const o = &cpu.priv.blocks[m - 1];
+            // b is not compiled: a member in its slot is stale code
+            stale = stale or o == b;
             if (slotOf(o) != i + 1) continue;
             live += 1;
             if ((o.pc ^ b.pc) >> 12 == 0) same = same and o.host >> 12 == b.host >> 12;
         }
+        // Chaining can enter an existing multi-block module while the
+        // newly hot block compiles separately. Avoid recompiling those
+        // live members unless the edges become hot enough to grow later,
+        // or the region holds stale code in b's slot (its members'
+        // transfers to b would fail the op check and leave to `run`,
+        // unchained, until an exit grow).
+        if (st.chain and live > 1 and !stale) continue;
         if (same and live > 0 and n < limit) return i;
     }
     return null;
@@ -1074,6 +1090,7 @@ pub fn Jit(comptime I: type) type {
             table: bool = false,
             /// The engine compiles SIMD (cap_simd).
             simd: bool = false,
+            wide_mul: bool = false,
             /// The module's register usage (what its prologue loads), from
             /// before the prologue on.
             use: ?*const Use = null,
@@ -1097,6 +1114,19 @@ pub fn Jit(comptime I: type) type {
             tail: bool = false,
             /// cap_chain usable (State.chain): `chainOut` at every exit.
             chain: bool = false,
+
+            fn init(st: *State, region: ?*Region) Emit {
+                return .{
+                    .buf = &st.buf,
+                    .mem32 = st.caps & cap_mem32 != 0,
+                    .shared = st.caps & cap_shared != 0,
+                    .table = st.caps & cap_table != 0,
+                    .simd = st.caps & cap_simd != 0,
+                    .wide_mul = st.caps & cap_wide_mul != 0,
+                    .rg = region,
+                    .chain = st.chain,
+                };
+            }
 
             pub fn op(e: *Emit, b: u8) void {
                 if (e.pos < buf_size) {
@@ -2054,10 +2084,7 @@ pub fn Jit(comptime I: type) type {
             const full = u == all.len;
             const self_loop = rg == null and full and I.selfLoop(all[all.len - 1], b);
 
-            const caps = cpu.priv.jit.caps;
-            var e: Emit = .{ .buf = &cpu.priv.jit.buf, .mem32 = caps & cap_mem32 != 0, .shared = caps & cap_shared != 0, .table = caps & cap_table != 0, .simd = caps & cap_simd != 0 };
-            e.rg = rg;
-            e.chain = cpu.priv.jit.chain;
+            var e = Emit.init(&cpu.priv.jit, rg);
             // b's per-member state (a region's members set their own).
             I.beginMember(&e, all[0..u]);
             // A region's prologue and epilogue cover the union over its members:
@@ -2210,12 +2237,9 @@ pub fn Jit(comptime I: type) type {
             }
             if (nc == 1) return null;
 
-            const caps = cpu.priv.jit.caps;
-            var e: Emit = .{ .buf = &cpu.priv.jit.buf, .mem32 = caps & cap_mem32 != 0, .shared = caps & cap_shared != 0, .table = caps & cap_table != 0, .simd = caps & cap_simd != 0 };
-            e.rg = rg;
+            var e = Emit.init(&cpu.priv.jit, rg);
             e.v2 = true;
-            e.tail = caps & cap_tail != 0;
-            e.chain = cpu.priv.jit.chain;
+            e.tail = cpu.priv.jit.caps & cap_tail != 0;
 
             e.ops(&.{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 });
             // type 0: (i64 i64 i64 i64) -> i64: f, the clusters, env.table's kwemu functions
