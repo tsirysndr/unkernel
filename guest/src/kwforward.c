@@ -5,6 +5,9 @@
 #include <sys/socket.h>
 #include <sys/vsock.h>
 #include <signal.h>
+#include <pwd.h>
+#include <grp.h>
+#include <sys/un.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -100,6 +103,53 @@ exited:;
 	_exit(0);
 }
 
+#if defined(__FreeBSD__) || defined(__APPLE__)
+/* A host-only stream to the same Rex account as the interactive console. */
+static void rex_session(int fd, int dial)
+{
+#if defined(__APPLE__)
+	struct passwd *pw = getpwuid(501);
+#else
+	struct passwd *pw = getpwnam("unkernel");
+#endif
+	if (!pw || !pw->pw_uid || initgroups(pw->pw_name, pw->pw_gid) < 0 ||
+	    setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0 || chdir(pw->pw_dir) < 0)
+		refuse(fd, "cannot enter Rex account");
+	if (setenv("HOME", pw->pw_dir, 1) || setenv("USER", pw->pw_name, 1) ||
+	    setenv("LOGNAME", pw->pw_name, 1) || setenv("SHELL", pw->pw_shell, 1) ||
+	    setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", 1))
+		refuse(fd, "cannot set Rex environment");
+	unsetenv("XDG_RUNTIME_DIR");
+	unsigned char opened[HDR + 14] = { T_OPENED, 0, 14, 0 };
+	put16(opened + HDR, KWTTY_VERSION);
+	put32(opened + HDR + 10, NO_PTS);
+#if defined(__FreeBSD__)
+	if (dial) {
+		struct sockaddr_un addr = { .sun_family = AF_UNIX };
+		int n = snprintf(addr.sun_path, sizeof(addr.sun_path),
+		    "%s/.local/state/rex/run/server.sock", pw->pw_dir);
+		int sock = socket(AF_UNIX, SOCK_STREAM, 0);
+		addr.sun_len = sizeof(addr);
+		if (n < 0 || (size_t)n >= sizeof(addr.sun_path) || sock < 0 ||
+		    connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+		    fcntl(sock, F_SETFL, O_NONBLOCK) < 0)
+			refuse(fd, "cannot connect to guest Rex socket: %s", strerror(errno));
+		if (send_all(fd, opened, sizeof(opened), now_ms() + OPEN_MS)) _exit(1);
+		relay(fd, sock);
+	}
+#endif
+	if (access("/usr/local/bin/rex", X_OK) < 0)
+		refuse(fd, "Rex executable unavailable");
+	if (send_all(fd, opened, sizeof(opened), now_ms() + OPEN_MS) ||
+	    fcntl(fd, F_SETFL, 0) < 0 || dup2(fd, STDIN_FILENO) < 0 ||
+	    dup2(fd, STDOUT_FILENO) < 0) _exit(1);
+	if (fd > STDERR_FILENO) close(fd);
+	execl("/usr/local/bin/rex", "rex", "__internal",
+	    dial ? "dial-stdio" : "autostart-status", (char *)NULL);
+	_exit(127);
+}
+#endif
+
 static void serve(int fd)
 {
 	unsigned char header[HDR], body[15];
@@ -112,6 +162,10 @@ static void serve(int fd)
 		refuse(fd, "expected a loopback connection or a login PTY");
 	if (recv_all(fd, body, len, end)) _exit(1);
 	if (get16(body) != KWTTY_VERSION) refuse(fd, "invalid kwtty version");
+#if defined(__FreeBSD__) || defined(__APPLE__)
+	if (len == 14 && body[10] == 0x8b && get16(body + 11) == 1 && body[13] <= 1)
+		rex_session(fd, body[13]);
+#endif
 	if (len == 15 && (body[10] & 0x7f) == TAG_CONNECT &&
 	    get16(body + 11) == 2 && get16(body + 13))
 		connect_session(fd, get16(body + 13), FEAT_CONNECT);
