@@ -20,6 +20,7 @@ mod wasi;
 
 use anyhow::{Context, Result, bail, ensure};
 use devices::{block_submit, put};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashSet, VecDeque},
     fs,
@@ -692,14 +693,31 @@ pub fn load_for_session(path: PathBuf, checkpoint: bool) -> Result<CompiledKerne
         .wasm_threads(true)
         .shared_memory(true)
         .epoch_interruption(true);
+    // Wasmtime publishes a cache entry after compilation. Coordinate workers
+    // sharing this cache so simultaneous cold boots only compile once.
+    let mut compile_lock = None;
     match wasmtime::Cache::new(wasmtime::CacheConfig::new()) {
         Ok(cache) => {
+            let key = format!("unkernel-{:x}.lock", Sha256::digest(&bytes));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(cache.directory().join(key))
+                .and_then(|file| {
+                    file.lock()?;
+                    Ok(file)
+                }) {
+                Ok(file) => compile_lock = Some(file),
+                Err(e) => eprintln!("Native code cache lock unavailable: {e}"),
+            }
             config.cache(Some(cache));
         }
         Err(e) => eprintln!("Native code cache unavailable: {e}"),
     }
     let engine = Engine::new(&config)?;
     let module = Module::from_binary(&engine, &bytes)?;
+    drop(compile_lock);
     ensure!(
         module.get_export(prepare::STACK_MEMORY).is_some(),
         "run 'unkernel prepare' on the kernel first"
