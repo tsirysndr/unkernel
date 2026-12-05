@@ -298,7 +298,7 @@ async fn recv(ws: &mut Ws) -> Result<V> {
         }
     }
 }
-async fn upstream(b: &Boot, hello: &V) -> Result<Ws> {
+async fn upstream(b: &Boot, hello: &V) -> Result<(Ws, String)> {
     let mut ws = b.guest.websocket("control", CONTROL).await?;
     let mut hello = hello.clone();
     hello
@@ -306,11 +306,12 @@ async fn upstream(b: &Boot, hello: &V) -> Result<Ws> {
         .context("expected hello")?
         .remove("reconnect_token");
     send(&mut ws, &hello).await?;
-    ensure!(
-        recv(&mut ws).await?["type"] == "welcome",
-        "guest refused handshake"
-    );
-    Ok(ws)
+    let welcome = recv(&mut ws).await?;
+    ensure!(welcome["type"] == "welcome", "guest refused handshake");
+    let id = welcome["client"]["id"]
+        .as_str()
+        .context("missing guest client ID")?;
+    Ok((ws, id.to_owned()))
 }
 fn hello() -> V {
     json!({"type":"hello","protocol_version":1,"api_revision":31,"api_min_revision":0,"client":{"kind":"app","name":"unkernel boot"}})
@@ -332,56 +333,65 @@ async fn call(ws: &mut Ws, method: &str, payload: V) -> Result<V> {
 }
 async fn real(b: &Boot) -> Result<&Ids> {
     let mut state = b.status.subscribe();
-    state.wait_for(|s| matches!(s, Some(Ok(_)))).await?;
     let mut opened = b.opened.subscribe();
     opened.wait_for(|opened| *opened).await?;
-    b.real
-        .get_or_try_init(|| async {
-            let mut ws = upstream(b, &hello()).await?;
-            // Reuse this boot's session if its create reply was interrupted.
-            let label = format!("{} {}", b.name, &b.instance[..8]);
-            let list = call(&mut ws, "session.list", json!({})).await?;
-            let sessions = list["sessions"]
-                .as_array()
-                .context("missing guest sessions")?;
-            let prior = sessions.iter().find(|s| s["label"] == label);
-            let session = if let Some(prior) = prior {
-                prior["session_id"]
-                    .as_str()
-                    .context("missing session")?
-                    .to_owned()
-            } else {
-                let layout = json!({"block":{"flavor":"com.superlogical.terminal.shell"}});
-                let created = call(
-                    &mut ws,
-                    "session.create",
-                    json!({"label":label,"initial_windows":[{"layout":layout}]}),
-                )
-                .await?;
-                created["session_id"]
-                    .as_str()
-                    .context("missing created session")?
-                    .to_owned()
-            };
-            let reply = call(&mut ws, "session.attach", json!({"session_id":session})).await?;
-            let window = &reply["view"]["windows"][0];
-            Ok::<_, anyhow::Error>(Ids {
-                session,
-                window: window["window_id"]
-                    .as_str()
-                    .context("missing window")?
-                    .to_owned(),
-                block: window["focused_block_id"]
-                    .as_str()
-                    .context("missing block")?
-                    .to_owned(),
-                layer: window["layers"][0]["layer_id"]
-                    .as_str()
-                    .context("missing layer")?
-                    .to_owned(),
+    loop {
+        state.wait_for(|s| matches!(s, Some(Ok(_)))).await?;
+        let created = b
+            .real
+            .get_or_try_init(|| async {
+                let (mut ws, _) = upstream(b, &hello()).await?;
+                // Reuse this boot's session if its create reply was interrupted.
+                let label = format!("{} {}", b.name, &b.instance[..8]);
+                let list = call(&mut ws, "session.list", json!({})).await?;
+                let sessions = list["sessions"]
+                    .as_array()
+                    .context("missing guest sessions")?;
+                let prior = sessions.iter().find(|s| s["label"] == label);
+                let session = if let Some(prior) = prior {
+                    prior["session_id"]
+                        .as_str()
+                        .context("missing session")?
+                        .to_owned()
+                } else {
+                    let layout = json!({"block":{"flavor":"com.superlogical.terminal.shell"}});
+                    let created = call(
+                        &mut ws,
+                        "session.create",
+                        json!({"label":label,"initial_windows":[{"layout":layout}]}),
+                    )
+                    .await?;
+                    created["session_id"]
+                        .as_str()
+                        .context("missing created session")?
+                        .to_owned()
+                };
+                let reply = call(&mut ws, "session.attach", json!({"session_id":session})).await?;
+                let window = &reply["view"]["windows"][0];
+                Ok::<_, anyhow::Error>(Ids {
+                    session,
+                    window: window["window_id"]
+                        .as_str()
+                        .context("missing window")?
+                        .to_owned(),
+                    block: window["focused_block_id"]
+                        .as_str()
+                        .context("missing block")?
+                        .to_owned(),
+                    layer: window["layers"][0]["layer_id"]
+                        .as_str()
+                        .context("missing layer")?
+                        .to_owned(),
+                })
             })
-        })
-        .await
+            .await;
+        match created {
+            Ok(ids) => return Ok(ids),
+            Err(e) => {
+                b.status.send_replace(Some(Err(e.to_string())));
+            }
+        }
+    }
 }
 fn translate(v: &mut V, from: &Ids, to: &Ids) {
     match v {
@@ -426,7 +436,11 @@ impl Boot {
         let guest = self.guest.clone();
         let status = self.status.clone();
         tokio::spawn(async move {
-            let result = guest.discover().await.map_err(|e| e.to_string());
+            let result =
+                match tokio::time::timeout(Duration::from_secs(600), guest.discover()).await {
+                    Ok(result) => result.map_err(|e| e.to_string()),
+                    Err(_) => Err("Rex did not answer within ten minutes".to_owned()),
+                };
             status.send_replace(Some(result));
         });
     }
@@ -563,7 +577,7 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
         send(&mut guest, &h).await?;
         let welcome = recv(&mut guest).await?;
         send(&mut ws, &welcome).await?;
-        return controls(&mut ws, &mut guest, b).await;
+        return controls(&mut ws, &mut guest, b, None).await;
     }
     let client = format!("client:{}", uuid());
     send(&mut ws,&json!({"type":"welcome","protocol":CONTROL,"limits":{"max_message_bytes":1048576},"client":{"id":client},"api_revision":31,"api_server_revision":31})).await?;
@@ -577,7 +591,7 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
         Ok::<_, anyhow::Error>((ids, up))
     };
     tokio::pin!(connect);
-    let (ids, mut guest) = loop {
+    let (ids, (mut guest, real_client)) = loop {
         tokio::select! {
             v=recv(&mut ws)=>{
                 let v=v?;ensure!(v["type"]=="request","expected Rex request");let method=v["method"].as_str().unwrap_or("");let a=&v["payload"];
@@ -624,31 +638,36 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
     if attached {
         label_event(&mut ws, &b.ids, &b.name).await?;
     }
-    controls(&mut ws, &mut guest, b).await
+    controls(&mut ws, &mut guest, b, Some((&client, &real_client))).await
 }
 async fn label_event(ws: &mut Ws, ids: &Ids, label: &str) -> Result<()> {
     send(ws,&json!({"type":"event","payload":{"type":"session_event","payload":{"session_id":ids.session,"event":{"type":"window_label_changed","payload":{"window_id":ids.window,"label":label}}}}})).await
 }
-fn rewrite_host(value: &mut V, from: &str, to: &str) {
+fn rewrite_field(value: &mut V, names: &[&str], from: &str, to: &str) {
     match value {
         V::Object(fields) => {
             for (key, value) in fields {
-                if key == "host_id" && value.as_str() == Some(from) {
+                if names.contains(&key.as_str()) && value.as_str() == Some(from) {
                     *value = json!(to);
                 } else {
-                    rewrite_host(value, from, to);
+                    rewrite_field(value, names, from, to);
                 }
             }
         }
         V::Array(items) => {
             for item in items {
-                rewrite_host(item, from, to)
+                rewrite_field(item, names, from, to)
             }
         }
         _ => {}
     }
 }
-async fn controls(ws: &mut Ws, guest: &mut Ws, b: &Boot) -> Result<()> {
+async fn controls(
+    ws: &mut Ws,
+    guest: &mut Ws,
+    b: &Boot,
+    client: Option<(&str, &str)>,
+) -> Result<()> {
     let status = status(b).await?;
     let host = status["host_id"]
         .as_str()
@@ -664,13 +683,15 @@ async fn controls(ws: &mut Ws, guest: &mut Ws, b: &Boot) -> Result<()> {
                     continue;
                 }
                 if let Some(ids)=b.real.get(){translate(&mut v,&b.ids,ids);}
-                rewrite_host(&mut v,canonical,host);
+                rewrite_field(&mut v,&["host_id"],canonical,host);
+                if let Some((local,real))=client{rewrite_field(&mut v,&["client_id","owner","owner_client_id"],local,real); }
                 send(guest,&v).await?
             }
             v=recv(guest)=>{
                 let mut v=v?;
                 if let Some(ids)=b.real.get(){translate(&mut v,ids,&b.ids);}
-                rewrite_host(&mut v,host,canonical);
+                rewrite_field(&mut v,&["host_id"],host,canonical);
+                if let Some((local,real))=client{rewrite_field(&mut v,&["client_id","owner","owner_client_id"],real,local); }
                 send(ws,&v).await?
             }
         }
@@ -697,7 +718,7 @@ async fn data_stream(b: &Boot, mut ws: Ws) -> Result<()> {
         ws.send(Message::Binary(welcome.into())).await?;
         let connect = async {
             let ids = real(b).await?;
-            let mut ctrl = upstream(b, &hello()).await?;
+            let (mut ctrl, _) = upstream(b, &hello()).await?;
             call(
                 &mut ctrl,
                 "session.attach",
@@ -732,7 +753,7 @@ async fn data_stream(b: &Boot, mut ws: Ws) -> Result<()> {
     loop {
         tokio::select! {
             v=ws.next()=>match v.transpose()?{Some(m)=>guest.send(m).await?,None=>break},
-            v=guest.next()=>match v.transpose()?{Some(m)=>{let snapshot=m.is_binary();ws.send(m).await?;if snapshot {b.terminal_ready.store(true,Ordering::Release);}},None=>break}
+            v=guest.next()=>match v.transpose()?{Some(m)=>{let snapshot=matches!(&m,Message::Binary(data) if data.starts_with(b"GHOSTSNP"));ws.send(m).await?;if snapshot {b.terminal_ready.store(true,Ordering::Release);}},None=>break}
         }
     }
     Ok(())
