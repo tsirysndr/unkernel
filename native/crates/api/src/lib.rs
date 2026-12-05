@@ -22,6 +22,7 @@ pub const LINUX_DISTROS: &[&str] = &[
     "rocky",
     "arch",
     "gentoo",
+    "opensuse",
     "slackware",
     "codex",
     "claude",
