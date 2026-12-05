@@ -337,7 +337,18 @@ pub fn describe(argv: Vec<String>, cwd: &Path) -> Option<unkernel_api::GuestMeta
 }
 
 impl Boot {
+    pub(crate) fn check_profile(&self) -> Result<(), String> {
+        if let Some(os) = self.os {
+            unkernel_api::check_guest_enabled(os.name())?;
+        }
+        if let Some(distro) = &self.distro {
+            unkernel_api::check_guest_enabled(distro)?;
+        }
+        Ok(())
+    }
+
     pub fn resolve(self) -> Result<Run> {
+        self.check_profile().map_err(anyhow::Error::msg)?;
         let build = Path::new("vendor/build");
         let requested = self.os.unwrap_or(Os::Linux);
         let kernel_name = |os| match os {
@@ -372,6 +383,11 @@ impl Boot {
         let read = |p: &Path| fs::read(p).with_context(|| format!("read kernel {}", p.display()));
         let mut bytes = read(&kernel)?;
         let mut info = inspect(&bytes)?;
+        unkernel_api::check_guest_enabled(info.os.name()).map_err(anyhow::Error::msg)?;
+        if info.os == Os::Linux {
+            unkernel_api::check_guest_enabled(self.distro.as_deref().unwrap_or("alpine"))
+                .map_err(anyhow::Error::msg)?;
+        }
         ensure!(
             self.os.is_none_or(|os| os == info.os),
             "--os does not match the kernel"
