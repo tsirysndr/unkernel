@@ -34,7 +34,7 @@ main {
 }
 pre {
   margin: 0px;
-  max-width: 84ch;
+  max-width: 120ch;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   font: inherit;
