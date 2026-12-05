@@ -77,7 +77,7 @@ extern int zx_vmar_unmap(unsigned, uintptr_t, size_t);
 extern unsigned zx_vmar_root_self(void);
 extern int zx_debug_send_command(unsigned, const char *, size_t);
 extern int zx_handle_close(unsigned);
-static int attach_board(void) {
+int attach_board(const char *name, struct network_page **result) {
   LOCAL_HANDLE(channel);
   LOCAL_HANDLE(resource);
   LOCAL_HANDLE(vmo);
@@ -96,11 +96,11 @@ static int attach_board(void) {
   TRY(zx_vmar_map(zx_vmar_root_self(), 3, 0, vmo, 0, 4096, &addr));
 
   char command[64];
-  int length = snprintf(command, sizeof(command), "kwnet %u", vmo);
+  int length = snprintf(command, sizeof(command), "%s %u", name, vmo);
   int status = zx_debug_send_command(resource, command, length);
 
   if (!status)
-    page = (struct network_page *)addr;
+    *result = (struct network_page *)addr;
   else
     zx_vmar_unmap(zx_vmar_root_self(), addr, 4096);
   return status;
@@ -264,7 +264,7 @@ static int start_net(void) {
 
 extern unsigned sleep(unsigned);
 void start_network(void) {
-  int status = attach_board();
+  int status = attach_board("kwnet", &page);
   if (status) {
     printf("Host Ethernet unavailable (%d)\n", status);
     return;

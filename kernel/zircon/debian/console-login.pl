@@ -33,5 +33,92 @@ for my $name (qw(debian operator)) {
     chown $uid, $gid, $path or die "chown $path: $!";
 }
 $ENV{TERM} = 'xterm-256color';
-my @args = mkdir('/run/console-started', 0700) ? ('-f', 'debian') : ();
+my $first = mkdir('/run/console-started', 0700);
+my $child;
+if ($first && defined($child = fork()) && !$child) {
+    # Controller.VsockConnect supplies a private stream for each host request.
+    # Only the fixed Rex status and dial requests are accepted on this port.
+    open STDIN, '<', '/dev/null' or die $!;
+    open STDOUT, '>', '/dev/null' or die $!;
+    open STDERR, '>', '/dev/null' or die $!;
+    socket(my $listener, 40, 1, 0) or die "vsock: $!";
+    bind($listener, pack('SSLLx4', 40, 0, 1022, 0xffffffff)) or die "bind: $!";
+    listen($listener, 16) or die "listen: $!";
+    my ($uid, $gid, $home) = (getpwnam('debian'))[2, 3, 7];
+    defined($uid) && $uid != 0 or die "missing Debian user";
+    use POSIX ();
+    $) = "$gid $gid";
+    POSIX::setgid($gid) == 0 && POSIX::setuid($uid) == 0 or die $!;
+    chdir $home or die $!;
+    @ENV{qw(HOME USER LOGNAME SHELL PATH)} =
+        ($home, 'debian', 'debian', '/bin/bash', '/usr/local/bin:/usr/bin:/bin');
+    my $socket = "$home/.local/state/rex/run/server.sock";
+    my $status = "$home/.cache/rex-vsock-status";
+    # Starting Rex once at boot keeps concurrent desktop probes from starting
+    # competing daemons. Cache its own discovery response for this socket.
+    my $warm = fork();
+    if (defined($warm) && !$warm) {
+        umask 0077;
+        my $server = fork();
+        if (defined($server) && !$server) {
+            exec '/usr/local/bin/rex', 'server', 'run';
+            exit 127;
+        }
+        for (1..180) {
+            last if -S $socket;
+            sleep 1;
+        }
+        my $inode = (stat $socket)[1];
+        if ($inode && open(my $out, '>', "$status.$$")) {
+            print $out "$inode\n";
+            if (open(my $rex, '-|', '/usr/local/bin/rex', '--timeout', '120s', 'server', 'status', '--json')) {
+                while (<$rex>) { print $out $_ }
+                my $ok = close $rex;
+                close $out;
+                rename "$status.$$", $status if $ok;
+            }
+            unlink "$status.$$";
+        }
+        exit 0;
+    }
+    $SIG{CHLD} = 'IGNORE';
+    while (1) {
+        # F25 does not provide a peer sockaddr for a controller-backed socket.
+        my $fd = syscall(242, fileno($listener), 0, 0, 0);  # arm64 accept4
+        next if $fd < 0 && $!{EINTR};
+        last if $fd < 0;
+        open my $peer, '+<&=', $fd or die $!;
+        my $pid = fork();
+        if (defined($pid) && !$pid) {
+            close $listener;
+            $SIG{CHLD} = 'DEFAULT';
+            my $request = '';
+            while (length($request) < 18) {
+                sysread($peer, $request, 18 - length($request), length($request)) or exit 1;
+            }
+            my $op = unpack('C', substr($request, 17));
+            exit 1 unless $op <= 1 &&
+                $request eq pack('CCv v x8 CvC', 1, 0, 14, 1, 0x8b, 1, $op);
+            my $ack = pack('CCv v x8 V', 1, 0, 14, 1, 0xffffffff);
+            syswrite($peer, $ack) == length($ack) or exit 1;
+            if (!$op && open(my $cached, '<', $status)) {
+                my $inode = <$cached>;
+                chomp $inode if defined $inode;
+                if ($inode && $inode == ((stat $socket)[1] // -1)) {
+                    open STDOUT, '>&', $peer or exit 1;
+                    print while <$cached>;
+                    exit 0;
+                }
+            }
+            open STDIN, '<&', $peer or die $!;
+            open STDOUT, '>&', $peer or die $!;
+            close $peer;
+            exec '/usr/local/bin/rex', '__internal', $op ? 'dial-stdio' : 'autostart-status';
+            exit 127;
+        }
+        close $peer;
+    }
+    exit 1;
+}
+my @args = $first ? ('-f', 'debian') : ();
 exec '/usr/lib/busybox', 'login', @args or die "login: $!";

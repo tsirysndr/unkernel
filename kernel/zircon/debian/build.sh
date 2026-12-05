@@ -31,8 +31,10 @@ fi
   -c "$here/console.c" -o "$tmp/console.o"
 "$cc" --target=aarch64-unknown-fuchsia -Wall -Wextra -ffreestanding -fPIC \
   -c "$here/network.c" -o "$tmp/network.o"
+"$cc" --target=aarch64-unknown-fuchsia -Wall -Wextra -ffreestanding -fPIC \
+  -c "$here/vsock.c" -o "$tmp/vsock.o"
 "$ld" -pie --hash-style=gnu --build-id -z max-page-size=4096 --dynamic-linker ld.so.1 \
-  "$link/Scrt1.o" "$tmp/console.o" "$tmp/network.o" -L"$link" -lfdio -lzircon -lc -o "$tmp/console"
+  "$link/Scrt1.o" "$tmp/console.o" "$tmp/network.o" "$tmp/vsock.o" -L"$link" -lfdio -lzircon -lc -o "$tmp/console"
 busybox="$root/vendor/downloads/busybox_1.37.0-6+b9_arm64.deb"
 busybox_sha=38bc174119c9f1f07073d1dc28464b672eb0a1402fdee3022198e3138420e3a0
 if [[ ! -f "$busybox" ]]; then

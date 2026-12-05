@@ -77,7 +77,8 @@ Apply the outbound AF_VSOCK source patch to a pinned F25 checkout with
 `kernel/zircon.sh starnix-patch [checkout]`. It connects Linux stream
 sockets through the Fuchsia vsock connector. The Debian boot image uses
 prebuilt Workbench components. Activating the change requires rebuilding
-the Starnix kernel and runner and providing a board vsock device.
+the Starnix kernel and runner and routing the outbound connector. Inbound Rex
+connections use the stock container controller and the board’s private vsock transport.
 
 ## Run
 

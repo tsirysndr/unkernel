@@ -1294,10 +1294,10 @@ index 00000000..dc9b5f40
 +}
 diff --git a/zircon/kernel/arch/wasm64/platform.cc b/zircon/kernel/arch/wasm64/platform.cc
 new file mode 100644
-index 00000000..ed91bed7
+index 00000000..f230acee
 --- /dev/null
 +++ b/zircon/kernel/arch/wasm64/platform.cc
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,385 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (C) 2026 Tsiry Sandratraina
 +#include <arch/ops.h>
@@ -1339,7 +1339,16 @@ index 00000000..ed91bed7
 +fbl::RefPtr<VmObject> network_vmo;
 +DECLARE_SINGLETON_SPINLOCK(network_lock);
 +uint8_t host_mac[6];
-+bool network_available;
++bool network_available, vsock_available;
++NetworkPage* vsock_page;
++fbl::RefPtr<VmObject> vsock_vmo;
++#define VSOCK_IMPORT(name) __attribute__((import_module("unkernel"), import_name("wasm_driver_vsock_" #name)))
++extern "C" {
++VSOCK_IMPORT(init) int host_vsock_init(uint32_t, uint32_t);
++VSOCK_IMPORT(send) int host_vsock_send(const void*, const void*, uint32_t);
++VSOCK_IMPORT(recv) int host_vsock_recv(void*, uint32_t);
++VSOCK_IMPORT(rx_len) int host_vsock_rx_len();
++}
 +
 +#define NET_IMPORT(name) __attribute__((import_module("unkernel"), import_name("wasm_driver_net_" #name)))
 +extern "C" {
@@ -1350,7 +1359,9 @@ index 00000000..ed91bed7
 +}
 +
 +int attach_network(int argc, const cmd_args* argv, uint32_t) {
-+  if (argc != 2 || !network_available) return ZX_ERR_NOT_SUPPORTED;
++  if (argc != 2) return ZX_ERR_INVALID_ARGS;
++  const bool vsock = !strcmp(argv[0].str, "kwvsock");
++  if (!(vsock ? vsock_available : network_available)) return ZX_ERR_NOT_SUPPORTED;
 +  auto* process = ProcessDispatcher::GetCurrent();
 +  if (!process) return ZX_ERR_BAD_STATE;
 +  fbl::RefPtr<VmObjectDispatcher> disp;
@@ -1368,17 +1379,37 @@ index 00000000..ed91bed7
 +  auto* page = static_cast<NetworkPage*>(paddr_to_physmap(pa));
 +  {
 +    Guard<SpinLock, IrqSave> guard(network_lock::Get());
-+    memcpy(page->mac, host_mac, sizeof(host_mac));
-+    __atomic_store_n(&network_page, page, __ATOMIC_RELEASE);
-+    network_vmo.swap(vmo);
++    if (vsock) {
++      __atomic_store_n(&vsock_page, page, __ATOMIC_RELEASE);
++      vsock_vmo.swap(vmo);
++    } else {
++      memcpy(page->mac, host_mac, sizeof(host_mac));
++      __atomic_store_n(&network_page, page, __ATOMIC_RELEASE);
++      network_vmo.swap(vmo);
++    }
 +  }
 +  if (vmo) vmo->Unpin(0, PAGE_SIZE);
 +  return ZX_OK;
 +}
 +STATIC_COMMAND_START
 +STATIC_COMMAND("kwnet", "attach the host Ethernet frame VMO", attach_network)
++STATIC_COMMAND("kwvsock", "attach the host vsock packet VMO", attach_network)
 +STATIC_COMMAND_END(kwnet)
 +
++void poll_vsock() {
++  if (arch_curr_cpu_num() || !__atomic_load_n(&vsock_page, __ATOMIC_ACQUIRE)) return;
++  Guard<SpinLock, IrqSave> guard(network_lock::Get());
++  auto* page = vsock_page;
++  auto n = __atomic_load_n(&page->tx_len, __ATOMIC_ACQUIRE);
++  if (n && (n < 44 || n > sizeof(page->tx) ||
++            host_vsock_send(page->tx, page->tx + 44, n - 44) != -11))
++    __atomic_store_n(&page->tx_len, 0, __ATOMIC_RELEASE);
++  if (!__atomic_load_n(&page->rx_len, __ATOMIC_ACQUIRE) && host_vsock_rx_len() > 0) {
++    int got = host_vsock_recv(page->rx, sizeof(page->rx));
++    if (got >= 44 && got <= static_cast<int>(sizeof(page->rx)))
++      __atomic_store_n(&page->rx_len, got, __ATOMIC_RELEASE);
++  }
++}
 +void poll_network() {
 +  if (arch_curr_cpu_num() || !__atomic_load_n(&network_page, __ATOMIC_ACQUIRE)) return;
 +  Guard<SpinLock, IrqSave> guard(network_lock::Get());
@@ -1492,10 +1523,11 @@ index 00000000..ed91bed7
 +  // Acknowledge before polling so arrivals during a poll wake the next wait.
 +  // Zircon IPIs are delivered separately through pending_ipis.
 +  if (!arch_curr_cpu_num()) {
-+    constexpr uint32_t console_and_net = (1u << 1) | (1u << 2);
-+    __atomic_fetch_and(&wasm_host_irqs, ~console_and_net, __ATOMIC_ACQ_REL);
++    constexpr uint32_t polled_devices = (1u << 1) | (1u << 2) | (1u << 6);
++    __atomic_fetch_and(&wasm_host_irqs, ~polled_devices, __ATOMIC_ACQ_REL);
 +  }
 +  poll_network();
++  poll_vsock();
 +#if SMP_MAX_CPUS > 1
 +  poll_serial();
 +#endif
@@ -1595,6 +1627,7 @@ index 00000000..ed91bed7
 +void platform_prevm_init() {}
 +void platform_init() {
 +  network_available = host_net_init(host_mac) == 0;
++  vsock_available = host_vsock_init(3, sizeof(NetworkPage::rx)) == 0;
 +  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_MMIO, 0, UINT64_MAX) == ZX_OK);
 +  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_IRQ, 0, 1) == ZX_OK);
 +  ASSERT(ResourceDispatcher::InitializeAllocator(ZX_RSRC_KIND_SMC, 0, 1ull << 32) == ZX_OK);

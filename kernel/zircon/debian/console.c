@@ -8,6 +8,7 @@ extern int fdio_fd_create(unsigned, int *);
 extern long read(int, void *, size_t), write(int, const void *, size_t);
 extern int pthread_join(unsigned long, void **), close(int);
 void start_network(void);
+void start_vsock(unsigned controller);
 
 // LifecycleController.CreateInstance starts a single-run child automatically.
 static int start_container(void) {
@@ -75,6 +76,7 @@ static int login(void) {
       fdio_service_connect_at(dir, "fuchsia.starnix.container.Controller",
                               server))
     return 1;
+  start_vsock(ctrl);
   unsigned remote[2], local;
   struct stream io[2] = {{0, -1}, {-1, 1}};
   for (int i = 0; i < 2; i++) {
