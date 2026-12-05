@@ -31,6 +31,7 @@ pub(super) enum Guest {
     Rocky,
     Arch,
     Gentoo,
+    Opensuse,
     Slackware,
     Codex,
     Claude,
