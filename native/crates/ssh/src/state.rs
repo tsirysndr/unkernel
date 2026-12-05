@@ -68,6 +68,7 @@ impl State {
                 fingerprint TEXT PRIMARY KEY, admitted_at INTEGER NOT NULL DEFAULT (unixepoch()));
             CREATE INDEX IF NOT EXISTS ssh_registrations_time ON ssh_registrations(admitted_at);
             CREATE INDEX IF NOT EXISTS ssh_placements_slot ON ssh_placements(slot);
+            CREATE TABLE IF NOT EXISTS ssh_rex_hosts (owner TEXT PRIMARY KEY, host TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_events (
             id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL DEFAULT (unixepoch()), connection TEXT NOT NULL,
             peer TEXT NOT NULL, event TEXT NOT NULL, fingerprint TEXT, machine_id TEXT, reason TEXT);
@@ -85,6 +86,24 @@ impl State {
         }
     }
 
+    pub(super) async fn rex_host(&self, owner: &str, candidate: &str) -> Result<String> {
+        if let Self::Remote(remote) = self {
+            return remote
+                .call("rex-host", serde_json::json!([owner, candidate]))
+                .await;
+        }
+        sqlx::query("INSERT OR IGNORE INTO ssh_rex_hosts(owner,host) VALUES(?,?)")
+            .bind(owner)
+            .bind(candidate)
+            .execute(self.db()?)
+            .await?;
+        Ok(
+            sqlx::query_scalar("SELECT host FROM ssh_rex_hosts WHERE owner=?")
+                .bind(owner)
+                .fetch_one(self.db()?)
+                .await?,
+        )
+    }
     pub fn connection(&self, peer: SocketAddr) -> Connection {
         Connection {
             state: self.clone(),
