@@ -35,7 +35,7 @@ type Status = Result<V, String>;
 
 #[derive(Clone)]
 struct Guest {
-    machine: Arc<OnceLock<String>>,
+    machine: Arc<OnceCell<terminal::RexMachine>>,
     backend: Arc<Backend>,
     key: String,
     public: String,
@@ -100,6 +100,14 @@ impl Guest {
                     recv(&mut control).await?["type"] == "welcome",
                     "guest refused Rex hello"
                 );
+                if let Some(machine) = self.machine.get() {
+                    let distro = self.backend.quota["guest"].as_str().unwrap_or("alpine");
+                    let old = format!("{distro} {:.8}", machine.id);
+                    let new = format!("{distro} {}", machine.name);
+                    if let Err(error) = migrate_labels(&mut control, &old, &new).await {
+                        tracing::warn!(%error, "could not migrate legacy Rex labels");
+                    }
+                }
                 Ok::<_, anyhow::Error>(())
             };
             if matches!(
@@ -380,6 +388,43 @@ async fn call(ws: &mut Ws, method: &str, payload: V) -> Result<V> {
         }
     }
 }
+async fn migrate_labels(ws: &mut Ws, old: &str, new: &str) -> Result<()> {
+    let list = call(ws, "session.list", json!({})).await?;
+    for session in list["sessions"]
+        .as_array()
+        .context("missing guest sessions")?
+    {
+        if session["label"] != old {
+            continue;
+        }
+        let id = session["session_id"]
+            .as_str()
+            .context("missing session ID")?;
+        let view = call(ws, "session.view", json!({"session_id":id})).await?;
+        for window in view["windows"]
+            .as_array()
+            .context("missing session windows")?
+        {
+            if window["label"] == old {
+                call(
+                    ws,
+                    "session.set_window_label",
+                    json!({"session_id":id,"window_id":window["window_id"],"label":new}),
+                )
+                .await?;
+            }
+        }
+        // Rename the session last so an interrupted migration can resume.
+        call(
+            ws,
+            "session.set_label",
+            json!({"session_id":id,"label":new}),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn real(b: &Boot) -> Result<&Ids> {
     let mut state = b.status.subscribe();
     let mut opened = b.opened.subscribe();
@@ -526,7 +571,7 @@ impl Boot {
     }
     fn guest_label(&self) -> String {
         match self.guest.machine.get() {
-            Some(id) => format!("{} {:.8}", self.name, id),
+            Some(machine) => format!("{} {}", self.name, machine.name),
             None => self.name.clone(),
         }
     }

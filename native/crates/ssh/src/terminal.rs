@@ -188,9 +188,17 @@ where
 
 // Internal byte streams run the same authenticated worker placement and lease
 // checks as an SSH Rex channel. Only SSH channels carry PTY events.
+pub(super) struct RexMachine {
+    pub id: String,
+    pub name: String,
+}
+
 pub(super) enum Transport<'a> {
     Ssh(&'a mut Channel<Msg>),
-    Rex(tokio::io::DuplexStream, &'a std::sync::OnceLock<String>),
+    Rex(
+        tokio::io::DuplexStream,
+        &'a tokio::sync::OnceCell<RexMachine>,
+    ),
 }
 impl Transport<'_> {
     async fn data_bytes(&mut self, data: impl AsRef<[u8]>) -> Result<()> {
@@ -369,7 +377,15 @@ pub(super) async fn run(
     )
     .await?;
     if let Transport::Rex(_, machine) = &ch {
-        machine.get_or_init(|| id.clone());
+        machine
+            .get_or_try_init(|| async {
+                let name = backend.state.rex_name(&id).await?;
+                Ok::<_, anyhow::Error>(RexMachine {
+                    id: id.clone(),
+                    name,
+                })
+            })
+            .await?;
     }
     let login_user = match (operation, backend.quota["guest"].as_str()) {
         (Some(_), Some("freebsd")) => Some("unkernel"),
