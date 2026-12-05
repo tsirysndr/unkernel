@@ -36,5 +36,6 @@ JSON
 # can have only a root account.
 group=root
 if grep -q '^user:' "$dest/etc/group"; then group=user; fi
-entry="::once:/usr/local/bin/dockerd --group=$group >>/var/log/docker.log 2>&1"
+daemon_path=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+entry="::once:/run/kw-lower/bin/busybox env PATH=$daemon_path /usr/local/bin/dockerd --group=$group >>/var/log/docker.log 2>&1"
 grep -Fxq "$entry" "$dest/etc/inittab" || echo "$entry" >> "$dest/etc/inittab"
