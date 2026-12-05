@@ -23,6 +23,12 @@ pub fn open(args: &[&str], port: Option<u16>) -> Result<Vec<u8>> {
     envelope(body)
 }
 
+pub fn rex(dial: bool) -> Result<Vec<u8>> {
+    let mut body = vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    option(&mut body, 0x8b, &[u8::from(dial)])?;
+    envelope(body)
+}
+
 fn envelope(body: Vec<u8>) -> Result<Vec<u8>> {
     let mut result = vec![1, 0];
     result.extend(u16::try_from(body.len())?.to_le_bytes());

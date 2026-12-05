@@ -622,7 +622,7 @@ impl server::Handler for Client {
                 .and_then(|s| s.strip_suffix(b" __internal dial-stdio"))
                 .or_else(|| cmd.strip_prefix(b"sh -c 'GODEBUG= exec rex -S /")
                     .and_then(|s| s.strip_suffix(b" __internal dial-stdio'")))
-                .is_some_and(|path| path.ends_with(b"/rex/run/server.sock")
+                .is_some_and(|path| (path.ends_with(b"/rex/run/server.sock") || path.ends_with(b"/rex/server.sock"))
                     && path.iter().all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(c))) => "dial",
             _ => { s.channel_failure(id)?; return Ok(()); }
         };
