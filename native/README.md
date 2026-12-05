@@ -370,6 +370,10 @@ profiles they should host under their machine API working directory.
 With one public IP and SSH port, enable `guest-username = true` on the gateway
 that manages the placement database. Clients can use `ssh debian@ssh.example.com`
 or select `alpine`, `freebsd`, `openbsd`, `netbsd`, `zircon`, or `xnu` the same way.
+Use `ssh -N -L 8080:localhost:3000 debian@ssh.example.com` to reach a service
+listening on port 3000 of your Debian guest through port 8080 on your computer.
+The gateway accepts `localhost` and `127.0.0.1` as guest destinations.
+
 Zircon opens the machine’s Starnix Debian serial console. Its root lives in RAM
 for the duration of the boot. Place `zircon.wasm` and `debian.zbi` under
 `vendor/build/zircon` on the worker.

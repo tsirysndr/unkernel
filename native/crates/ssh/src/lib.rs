@@ -349,7 +349,7 @@ async fn accept(
             trace: trace.clone(),
             key: None,
             pending: Default::default(),
-            rex_admission: Default::default(),
+            channel_admission: Default::default(),
             tasks: Default::default(),
         };
         let config = config.clone();
@@ -389,7 +389,7 @@ struct Client {
     backend: Arc<Backend>,
     key: Option<(String, String)>,
     pending: std::collections::HashMap<ChannelId, PendingChannel>,
-    rex_admission: Arc<tokio::sync::OnceCell<()>>,
+    channel_admission: Arc<tokio::sync::OnceCell<()>>,
     tasks: std::collections::HashMap<ChannelId, tokio::task::JoinHandle<()>>,
 }
 struct PendingChannel {
@@ -447,7 +447,7 @@ impl Client {
             size,
             color_terminal,
         } = pending;
-        let rex_admission = self.rex_admission.clone();
+        let channel_admission = self.channel_admission.clone();
         let trace = self.trace.clone();
         let id = ch.id();
         self.tasks.insert(
@@ -466,7 +466,7 @@ impl Client {
                         Ok::<(), anyhow::Error>(())
                     };
                     if operation.is_some() {
-                        rex_admission.get_or_try_init(admit).await?;
+                        channel_admission.get_or_try_init(admit).await?;
                     } else {
                         admit().await?;
                     }
@@ -664,6 +664,55 @@ impl server::Handler for Client {
             _ => { s.channel_failure(id)?; return Ok(()); }
         };
         self.begin_session(id, s, Some(operation))
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        ch: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: server::ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<()> {
+        let Ok(port) = u16::try_from(port) else {
+            return Ok(());
+        };
+        if port == 0
+            || !(host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
+            || !self.channel_available()
+        {
+            return Ok(());
+        }
+        let (key, public_key) = self.key.clone().context("missing authenticated key")?;
+        let backend = self.backend.clone();
+        let trace = self.trace.clone();
+        let admission = self.channel_admission.clone();
+        self.tasks.insert(
+            ch.id(),
+            tokio::spawn(async move {
+                let admitted = admission
+                    .get_or_try_init(|| async {
+                        ensure!(
+                            backend
+                                .state
+                                .admit("key", &key, backend.shells_per_minute)
+                                .await?,
+                            "SSH forward rate limit reached"
+                        );
+                        Ok::<(), anyhow::Error>(())
+                    })
+                    .await;
+                if admitted.is_ok()
+                    && let Err(e) =
+                        terminal::forward(ch, reply, port, backend, &key, &public_key, &trace).await
+                {
+                    tracing::debug!(%e, "guest port forward closed");
+                }
+            }),
+        );
+        Ok(())
     }
 
     async fn channel_open_direct_streamlocal(
