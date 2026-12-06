@@ -98,8 +98,14 @@ export function sample(lines: string[], now: number, prev?: Previous) {
       sum = delta.reduce((a, b) => a + b, 0);
     if (sum) pct = delta.map((n) => (100 * n) / sum);
   }
-  if (used === undefined && free !== undefined && total) {
-    used = Math.max(0, total - free);
+  // Older FreeBSD workers reported cumulative pages freed as available RAM.
+  const legacyFreeBSD = used === undefined && system?.startsWith("FreeBSD ");
+  if (legacyFreeBSD) {
+    if (["active", "inactive", "wired"].every(name => parts.some(p => p.name === name))) {
+      used = parts.reduce((sum, part) => sum + part.bytes, 0);
+    }
+  } else if (used === undefined && free !== undefined && free >= 0 && free <= total && total) {
+    used = total - free;
   }
   processes.sort(
     (a, b) => (b.cpu ?? 0) - (a.cpu ?? 0) || b.rss - a.rss || a.pid - b.pid,
@@ -121,6 +127,7 @@ export function sample(lines: string[], now: number, prev?: Previous) {
     uptime,
     total,
     used,
+    legacyFreeBSD,
     parts,
     cpu,
     pct,
