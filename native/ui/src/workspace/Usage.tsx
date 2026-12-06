@@ -105,8 +105,13 @@ function RangePicker({ range, change }: { range: Range; change: (r: Range) => vo
     </div>
   </div>;
 }
-function Chart({ title, metric, rows }: { title: string; metric: 1 | 2; rows: Row[] }) {
-  const [hover, setHover] = useState<number | null>(null);
+function Chart({ title, metric, rows, hover, setHover }: {
+  title: string;
+  metric: 1 | 2;
+  rows: Row[];
+  hover: number | null;
+  setHover: (index: number | null) => void;
+}) {
   const tooltipId = useId();
   const peak = Math.max(1, ...rows.map(r => r[metric]));
   const total = metric === 1 ? rows.reduce((sum,r) => sum + r[1],0) : Math.max(...rows.map(r => r[2]));
@@ -117,7 +122,7 @@ function Chart({ title, metric, rows }: { title: string; metric: 1 | 2; rows: Ro
     <div className="usage-plot" tabIndex={0} role="group"
       aria-describedby={selected ? tooltipId : undefined}
       style={{columnGap: "min(1px, "+(20/rows.length)+"%)"}}
-      onFocus={() => setHover(current => current ?? 0)} aria-label={title + " by UTC day. Use arrow keys to inspect."}
+      onFocus={() => setHover(hover ?? 0)} aria-label={title + " by UTC day. Use arrow keys to inspect."}
       onKeyDown={e => { if (e.key === "Escape") setHover(null);
         if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         e.preventDefault(); setHover(Math.max(0,Math.min(rows.length-1,(hover ?? 0)+(e.key === "ArrowRight" ? 1 : -1))));
@@ -135,6 +140,7 @@ function Chart({ title, metric, rows }: { title: string; metric: 1 | 2; rows: Ro
   </section>;
 }
 export function Usage({ request }: { request: (path: string, init?: RequestInit) => Promise<Response> }) {
+  const [hover, setHover] = useState<number | null>(null);
   const [range, change] = useState(() => preset(2));
   const query = useQuery<Row[]>({ queryKey: ["usage",workspace,range.start,range.end],
     queryFn: async ({ signal }) => {
@@ -146,10 +152,10 @@ export function Usage({ request }: { request: (path: string, init?: RequestInit)
   const first = Math.floor(range.start/day), last = Math.floor((range.end-1)/day);
   const rows = Array.from({length:last-first+1}, (_,i): Row => byDay.get(first+i) ?? [first+i,0,0]);
   return <div className="ws-usage">
-    <RangePicker range={range} change={change} />
+    <RangePicker range={range} change={next => { setHover(null); change(next); }} />
     {query.isPending ? <Skeleton label="Loading workspace usage" layout="cards" /> : query.isError ?
       <p role="alert">{query.error.message} <button onClick={() => query.refetch()}>Retry</button></p> :
-      <><Chart title="SSH connections" metric={1} rows={rows} /><Chart title="Sandboxes accessed" metric={2} rows={rows} />
+      <><Chart title="SSH connections" metric={1} rows={rows} hover={hover} setHover={setHover} /><Chart title="Sandboxes accessed" metric={2} rows={rows} hover={hover} setHover={setHover} />
         <details><summary>Daily activity</summary><table><thead><tr><th>UTC day</th><th>SSH connections</th><th>Sandboxes accessed</th></tr></thead>
           <tbody>{rows.slice().reverse().map(r => <tr key={r[0]}><td>{dates.format(r[0]*day*1000)}</td><td>{r[1]}</td><td>{r[2]}</td></tr>)}</tbody></table></details></>}
   </div>;
