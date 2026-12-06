@@ -268,6 +268,14 @@ async fn remove_sandbox(
 ) -> Api<Code> {
     same_origin(&h)?;
     let (fp, _) = owner(&b, &id, &h).await?;
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Code::NOT_FOUND);
+    }
+    let guard = b
+        .state
+        .sandbox_lock(&key)
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let (worker, current) = machine(&b, &fp, &key).await?;
     // Pin confirmation to this instance. A later SSH login can recreate the
     // sandbox under the same owner key while a dashboard tab is still open.
@@ -282,6 +290,7 @@ async fn remove_sandbox(
         .join(&format!("/v1/machines/{instance}"))
         .map_err(|_| Code::BAD_GATEWAY)?;
     tokio::task::spawn_blocking(move || {
+        let _guard = guard;
         let auth = format!("Bearer {}", worker.token);
         if matches!(current["state"].as_str(), Some("running" | "paused")) {
             let r = worker

@@ -193,6 +193,38 @@ async fn rex_host(
         .map_err(internal)
 }
 
+#[derive(Deserialize)]
+struct Automatic {
+    guest: String,
+    owner: String,
+    node: Option<String>,
+    claim: bool,
+}
+
+async fn automatic(
+    State(c): State<Coordinator>,
+    Json(a): Json<Automatic>,
+) -> Result<Json<Result<String, String>>, StatusCode> {
+    if a.owner.len() != 64 || !a.owner.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let profile = c.profiles.get(&a.guest).ok_or(StatusCode::BAD_REQUEST)?;
+    let worker = profile
+        .assigned(&a.owner)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::CONFLICT)?;
+    if worker.node_id != a.node {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(Json(
+        worker
+            .automatic(&a.owner, a.claim)
+            .await
+            .map_err(|e| e.to_string()),
+    ))
+}
+
 async fn admit(
     State(c): State<Coordinator>,
     Json(a): Json<Admission>,
@@ -351,6 +383,7 @@ pub(super) async fn listen(
     let app = Router::new()
         .route("/v1/cluster/rex-name", post(rex_name))
         .route("/v1/cluster/rex-host", post(rex_host))
+        .route("/v1/cluster/automatic", post(automatic))
         .route("/v1/cluster/admit", post(admit))
         .route("/v1/cluster/place", post(place))
         .route("/v1/cluster/event", post(event))
