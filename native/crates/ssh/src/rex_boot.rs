@@ -113,9 +113,8 @@ impl Guest {
                 );
                 if let Some(machine) = self.machine.get() {
                     let distro = self.backend.quota["guest"].as_str().unwrap_or("alpine");
-                    let old = format!("{distro} {:.8}", machine.id);
                     let new = format!("{distro} {}", machine.name);
-                    if let Err(error) = migrate_labels(&mut control, &old, &new).await {
+                    if let Err(error) = migrate_labels(&mut control, distro, &new).await {
                         tracing::warn!(%error, "could not migrate legacy Rex labels");
                     }
                 }
@@ -469,7 +468,7 @@ async fn call(ws: &mut Ws, method: &str, payload: V) -> Result<V> {
 }
 // Keep the first canonical session and reserve distinct labels for any
 // additional sessions created by an earlier boot or label migration.
-fn migration_labels(sessions: &[V], old: &str, new: &str) -> Vec<Option<String>> {
+fn migration_labels(sessions: &[V], distro: &str, new: &str) -> Vec<Option<String>> {
     let mut used: HashSet<String> = sessions
         .iter()
         .filter_map(|s| s["label"].as_str().map(str::to_owned))
@@ -484,7 +483,10 @@ fn migration_labels(sessions: &[V], old: &str, new: &str) -> Vec<Option<String>>
                 kept = true;
                 return None;
             }
-            if label != new && label != old {
+            let legacy = label.split_once(' ').is_some_and(|(os, id)| {
+                os == distro && id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit())
+            });
+            if label != new && !legacy {
                 return None;
             }
             if used.insert(new.to_owned()) {
@@ -501,12 +503,12 @@ fn migration_labels(sessions: &[V], old: &str, new: &str) -> Vec<Option<String>>
         .collect()
 }
 
-async fn migrate_labels(ws: &mut Ws, old: &str, new: &str) -> Result<()> {
+async fn migrate_labels(ws: &mut Ws, distro: &str, new: &str) -> Result<()> {
     let list = call(ws, "session.list", json!({})).await?;
     let sessions = list["sessions"]
         .as_array()
         .context("missing guest sessions")?;
-    for (session, label) in sessions.iter().zip(migration_labels(sessions, old, new)) {
+    for (session, label) in sessions.iter().zip(migration_labels(sessions, distro, new)) {
         let Some(label) = label else { continue };
         let id = session["session_id"]
             .as_str()
@@ -1085,21 +1087,32 @@ mod tests {
 
     #[test]
     fn migration_preserves_sessions_and_allocates_unused_labels() {
-        let list =
-            ["old", "new", "new", "new (2)", "custom", "old"].map(|name| json!({"label":name}));
+        let list = [
+            "alpine 1234abcd",
+            "new",
+            "new",
+            "new (2)",
+            "custom",
+            "alpine 4567abcd",
+            "debian 1234abcd",
+            "alpine abcd",
+        ]
+        .map(|name| json!({"label":name}));
         assert_eq!(
-            migration_labels(&list, "old", "new"),
+            migration_labels(&list, "alpine", "new"),
             [
                 Some("new (3)".into()),
                 None,
                 Some("new (4)".into()),
                 None,
                 None,
-                Some("new (5)".into())
+                Some("new (5)".into()),
+                None,
+                None
             ]
         );
         assert_eq!(
-            migration_labels(&[json!({"label":"old"})], "old", "new"),
+            migration_labels(&[json!({"label":"alpine 1234abcd"})], "alpine", "new"),
             [Some("new".into())]
         );
     }

@@ -244,7 +244,6 @@ where
 // Internal byte streams run the same authenticated worker placement and lease
 // checks as an SSH Rex channel. Only SSH channels carry PTY events.
 pub(super) struct RexMachine {
-    pub id: String,
     pub name: String,
 }
 
@@ -433,10 +432,7 @@ pub(super) async fn run(
         machine
             .get_or_try_init(|| async {
                 let name = backend.state.rex_name(&id).await?;
-                Ok::<_, anyhow::Error>(RexMachine {
-                    id: id.clone(),
-                    name,
-                })
+                Ok::<_, anyhow::Error>(RexMachine { name })
             })
             .await?;
     }
