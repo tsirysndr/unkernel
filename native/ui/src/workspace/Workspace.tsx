@@ -5,6 +5,7 @@ import { atom, useAtom } from "jotai";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
+  IconChartBar,
   IconTrash,
   IconChevronLeft,
   IconChevronRight,
@@ -32,6 +33,7 @@ import {
 import { Skeleton } from "../shared/Skeleton";
 import { cancelWarmMonitor, forgetMonitor, warmMonitor } from "../machines/monitor/connection";
 import { MachineMonitor } from "../machines/monitor/MachineMonitor";
+import { Usage } from "./Usage";
 import { HerderSetup } from "./HerderSetup";
 import { GuestLogo } from "./GuestLogo";
 import { ShellConsole } from "../console/ShellConsole";
@@ -262,7 +264,7 @@ export function Workspace() {
       await client.invalidateQueries({ queryKey: listKey });
     },
   });
-  const [view, setView] = useState<"list" | "access" | "key">("list");
+  const [view, setView] = useState<"list" | "access" | "key" | "usage">("list");
   const identity = useQuery<{ fingerprint: string }>({
     queryKey: ["workspace-identity", workspace],
     enabled: view === "key",
@@ -480,6 +482,10 @@ export function Workspace() {
           <IconCube />
           Sandboxes
         </button>
+        <button aria-current={view === "usage" ? "page" : undefined} onClick={() => setView("usage")}>
+          <IconChartBar />
+          Usage
+        </button>
         <button
           aria-current={view === "access" ? "page" : undefined}
           onClick={() => setView("access")}
@@ -499,7 +505,7 @@ export function Workspace() {
       <div className="ws-content" ref={content}>
       <main className="ws-main">
         <div className="ws-heading">
-          <h1>{view === "key" ? "SSH fingerprint" : view === "access" ? "SSH access" : "Sandboxes"}</h1>
+          <h1>{view === "usage" ? "Usage" : view === "key" ? "SSH fingerprint" : view === "access" ? "SSH access" : "Sandboxes"}</h1>
           {view === "access" && runningCounter}
         </div>
           {view === "list" && (
@@ -534,11 +540,12 @@ export function Workspace() {
               {runningCounter}
             </div>
           )}
-        {guests.error && (
+        {view !== "usage" && guests.error && (
           <p className="ws-error" role="alert">
             {guests.error.message}
           </p>
         )}
+        {view === "usage" && <Usage request={request} />}
         {view === "key" && (
           <section className="ws-guide ws-identity">
             <div>
@@ -779,7 +786,7 @@ export function Workspace() {
         <span>
           <IconTerminal2 />
           workspace /{" "}
-          {view === "key" ? "fingerprint" : view === "access" ? "ssh" : "sandboxes"}
+          {view === "usage" ? "usage" : view === "key" ? "fingerprint" : view === "access" ? "ssh" : "sandboxes"}
         </span>
         <span>
           <i className={live ? "on" : ""} />
