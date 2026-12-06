@@ -151,7 +151,7 @@ function SandboxConfirmation({ operation, guest, pending, error, cancel, confirm
     aria-describedby="confirmation-description" onCancel={event => { event.preventDefault(); if (!pending) cancel(); }}>
     <h2 id="confirmation-title">{operation} {guest.os} sandbox?</h2>
     <p id="confirmation-description">{operation === "Stop" ? "Active sessions will disconnect. You can start this sandbox again from the dashboard." : <>This removes sandbox <code>{guest.instance?.slice(0, 12)}</code> from your workspace and ends any active sessions.
-      Your private disk is kept. Connecting again with the same SSH key creates a new sandbox using that disk.</>}</p>
+      Your private disk is kept. An interactive SSH login with the same key creates a new sandbox using that disk. Automatic Rex reconnects keep it deleted.</>}</p>
     {error && <p role="alert" className="ws-error">{error}</p>}
     <div className="ws-actions"><button autoFocus disabled={pending} onClick={cancel}>Cancel</button>
       <button className="ws-destructive" disabled={pending} onClick={confirm}>{pending ? (operation === "Stop" ? "Stopping…" : "Deleting…") : operation + " sandbox"}</button></div>
