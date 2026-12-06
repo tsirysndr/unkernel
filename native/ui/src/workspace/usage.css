@@ -24,8 +24,8 @@
 .usage-chart strong { display: block; font-size: 32px; margin: 4px 0 18px; }
 .usage-plot { height: 120px; position: relative; display: flex; align-items: end; gap: 1px; border-bottom: 1px solid #515155; background: repeating-linear-gradient(to top,transparent 0,transparent calc(33.33% - 1px),#242427 calc(33.33% - 1px),#242427 33.33%); }
 .usage-scale { position: absolute; top: 2px; left: 0; font-size: 11px; color: #999; }
-.usage-plot i { flex: 1; min-width: 0; background: #95b5b0; max-width: 100%; }
-.usage-plot i[data-active=true] { background: #8bf1de; }
+.usage-plot i { flex: 1; min-width: 0; background: #b35cff; max-width: 100%; }
+.usage-plot i[data-active=true] { background: #e3aeff; box-shadow: 0 0 8px #b35cff80; }
 .usage-chart footer { margin-top: 5px; flex-wrap: wrap; }
 .ws-usage details { border-top: 1px solid var(--ws-line); padding-top: 15px; }
 .ws-usage summary { cursor: pointer; }
