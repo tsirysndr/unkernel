@@ -62,7 +62,7 @@ async function request(path: string, init?: RequestInit) {
     );
   if (result.status === 403)
     throw new Error(
-      "The gateway denied this operation. Check your guest quota.",
+      "The gateway denied this operation. Check your sandbox quota.",
     );
   if (!result.ok)
     throw new Error(
@@ -101,14 +101,14 @@ function GuestPicker({ items, loading, jump, close }: {
     dialog.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [active, query]);
   return (
-    <dialog ref={dialog} className="ws-picker" aria-label="Jump to guest"
+    <dialog ref={dialog} className="ws-picker" aria-label="Jump to sandbox"
       onCancel={close} onClick={e => { if (e.target === dialog.current) close(); }}>
       <div className="ws-picker-panel">
         <label className="ws-picker-search">
           <IconSearch />
-          <input autoFocus role="combobox" aria-label="Jump to guest" aria-controls="ws-matches"
+          <input autoFocus role="combobox" aria-label="Jump to sandbox" aria-controls="ws-matches"
             aria-expanded="true" aria-autocomplete="list" aria-activedescendant={active >= 0 ? "ws-match-" + active : undefined}
-            placeholder="Search guests by name or reference…" value={query}
+            placeholder="Search sandboxes by name or reference…" value={query}
             onChange={e => { setQuery(e.target.value); setIndex(0); }}
             onKeyDown={e => {
               if (e.nativeEvent.isComposing || !matches.length) return;
@@ -121,7 +121,7 @@ function GuestPicker({ items, loading, jump, close }: {
               }
             }} />
         </label>
-        <div id="ws-matches" role="listbox" aria-label="Guests" className="ws-picker-results">
+        <div id="ws-matches" role="listbox" aria-label="Sandboxes" className="ws-picker-results">
           {matches.map((g, i) => (
             <div role="option" id={"ws-match-" + i} key={g.key} aria-selected={active === i}
               onClick={() => jump(g)}>
@@ -130,8 +130,8 @@ function GuestPicker({ items, loading, jump, close }: {
             </div>
           ))}
         </div>
-        {loading && <Skeleton layout="sidebar" label="Loading guest results" />}
-        {!loading && !matches.length && <p role="status">No matching guests</p>}
+        {loading && <Skeleton layout="sidebar" label="Loading sandbox results" />}
+        {!loading && !matches.length && <p role="status">No matching sandboxes</p>}
         <footer>↑ ↓ Navigate　 ↵ Jump　 esc Close</footer>
       </div>
     </dialog>
@@ -308,7 +308,7 @@ export function Workspace() {
   }
   const connectionGuide = (
     <>
-      <label>Connect to a guest</label>
+      <label>Connect to a sandbox</label>
       {command(
         "ssh " +
           (current?.os ?? "alpine") +
@@ -318,7 +318,7 @@ export function Workspace() {
         target="_blank" rel="noopener noreferrer">Rex</a></label>
       <p>Choose <strong>Add Host</strong> and paste this address.</p>
       {command("ssh://debian@ssh.tsiry-sandratraina.com")}
-      <p>Connect with the SSH key you used for this workspace, then open the guest terminal.</p>
+      <p>Connect with the SSH key you used for this workspace, then open the sandbox terminal.</p>
     </>
   );
   const runningCounter = (
@@ -375,7 +375,7 @@ export function Workspace() {
           onClick={() => setView("list")}
         >
           <IconCube />
-          Guests
+          Sandboxes
         </button>
         <button
           aria-current={view === "access" ? "page" : undefined}
@@ -392,7 +392,7 @@ export function Workspace() {
       <div className="ws-content" ref={content}>
       <main className="ws-main">
         <div className="ws-heading">
-          <h1>{view === "access" ? "SSH access" : "Guests"}</h1>
+          <h1>{view === "access" ? "SSH access" : "Sandboxes"}</h1>
           {view === "access" && runningCounter}
         </div>
           {view === "list" && (
@@ -400,8 +400,8 @@ export function Workspace() {
               <label className="ws-search">
                 <IconSearch />
                 <input
-                  aria-label="Search guests"
-                  placeholder="Search by guest or reference"
+                  aria-label="Search sandboxes"
+                  placeholder="Search by sandbox or reference"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
@@ -421,8 +421,8 @@ export function Workspace() {
                     ))}
                 </select>
               </label>
-              {guests.isPending ? <Skeleton layout="inline" label="Loading guest count" /> : <span>
-                {visible.length} {visible.length === 1 ? "guest" : "guests"}
+              {guests.isPending ? <Skeleton layout="inline" label="Loading sandbox count" /> : <span>
+                {visible.length} {visible.length === 1 ? "sandbox" : "sandboxes"}
               </span>}
               {runningCounter}
             </div>
@@ -437,7 +437,7 @@ export function Workspace() {
             <div>
               <IconKey size={30} />
               <h2>Connect with SSH</h2>
-              <p>Use the same SSH key to return to your guests.</p>
+              <p>Use the same SSH key to return to your sandboxes.</p>
             </div>
             <div>
               <label>Open your dashboard</label>
@@ -452,18 +452,18 @@ export function Workspace() {
               <table className="ws-table">
                 <thead>
                   <tr>
-                    <th>Guest</th>
+                    <th>Sandbox</th>
                     <th>Status</th>
                     <th>Reference</th>
                     <th>vCPUs</th>
                     <th>Memory</th>
-                    <th title="Reserved guest disk capacity">Disk reserved</th>
+                    <th title="Reserved sandbox disk capacity">Disk reserved</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {guests.isPending && (
-                    <tr><td colSpan={7}><Skeleton label="Loading your guests" /></td></tr>
+                    <tr><td colSpan={7}><Skeleton label="Loading your sandboxes" /></td></tr>
                   )}
                   {visible.map((g) => (
                     <tr key={g.key} id={"guest-" + g.key} tabIndex={-1} className={jumped === g.key ? "ws-jumped" : undefined}>
@@ -547,9 +547,9 @@ export function Workspace() {
               <section className="ws-guide">
                 <div>
                   <IconCube size={32} />
-                  <h2>No guests yet</h2>
+                  <h2>No sandboxes yet</h2>
                   <p>
-                    Connect with your SSH key to create your first guest. It
+                    Connect with your SSH key to create your first sandbox. It
                     will appear here when it starts.
                   </p>
                 </div>
@@ -559,7 +559,7 @@ export function Workspace() {
               </section>
             )}
             {ready && items.length > 0 && !visible.length && (
-              <p className="ws-note">No guests match your search.</p>
+              <p className="ws-note">No sandboxes match your search.</p>
             )}
           </>
         )}
@@ -567,7 +567,7 @@ export function Workspace() {
           <div
             className="ws-confirm"
             role="alertdialog"
-            aria-label={confirm + " guest"}
+            aria-label={confirm + " sandbox"}
           >
             <p>
               {confirm === "stop" ? "Stop" : "Restart"} {current.os}? Active
@@ -636,10 +636,10 @@ export function Workspace() {
               aria-hidden={t.id !== activeId}>
               {items.find(g => g.key === t.key)?.state === "running" ? (
                 <ShellConsole id={t.key} endpoint={api + "/guests/" + t.key + "/terminal"} />
-              ) : <div className="ws-note">This guest is unavailable.</div>}
+              ) : <div className="ws-note">This sandbox is unavailable.</div>}
             </div>
           ))}
-          {!tabs.length && <div className="ws-note">Select a running guest and choose Open terminal.</div>}
+          {!tabs.length && <div className="ws-note">Select a running sandbox and choose Open terminal.</div>}
         </div>
       </section>
       </div>
@@ -647,7 +647,7 @@ export function Workspace() {
         <span>
           <IconTerminal2 />
           workspace /{" "}
-          {view === "access" ? "ssh" : "guests"}
+          {view === "access" ? "ssh" : "sandboxes"}
         </span>
         <span>
           <i className={live ? "on" : ""} />

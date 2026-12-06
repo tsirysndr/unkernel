@@ -12,6 +12,7 @@ export function ShellConsole({
   id: string;
   endpoint?: string;
 }) {
+  const shellLabel = endpoint ? "Sandbox shell" : "Guest shell";
   const host = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -65,7 +66,7 @@ export function ShellConsole({
         else term.write(new Uint8Array(event.data));
       };
       socket.onerror = () => {
-        if (!closed) setMessage("Could not connect to the guest shell.");
+        if (!closed) setMessage(`Could not connect to the ${shellLabel.toLowerCase()}.`);
       };
       socket.onclose = () => {
         if (!closed) setMessage((previous) => previous || "Shell exited.");
@@ -79,11 +80,11 @@ export function ShellConsole({
       socket?.close();
       term.destroy();
     };
-  }, [id, endpoint, attempt]);
+  }, [id, endpoint, attempt, shellLabel]);
   return (
     <div className="console">
       {!loaded && !message && (
-        <Skeleton label="Opening guest shell" layout="console" />
+        <Skeleton label={`Opening ${shellLabel.toLowerCase()}`} layout="console" />
       )}
       {message && (
         <p role="status">
@@ -91,7 +92,7 @@ export function ShellConsole({
           <button onClick={() => setAttempt((n) => n + 1)}>Open shell</button>
         </p>
       )}
-      <div className="screen" aria-label="Guest shell" ref={host} />
+      <div className="screen" aria-label={shellLabel} ref={host} />
     </div>
   );
 }
