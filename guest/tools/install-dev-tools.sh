@@ -74,6 +74,10 @@ PY
 chmod 755 "$bin"/{rg,fzf,bun}
 ln -sfn bun "$bin/bunx"
 if [[ $platform != darwin ]]; then
+    herder_dir=herder-0.27.3-aarch64-unknown-linux-musl
+    release_file herder-sh/herder v0.27.3 "$herder_dir.tar.gz" 5bba540a6e8c68129804765f884a44b70150db74d65a5ee111feda26e6062e55
+    tar -xzOf "$archive" "$herder_dir/herder" > "$bin/herder"
+    chmod 755 "$bin/herder"
     release_file jdx/mise v2026.12.3 mise-v2026.12.3-linux-arm64-musl.tar.xz 6531c55e9d0959cb958a87bf3511a46ed91a9c9c0e4d56343c4f75e97935fda3
     tar -xJOf "$archive" mise/bin/mise > "$bin/mise"
     chmod 755 "$bin/mise"
