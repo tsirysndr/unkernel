@@ -285,10 +285,11 @@
   background: #141415;
   font-size: 14px;
 }
-.ws-actions .primary {
-  color: #111;
-  background: #eee;
-  border-color: #eee;
+.ws-actions .ws-guest-action {
+  inline-size: calc(13ch + 40px);
+  flex: none;
+  color: #eee;
+  background: #292929;
 }
 .ws-actions button:hover,
 .ws-nav button:hover {
