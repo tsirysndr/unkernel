@@ -33,18 +33,6 @@ sample() {
     awk -F '[: ]+' '/:/{gsub(/^ +/,"");if($1!="lo") print "NET",$1,$2,$10}' /proc/net/dev
     linux_processes | awk -F '\t' 'BEGIN{OFS=FS; while ((getline line < "/etc/passwd")>0){split(line,a,":"); users[a[3]]=a[1]}}{if($3 in users)$3=users[$3];print}'
   else
-    if [ "$os" = Darwin ]; then
-      top -l 2 -s 1 -n 0 | awk '/CPU usage:/{u=$3;s=$5;i=$7}END{if(i!="") print "PCT",u+0,s+0,0,i+0,0}'
-      vm_stat | awk -v p="$page" '/Pages free:|Pages speculative:/{f+=$NF+0}END{print "FREE",f*p}'
-    else
-      sysctl -n kern.cp_time | tr -cs '0-9' ' ' | awk 'NF>=5{print "CPU",$1+$2,$3+(NF==6?$4:0),$(NF-1),$NF,0}'
-      vmstat -s | awk -v p="$page" '
-        /pages free|free pages/{if(!found){print "FREE",$1*p;found=1}}
-        / pages wired( down)?$| wired pages$/{if(!wired++)print "PART wired",$1*p}
-        / pages active$| active pages$/{if (!active++ && $0 !~ /inactive/) print "PART active",$1*p}
-        / pages inactive$| inactive pages$/{if(!inactive++)print "PART inactive",$1*p}
-      '
-    fi
     case "$os" in
       Darwin) key=hw.memsize ;;
       NetBSD) key=hw.physmem64 ;;
@@ -52,6 +40,23 @@ sample() {
     esac
     total=$(sysctl -n "$key")
     printf 'TOTAL %s\n' "$total"
+    if [ "$os" = Darwin ]; then
+      top -l 2 -s 1 -n 0 | awk '/CPU usage:/{u=$3;s=$5;i=$7}END{if(i!="") print "PCT",u+0,s+0,0,i+0,0}'
+      vm_stat | awk -v p="$page" '/Pages free:|Pages speculative:/{f+=$NF+0}END{print "FREE",f*p}'
+    else
+      sysctl -n kern.cp_time | tr -cs '0-9' ' ' | awk 'NF>=5{print "CPU",$1+$2,$3+(NF==6?$4:0),$(NF-1),$NF,0}'
+      vmstat -s | awk -v p="$page" -v total="$total" -v os="$os" '
+        NF==3 && (($2=="pages" && $3=="free") || ($2=="free" && $3=="pages")) {
+          free_bytes=$1*p
+          if (os=="FreeBSD") {
+            if (p>0 && total>0 && free_bytes<=total) printf "MEM %.0f %.0f\n",total,total-free_bytes
+          } else print "FREE",free_bytes
+        }
+        / pages wired( down)?$| wired pages$/{if(!wired++)print "PART wired",$1*p}
+        / pages active$| active pages$/{if (!active++ && $0 !~ /inactive/) print "PART active",$1*p}
+        / pages inactive$| inactive pages$/{if(!inactive++)print "PART inactive",$1*p}
+      '
+    fi
     netstat -ibn | awk '/^Name/{for(i=1;i<=NF;i++){if($i=="Ibytes")rx=i;if($i=="Obytes")tx=i} next} rx&&tx&&$1!~/^lo[0-9]|\*$/&&$rx~/^[0-9]+$/&&$tx~/^[0-9]+$/&&!seen[$1]++{print "NET",$1,$rx,$tx}'
     ps -axww -o pid= -o user= -o pcpu= -o rss= -o stat= -o time= -o command= | awk -v sampler="$$" '{if($1==sampler){NF=6;print "PROC",$0,"[unkernel monitor]"}else print "PROC",$0}'
   fi
