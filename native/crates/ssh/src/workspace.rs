@@ -150,7 +150,7 @@ async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
             };
             let usage = usage?;
             Some(json!({
-                "key": key, "os": os, "state": usage["state"].as_str()?,
+                "key": key, "instance": usage["id"], "os": os, "state": usage["state"].as_str()?,
                 "cpus": usage["cpus"].as_u64(), "memory_mib": usage["memory_mib"].as_u64(),
                 "disk_bytes": usage["disk_bytes"].as_u64()
             }))
@@ -260,6 +260,72 @@ async fn herder(
     .await
     .map_err(|_| Code::BAD_GATEWAY)??;
     Ok(([("cache-control", "no-store")], Json(result)).into_response())
+}
+async fn remove_sandbox(
+    State(b): State<App>,
+    Path((id, key, instance)): Path<(String, String, String)>,
+    h: HeaderMap,
+) -> Api<Code> {
+    same_origin(&h)?;
+    let (fp, _) = owner(&b, &id, &h).await?;
+    let (worker, current) = machine(&b, &fp, &key).await?;
+    // Pin confirmation to this instance. A later SSH login can recreate the
+    // sandbox under the same owner key while a dashboard tab is still open.
+    if instance.len() != 64
+        || !instance.bytes().all(|c| c.is_ascii_hexdigit())
+        || current["id"].as_str() != Some(instance.as_str())
+    {
+        return Err(Code::CONFLICT);
+    }
+    let url = worker
+        .api
+        .join(&format!("/v1/machines/{instance}"))
+        .map_err(|_| Code::BAD_GATEWAY)?;
+    tokio::task::spawn_blocking(move || {
+        let auth = format!("Bearer {}", worker.token);
+        if matches!(current["state"].as_str(), Some("running" | "paused")) {
+            let r = worker
+                .http
+                .post(format!("{url}/stop"))
+                .header("Authorization", &auth)
+                .send_empty()
+                .map_err(|_| Code::BAD_GATEWAY)?;
+            if !r.status().is_success() {
+                return Err(Code::from_u16(r.status().as_u16()).unwrap_or(Code::BAD_GATEWAY));
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let r = worker
+                .http
+                .delete(url.as_str())
+                .header("Authorization", &auth)
+                .call()
+                .map_err(|_| Code::BAD_GATEWAY)?;
+            if r.status().is_success() {
+                return Ok(Code::NO_CONTENT);
+            }
+            if r.status().as_u16() != 409 || std::time::Instant::now() >= deadline {
+                return Err(Code::from_u16(r.status().as_u16()).unwrap_or(Code::BAD_GATEWAY));
+            }
+            let mut status = worker
+                .http
+                .get(url.as_str())
+                .header("Authorization", &auth)
+                .call()
+                .map_err(|_| Code::BAD_GATEWAY)?;
+            let state: Value = status
+                .body_mut()
+                .read_json()
+                .map_err(|_| Code::BAD_GATEWAY)?;
+            if state["state"] != "stopping" && state["state"] != "exited" {
+                return Err(Code::CONFLICT);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    })
+    .await
+    .map_err(|_| Code::BAD_GATEWAY)?
 }
 async fn action(
     State(b): State<App>,
@@ -464,6 +530,10 @@ pub(super) fn routes(b: App) -> Router {
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))
         .route("/v1/workspaces/{id}/guests/{key}/herder", post(herder))
+        .route(
+            "/v1/workspaces/{id}/guests/{key}/instances/{instance}",
+            axum::routing::delete(remove_sandbox),
+        )
         .route("/v1/workspaces/{id}/guests/{key}/monitor", get(monitor))
         .route("/v1/workspaces/{id}/guests/{key}/terminal", get(terminal))
         .route("/v1/workspaces/{id}/guests/{key}/{op}", post(action))
