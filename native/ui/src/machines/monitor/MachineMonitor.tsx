@@ -121,6 +121,9 @@ export function MachineMonitor({
           data?.system ?? os,
           data?.host,
           data?.uptime,
+          data && Date.now() - data.now > 10_000
+            ? "Last measured " + new Date(data.now).toLocaleTimeString()
+            : undefined,
         ]
           .filter(Boolean)
           .join(" · ")}

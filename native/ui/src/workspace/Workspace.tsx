@@ -30,7 +30,7 @@ import {
   IconArrowUpRight,
 } from "@tabler/icons-react";
 import { Skeleton } from "../shared/Skeleton";
-import { cancelWarmMonitor, warmMonitor } from "../machines/monitor/connection";
+import { cancelWarmMonitor, forgetMonitor, warmMonitor } from "../machines/monitor/connection";
 import { MachineMonitor } from "../machines/monitor/MachineMonitor";
 import { HerderSetup } from "./HerderSetup";
 import { GuestLogo } from "./GuestLogo";
@@ -322,6 +322,11 @@ export function Workspace() {
     if (page > pages) setPage(pages);
   }, [page, pages]);
   useEffect(() => cancelWarmMonitor, []);
+  useEffect(() => {
+    for (const g of guests.data ?? []) {
+      if (g.state !== "running") forgetMonitor(api + "/guests/" + g.key + "/monitor");
+    }
+  }, [guests.data]);
   const firstRunning = pageItems.find(g => g.state === "running");
   const warmKey = firstRunning?.key;
   const warmInstance = firstRunning?.instance;
@@ -332,6 +337,21 @@ export function Workspace() {
     }, 600);
     return () => clearTimeout(timer);
   }, [ready, monitorKey, warmKey, warmInstance, view]);
+  const xnu = pageItems.find(g => g.os.toLowerCase() === "xnu" && g.state === "running");
+  useEffect(() => {
+    if (!ready || !xnu?.instance || monitorKey || view !== "list") return;
+    const id = xnu.instance, endpoint = api + "/guests/" + xnu.key + "/monitor";
+    const prepare = () => {
+      if (document.visibilityState === "visible") warmMonitor(id, endpoint, true);
+    };
+    prepare();
+    const timer = setInterval(prepare, 75_000);
+    document.addEventListener("visibilitychange", prepare);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", prepare);
+    };
+  }, [ready, xnu?.instance, xnu?.key, monitorKey, view]);
   const count = items.filter((g) => g.state === "running").length;
   function open(g: Guest, newTab = false) {
     select(g.key);
