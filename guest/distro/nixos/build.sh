@@ -46,7 +46,7 @@ ln -sfn /run/wrappers/bin/sudo "$stage/usr/bin/sudo"
 shell=$(readlink "$stage/bin/bash")
 loader=$(patchelf --print-interpreter "$stage$shell")
 test -f "$stage$loader"
-patchelf --set-interpreter "$loader" --set-rpath "${loader%/*}" "$stage/usr/local/bin/rex"
+patchelf --set-interpreter "$loader" --set-rpath "${loader%/*}" "$stage/usr/local/libexec/rex-linux"
 patchelf --set-interpreter "$loader" --set-rpath "${loader%/*}" "$stage/usr/local/bin/bun"
 install_common "$stage" bash
 chmod 700 "$stage/home/user"

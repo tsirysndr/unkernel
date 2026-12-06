@@ -47,5 +47,8 @@ if [[ $target == freebsd-arm64 ]]; then
     mv "$tmp" "$dest/usr/local/libexec/rex"
     install -m 755 "$root/guest/tools/rex-freebsd.sh" "$dest/usr/local/bin/rex"
 else
-    mv "$tmp" "$dest/usr/local/bin/rex"
+    need_zig
+    install -d "$dest/usr/local/libexec"
+    mv "$tmp" "$dest/usr/local/libexec/rex-linux"
+    "$zig" cc -target aarch64-linux-musl -static -Os -s -pthread "$root/guest/src/rex-linux.c" -o "$dest/usr/local/bin/rex"
 fi
