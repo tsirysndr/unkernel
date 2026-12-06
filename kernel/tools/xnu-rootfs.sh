@@ -233,19 +233,11 @@ if [[ -o interactive ]]; then
     eval "$(/usr/local/bin/zoxide init zsh)"
 fi
 ZSHRC
-# neofetch, from this Mac's Homebrew (brew install neofetch: a script in its
-# Cellar and the bin link), run when an interactive zsh starts (/etc/zshrc).
+# Install neofetch for on-demand use without delaying guest console logins.
 if [ -d /opt/homebrew/Cellar/neofetch ] && [ -d "$mnt/opt/homebrew" ]; then
 	mkdir -p "$mnt/opt/homebrew/Cellar" "$mnt/opt/homebrew/bin"
 	cp -Rp /opt/homebrew/Cellar/neofetch "$mnt/opt/homebrew/Cellar/"
 	cp -RP /opt/homebrew/bin/neofetch "$mnt/opt/homebrew/bin/"
-	cat >> "$mnt/private/etc/zshrc" <<'ZSHRC'
-
-# neofetch at the start of an interactive shell (kernel/tools/xnu-rootfs.sh).
-if [[ -o interactive ]] && [ -x /opt/homebrew/bin/neofetch ]; then
-	/opt/homebrew/bin/neofetch
-fi
-ZSHRC
 fi
 # Homebrew stays the default user's (brew refuses to run as root).
 python3 -I - "$mnt" "$man" <<'PY'
