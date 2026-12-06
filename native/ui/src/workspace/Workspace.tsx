@@ -27,6 +27,7 @@ import {
 } from "@tabler/icons-react";
 import { Skeleton } from "../shared/Skeleton";
 import { MachineMonitor } from "../machines/monitor/MachineMonitor";
+import { HerderSetup } from "./HerderSetup";
 import { GuestLogo } from "./GuestLogo";
 import { ShellConsole } from "../console/ShellConsole";
 import "./workspace.css";
@@ -140,6 +141,7 @@ export function Workspace() {
   const client = useQueryClient();
   const [selected, select] = useAtom(selectedAtom);
   const [tabs, setTabs] = useState<{ id: number; key: string; os: string }[]>([]);
+  const [herderGuest, setHerderGuest] = useState<Guest | null>(null);
   const [monitorKey, setMonitorKey] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<number | null>(null);
   const nextTab = useRef(1);
@@ -360,6 +362,7 @@ export function Workspace() {
             aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)}><IconLayoutBottombar /></button>
         </div>
       </header>
+      {herderGuest && <HerderSetup os={herderGuest.os} endpoint={api + "/guests/" + herderGuest.key + "/terminal"} close={() => setHerderGuest(null)} />}
       {monitored?.state === "running" && (
         <MachineMonitor machine={{ id: monitored.key, name: monitored.os, metadata: { os: monitored.os, cpus: monitored.cpus } }}
           endpoint={api + "/guests/" + monitored.key + "/monitor"} close={() => setMonitorKey(null)} />
@@ -524,6 +527,10 @@ export function Workspace() {
                               <IconPlayerPlay />
                               Start
                             </button>
+                          )}
+                          {["alpine", "debian", "fedora", "alma", "rocky", "arch", "gentoo", "slackware", "ubuntu", "opensuse", "nixos", "codex", "claude", "opencode", "kiro", "hermes", "openclaw"].includes(g.os) && (
+                            <button disabled={g.state !== "running"} onClick={() => setHerderGuest(g)}
+                              title={"Set up Herder for " + g.os} aria-label={"Set up Herder for " + g.os}>Herder</button>
                           )}
                           <button aria-label={"Monitor " + g.os} title={"Monitor " + g.os}
                             disabled={g.state !== "running"} onClick={() => setMonitorKey(g.key)}>
