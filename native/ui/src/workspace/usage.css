@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+.ws-usage { padding: 24px clamp(14px,3vw,40px) 40px; }
+.usage-range { display: inline-flex; position: relative; max-width: 100%; }
+.usage-range > button { border: 1px solid var(--ws-line); padding: 8px; display: flex; gap: 8px; align-items: center; }
+.usage-range > button + button { border-left: 0; }
+.usage-trigger { anchor-name: --usage-trigger; }
+.usage-range small, .ws-usage footer, .usage-chart header span { color: var(--ws-muted); font-size: 13px; }
+.usage-picker { position: fixed; inset: auto; top: anchor(bottom); left: clamp(8px, anchor(left), calc(100vw - 510px)); position-anchor: --usage-trigger; margin: 6px 0; padding: 0; color: #eee; background: #101112; border: 1px solid #3d3e40; box-shadow: 0 14px 48px #0009; max-width: calc(100vw - 16px); max-height: 76dvh; overflow: auto; color-scheme: dark; }
+@supports not (top: anchor(bottom)) { .usage-picker { inset: 50% auto auto 50%; transform: translate(-50%,-50%); width: min(490px,94vw); } }
+.usage-picker form { display: grid; grid-template-columns: minmax(0,1.6fr) minmax(114px,1fr); }
+.usage-fields, .usage-presets { display: flex; flex-direction: column; gap: 8px; padding: 18px; }
+.usage-picker h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; font-weight: normal; margin: 0 0 7px; color: #aaa; }
+.usage-fields h3 { display: flex; justify-content: space-between; }
+.usage-fields label { display: grid; gap: 5px; margin-bottom: 7px; color: #bbb; }
+.usage-fields input { color-scheme: dark; color: #eee; background: #090909; border: 1px solid #363636; padding: 8px; min-width: 0; width: 100%; }
+.usage-fields .usage-apply { padding: 7px 12px; background: #dedede; color: #111; margin-top: auto; }
+.usage-presets { border-left: 1px solid var(--ws-line); gap: 1px; }
+.usage-presets button { text-align: left; display: flex; align-items: center; justify-content: space-between; padding: 4px 6px; }
+.usage-presets button:hover, .usage-presets button[aria-pressed=true], .usage-range > button:hover:enabled { background: #252527; }
+.usage-chart { margin-top: 30px; padding: 18px 0; border-top: 1px solid var(--ws-line); }
+.usage-chart header, .usage-chart footer { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.usage-chart h2 { margin: 0; font-size: 17px; font-weight: 500; }
+.usage-chart strong { display: block; font-size: 32px; margin: 4px 0 18px; }
+.usage-plot { height: 120px; position: relative; display: flex; align-items: end; gap: 1px; border-bottom: 1px solid #515155; background: repeating-linear-gradient(to top,transparent 0,transparent calc(33.33% - 1px),#242427 calc(33.33% - 1px),#242427 33.33%); }
+.usage-scale { position: absolute; top: 2px; left: 0; font-size: 11px; color: #999; }
+.usage-plot i { flex: 1; min-width: 0; background: #95b5b0; max-width: 100%; }
+.usage-plot i[data-active=true] { background: #8bf1de; }
+.usage-chart footer { margin-top: 5px; flex-wrap: wrap; }
+.ws-usage details { border-top: 1px solid var(--ws-line); padding-top: 15px; }
+.ws-usage summary { cursor: pointer; }
+.ws-usage table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.ws-usage td,.ws-usage th { text-align: right; padding: 6px; border-bottom: 1px solid var(--ws-line); }
+.ws-usage :is(td,th):first-child { text-align: left; }
+@media(max-width:600px) { .usage-picker { left:8px; right:8px; } .usage-fields,.usage-presets { padding:10px; } .usage-range > button { font-size:13px; gap:3px; padding:6px; } .usage-trigger > svg:first-child { display:none; } }
