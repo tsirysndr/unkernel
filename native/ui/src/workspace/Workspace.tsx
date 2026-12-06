@@ -142,19 +142,19 @@ function GuestPicker({ items, loading, jump, close }: {
     </dialog>
   );
 }
-function DeleteSandbox({ guest, pending, error, cancel, confirm }: {
-  guest: Guest; pending: boolean; error?: string; cancel: () => void; confirm: () => void;
+function SandboxConfirmation({ operation, guest, pending, error, cancel, confirm }: {
+  operation: "Stop" | "Delete"; guest: Guest; pending: boolean; error?: string; cancel: () => void; confirm: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog ref={dialog} className="ws-picker ws-delete" aria-labelledby="delete-title"
-    aria-describedby="delete-description" onCancel={event => { event.preventDefault(); if (!pending) cancel(); }}>
-    <h2 id="delete-title">Delete {guest.os} sandbox?</h2>
-    <p id="delete-description">This removes sandbox <code>{guest.instance?.slice(0, 12)}</code> from your workspace and ends any active sessions.
-      Your private disk is kept. Connecting again with the same SSH key creates a new sandbox using that disk.</p>
+  return <dialog ref={dialog} className="ws-picker ws-delete" aria-labelledby="confirmation-title"
+    aria-describedby="confirmation-description" onCancel={event => { event.preventDefault(); if (!pending) cancel(); }}>
+    <h2 id="confirmation-title">{operation} {guest.os} sandbox?</h2>
+    <p id="confirmation-description">{operation === "Stop" ? "Active sessions will disconnect. You can start this sandbox again from the dashboard." : <>This removes sandbox <code>{guest.instance?.slice(0, 12)}</code> from your workspace and ends any active sessions.
+      Your private disk is kept. Connecting again with the same SSH key creates a new sandbox using that disk.</>}</p>
     {error && <p role="alert" className="ws-error">{error}</p>}
     <div className="ws-actions"><button autoFocus disabled={pending} onClick={cancel}>Cancel</button>
-      <button className="ws-destructive" disabled={pending} onClick={confirm}>{pending ? "Deleting…" : "Delete sandbox"}</button></div>
+      <button className="ws-destructive" disabled={pending} onClick={confirm}>{pending ? (operation === "Stop" ? "Stopping…" : "Deleting…") : operation + " sandbox"}</button></div>
   </dialog>;
 }
 export function Workspace() {
@@ -194,7 +194,8 @@ export function Workspace() {
     setPanelSize(Math.min(80, Math.max(20, Math.round(percent))));
   }
   const [live, setLive] = useState(false);
-  const [confirm, setConfirm] = useState<Operation | null>(null);
+  const [stopping, setStopping] = useState<Guest | null>(null);
+  const [confirm, setConfirm] = useState<"restart" | null>(null);
   const guests = useQuery<Guest[]>({
     queryKey: listKey,
     queryFn: async () => {
@@ -229,6 +230,7 @@ export function Workspace() {
       await request("/guests/" + key + "/" + op, { method: "POST" });
     },
     onSuccess: async () => {
+      setStopping(null);
       setConfirm(null);
       await client.invalidateQueries({ queryKey: listKey });
     },
@@ -330,6 +332,7 @@ export function Workspace() {
     select(g.key);
     action.reset();
     if (op === "start") action.mutate({ key: g.key, op });
+    else if (op === "stop") { setConfirm(null); setStopping(g); }
     else setConfirm(op);
   }
   async function copy(value: string) {
@@ -406,7 +409,10 @@ export function Workspace() {
             aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)}><IconLayoutBottombar /></button>
         </div>
       </header>
-      {deleting && <DeleteSandbox guest={deleting} pending={removal.isPending} error={removal.error?.message}
+      {stopping && items.some(g => g.key === stopping.key && g.instance === stopping.instance) &&
+        <SandboxConfirmation operation="Stop" guest={stopping} pending={action.isPending} error={action.error?.message}
+          cancel={() => { setStopping(null); action.reset(); }} confirm={() => action.mutate({ key: stopping.key, op: "stop" })} />}
+      {deleting && <SandboxConfirmation operation="Delete" guest={deleting} pending={removal.isPending} error={removal.error?.message}
         cancel={() => setDeleting(null)} confirm={() => removal.mutate(deleting)} />}
       {herderGuest && <HerderSetup os={herderGuest.os} endpoint={api + "/guests/" + herderGuest.key + "/herder"} close={() => setHerderGuest(null)} />}
       {monitored?.state === "running" && (
@@ -629,7 +635,7 @@ export function Workspace() {
             aria-label={confirm + " sandbox"}
           >
             <p>
-              {confirm === "stop" ? "Stop" : "Restart"} {current.os}? Active
+              Restart {current.os}? Active
               sessions will disconnect.
             </p>
             <button
@@ -641,7 +647,7 @@ export function Workspace() {
             <button onClick={() => setConfirm(null)}>Cancel</button>
           </div>
         )}
-        {action.error && (
+        {action.error && !stopping && (
           <p className="ws-error" role="alert">
             {action.error.message}
           </p>
