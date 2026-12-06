@@ -488,6 +488,19 @@ checks. Workers lists registered identities and assigned keys. While the dashboa
 vCPUs, memory and disk space and streams the results to the dashboard. Placements and Logs
 show up to 100 recent records and support SSH fingerprint prefix searches. In Logs, filter by event type or search the displayed text.
 
+## Personal guest dashboard
+
+Run `ssh ui@ssh.tsiry-sandratraina.com` and open the printed HTTPS link. Each link
+can be redeemed once within ten minutes. Its browser session lasts eight hours.
+The dashboard lists guests owned by the authenticated SSH key, streams state
+changes over SSE, and opens an independent wterm terminal. Stop and restart
+disconnect active sessions on the selected guest.
+
+To enable this login, set `UNKERNEL_WORKSPACE_ORIGIN` to the public HTTPS origin
+on the public gateway and the gateway serving `admin-listen`. Both services use
+the same gateway database. The example Caddyfile serves the React bundle for
+workspace links and proxies the workspace API to the loopback listener.
+
 ## Embedded machine console
 
 Run `target/release/unkernel serve` and open `http://127.0.0.1:7781/`.

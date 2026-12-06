@@ -5,7 +5,13 @@ import { useEffect, useRef, useState } from "react";
 import { WTerm } from "@wterm/dom";
 import { store, tokenAtom } from "../shared/client";
 
-export function ShellConsole({ id }: { id: string }) {
+export function ShellConsole({
+  id,
+  endpoint,
+}: {
+  id: string;
+  endpoint?: string;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -33,7 +39,10 @@ export function ShellConsole({ id }: { id: string }) {
     async function open() {
       await term.init();
       if (closed) return;
-      const url = new URL(`/v1/machines/${id}/terminals`, location.href);
+      const url = new URL(
+        endpoint ?? `/v1/machines/${id}/terminals`,
+        location.href,
+      );
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       url.search = new URLSearchParams({
         cols: String(term.cols),
@@ -43,12 +52,16 @@ export function ShellConsole({ id }: { id: string }) {
         .replaceAll("+", "-")
         .replaceAll("/", "_")
         .replace(/=+$/, "");
-      socket = new WebSocket(url, ["kwtty", "bearer." + bearer]);
+      socket = new WebSocket(
+        url,
+        endpoint ? ["kwtty"] : ["kwtty", "bearer." + bearer],
+      );
       socket.binaryType = "arraybuffer";
       socket.onmessage = (event) => {
         if (closed) return;
         setLoaded(true);
-        if (typeof event.data === "string") setMessage(event.data);
+        if (typeof event.data === "string")
+          setMessage(event.data === "ready" ? "" : event.data);
         else term.write(new Uint8Array(event.data));
       };
       socket.onerror = () => {
@@ -66,7 +79,7 @@ export function ShellConsole({ id }: { id: string }) {
       socket?.close();
       term.destroy();
     };
-  }, [id, attempt]);
+  }, [id, endpoint, attempt]);
   return (
     <div className="console">
       {!loaded && !message && (
