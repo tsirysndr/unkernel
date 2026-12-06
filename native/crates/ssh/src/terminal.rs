@@ -80,7 +80,7 @@ impl Backend {
         })
         .await?
     }
-    fn claim(&self, key: &str) -> Result<String> {
+    pub(super) fn claim(&self, key: &str) -> Result<String> {
         let url = self.api.join(&format!("/v1/ssh-machines/{key}"))?;
         let mut request = self
             .http

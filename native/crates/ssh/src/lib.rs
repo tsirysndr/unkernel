@@ -5,6 +5,7 @@ mod admin_resources;
 mod cluster;
 mod relocation;
 mod rex_boot;
+mod workspace;
 pub use cluster::Join;
 mod config;
 mod coordinator;
@@ -336,6 +337,7 @@ async fn accept(
         });
         let trace = Arc::new(state.connection(peer));
         let handler = Client {
+            workspace_login: false,
             preauth: Some(Preauth {
                 _permit: permit,
                 timer,
@@ -379,6 +381,7 @@ impl Drop for Preauth {
     }
 }
 struct Client {
+    workspace_login: bool,
     preauth: Option<Preauth>,
     username_profiles: Option<Profiles>,
     trace: Arc<Connection>,
@@ -443,6 +446,7 @@ impl Client {
             size,
             color_terminal,
         } = pending;
+        let workspace_login = self.workspace_login;
         let channel_admission = self.channel_admission.clone();
         let trace = self.trace.clone();
         let id = ch.id();
@@ -465,6 +469,12 @@ impl Client {
                         channel_admission.get_or_try_init(admit).await?;
                     } else {
                         admit().await?;
+                    }
+                    if workspace_login {
+                        ensure!(operation.is_none(), "use an interactive SSH session for the dashboard");
+                        let link = workspace::issue(&backend, &key).await?;
+                        ch.data_bytes(format!("\r\nOpen your private guest dashboard in a browser. This link expires in 10 minutes.\r\n\r\n{link}\r\n\r\n").into_bytes()).await?;
+                        return Ok(0);
                     }
                     if let Some(op) = operation {
                         return rex_boot::serve(
@@ -579,6 +589,7 @@ impl server::Handler for Client {
         {
             self.backend = profile.clone();
         }
+        self.workspace_login = username == "ui" && workspace::origin().is_some();
         let fp = key.public_key.fingerprint(HashAlg::Sha256);
         let fingerprint: String = fp.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
         self.trace
@@ -675,7 +686,8 @@ impl server::Handler for Client {
         let Ok(port) = u16::try_from(port) else {
             return Ok(());
         };
-        if port == 0
+        if self.workspace_login
+            || port == 0
             || !(host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
             || !self.channel_available()
         {

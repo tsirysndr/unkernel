@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+use super::Backend;
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State, WebSocketUpgrade, ws::Message},
+    http::{HeaderMap, StatusCode as Code},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
+    routing::{get, post},
+};
+use futures_util::{SinkExt, StreamExt, stream};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{convert::Infallible, sync::Arc, time::Duration};
+use tokio_tungstenite::tungstenite::{Message as Frame, client::IntoClientRequest};
+
+type App = Arc<Backend>;
+type Api<T> = Result<T, Code>;
+
+pub(super) fn origin() -> Option<String> {
+    let url = url::Url::parse(&std::env::var("UNKERNEL_WORKSPACE_ORIGIN").ok()?).ok()?;
+    (url.scheme() == "https"
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.origin().ascii_serialization())
+}
+fn secret() -> String {
+    format!(
+        "{:032x}{:032x}",
+        rand::random::<u128>(),
+        rand::random::<u128>()
+    )
+}
+fn hash(value: &str) -> Vec<u8> {
+    Sha256::digest(value.as_bytes()).to_vec()
+}
+pub(super) async fn issue(b: &Backend, fp: &str) -> anyhow::Result<String> {
+    let db = b.state.db()?;
+    let origin = origin().ok_or_else(|| anyhow::anyhow!("dashboard is disabled"))?;
+    let id = format!("{:032x}", rand::random::<u128>());
+    let ticket = secret();
+    let mut tx = db.begin().await?;
+    sqlx::query("DELETE FROM ssh_workspaces WHERE expires<=unixepoch()")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO ssh_workspaces(id,fingerprint,ticket,expires) VALUES(?,?,?,unixepoch()+600)",
+    )
+    .bind(&id)
+    .bind(fp)
+    .bind(hash(&ticket))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(format!("{origin}/{id}#key={ticket}"))
+}
+fn db(b: &Backend) -> Api<&sqlx::SqlitePool> {
+    b.state.db().map_err(|_| Code::SERVICE_UNAVAILABLE)
+}
+fn same_origin(h: &HeaderMap) -> Api<()> {
+    if let Some(expected) = origin()
+        && h.get("origin").and_then(|v| v.to_str().ok()) == Some(&expected)
+    {
+        Ok(())
+    } else {
+        Err(Code::FORBIDDEN)
+    }
+}
+async fn exchange(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api<Response> {
+    same_origin(&h)?;
+    let ticket = h
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or(Code::UNAUTHORIZED)?;
+    let token = secret();
+    let n=sqlx::query("UPDATE ssh_workspaces SET ticket=NULL,session=?,expires=unixepoch()+28800 WHERE id=? AND ticket=? AND expires>unixepoch()")
+        .bind(hash(&token)).bind(&id).bind(hash(ticket)).execute(db(&b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.rows_affected();
+    if n != 1 {
+        return Err(Code::UNAUTHORIZED);
+    }
+    Ok((Code::NO_CONTENT,[("set-cookie",format!("workspace={token}; Path=/v1/workspaces/{id}/; Secure; HttpOnly; SameSite=Strict; Max-Age=28800")),("cache-control","no-store".into())]).into_response())
+}
+async fn owner(b: &Backend, id: &str, h: &HeaderMap) -> Api<(String, u64)> {
+    let token = h
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.split(';')
+                .find_map(|v| v.trim().strip_prefix("workspace="))
+        })
+        .ok_or(Code::UNAUTHORIZED)?;
+    let (fp,ttl):(String,i64)=sqlx::query_as("SELECT fingerprint,expires-unixepoch() FROM ssh_workspaces WHERE id=? AND session=? AND expires>unixepoch()")
+        .bind(id).bind(hash(token)).fetch_optional(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.ok_or(Code::UNAUTHORIZED)?;
+    Ok((fp, ttl as u64))
+}
+// Legacy default guests use the fingerprint itself as their owner.
+async fn accounts(b: &Backend, fp: &str) -> Api<Vec<(String, String)>> {
+    sqlx::query_as("SELECT p.fingerprint,coalesce(g.guest,?) FROM ssh_placements p LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint WHERE coalesce(g.fingerprint,p.fingerprint)=? ORDER BY 2")
+        .bind(b.quota["guest"].as_str().unwrap_or("alpine")).bind(fp).fetch_all(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)
+}
+async fn usage(b: App, key: String) -> Api<Value> {
+    tokio::task::spawn_blocking(move || {
+        let url = b
+            .api
+            .join(&format!("/v1/ssh-machines/{key}"))
+            .map_err(|_| Code::BAD_GATEWAY)?;
+        let mut r = b
+            .http
+            .get(url.as_str())
+            .header("Authorization", format!("Bearer {}", b.token))
+            .call()
+            .map_err(|_| Code::BAD_GATEWAY)?;
+        if r.status().as_u16() == 404 {
+            return Err(Code::NOT_FOUND);
+        }
+        if !r.status().is_success() {
+            return Err(Code::BAD_GATEWAY);
+        }
+        r.body_mut().read_json().map_err(|_| Code::BAD_GATEWAY)
+    })
+    .await
+    .map_err(|_| Code::BAD_GATEWAY)?
+}
+async fn worker_for(b: &App, key: &str, os: &str) -> Api<App> {
+    let mut profile = (**b).clone();
+    profile.quota["guest"] = json!(os);
+    Arc::new(profile)
+        .assigned(key)
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        .ok_or(Code::NOT_FOUND)
+}
+async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
+    let entries = accounts(b, fp).await?;
+    Ok(stream::iter(entries)
+        .map(|(key, os)| async move {
+            let state = match worker_for(b, &key, &os).await {
+                Ok(worker) => match usage(worker, key.clone()).await {
+                    Ok(v) => v["state"].as_str().map(str::to_owned),
+                    Err(Code::NOT_FOUND) => None,
+                    Err(_) => Some("unavailable".into()),
+                },
+                _ => Some("unavailable".into()),
+            };
+            state.map(|s| json!({"key":key,"os":os,"state":s}))
+        })
+        .buffered(6)
+        .filter_map(|v| async move { v })
+        .collect()
+        .await)
+}
+async fn list(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api<Response> {
+    let (fp, _) = owner(&b, &id, &h).await?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(inventory(&b, &fp).await?),
+    )
+        .into_response())
+}
+async fn events(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api<Response> {
+    let (fp, ttl) = owner(&b, &id, &h).await?;
+    let until = tokio::time::Instant::now() + Duration::from_secs(ttl);
+    let output = stream::unfold((b, fp, None), move |(b, fp, previous)| async move {
+        let mut previous: Option<Vec<Value>> = previous;
+        loop {
+            if previous.is_some() {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            let next = tokio::time::timeout_at(until, inventory(&b, &fp))
+                .await
+                .ok()?
+                .ok()?;
+            if previous.as_ref() != Some(&next) {
+                let event = Event::default().event("guests").json_data(&next).ok()?;
+                previous = Some(next);
+                return Some((Ok::<_, Infallible>(event), (b, fp, previous)));
+            }
+        }
+    });
+    Ok(Sse::new(output)
+        .keep_alive(KeepAlive::default())
+        .into_response())
+}
+async fn machine(b: &App, fp: &str, key: &str) -> Api<(App, Value)> {
+    let (_, os) = accounts(b, fp)
+        .await?
+        .into_iter()
+        .find(|(owner, _)| owner == key)
+        .ok_or(Code::NOT_FOUND)?;
+    let worker = worker_for(b, key, &os).await?;
+    let current = usage(worker.clone(), key.to_owned()).await?;
+    Ok((worker, current))
+}
+async fn claimed_id(worker: App, key: String) -> Api<String> {
+    tokio::task::spawn_blocking(move || worker.claim(&key))
+        .await
+        .map_err(|_| Code::BAD_GATEWAY)?
+        .map_err(|_| Code::CONFLICT)
+}
+async fn machine_id(worker: &App, key: &str, v: &Value) -> Api<String> {
+    // Older workers return the canonical machine ID only on authenticated
+    // account connect. Never accept a machine ID supplied by the browser.
+    let id = match v["id"].as_str() {
+        Some(id) => id.to_owned(),
+        None if v["state"] == "running" => claimed_id(worker.clone(), key.to_owned()).await?,
+        _ => return Err(Code::CONFLICT),
+    };
+    if id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Code::BAD_GATEWAY);
+    }
+    Ok(id)
+}
+async fn action(
+    State(b): State<App>,
+    Path((id, key, op)): Path<(String, String, String)>,
+    h: HeaderMap,
+) -> Api<Code> {
+    same_origin(&h)?;
+    let (fp, _) = owner(&b, &id, &h).await?;
+    if !matches!(op.as_str(), "start" | "stop" | "restart") {
+        return Err(Code::NOT_FOUND);
+    }
+    let (worker, current) = machine(&b, &fp, &key).await?;
+    if op != "stop" && current["remaining_seconds"].as_i64().unwrap_or(0) <= 0 {
+        return Err(Code::FORBIDDEN);
+    }
+    if current["state"].is_null() {
+        return Err(Code::NOT_FOUND);
+    }
+    if op == "start" || (op == "restart" && current["state"] == "exited") {
+        // SSH account connect applies the worker's capacity and relocation checks.
+        claimed_id(worker, key).await?;
+        return Ok(Code::NO_CONTENT);
+    }
+    let url = worker
+        .api
+        .join(&format!(
+            "/v1/machines/{}/{op}",
+            machine_id(&worker, &key, &current).await?
+        ))
+        .map_err(|_| Code::BAD_GATEWAY)?;
+    tokio::task::spawn_blocking(move || {
+        let r = worker
+            .http
+            .post(url.as_str())
+            .header("Authorization", format!("Bearer {}", worker.token))
+            .send_empty()
+            .map_err(|_| Code::BAD_GATEWAY)?;
+        if r.status().is_success() {
+            Ok(Code::NO_CONTENT)
+        } else {
+            Err(Code::from_u16(r.status().as_u16()).unwrap_or(Code::BAD_GATEWAY))
+        }
+    })
+    .await
+    .map_err(|_| Code::BAD_GATEWAY)?
+}
+#[derive(Deserialize)]
+struct Size {
+    rows: u16,
+    cols: u16,
+}
+async fn terminal(
+    State(b): State<App>,
+    Path((id, key)): Path<(String, String)>,
+    Query(size): Query<Size>,
+    h: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Api<Response> {
+    same_origin(&h)?;
+    let (fp, ttl) = owner(&b, &id, &h).await?;
+    let (worker, current) = machine(&b, &fp, &key).await?;
+    if current["state"] != "running" {
+        return Err(Code::CONFLICT);
+    }
+    let mut url = worker
+        .api
+        .join(&format!(
+            "/v1/machines/{}/terminals?rows={}&cols={}",
+            machine_id(&worker, &key, &current).await?,
+            size.rows.clamp(1, 500),
+            size.cols.clamp(1, 1000)
+        ))
+        .map_err(|_| Code::BAD_GATEWAY)?;
+    url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+        .map_err(|_| Code::BAD_GATEWAY)?;
+    let mut req = url
+        .as_str()
+        .into_client_request()
+        .map_err(|_| Code::BAD_GATEWAY)?;
+    req.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {}", worker.token)
+            .parse()
+            .map_err(|_| Code::BAD_GATEWAY)?,
+    );
+    let (mut upstream, _) = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio_tungstenite::connect_async(req),
+    )
+    .await
+    .map_err(|_| Code::GATEWAY_TIMEOUT)?
+    .map_err(|_| Code::BAD_GATEWAY)?;
+    Ok(ws.protocols(["kwtty"]).max_message_size(65536).on_upgrade(move|mut browser|async move{
+        let relay=async{
+            loop{tokio::select!{
+                msg=browser.next()=>match msg{
+                    Some(Ok(Message::Binary(v)))=>upstream.send(Frame::Binary(v)).await.ok()?,
+                    Some(Ok(Message::Text(v)))=>upstream.send(Frame::Text(v.to_string().into())).await.ok()?,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_)))=>continue,_=>break,
+                },
+                msg=upstream.next()=>match msg{
+                    Some(Ok(Frame::Binary(v)))=>browser.send(Message::Binary(v)).await.ok()?,
+                    Some(Ok(Frame::Text(v)))=>browser.send(Message::Text(v.to_string().into())).await.ok()?,
+                    Some(Ok(Frame::Ping(_) | Frame::Pong(_)))=>continue,_=>break,
+                }
+            }}
+            Some(())
+        };
+        let _=tokio::time::timeout(Duration::from_secs(ttl),relay).await;
+    }))
+}
+pub(super) fn routes(b: App) -> Router {
+    Router::new()
+        .route("/v1/workspaces/{id}/session", post(exchange))
+        .route("/v1/workspaces/{id}/guests", get(list))
+        .route("/v1/workspaces/{id}/events", get(events))
+        .route("/v1/workspaces/{id}/guests/{key}/terminal", get(terminal))
+        .route("/v1/workspaces/{id}/guests/{key}/{op}", post(action))
+        .with_state(b)
+}

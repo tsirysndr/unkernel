@@ -186,8 +186,8 @@ pub(crate) async fn usage(
     Path(key): Path<String>,
 ) -> Result<Json<serde_json::Value>, Error> {
     let store = app.lock().await;
-    let (remaining, state): (i64, Option<String>) = sqlx::query_as(
-        "SELECT daily_seconds - CASE WHEN day=unixepoch()/86400 THEN used ELSE 0 END, state
+    let (remaining, state, row): (i64, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT daily_seconds - CASE WHEN day=unixepoch()/86400 THEN used ELSE 0 END, state, machine_id
          FROM ssh_accounts LEFT JOIN machines ON id=machine_id WHERE fingerprint=?",
     )
     .bind(key)
@@ -196,7 +196,7 @@ pub(crate) async fn usage(
     .map_err(anyhow::Error::from)?
     .ok_or_else(Error::missing)?;
     Ok(Json(
-        serde_json::json!({"remaining_seconds":remaining,"state":state}),
+        serde_json::json!({"remaining_seconds":remaining,"state":state,"id":row.and_then(|id| store.machines.get(&id)).map(|machine| &machine.status.id)}),
     ))
 }
 
