@@ -163,6 +163,7 @@
   color: #a3a3a6;
   font-size: 14px;
 }
+.ws-tools .ws-counter { margin-left: auto; }
 .ws-counter strong {
   color: white;
 }
