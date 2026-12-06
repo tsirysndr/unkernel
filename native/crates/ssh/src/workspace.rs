@@ -263,6 +263,31 @@ async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
         .collect()
         .await)
 }
+#[derive(Deserialize)]
+struct UsageInterval {
+    start: i64,
+    end: i64,
+}
+
+async fn activity(
+    State(b): State<App>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+    Query(range): Query<UsageInterval>,
+) -> Api<Response> {
+    let (fp, _) = owner(&b, &id, &h).await?;
+    if range.start < 0 || range.end <= range.start || range.end - range.start > 366 * 86400 {
+        return Err(Code::BAD_REQUEST);
+    }
+    let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT timestamp / 86400, count(DISTINCT CASE WHEN event='authenticated' THEN connection END),
+         count(DISTINCT CASE WHEN event='shell_opened' THEN machine_id END)
+         FROM ssh_events WHERE fingerprint=? AND timestamp>=? AND timestamp<?
+         AND event IN ('authenticated','shell_opened') GROUP BY 1 ORDER BY 1")
+        .bind(&fp).bind(range.start).bind(range.end).fetch_all(db(&b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?;
+    Ok(([("cache-control", "no-store")], Json(rows)).into_response())
+}
+
 async fn list(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api<Response> {
     let (fp, _) = owner(&b, &id, &h).await?;
     Ok((
@@ -646,6 +671,7 @@ pub(super) fn routes(b: App) -> Router {
         .route("/v1/workspaces/{id}/session/renew", post(renew))
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))
+        .route("/v1/workspaces/{id}/usage", get(activity))
         .route("/v1/workspaces/{id}/guests/{key}/herder", post(herder))
         .route(
             "/v1/workspaces/{id}/guests/{key}/instances/{instance}",

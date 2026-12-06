@@ -110,6 +110,8 @@ impl State {
             id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL DEFAULT (unixepoch()), connection TEXT NOT NULL,
             peer TEXT NOT NULL, event TEXT NOT NULL, fingerprint TEXT, machine_id TEXT, reason TEXT);
             CREATE INDEX IF NOT EXISTS ssh_events_time ON ssh_events(timestamp);
+            CREATE INDEX IF NOT EXISTS ssh_usage_time ON ssh_events(fingerprint,timestamp)
+                WHERE event IN ('authenticated','shell_opened');
             CREATE TABLE IF NOT EXISTS ssh_rate_limits (
             scope TEXT NOT NULL, subject TEXT NOT NULL, next_ms REAL NOT NULL, PRIMARY KEY(scope, subject));")
             .execute(&db).await?;
