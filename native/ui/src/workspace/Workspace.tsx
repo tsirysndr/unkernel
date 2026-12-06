@@ -237,6 +237,15 @@ export function Workspace() {
     setConfirm(null);
     action.reset();
   }
+  function closeTab(id: number) {
+    const remaining = tabs.filter(t => t.id !== id);
+    setTabs(remaining);
+    if (id === activeId) {
+      const index = tabs.findIndex(t => t.id === id);
+      setActiveId(remaining[Math.min(index, remaining.length - 1)]?.id ?? null);
+    }
+    if (!remaining.length) setPanelOpen(false);
+  }
   function change(g: Guest, op: Operation) {
     select(g.key);
     action.reset();
@@ -551,23 +560,19 @@ export function Workspace() {
         <div className="ws-termbar">
           <div className="ws-shell-tabs" aria-label="Open terminals">
             {tabs.map(t => (
-              <button key={t.id} aria-pressed={t.id === activeId} onClick={() => setActiveId(t.id)}>
-                <IconTerminal2 />{t.os} {t.id}
-              </button>
+              <div key={t.id} className="ws-shell-tab">
+                <button aria-pressed={t.id === activeId} onClick={() => setActiveId(t.id)}>
+                  <IconTerminal2 />{t.os} {t.id}
+                </button>
+                <button aria-label={`Close ${t.os} terminal ${t.id}`} title="Close tab"
+                  onClick={() => closeTab(t.id)}><IconX /></button>
+              </div>
             ))}
           </div>
           <button aria-label="New terminal tab"
             title={activeTab && shellGuest?.os === "zircon" ? "Zircon provides one serial console" : "New terminal tab"}
             disabled={shellGuest?.state !== "running" || (!!activeTab && shellGuest.os === "zircon")}
             onClick={() => shellGuest && open(shellGuest, true)}><IconPlus /></button>
-          {activeTab && <button aria-label="Close terminal" title="Close active terminal"
-            onClick={() => {
-              const index = tabs.indexOf(activeTab);
-              const remaining = tabs.filter(t => t.id !== activeId);
-              setTabs(remaining);
-              setActiveId(remaining[Math.min(index, remaining.length - 1)]?.id ?? null);
-              if (!remaining.length) setPanelOpen(false);
-            }}><IconX /></button>}
         </div>
         <div className="ws-shell-panes">
           {tabs.map(t => (
