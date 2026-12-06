@@ -466,6 +466,9 @@
 .ws-search:focus-within {
   border-color: #58585b;
 }
+.guest-workspace :is(.ws-picker, .machine-monitor) {
+  background: #000;
+}
 .ws-picker {
   position: fixed;
   inset: 0;
@@ -474,11 +477,10 @@
   width: min(560px, calc(100% - 24px));
   max-height: 78dvh;
   color: #eee;
-  background: #000;
   border: 1px solid #454548;
   box-shadow: 0 18px 70px #0009;
 }
-.ws-picker::backdrop {
+.guest-workspace :is(.ws-picker, .machine-monitor)::backdrop {
   background: #0009;
 }
 .ws-picker-panel { padding: 0; }
