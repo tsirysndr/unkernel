@@ -18,9 +18,9 @@ from urllib.request import Request, urlopen
 ORIGIN = "https://workspace.test"
 
 
-def request(url, method="GET", **headers):
+def request(url, method="GET", data=None, **headers):
     try:
-        response = urlopen(Request(url, method=method, headers=headers), timeout=5)
+        response = urlopen(Request(url, data=data, method=method, headers=headers), timeout=5)
     except HTTPError as error:
         response = error
     with response:
@@ -99,15 +99,50 @@ def check(directory):
                 api = f"http://{http}/v1/workspaces/{workspace}"
                 headers = {"Origin": ORIGIN, "Authorization": "Bearer " + ticket}
                 assert request(api + "/guests")[0] == 401
+                # Bind this ticket to a WebCrypto key just as the browser does.
+                browser_key = root / (name + ".jwk")
+                public = subprocess.check_output(["node", "--input-type=module", "-e", """
+                    import {writeFileSync} from 'node:fs';
+                    const k = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+                    writeFileSync(process.argv[1], JSON.stringify(await crypto.subtle.exportKey('jwk',k.privateKey)));
+                    console.log(Buffer.from(await crypto.subtle.exportKey('raw',k.publicKey)).toString('base64url'));
+                """, browser_key], text=True).strip()
+                headers["X-Workspace-Public-Key"] = public
                 status, response, _ = request(api + "/session", "POST", **headers)
                 assert status == 204
                 cookie = response["Set-Cookie"].split(";")[0]
                 assert request(api + "/session", "POST", **headers)[0] == 401
                 assert json.loads(request(api + "/guests", Cookie=cookie)[2]) == []
                 fingerprint = hashlib.sha256(base64.b64decode(key.with_suffix(".pub").read_text().split()[1])).hexdigest()
+                info = json.loads(request(api + "/session", Cookie=cookie)[2])
+                expected = subprocess.check_output(["ssh-keygen", "-lf", key.with_suffix(".pub")], text=True).split()[1]
+                assert info["fingerprint"] == expected
                 sessions.append((api, cookie, fingerprint))
             alice, cookie_a, owner = sessions[0]
             bob, cookie_b, _ = sessions[1]
+            workspace = alice.rsplit("/", 1)[1]
+            with sqlite3.connect(root / "gateway.sqlite") as db:
+                db.execute("UPDATE ssh_workspaces SET expires=unixepoch()-1 WHERE id=?", (workspace,))
+            assert request(alice + "/session", Cookie=cookie_a)[0] == 401
+            nonce = json.loads(request(alice + "/session/challenge", "POST", Origin=ORIGIN)[2])
+            def proof(name):
+                signed = subprocess.check_output(["node", "--input-type=module", "-e", """
+                    import {readFileSync} from 'node:fs';
+                    const k=await crypto.subtle.importKey('jwk',JSON.parse(readFileSync(process.argv[1])),
+                              {name:'ECDSA',namedCurve:'P-256'},false,['sign']);
+                    const sig=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},k,new TextEncoder().encode(process.argv[2]));
+                    console.log(Buffer.from(sig).toString('base64url'));
+                """, root / (name + ".jwk"), f"unkernel-workspace-refresh:v1:{workspace}:{nonce}"], text=True).strip()
+                return json.dumps({"nonce": nonce, "signature": signed}).encode()
+            def renew(body):
+                return request(alice + "/session/renew", "POST", data=body,
+                               Origin=ORIGIN, **{"Content-Type": "application/json", "Cookie": cookie_a})
+            assert renew(proof("bob"))[0] == 401
+            body = proof("alice")
+            code, response, _ = renew(body)
+            assert code == 204 and renew(body)[0] == 401
+            cookie_a = response["Set-Cookie"].split(";")[0]
+            assert request(alice + "/session", Cookie=cookie_a)[0] == 200
             with sqlite3.connect(root / "gateway.sqlite") as db:
                 db.execute("INSERT INTO ssh_placements VALUES(?, 'primary')", (owner,))
             assert request(bob + f"/guests/{owner}/monitor", Cookie=cookie_b)[0] == 404

@@ -11,6 +11,7 @@ use axum::{
     },
     routing::{get, post},
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,7 +46,7 @@ pub(super) async fn issue(b: &Backend, fp: &str) -> anyhow::Result<String> {
     let id = format!("{:032x}", rand::random::<u128>());
     let ticket = secret();
     let mut tx = db.begin().await?;
-    sqlx::query("DELETE FROM ssh_workspaces WHERE expires<=unixepoch()")
+    sqlx::query("DELETE FROM ssh_workspaces WHERE expires<=unixepoch() AND NOT EXISTS (SELECT 1 FROM ssh_workspace_keys k WHERE k.workspace=ssh_workspaces.id AND k.valid_until>unixepoch())")
         .execute(&mut *tx)
         .await?;
     sqlx::query(
@@ -78,13 +79,115 @@ async fn exchange(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) ->
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or(Code::UNAUTHORIZED)?;
+    // Legacy clients can redeem a ticket but only a key presented with the
+    // original one-time ticket can authorize future renewals.
+    let public_key = h
+        .get("x-workspace-public-key")
+        .map(|header| {
+            let raw = URL_SAFE_NO_PAD
+                .decode(header.as_bytes())
+                .map_err(|_| Code::BAD_REQUEST)?;
+            if raw.len() != 65 || raw[0] != 4 {
+                return Err(Code::BAD_REQUEST);
+            }
+            Ok(raw)
+        })
+        .transpose()?;
     let token = secret();
+    let mut tx = db(&b)?
+        .begin()
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let n=sqlx::query("UPDATE ssh_workspaces SET ticket=NULL,session=?,expires=unixepoch()+28800 WHERE id=? AND ticket=? AND expires>unixepoch()")
-        .bind(hash(&token)).bind(&id).bind(hash(ticket)).execute(db(&b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.rows_affected();
+        .bind(hash(&token)).bind(&id).bind(hash(ticket)).execute(&mut *tx).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.rows_affected();
     if n != 1 {
         return Err(Code::UNAUTHORIZED);
     }
-    Ok((Code::NO_CONTENT,[("set-cookie",format!("workspace={token}; Path=/v1/workspaces/{id}/; Secure; HttpOnly; SameSite=Strict; Max-Age=28800")),("cache-control","no-store".into())]).into_response())
+    if let Some(key) = public_key {
+        sqlx::query("INSERT INTO ssh_workspace_keys(workspace,public_key,valid_until) VALUES(?,?,unixepoch()+2592000)")
+            .bind(&id).bind(key).execute(&mut *tx).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?;
+    }
+    tx.commit().await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    Ok(session_cookie(&id, &token))
+}
+
+fn session_cookie(id: &str, token: &str) -> Response {
+    (Code::NO_CONTENT,[("set-cookie",format!("workspace={token}; Path=/v1/workspaces/{id}/; Secure; HttpOnly; SameSite=Strict; Max-Age=28800")),("cache-control","no-store".into())]).into_response()
+}
+
+async fn challenge(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api<Response> {
+    same_origin(&h)?;
+    // Reuse a live challenge so another request cannot invalidate the
+    // browser's outstanding proof. A successful renewal consumes it once.
+    let nonce:String=sqlx::query_scalar("UPDATE ssh_workspace_keys SET
+        challenge=CASE WHEN challenge_until>unixepoch() THEN challenge ELSE ? END,
+        challenge_until=CASE WHEN challenge_until>unixepoch() THEN challenge_until ELSE unixepoch()+60 END
+        WHERE workspace=? AND valid_until>unixepoch() RETURNING challenge")
+        .bind(secret()).bind(&id).fetch_optional(db(&b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.ok_or(Code::UNAUTHORIZED)?;
+    Ok(([("cache-control", "no-store")], Json(nonce)).into_response())
+}
+
+#[derive(Deserialize)]
+struct BrowserProof {
+    nonce: String,
+    signature: String,
+}
+
+async fn renew(
+    State(b): State<App>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+    Json(proof): Json<BrowserProof>,
+) -> Api<Response> {
+    same_origin(&h)?;
+    if proof.nonce.len() != 64 || proof.signature.len() != 86 {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let signature = URL_SAFE_NO_PAD
+        .decode(proof.signature)
+        .map_err(|_| Code::UNAUTHORIZED)?;
+    let key:Vec<u8>=sqlx::query_scalar("SELECT public_key FROM ssh_workspace_keys WHERE workspace=? AND challenge=? AND challenge_until>unixepoch() AND valid_until>unixepoch()")
+        .bind(&id).bind(&proof.nonce).fetch_optional(db(&b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.ok_or(Code::UNAUTHORIZED)?;
+    let message = format!("unkernel-workspace-refresh:v1:{id}:{}", proof.nonce);
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, key)
+        .verify(message.as_bytes(), &signature)
+        .map_err(|_| Code::UNAUTHORIZED)?;
+    let mut tx = db(&b)?
+        .begin()
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let n=sqlx::query("UPDATE ssh_workspace_keys SET challenge=NULL,challenge_until=NULL,valid_until=unixepoch()+2592000 WHERE workspace=? AND challenge=? AND challenge_until>unixepoch() AND valid_until>unixepoch()")
+        .bind(&id).bind(proof.nonce).execute(&mut *tx).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.rows_affected();
+    if n != 1 {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let token = secret();
+    sqlx::query("UPDATE ssh_workspaces SET session=?,expires=unixepoch()+28800 WHERE id=?")
+        .bind(hash(&token))
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    tx.commit().await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    Ok(session_cookie(&id, &token))
+}
+
+async fn session_status(
+    State(b): State<App>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+) -> Api<Response> {
+    let (owner, ttl) = owner(&b, &id, &h).await?;
+    let digest = hex::decode(owner).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    let fingerprint = format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest)
+    );
+    Ok((
+        [("cache-control", "no-store")],
+        Json(json!({"expires_in": ttl, "fingerprint": fingerprint})),
+    )
+        .into_response())
 }
 async fn owner(b: &Backend, id: &str, h: &HeaderMap) -> Api<(String, u64)> {
     let token = h
@@ -535,7 +638,12 @@ async fn terminal(
 }
 pub(super) fn routes(b: App) -> Router {
     Router::new()
-        .route("/v1/workspaces/{id}/session", post(exchange))
+        .route(
+            "/v1/workspaces/{id}/session",
+            get(session_status).post(exchange),
+        )
+        .route("/v1/workspaces/{id}/session/challenge", post(challenge))
+        .route("/v1/workspaces/{id}/session/renew", post(renew))
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))
         .route("/v1/workspaces/{id}/guests/{key}/herder", post(herder))
