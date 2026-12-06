@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 mod events;
+mod herder;
 mod monitor;
 mod names;
 mod relocation;
@@ -632,6 +633,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             "/v1/machines/{id}",
             get(inspect).put(replace).delete(remove),
         )
+        .route("/v1/machines/{id}/herder", post(herder::setup))
         .route("/v1/machines/{id}/terminals", get(terminals::open))
         .route("/v1/machines/{id}/tcp/{port}", get(terminals::tcp))
         .route("/v1/machines/{id}/rex/{operation}", get(terminals::rex))

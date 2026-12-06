@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Tsiry Sandratraina
-# Run inside a new Linux guest shell owned by the authenticated workspace.
+# Run without a PTY as the guest console user.
 set -eu
 umask 077
 bb=/run/kw-lower/bin/busybox
@@ -8,7 +8,7 @@ config=${HERDER_CONFIG:-${XDG_CONFIG_HOME:-"$HOME/.config"}/herder/daemon.toml}
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}/herder
 fail() {
     # Messages below are fixed strings, never daemon output or credentials.
-    printf '\036HERDER_RESULT {"error":"%s"}\n' "$1"
+    printf '{"error":"%s"}\n' "$1"
     exit 1
 }
 mkdir -p "$(dirname "$config")" "$data"
@@ -24,28 +24,20 @@ if grep -Eq '^[[:space:]]*data_dir[[:space:]]*=' "$config"; then
     data=$custom
 fi
 socket=$data/control.sock
-control() {
-    # Each profile includes either Perl's core socket module or Bun.
-    if [ -x /usr/bin/perl ]; then
-        /usr/bin/perl -MIO::Socket::UNIX -e '
-            alarm 10;
-            my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $ARGV[0]) or exit 1;
-            print $s qq({"type":"$ARGV[1]"}\n);
-            my $reply = <$s>; defined $reply or exit 1; print $reply;
-        ' "$socket" "$1"
-    else
-        /usr/local/bin/bun -e '
-            const [path, type] = process.argv.slice(-2);
-            const s = require("node:net").connect(path, () => s.write(JSON.stringify({type}) + "\n"));
-            let reply = "";
-            s.setTimeout(10000, () => s.destroy(new Error("timeout")));
-            s.on("error", () => process.exit(1)).on("data", d => {
-                reply += d;
-                if (reply.includes("\n")) { console.log(reply.split("\n")[0]); s.destroy(); }
-            });
-        ' "$socket" "$1"
-    fi
-}
+helper_dir=${XDG_CACHE_HOME:-"$HOME/.cache"}/unkernel
+helper=$helper_dir/herder-control-$1
+if [ ! -x "$helper" ]; then
+    mkdir -p "$helper_dir"
+    tmp=$(mktemp "$helper_dir/.herder-control.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    printf 'SEND_HELPER\n'
+    cat >"$tmp"
+    printf '%s  %s\n' "$1" "$tmp" | "$bb" sha256sum -c - >/dev/null || fail 'Incomplete Herder helper.'
+    chmod 700 "$tmp"
+    mv "$tmp" "$helper"
+    trap - EXIT
+fi
+control() { "$helper" "$socket" "$1"; }
 if [ ! -S "$socket" ] || ! address=$(control address 2>/dev/null); then
     # Ubuntu Base has the verified CA bundle in the console tools prefix.
     if [ -z "${SSL_CERT_FILE:-}" ] && [ ! -e /etc/ssl/certs/ca-certificates.crt ] &&
@@ -66,4 +58,4 @@ if [ ! -S "$socket" ] || ! address=$(control address 2>/dev/null); then
     done
 fi
 enrollment=$(control own) || fail 'Herder could not open enrollment.'
-printf '\036HERDER_RESULT {"address":%s,"enrollment":%s}\n' "$address" "$enrollment"
+printf '{"address":%s,"enrollment":%s}\n' "$address" "$enrollment"
