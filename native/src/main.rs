@@ -495,6 +495,29 @@ fn main() -> Result<std::process::ExitCode> {
     result
 }
 
+// Wait inside the supervised guest process so another machine can start, and a
+// queued guest can be stopped without blocking its worker or the API service.
+fn wait_for_boot_slot() -> Result<()> {
+    use std::io::{ErrorKind, Read};
+    use std::time::SystemTime;
+    let Some(path) = std::env::var_os("UNKERNEL_API_BOOT_SPACING") else {
+        return Ok(());
+    };
+    let mut gate = match fs::File::options().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    gate.lock()?;
+    let mut setting = String::new();
+    gate.read_to_string(&mut setting)?;
+    let interval = Duration::from_secs(setting.trim().parse()?);
+    let elapsed = gate.metadata()?.modified()?.elapsed().unwrap_or_default();
+    std::thread::sleep(interval.saturating_sub(elapsed));
+    gate.set_modified(SystemTime::now())?;
+    Ok(())
+}
+
 async fn command() -> Result<std::process::ExitCode> {
     let mut args: Vec<_> = std::env::args_os().collect();
     if args
@@ -611,7 +634,10 @@ async fn command() -> Result<std::process::ExitCode> {
             0
         }
         Command::Run(options) => run(options).await?,
-        Command::Boot(options) => run(options.resolve()?).await?,
+        Command::Boot(options) => {
+            wait_for_boot_slot()?;
+            run(options.resolve()?).await?
+        }
     };
     Ok(result.into())
 }
