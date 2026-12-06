@@ -46,7 +46,12 @@ control() {
         ' "$socket" "$1"
     fi
 }
-if ! address=$(control address 2>/dev/null); then
+if [ ! -S "$socket" ] || ! address=$(control address 2>/dev/null); then
+    # Ubuntu Base has the verified CA bundle in the console tools prefix.
+    if [ -z "${SSL_CERT_FILE:-}" ] && [ ! -e /etc/ssl/certs/ca-certificates.crt ] &&
+        [ ! -e /etc/ssl/cert.pem ] && [ -s /opt/kwtools/etc/ssl/certs/ca-certificates.crt ]; then
+        export SSL_CERT_FILE=/opt/kwtools/etc/ssl/certs/ca-certificates.crt
+    fi
     # A listening daemon can be busy. Starting another against its data would be unsafe.
     if [ -S "$socket" ] && awk -v path="$socket" '$8 == path { found=1 } END { exit !found }' /proc/net/unix; then
         fail 'Herder is busy. Try again shortly.'
