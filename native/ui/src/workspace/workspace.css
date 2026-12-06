@@ -609,3 +609,9 @@
 .ws-herder input { width: 6em; }
 .ws-herder pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .ws-herder a { color: inherit; text-decoration: underline; }
+
+.ws-delete { padding: 20px; }
+.ws-delete h2 { margin: 0; font-size: 1rem; }
+.ws-delete p { padding: 0; margin: 14px 0; }
+.ws-delete .ws-actions { justify-content: flex-end; }
+.ws-delete .ws-destructive { color: #ffacac; border-color: #885151; }
