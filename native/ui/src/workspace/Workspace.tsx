@@ -304,6 +304,21 @@ export function Workspace() {
       </div>
     );
   }
+  const connectionGuide = (
+    <>
+      <label>Connect to a guest</label>
+      {command(
+        "ssh " +
+          (current?.os ?? "alpine") +
+          "@ssh.tsiry-sandratraina.com",
+      )}
+      <label>Connect with <a className="ws-rex-link" href="https://www.superlogical.com/rex"
+        target="_blank" rel="noopener noreferrer">Rex</a></label>
+      <p>Choose <strong>Add Host</strong> and paste this address.</p>
+      {command("ssh://debian@ssh.tsiry-sandratraina.com")}
+      <p>Connect with the SSH key you used for this workspace, then open the guest terminal.</p>
+    </>
+  );
   const runningCounter = (
           <div className="ws-counter">
             <span className={live ? "ws-live on" : "ws-live"}>
@@ -424,23 +439,13 @@ export function Workspace() {
             <div>
               <label>Open your dashboard</label>
               {command("ssh ui@ssh.tsiry-sandratraina.com")}
-              <label>Connect to a guest</label>
-              {command(
-                "ssh " +
-                  (current?.os ?? "alpine") +
-                  "@ssh.tsiry-sandratraina.com",
-              )}
-              <label>Connect with <a className="ws-rex-link" href="https://www.superlogical.com/rex"
-                target="_blank" rel="noopener noreferrer">Rex</a></label>
-              <p>Choose <strong>Add Host</strong> and paste this address.</p>
-              {command("ssh://debian@ssh.tsiry-sandratraina.com")}
-              <p>Connect with the SSH key you used for this workspace, then open the guest terminal.</p>
+              {connectionGuide}
             </div>
           </section>
         )}
         {view === "list" && (
           <>
-            <div className="ws-scroll">
+            {(!ready || items.length > 0) && <div className="ws-scroll">
               <table className="ws-table">
                 <thead>
                   <tr>
@@ -530,7 +535,7 @@ export function Workspace() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </div>}
             {ready && !items.length && (
               <section className="ws-guide">
                 <div>
@@ -542,8 +547,7 @@ export function Workspace() {
                   </p>
                 </div>
                 <div>
-                  <label>Create an Alpine guest</label>
-                  {command("ssh alpine@ssh.tsiry-sandratraina.com")}
+                  {connectionGuide}
                 </div>
               </section>
             )}
