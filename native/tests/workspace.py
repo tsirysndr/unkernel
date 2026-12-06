@@ -42,8 +42,17 @@ class DisposableMachine(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(value).encode())
 
     def do_GET(self):
+        if self.path.startswith("/v1/machines/"):
+            self.reply(404)  # This fixture does not implement a terminal.
+            return
         assert self.path.startswith("/v1/ssh-machines/")
         self.reply(200, {"id": self.instance, "state": self.state, "remaining_seconds": 0})
+
+    def do_PUT(self):
+        assert self.path.startswith("/v1/ssh-machines/")
+        self.operations.append("claim")
+        type(self).state = "running"
+        self.reply(200, {"id": self.instance})
 
     def do_POST(self):
         assert self.path == f"/v1/machines/{self.instance}/stop"
@@ -115,6 +124,16 @@ def check(directory):
             assert request(alice + target, "DELETE", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
             assert DisposableMachine.operations == ["stop", "delete"]
             assert json.loads(request(alice + "/guests", Cookie=cookie_a)[2]) == []
+            client = ["ssh", "-F", "/dev/null", "-T", "-i", root / "alice", "-o", "BatchMode=yes",
+                      "-o", "IdentitiesOnly=yes", "-o", f"UserKnownHostsFile={root}/known_hosts",
+                      "-p", port, "alpine@127.0.0.1"]
+            for op in ("autostart-status", "dial-stdio", "autostart-status"):
+                result = subprocess.run([*client, "rex __internal " + op], capture_output=True, timeout=10)
+                assert result.returncode and b"sandbox deleted" in result.stderr, result.stderr
+            assert DisposableMachine.operations == ["stop", "delete"]
+            # The mock has no terminal transport, but the explicit shell may claim the retained disk.
+            subprocess.run(client, input=b"", capture_output=True, timeout=10)
+            assert DisposableMachine.operations == ["stop", "delete", "claim"]
         finally:
             worker.shutdown()
             worker.server_close()

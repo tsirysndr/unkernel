@@ -43,6 +43,16 @@ struct Guest {
     trace: Arc<Connection>,
 }
 impl Guest {
+    async fn check_sandbox(&self) -> Result<()> {
+        let owner = self.backend.owner_key(&self.key);
+        self.backend
+            .place(&owner, &self.key)
+            .await?
+            .automatic(&owner, false)
+            .await?;
+        Ok(())
+    }
+
     fn open(&self, op: &'static str) -> (DuplexStream, tokio::task::JoinHandle<Result<u32>>) {
         let (stream, peer) = tokio::io::duplex(65536);
         let guest = self.clone();
@@ -315,16 +325,17 @@ pub(super) async fn serve(
     if let Some(name @ ("openbsd" | "netbsd")) = backend.quota["guest"].as_str() {
         bail!("{name} is SSH-only. Open an interactive SSH connection to this guest.");
     }
-    let b = boot(
-        Guest {
-            machine: Default::default(),
-            backend,
-            key: key.into(),
-            public: public.into(),
-            trace,
-        },
-        op == "status",
-    )?;
+    // Refuse deleted accounts before returning a synthetic boot session, even
+    // if this gateway still has the previous session cached.
+    let guest = Guest {
+        machine: Default::default(),
+        backend,
+        key: key.into(),
+        public: public.into(),
+        trace,
+    };
+    guest.check_sandbox().await?;
+    let b = boot(guest, op == "status")?;
     if !b.cold.load(Ordering::Acquire) {
         match tokio::time::timeout(Duration::from_millis(750), status(&b)).await {
             Ok(Ok(mut v)) if !b.cold.load(Ordering::Acquire) => {
@@ -889,6 +900,9 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
                     b.opened.send_replace(true);
                     deferred = Some(v);
                     break connect.await?;
+                }
+                if matches!(method, "session.create" | "session.bootstrap" | "session.attach_all") {
+                    b.guest.check_sandbox().await?;
                 }
                 let mut resp=json!({"type":"response","id":v["id"]});
                 match b.reply(&client,method,a){ Ok(payload)=>{

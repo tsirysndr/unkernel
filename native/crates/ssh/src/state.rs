@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
@@ -25,6 +25,37 @@ pub struct Connection {
 }
 
 impl State {
+    // Gateways sharing this database must serialize automatic claims with a
+    // dashboard delete, including the worker's separate stop and delete calls.
+    pub(super) async fn sandbox_lock(&self, owner: &str) -> Result<std::fs::File> {
+        let directory = self
+            .db()?
+            .connect_options()
+            .get_filename()
+            .with_extension("claim-locks");
+        let shard = owner
+            .get(..2)
+            .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .context("invalid sandbox owner")?
+            .to_owned();
+        tokio::task::spawn_blocking(move || {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&directory)?;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(directory.join(shard))?;
+            file.lock()?;
+            Ok(file)
+        })
+        .await?
+    }
+
     pub async fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::DirBuilder::new()
