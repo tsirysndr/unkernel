@@ -30,6 +30,7 @@ import {
   IconArrowUpRight,
 } from "@tabler/icons-react";
 import { Skeleton } from "../shared/Skeleton";
+import { cancelWarmMonitor, warmMonitor } from "../machines/monitor/connection";
 import { MachineMonitor } from "../machines/monitor/MachineMonitor";
 import { HerderSetup } from "./HerderSetup";
 import { GuestLogo } from "./GuestLogo";
@@ -320,6 +321,17 @@ export function Workspace() {
   useEffect(() => {
     if (page > pages) setPage(pages);
   }, [page, pages]);
+  useEffect(() => cancelWarmMonitor, []);
+  const firstRunning = pageItems.find(g => g.state === "running");
+  const warmKey = firstRunning?.key;
+  const warmInstance = firstRunning?.instance;
+  useEffect(() => {
+    if (!ready || monitorKey || !warmKey || view !== "list") return;
+    const timer = setTimeout(() => {
+      if (document.visibilityState === "visible") warmMonitor(warmInstance || warmKey, api + "/guests/" + warmKey + "/monitor");
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [ready, monitorKey, warmKey, warmInstance, view]);
   const count = items.filter((g) => g.state === "running").length;
   function open(g: Guest, newTab = false) {
     select(g.key);
@@ -435,7 +447,7 @@ export function Workspace() {
         cancel={() => setDeleting(null)} confirm={() => removal.mutate(deleting)} />}
       {herderGuest && <HerderSetup os={herderGuest.os} endpoint={api + "/guests/" + herderGuest.key + "/herder"} close={() => setHerderGuest(null)} />}
       {monitored?.state === "running" && (
-        <MachineMonitor machine={{ id: monitored.key, name: monitored.os, metadata: { os: monitored.os, cpus: monitored.cpus } }}
+        <MachineMonitor machine={{ id: monitored.instance || monitored.key, name: monitored.os, metadata: { os: monitored.os, cpus: monitored.cpus } }}
           endpoint={api + "/guests/" + monitored.key + "/monitor"} close={() => setMonitorKey(null)} />
       )}
       {picker && <GuestPicker items={items} loading={guests.isPending} jump={jump} close={() => setPicker(false)} />}
@@ -620,6 +632,8 @@ export function Workspace() {
                             </>
                           )}
                           <button aria-label={"Monitor " + g.os} title={"Monitor " + g.os}
+                            onFocus={() => warmMonitor(g.instance || g.key, api + "/guests/" + g.key + "/monitor")}
+                            onPointerEnter={() => { if (g.state === "running") warmMonitor(g.instance || g.key, api + "/guests/" + g.key + "/monitor"); }}
                             disabled={g.state !== "running"} onClick={() => setMonitorKey(g.key)}>
                             <IconActivity />
                           </button>
