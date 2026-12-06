@@ -6,6 +6,8 @@ import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
   IconTrash,
+  IconChevronLeft,
+  IconChevronRight,
   IconPlus,
   IconActivity,
   IconMaximize,
@@ -53,6 +55,7 @@ type Operation = "start" | "stop" | "restart";
 const selectedAtom = atom<string | null>(null);
 const workspace = location.pathname.slice(1);
 const api = "/v1/workspaces/" + workspace;
+const pageSize = 12;
 const listKey = ["workspace-guests", workspace];
 let authentication: Promise<void> | undefined;
 
@@ -247,6 +250,7 @@ export function Workspace() {
   });
   const [view, setView] = useState<"list" | "access">("list");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [filter, setFilter] = useState("all");
   const [copied, setCopied] = useState("");
   const [picker, setPicker] = useState(false);
@@ -270,6 +274,7 @@ export function Workspace() {
     setFilter("all");
     select(g.key);
     setJumped(g.key);
+    setPage(Math.floor(items.findIndex(item => item.key === g.key) / pageSize) + 1);
     setView("list");
     requestAnimationFrame(() => {
       const row = document.getElementById("guest-" + g.key);
@@ -287,6 +292,13 @@ export function Workspace() {
       (filter === "all" || g.state === filter) &&
       (g.os + " " + g.key).toLowerCase().includes(search.toLowerCase()),
   );
+  const pages = Math.max(1, Math.ceil(visible.length / pageSize));
+  const currentPage = Math.min(page, pages);
+  const first = (currentPage - 1) * pageSize;
+  const pageItems = visible.slice(first, first + pageSize);
+  useEffect(() => {
+    if (page > pages) setPage(pages);
+  }, [page, pages]);
   const count = items.filter((g) => g.state === "running").length;
   function open(g: Guest, newTab = false) {
     select(g.key);
@@ -437,7 +449,7 @@ export function Workspace() {
                   aria-label="Search sandboxes"
                   placeholder="Search by sandbox or reference"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                 />
               </label>
               <label className="ws-filter">
@@ -445,7 +457,7 @@ export function Workspace() {
                 <select
                   aria-label="Filter by state"
                   value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
+                  onChange={(e) => { setFilter(e.target.value); setPage(1); }}
                 >
                   <option value="all">All states</option>
                   {Array.from(new Set(items.map((g) => g.state)))
@@ -499,7 +511,7 @@ export function Workspace() {
                   {guests.isPending && (
                     <tr><td colSpan={7}><Skeleton label="Loading your sandboxes" /></td></tr>
                   )}
-                  {visible.map((g) => (
+                  {pageItems.map((g) => (
                     <tr key={g.key} id={"guest-" + g.key} tabIndex={-1} className={jumped === g.key ? "ws-jumped" : undefined}>
                       <td>
                         <GuestLogo os={g.os} />
@@ -582,6 +594,12 @@ export function Workspace() {
                 </tbody>
               </table>
             </div>}
+            {pages > 1 && <nav className="ws-pagination" aria-label="Sandbox pages">
+              <span aria-live="polite">{first + 1}–{first + pageItems.length} of {visible.length}</span>
+              <button aria-label="Previous page" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}><IconChevronLeft /></button>
+              <span>Page {currentPage} of {pages}</span>
+              <button aria-label="Next page" disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}><IconChevronRight /></button>
+            </nav>}
             {ready && !items.length && (
               <section className="ws-guide">
                 <div>
