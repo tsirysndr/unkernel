@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useEffect, useRef, useState } from "react";
+import { workspaceFetch } from "./session";
 import { IconX } from "@tabler/icons-react";
 
 type Reply = { error?: string; owned?: boolean; fingerprint?: string; code?: string; expires?: string; port?: number };
@@ -18,7 +19,7 @@ export function HerderSetup({ os, endpoint, close }: { os: string; endpoint: str
     setCopied(false);
     const controller = new AbortController();
     async function enroll() {
-      const response = await fetch(endpoint, { method: "POST", cache: "no-store", signal: controller.signal });
+      const response = await workspaceFetch(endpoint, { method: "POST", cache: "no-store", signal: controller.signal });
       if (!response.ok) throw new Error(response.status === 401 ? "Workspace expired. Sign in again via SSH." : "Could not start Herder setup (" + response.status + ").");
       const { error, address, enrollment } = await response.json();
       if (controller.signal.aborted) return;
