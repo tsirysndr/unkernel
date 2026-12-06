@@ -2,6 +2,8 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Exercise token redemption and guest ownership with two real SSH keys."""
 import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 import hashlib
 import json
 import os
@@ -25,10 +27,44 @@ def request(url, method="GET", **headers):
         return response.status, response.headers, response.read()
 
 
+class DisposableMachine(BaseHTTPRequestHandler):
+    instance = "a" * 64
+    state = "running"
+    operations = []
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, value=None):
+        self.send_response(status)
+        self.end_headers()
+        if value is not None:
+            self.wfile.write(json.dumps(value).encode())
+
+    def do_GET(self):
+        assert self.path.startswith("/v1/ssh-machines/")
+        self.reply(200, {"id": self.instance, "state": self.state, "remaining_seconds": 0})
+
+    def do_POST(self):
+        assert self.path == f"/v1/machines/{self.instance}/stop"
+        self.operations.append("stop")
+        type(self).state = "exited"
+        self.reply(200, {"state": self.state})
+
+    def do_DELETE(self):
+        assert self.path == f"/v1/machines/{self.instance}" and self.state == "exited"
+        self.operations.append("delete")
+        type(self).state = None
+        self.reply(204)
+
+
 def check(directory):
     root = Path(directory)
     binary = Path("target/release/unkernel-gateway").resolve()
+    worker = ThreadingHTTPServer(("127.0.0.1", 0), DisposableMachine)
+    Thread(target=worker.serve_forever, daemon=True).start()
     (root / "gateway.toml").write_text(
+        f'api="http://127.0.0.1:{worker.server_port}"\n'
         'listen="127.0.0.1:0"\nadmin-listen="127.0.0.1:0"\n'
         'gateway-database="gateway.sqlite"\nhost-key="host"\n'
     )
@@ -71,7 +107,17 @@ def check(directory):
             assert request(bob + "/events", Cookie=cookie_a)[0] == 401
             assert request(bob + f"/guests/{owner}/stop", "POST", Origin=ORIGIN, Cookie=cookie_b)[0] == 404
             assert request(alice + f"/guests/{owner}/stop", "POST", Origin="https://other.test", Cookie=cookie_a)[0] == 403
+            target = f"/guests/{owner}/instances/{DisposableMachine.instance}"
+            assert request(bob + target, "DELETE", Origin=ORIGIN, Cookie=cookie_b)[0] == 404
+            assert request(alice + target, "DELETE", Origin="https://other.test", Cookie=cookie_a)[0] == 403
+            assert request(alice + target[:-1] + "b", "DELETE", Origin=ORIGIN, Cookie=cookie_a)[0] == 409
+            assert DisposableMachine.operations == []
+            assert request(alice + target, "DELETE", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
+            assert DisposableMachine.operations == ["stop", "delete"]
+            assert json.loads(request(alice + "/guests", Cookie=cookie_a)[2]) == []
         finally:
+            worker.shutdown()
+            worker.server_close()
             gateway.terminate()
             gateway.wait(timeout=5)
 
