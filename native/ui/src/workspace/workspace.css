@@ -371,8 +371,9 @@
   background: #151516;
   border-bottom: 1px solid var(--ws-line);
 }
-.ws-term .skeleton-console ~ .screen .term-cursor {
-  visibility: hidden;
+.ws-term .console[aria-busy="true"] .screen .term-cursor {
+  outline: none;
+  animation: cursor-blink 1s step-end infinite;
 }
 .ws-term .screen {
   height: clamp(320px, 58vh, 780px);
