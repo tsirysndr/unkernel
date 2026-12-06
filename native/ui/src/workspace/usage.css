@@ -46,3 +46,6 @@
 .usage-picker button[aria-pressed=true], .usage-picker button:hover:enabled { color: var(--picker-accent); background: #17342e; }
 .usage-picker .usage-apply, .usage-days button[aria-pressed=true] { background: var(--picker-accent); color: #081511; }
 .usage-picker :focus-visible { outline-color: var(--picker-accent); }
+.usage-tooltip { --tip-half: min(105px,50%); position: absolute; z-index: 1; width: min(210px,100%); transform: translate(-50%,-6px); padding: 8px 10px; border: 1px solid #51416d; background: #151219; color: #eee; box-shadow: 0 4px 14px #0008; pointer-events: none; font-size: 13px; }
+.usage-tooltip time { display: block; color: #c6b7db; }
+.usage-tooltip span { display: flex; justify-content: space-between; gap: 8px; }

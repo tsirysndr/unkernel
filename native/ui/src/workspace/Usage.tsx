@@ -107,21 +107,31 @@ function RangePicker({ range, change }: { range: Range; change: (r: Range) => vo
 }
 function Chart({ title, metric, rows }: { title: string; metric: 1 | 2; rows: Row[] }) {
   const [hover, setHover] = useState<number | null>(null);
+  const tooltipId = useId();
   const peak = Math.max(1, ...rows.map(r => r[metric]));
   const total = metric === 1 ? rows.reduce((sum,r) => sum + r[1],0) : Math.max(...rows.map(r => r[2]));
   const selected = hover === null ? undefined : rows[Math.min(rows.length-1,hover)];
   return <section className="usage-chart" aria-label={title}>
     <header><h2>{title}</h2><span>{metric === 1 ? "Interval total" : "Daily peak"}</span></header>
     <strong>{total.toLocaleString()}</strong>
-    <div className="usage-plot" tabIndex={0} aria-label={title + " by UTC day. Use arrow keys to inspect."}
-      onKeyDown={e => { if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    <div className="usage-plot" tabIndex={0} role="group"
+      aria-describedby={selected ? tooltipId : undefined}
+      style={{columnGap: "min(1px, "+(20/rows.length)+"%)"}}
+      onFocus={() => setHover(current => current ?? 0)} aria-label={title + " by UTC day. Use arrow keys to inspect."}
+      onKeyDown={e => { if (e.key === "Escape") setHover(null);
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         e.preventDefault(); setHover(Math.max(0,Math.min(rows.length-1,(hover ?? 0)+(e.key === "ArrowRight" ? 1 : -1))));
       } }} onBlur={() => setHover(null)} onPointerLeave={() => setHover(null)}
       onPointerMove={e => { const box = e.currentTarget.getBoundingClientRect(); setHover(Math.max(0,Math.min(rows.length-1,Math.floor((e.clientX-box.left)/box.width*rows.length)))); }}>
       <span className="usage-scale">{peak}</span>
       {rows.map((r,i) => <i key={r[0]} data-active={hover===i} style={{height: (r[metric]/peak*100)+"%"}} />)}
+      {selected && hover !== null && <div className="usage-tooltip" id={tooltipId} role="tooltip"
+        style={{left: "clamp(var(--tip-half), "+((Math.min(hover,rows.length-1)+0.5)/rows.length*100)+"%, calc(100% - var(--tip-half)))", bottom: (selected[metric]/peak*100)+"%"}}>
+        <time dateTime={inputTime(selected[0]*day).slice(0,10)}>{dates.format(selected[0]*day*1000)} UTC</time>
+        <span>{title} <b>{selected[metric].toLocaleString()}</b></span>
+      </div>}
     </div>
-    <footer><span>{dates.format(rows[0][0]*day*1000)}</span><output>{selected && dates.format(selected[0]*day*1000)+" · "+selected[metric]}</output><span>{dates.format(rows[rows.length-1][0]*day*1000)}</span></footer>
+    <footer><span>{dates.format(rows[0][0]*day*1000)}</span><span>{dates.format(rows[rows.length-1][0]*day*1000)}</span></footer>
   </section>;
 }
 export function Usage({ request }: { request: (path: string, init?: RequestInit) => Promise<Response> }) {
