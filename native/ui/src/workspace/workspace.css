@@ -552,3 +552,4 @@
 @media (max-width: 480px) {
   .ws-top > span { display: none; }
 }
+.ws-rex-link { color: #eee; text-decoration: underline; }
