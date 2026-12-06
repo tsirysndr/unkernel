@@ -6,6 +6,7 @@ import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
   IconPlus,
+  IconActivity,
   IconMaximize,
   IconMinimize,
   IconPlayerPlay,
@@ -25,6 +26,7 @@ import {
   IconArrowUpRight,
 } from "@tabler/icons-react";
 import { Skeleton } from "../shared/Skeleton";
+import { MachineMonitor } from "../machines/monitor/MachineMonitor";
 import { GuestLogo } from "./GuestLogo";
 import { ShellConsole } from "../console/ShellConsole";
 import "./workspace.css";
@@ -138,6 +140,7 @@ export function Workspace() {
   const client = useQueryClient();
   const [selected, select] = useAtom(selectedAtom);
   const [tabs, setTabs] = useState<{ id: number; key: string; os: string }[]>([]);
+  const [monitorKey, setMonitorKey] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<number | null>(null);
   const nextTab = useRef(1);
   const panel = useRef<HTMLElement>(null);
@@ -192,6 +195,10 @@ export function Workspace() {
     return () => events.close();
   }, [ready, client]);
   const items = guests.data ?? [];
+  const monitored = items.find(g => g.key === monitorKey);
+  useEffect(() => {
+    if (monitorKey && monitored?.state !== "running") setMonitorKey(null);
+  }, [monitorKey, monitored?.state]);
   const current = items.find((g) => g.key === selected) ?? items[0];
   const activeTab = tabs.find(t => t.id === activeId);
   const shellGuest = activeTab ? items.find(g => g.key === activeTab.key) : current;
@@ -212,6 +219,7 @@ export function Workspace() {
   const [jumped, setJumped] = useState("");
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
+      if (document.querySelector(".machine-monitor[open]")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         e.stopPropagation();
@@ -337,6 +345,10 @@ export function Workspace() {
             aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)}><IconLayoutBottombar /></button>
         </div>
       </header>
+      {monitored?.state === "running" && (
+        <MachineMonitor machine={{ id: monitored.key, name: monitored.os, metadata: { os: monitored.os, cpus: monitored.cpus } }}
+          endpoint={api + "/guests/" + monitored.key + "/monitor"} close={() => setMonitorKey(null)} />
+      )}
       {picker && <GuestPicker items={items} loading={guests.isPending} jump={jump} close={() => setPicker(false)} />}
       <aside id="ws-sidebar" className="ws-nav" hidden={!sidebarOpen}>
         <div className="ws-navlabel">Workspace</div>
@@ -508,6 +520,10 @@ export function Workspace() {
                               Start
                             </button>
                           )}
+                          <button aria-label={"Monitor " + g.os} title={"Monitor " + g.os}
+                            disabled={g.state !== "running"} onClick={() => setMonitorKey(g.key)}>
+                            <IconActivity />
+                          </button>
                         </div>
                       </td>
                     </tr>

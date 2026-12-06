@@ -266,6 +266,93 @@ async fn action(
     .await
     .map_err(|_| Code::BAD_GATEWAY)?
 }
+// Worker event streams also include the entire worker inventory. Forward only
+// monitor events for the machine resolved from the authenticated guest account.
+fn monitor_samples(
+    worker: App,
+    id: String,
+    tx: &tokio::sync::mpsc::Sender<String>,
+) -> anyhow::Result<()> {
+    use std::io::{BufRead, BufReader, Read};
+    let url = worker.api.join(&format!("/v1/events?monitor={id}"))?;
+    let mut response = worker
+        .http
+        .get(url.as_str())
+        .header("Authorization", format!("Bearer {}", worker.token))
+        .config()
+        .timeout_global(Some(Duration::from_secs(600)))
+        .timeout_recv_response(Some(Duration::from_secs(10)))
+        .build()
+        .call()?;
+    anyhow::ensure!(response.status().is_success(), "worker monitor unavailable");
+    let mut reader = BufReader::new(response.body_mut().as_reader());
+    let mut line = String::new();
+    let mut monitor = false;
+    let mut data = String::new();
+    const LIMIT: usize = 8 * 1024 * 1024;
+    while !tx.is_closed() {
+        line.clear();
+        if reader
+            .by_ref()
+            .take(LIMIT as u64 + 1)
+            .read_line(&mut line)?
+            == 0
+        {
+            break;
+        }
+        anyhow::ensure!(line.len() <= LIMIT, "worker event too large");
+        let field = line.trim_end_matches(['\r', '\n']);
+        if field.is_empty() {
+            if monitor && !data.is_empty() && tx.blocking_send(std::mem::take(&mut data)).is_err() {
+                break;
+            }
+            monitor = false;
+            data.clear();
+        } else if let Some(value) = field.strip_prefix("event:") {
+            monitor = value.trim_start() == "monitor";
+        } else if monitor && let Some(value) = field.strip_prefix("data:") {
+            anyhow::ensure!(
+                data.len() + value.len() + 1 <= LIMIT,
+                "monitor event too large"
+            );
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value.strip_prefix(' ').unwrap_or(value));
+        }
+    }
+    Ok(())
+}
+async fn monitor(
+    State(b): State<App>,
+    Path((id, key)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Api<Response> {
+    let (fp, ttl) = owner(&b, &id, &h).await?;
+    let (worker, current) = machine(&b, &fp, &key).await?;
+    if current["state"] != "running" {
+        return Err(Code::CONFLICT);
+    }
+    let machine = machine_id(&worker, &key, &current).await?;
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    tokio::task::spawn_blocking(move || {
+        if monitor_samples(worker, machine, &tx).is_err() {
+            let _ =
+                tx.blocking_send(json!({"error":"The worker monitor disconnected."}).to_string());
+        }
+    });
+    let until = tokio::time::Instant::now() + Duration::from_secs(ttl);
+    let events = stream::unfold(rx, move |mut rx| async move {
+        let data = tokio::time::timeout_at(until, rx.recv()).await.ok()??;
+        Some((
+            Ok::<_, Infallible>(Event::default().event("monitor").data(data)),
+            rx,
+        ))
+    });
+    Ok(Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response())
+}
 #[derive(Deserialize)]
 struct Size {
     rows: u16,
@@ -336,6 +423,7 @@ pub(super) fn routes(b: App) -> Router {
         .route("/v1/workspaces/{id}/session", post(exchange))
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))
+        .route("/v1/workspaces/{id}/guests/{key}/monitor", get(monitor))
         .route("/v1/workspaces/{id}/guests/{key}/terminal", get(terminal))
         .route("/v1/workspaces/{id}/guests/{key}/{op}", post(action))
         .with_state(b)
