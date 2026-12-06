@@ -124,6 +124,7 @@
 }
 .ws-nav button,
 .ws-nav a {
+  justify-content: flex-start;
   padding: 9px 11px;
   background: transparent;
   border: 0;
