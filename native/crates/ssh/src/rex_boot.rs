@@ -140,9 +140,20 @@ struct Ids {
     block: String,
     layer: String,
 }
+fn bootstrap_layout(args: &V) -> bool {
+    args["initial_windows"].as_array().is_some_and(|windows| {
+        windows.len() == 1
+            && windows[0]["layout"]["block"]["flavor"] == "com.superlogical.terminal.shell"
+            && windows[0]["layout"]["block"]["options"]
+                .as_object()
+                .is_none_or(|options| options.is_empty())
+    })
+}
+
 impl Ids {
     fn needs_guest(&self, method: &str, args: &V) -> bool {
         method == "target.resolve"
+            || (method == "session.create" && !bootstrap_layout(args))
             || args["session_id"]
                 .as_str()
                 .is_some_and(|id| id != self.session)
@@ -154,7 +165,15 @@ impl Ids {
         if request["method"] == "target.resolve" {
             let args = &mut request["payload"];
             // The bootstrap advertised this session as the client's default.
-            if (args["context"].is_null() || args["context"].is_object())
+            // A fully qualified block can belong to another session.
+            let explicit_block = args["queries"].as_array().is_some_and(|queries| {
+                queries
+                    .iter()
+                    .filter_map(V::as_str)
+                    .any(|id| id.starts_with("block:") && id != guest.block)
+            });
+            if !explicit_block
+                && (args["context"].is_null() || args["context"].is_object())
                 && args["context"]["session_id"].is_null()
             {
                 args["context"]["session_id"] = json!(guest.session);
@@ -675,15 +694,6 @@ impl Boot {
         }
         Ok(match method {
             "session.create" => {
-                let windows = args["initial_windows"].as_array();
-                ensure!(
-                    windows.is_some_and(|w| w.len() == 1
-                        && w[0]["layout"]["block"]["flavor"] == "com.superlogical.terminal.shell"
-                        && w[0]["layout"]["block"]["options"]
-                            .as_object()
-                            .is_none_or(|m| m.is_empty())),
-                    "guest is booting; custom sessions can start once it is ready"
-                );
                 self.opened.send_replace(true);
                 json!({"session_id":i.session,"initial_windows":[{"window_id":i.window,"block_ids":[i.block],"revision":1}]})
             }
@@ -1052,6 +1062,13 @@ mod tests {
         assert_eq!(query["payload"]["scope"]["session"], guest.session);
         assert_eq!(query["payload"]["scope"]["window"], guest.window);
         assert_eq!(query["payload"]["context"]["session_id"], guest.session);
+        let mut other = json!({"method":"target.resolve","payload":{"queries":["block:another"]}});
+        boot.route_request(&mut other, &guest);
+        assert!(other["payload"]["context"].is_null());
+        let mut layout = json!({"initial_windows":[{"layout":{"block":{"flavor":"com.superlogical.terminal.shell"}}}]});
+        assert!(!boot.needs_guest("session.create", &layout));
+        layout["initial_windows"][0]["layout"]["block"]["options"] = json!({"command":"/bin/sh"});
+        assert!(boot.needs_guest("session.create", &layout));
         assert!(boot.needs_guest("target.resolve", &json!({})));
         assert!(boot.needs_guest("session.attach", &json!({"session_id":guest.session})));
         assert!(boot.needs_guest("block.method", &json!({"block_id":guest.block})));
