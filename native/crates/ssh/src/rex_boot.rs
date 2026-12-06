@@ -114,7 +114,9 @@ impl Guest {
                 if let Some(machine) = self.machine.get() {
                     let distro = self.backend.quota["guest"].as_str().unwrap_or("alpine");
                     let new = format!("{distro} {}", machine.name);
-                    if let Err(error) = migrate_labels(&mut control, distro, &new).await {
+                    if let Err(error) =
+                        migrate_labels(&self.backend.state, &mut control, distro, &new).await
+                    {
                         tracing::warn!(%error, "could not migrate legacy Rex labels");
                     }
                 }
@@ -468,47 +470,66 @@ async fn call(ws: &mut Ws, method: &str, payload: V) -> Result<V> {
 }
 // Keep the first canonical session and reserve distinct labels for any
 // additional sessions created by an earlier boot or label migration.
-fn migration_labels(sessions: &[V], distro: &str, new: &str) -> Vec<Option<String>> {
+async fn migration_labels(
+    state: &super::State,
+    sessions: &[V],
+    distro: &str,
+    new: &str,
+) -> Result<Vec<Option<String>>> {
     let mut used: HashSet<String> = sessions
         .iter()
         .filter_map(|s| s["label"].as_str().map(str::to_owned))
         .collect();
+    let mut result = vec![None; sessions.len()];
     let mut kept = false;
-    let mut suffix = 2;
-    sessions
-        .iter()
-        .map(|session| {
-            let label = session["label"].as_str()?;
-            if label == new && !kept {
-                kept = true;
-                return None;
+    for (target, session) in result.iter_mut().zip(sessions) {
+        let Some(label) = session["label"].as_str() else {
+            continue;
+        };
+        if label == new && !kept {
+            kept = true;
+            continue;
+        }
+        let legacy_id = label.split_once(' ').is_some_and(|(os, id)| {
+            os == distro && id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit())
+        });
+        let numbered = label
+            .strip_prefix(new)
+            .and_then(|s| s.strip_prefix(" ("))
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_some_and(|n| n >= 2);
+        if label != new && !legacy_id && !numbered {
+            continue;
+        }
+        if used.insert(new.to_owned()) {
+            *target = Some(new.to_owned());
+            continue;
+        }
+        let id = session["session_id"]
+            .as_str()
+            .context("missing guest session ID")?;
+        for attempt in 0u64.. {
+            let key = format!("rex-session/{distro}/{id}/{attempt}");
+            let candidate = format!("{distro} {}", state.rex_name(&key).await?);
+            if used.insert(candidate.clone()) {
+                *target = Some(candidate);
+                break;
             }
-            let legacy = label.split_once(' ').is_some_and(|(os, id)| {
-                os == distro && id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit())
-            });
-            if label != new && !legacy {
-                return None;
-            }
-            if used.insert(new.to_owned()) {
-                return Some(new.to_owned());
-            }
-            loop {
-                let next = format!("{new} ({suffix})");
-                suffix += 1;
-                if used.insert(next.clone()) {
-                    return Some(next);
-                }
-            }
-        })
-        .collect()
+        }
+    }
+    Ok(result)
 }
 
-async fn migrate_labels(ws: &mut Ws, distro: &str, new: &str) -> Result<()> {
+async fn migrate_labels(state: &super::State, ws: &mut Ws, distro: &str, new: &str) -> Result<()> {
     let list = call(ws, "session.list", json!({})).await?;
     let sessions = list["sessions"]
         .as_array()
         .context("missing guest sessions")?;
-    for (session, label) in sessions.iter().zip(migration_labels(sessions, distro, new)) {
+    for (session, label) in sessions
+        .iter()
+        .zip(migration_labels(state, sessions, distro, new).await?)
+    {
         let Some(label) = label else { continue };
         let id = session["session_id"]
             .as_str()
@@ -1085,36 +1106,43 @@ async fn data_stream(b: &Boot, mut ws: Ws) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn migration_preserves_sessions_and_allocates_unused_labels() {
-        let list = [
+    #[tokio::test]
+    async fn migration_preserves_custom_labels_and_reserves_unique_word_names() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = super::super::State::open(&temp.path().join("state.db")).await?;
+        let labels = [
             "alpine 1234abcd",
-            "new",
-            "new",
-            "new (2)",
-            "custom",
+            "alpine quiet-fox",
+            "alpine quiet-fox",
+            "alpine quiet-fox (2)",
+            "alpine amber-badger",
             "alpine 4567abcd",
             "debian 1234abcd",
-            "alpine abcd",
-        ]
-        .map(|name| json!({"label":name}));
+            "custom",
+        ];
+        let sessions: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| json!({"session_id":i.to_string(),"label":label}))
+            .collect();
+        let next = migration_labels(&state, &sessions, "alpine", labels[1]).await?;
         assert_eq!(
-            migration_labels(&list, "alpine", "new"),
-            [
-                Some("new (3)".into()),
-                None,
-                Some("new (4)".into()),
-                None,
-                None,
-                Some("new (5)".into()),
-                None,
-                None
-            ]
+            next,
+            migration_labels(&state, &sessions, "alpine", labels[1]).await?
         );
-        assert_eq!(
-            migration_labels(&[json!({"label":"alpine 1234abcd"})], "alpine", "new"),
-            [Some("new".into())]
-        );
+        let mut used = HashSet::new();
+        for (i, label) in next.iter().enumerate() {
+            assert_eq!(label.is_some(), matches!(i, 0 | 2 | 3 | 5));
+            assert!(used.insert(label.as_deref().unwrap_or(labels[i])));
+            if let Some(label) = label {
+                assert!(
+                    label
+                        .bytes()
+                        .all(|c| c == b' ' || c == b'-' || c.is_ascii_lowercase())
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
