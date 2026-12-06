@@ -11,7 +11,8 @@ import {
   IconX,
   IconCube,
   IconKey,
-  IconList,
+  IconLayoutSidebar,
+  IconLayoutBottombar,
   IconSearch,
   IconAdjustmentsHorizontal,
   IconCopy,
@@ -115,7 +116,15 @@ function GuestPicker({ items, jump, close }: {
 export function Workspace() {
   const client = useQueryClient();
   const [selected, select] = useAtom(selectedAtom);
-  const [terminal, setTerminal] = useState(false);
+  const [shellKey, setShellKey] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [panelSize, setPanelSize] = useState(40);
+  const content = useRef<HTMLDivElement>(null);
+  const dragOffset = useRef(0);
+  function resize(percent: number) {
+    setPanelSize(Math.min(80, Math.max(20, Math.round(percent))));
+  }
   const [live, setLive] = useState(false);
   const [confirm, setConfirm] = useState<Operation | null>(null);
   const guests = useQuery<Guest[]>({
@@ -141,7 +150,7 @@ export function Workspace() {
   }, [ready, client]);
   const items = guests.data ?? [];
   const current = items.find((g) => g.key === selected) ?? items[0];
-  const running = current?.state === "running";
+  const shellGuest = items.find(g => g.key === shellKey);
   const action = useMutation({
     mutationFn: async ({ key, op }: { key: string; op: Operation }) => {
       await request("/guests/" + key + "/" + op, { method: "POST" });
@@ -151,7 +160,7 @@ export function Workspace() {
       await client.invalidateQueries({ queryKey: listKey });
     },
   });
-  const [view, setView] = useState<"list" | "terminal" | "access">("list");
+  const [view, setView] = useState<"list" | "access">("list");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const [copied, setCopied] = useState("");
@@ -190,8 +199,8 @@ export function Workspace() {
   const count = items.filter((g) => g.state === "running").length;
   function open(g: Guest) {
     select(g.key);
-    setTerminal(true);
-    setView("terminal");
+    setShellKey(g.key);
+    setPanelOpen(true);
     setConfirm(null);
     action.reset();
   }
@@ -220,7 +229,7 @@ export function Workspace() {
     );
   }
   return (
-    <div className="guest-workspace min-h-screen">
+    <div className={"guest-workspace min-h-screen" + (sidebarOpen ? "" : " ws-nav-hidden")}>
       <header className="ws-top">
         <a className="ws-brand" href="/">
           <img src="/ui/logo.svg" alt="" />
@@ -244,9 +253,15 @@ export function Workspace() {
           <IconSearch />
           Jump to<kbd aria-hidden="true">{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>
         </button>
+        <div className="ws-layout-tools">
+          <button aria-label="Toggle sidebar" title="Toggle sidebar" aria-controls="ws-sidebar"
+            aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}><IconLayoutSidebar /></button>
+          <button aria-label="Toggle terminal panel" title="Toggle terminal panel" aria-controls="ws-panel"
+            aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)}><IconLayoutBottombar /></button>
+        </div>
       </header>
       {picker && <GuestPicker items={items} jump={jump} close={() => setPicker(false)} />}
-      <aside className="ws-nav">
+      <aside id="ws-sidebar" className="ws-nav" hidden={!sidebarOpen}>
         <div className="ws-navlabel">Workspace</div>
         <button
           aria-current={view !== "access" ? "page" : undefined}
@@ -267,6 +282,7 @@ export function Workspace() {
           unkernel.dev
         </a>
       </aside>
+      <div className="ws-content" ref={content}>
       <main className="ws-main">
         <div className="ws-heading">
           <h1>{view === "access" ? "SSH access" : "Guests"}</h1>
@@ -278,24 +294,6 @@ export function Workspace() {
             <strong>{count}</strong> running
           </div>
         </div>
-        {view !== "access" && (
-          <div className="ws-tabs">
-            <button
-              aria-pressed={view === "list"}
-              onClick={() => setView("list")}
-            >
-              <IconList />
-              List
-            </button>
-            <button
-              aria-pressed={view === "terminal"}
-              onClick={() => setView("terminal")}
-            >
-              <IconTerminal2 />
-              Terminal
-            </button>
-          </div>
-        )}
         {guests.error && (
           <p className="ws-error" role="alert">
             {guests.error.message}
@@ -478,46 +476,49 @@ export function Workspace() {
             {action.error.message}
           </p>
         )}
-        {view === "terminal" && (
-          <section className="ws-term">
-            <div className="ws-termbar">
-              <span>
-                <IconTerminal2 />
-                {current?.os ?? "Guest terminal"}
-              </span>
-              <button
-                aria-label="Close terminal"
-                onClick={() => {
-                  setTerminal(false);
-                  setView("list");
-                }}
-              >
-                <IconX />
-              </button>
-            </div>
-            {current && terminal && running ? (
-              <ShellConsole
-                key={current.key}
-                id={current.key}
-                endpoint={api + "/guests/" + current.key + "/terminal"}
-              />
-            ) : (
-              <div className="ws-note">
-                {current && running ? (
-                  <button onClick={() => open(current)}>Open terminal</button>
-                ) : (
-                  "Select a running guest to open its terminal."
-                )}
-              </div>
-            )}
-          </section>
-        )}
       </main>
+      <section id="ws-panel" className="ws-term" aria-label="Terminal panel" hidden={!panelOpen}
+        style={{ height: panelSize + "%" }}>
+        <div className="ws-divider-handle" role="separator" tabIndex={0} aria-label="Resize terminal panel"
+          aria-orientation="horizontal" aria-controls="ws-panel" aria-valuemin={20} aria-valuemax={80}
+          aria-valuenow={panelSize} aria-valuetext={panelSize + "%"}
+          onPointerDown={e => {
+            if (e.button !== 0) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            dragOffset.current = e.clientY - e.currentTarget.getBoundingClientRect().top;
+          }}
+          onPointerMove={e => {
+            if (!e.currentTarget.hasPointerCapture(e.pointerId) || !content.current) return;
+            const area = content.current.getBoundingClientRect();
+            resize((area.bottom - e.clientY + dragOffset.current) / area.height * 100);
+          }}
+          onKeyDown={e => {
+            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+              e.preventDefault();
+              resize(panelSize + (e.key === "ArrowUp" ? 5 : -5));
+            }
+          }}
+        />
+        <div className="ws-termbar">
+          <span><IconTerminal2 />{shellGuest?.os ?? "Terminal"}</span>
+          <button aria-label="Close terminal" title="Close terminal" onClick={() => {
+            setShellKey(null);
+            setPanelOpen(false);
+          }}><IconX /></button>
+        </div>
+        {shellGuest?.state === "running" ? (
+          <ShellConsole key={shellGuest.key} id={shellGuest.key}
+            endpoint={api + "/guests/" + shellGuest.key + "/terminal"} />
+        ) : (
+          <div className="ws-note">Select a running guest and choose Open terminal.</div>
+        )}
+      </section>
+      </div>
       <footer className="ws-footer">
         <span>
           <IconTerminal2 />
           workspace /{" "}
-          {view === "access" ? "ssh" : view === "list" ? "guests" : "terminal"}
+          {view === "access" ? "ssh" : "guests"}
         </span>
         <span>
           <i className={live ? "on" : ""} />
