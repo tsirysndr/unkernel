@@ -140,15 +140,20 @@ async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
     let entries = accounts(b, fp).await?;
     Ok(stream::iter(entries)
         .map(|(key, os)| async move {
-            let state = match worker_for(b, &key, &os).await {
+            let usage = match worker_for(b, &key, &os).await {
                 Ok(worker) => match usage(worker, key.clone()).await {
-                    Ok(v) => v["state"].as_str().map(str::to_owned),
+                    Ok(v) => Some(v),
                     Err(Code::NOT_FOUND) => None,
-                    Err(_) => Some("unavailable".into()),
+                    Err(_) => Some(json!({"state":"unavailable"})),
                 },
-                _ => Some("unavailable".into()),
+                _ => Some(json!({"state":"unavailable"})),
             };
-            state.map(|s| json!({"key":key,"os":os,"state":s}))
+            let usage = usage?;
+            Some(json!({
+                "key": key, "os": os, "state": usage["state"].as_str()?,
+                "cpus": usage["cpus"].as_u64(), "memory_mib": usage["memory_mib"].as_u64(),
+                "disk_bytes": usage["disk_bytes"].as_u64()
+            }))
         })
         .buffered(6)
         .filter_map(|v| async move { v })
