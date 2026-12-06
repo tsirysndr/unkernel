@@ -362,7 +362,7 @@ export function Workspace() {
             aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)}><IconLayoutBottombar /></button>
         </div>
       </header>
-      {herderGuest && <HerderSetup os={herderGuest.os} endpoint={api + "/guests/" + herderGuest.key + "/terminal"} close={() => setHerderGuest(null)} />}
+      {herderGuest && <HerderSetup os={herderGuest.os} endpoint={api + "/guests/" + herderGuest.key + "/herder"} close={() => setHerderGuest(null)} />}
       {monitored?.state === "running" && (
         <MachineMonitor machine={{ id: monitored.key, name: monitored.os, metadata: { os: monitored.os, cpus: monitored.cpus } }}
           endpoint={api + "/guests/" + monitored.key + "/monitor"} close={() => setMonitorKey(null)} />

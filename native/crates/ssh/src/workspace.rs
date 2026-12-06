@@ -221,6 +221,46 @@ async fn machine_id(worker: &App, key: &str, v: &Value) -> Api<String> {
     }
     Ok(id)
 }
+async fn herder(
+    State(b): State<App>,
+    Path((id, key)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Api<Response> {
+    same_origin(&h)?;
+    let (fp, _) = owner(&b, &id, &h).await?;
+    let (worker, current) = machine(&b, &fp, &key).await?;
+    if current["state"] != "running" {
+        return Err(Code::CONFLICT);
+    }
+    let machine = machine_id(&worker, &key, &current).await?;
+    let result: Value = tokio::task::spawn_blocking(move || {
+        let url = worker
+            .api
+            .join(&format!("/v1/machines/{machine}/herder"))
+            .map_err(|_| Code::BAD_GATEWAY)?;
+        let mut response = worker
+            .http
+            .post(url.as_str())
+            .config()
+            .timeout_global(Some(Duration::from_secs(140)))
+            .build()
+            .header("Authorization", format!("Bearer {}", worker.token))
+            .send_empty()
+            .map_err(|_| Code::BAD_GATEWAY)?;
+        if !response.status().is_success() {
+            return Err(Code::from_u16(response.status().as_u16()).unwrap_or(Code::BAD_GATEWAY));
+        }
+        response
+            .body_mut()
+            .with_config()
+            .limit(32768)
+            .read_json()
+            .map_err(|_| Code::BAD_GATEWAY)
+    })
+    .await
+    .map_err(|_| Code::BAD_GATEWAY)??;
+    Ok(([("cache-control", "no-store")], Json(result)).into_response())
+}
 async fn action(
     State(b): State<App>,
     Path((id, key, op)): Path<(String, String, String)>,
@@ -423,6 +463,7 @@ pub(super) fn routes(b: App) -> Router {
         .route("/v1/workspaces/{id}/session", post(exchange))
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))
+        .route("/v1/workspaces/{id}/guests/{key}/herder", post(herder))
         .route("/v1/workspaces/{id}/guests/{key}/monitor", get(monitor))
         .route("/v1/workspaces/{id}/guests/{key}/terminal", get(terminal))
         .route("/v1/workspaces/{id}/guests/{key}/{op}", post(action))
