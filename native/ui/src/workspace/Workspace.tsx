@@ -5,6 +5,7 @@ import { atom, useAtom } from "jotai";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
+  IconPlus,
   IconPlayerPlay,
   IconPlayerStop,
   IconRefresh,
@@ -26,7 +27,21 @@ import { GuestLogo } from "./GuestLogo";
 import { ShellConsole } from "../console/ShellConsole";
 import "./workspace.css";
 
-type Guest = { key: string; os: string; state: string };
+type Guest = {
+  key: string;
+  os: string;
+  state: string;
+  cpus?: number | null;
+  memory_mib?: number | null;
+  disk_bytes?: number | null;
+};
+function capacity(bytes: number | null | undefined) {
+  if (bytes == null) return "—";
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const index = Math.min(Math.floor(Math.log2(bytes) / 10), units.length - 1);
+  return (bytes / 1024 ** index).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " " + units[index];
+}
 type Operation = "start" | "stop" | "restart";
 const selectedAtom = atom<string | null>(null);
 const workspace = location.pathname.slice(1);
@@ -120,7 +135,9 @@ function GuestPicker({ items, loading, jump, close }: {
 export function Workspace() {
   const client = useQueryClient();
   const [selected, select] = useAtom(selectedAtom);
-  const [shellKey, setShellKey] = useState<string | null>(null);
+  const [tabs, setTabs] = useState<{ id: number; key: string; os: string }[]>([]);
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const nextTab = useRef(1);
   const [panelOpen, setPanelOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [panelSize, setPanelSize] = useState(40);
@@ -154,7 +171,8 @@ export function Workspace() {
   }, [ready, client]);
   const items = guests.data ?? [];
   const current = items.find((g) => g.key === selected) ?? items[0];
-  const shellGuest = items.find(g => g.key === shellKey);
+  const activeTab = tabs.find(t => t.id === activeId);
+  const shellGuest = activeTab ? items.find(g => g.key === activeTab.key) : current;
   const action = useMutation({
     mutationFn: async ({ key, op }: { key: string; op: Operation }) => {
       await request("/guests/" + key + "/" + op, { method: "POST" });
@@ -193,6 +211,11 @@ export function Workspace() {
       const row = document.getElementById("guest-" + g.key);
       row?.focus({ preventScroll: true });
       row?.scrollIntoView({ block: "nearest" });
+      const main = row?.closest("main");
+      const header = main?.querySelector(".ws-sticky-header");
+      if (main && header && row) {
+        main.scrollTop -= Math.max(0, header.getBoundingClientRect().bottom - row.getBoundingClientRect().top);
+      }
     });
   }
   const visible = items.filter(
@@ -201,9 +224,15 @@ export function Workspace() {
       (g.os + " " + g.key).toLowerCase().includes(search.toLowerCase()),
   );
   const count = items.filter((g) => g.state === "running").length;
-  function open(g: Guest) {
+  function open(g: Guest, newTab = false) {
     select(g.key);
-    setShellKey(g.key);
+    let tab = (!newTab || g.os === "zircon") && tabs.find(t => t.key === g.key);
+    if (!tab) {
+      tab = { id: nextTab.current++, key: g.key, os: g.os };
+      const created = tab;
+      setTabs(existing => [...existing, created]);
+    }
+    setActiveId(tab.id);
     setPanelOpen(true);
     setConfirm(null);
     action.reset();
@@ -288,6 +317,7 @@ export function Workspace() {
       </aside>
       <div className="ws-content" ref={content}>
       <main className="ws-main">
+        <div className="ws-sticky-header">
         <div className="ws-heading">
           <h1>{view === "access" ? "SSH access" : "Guests"}</h1>
           <div className="ws-counter">
@@ -297,6 +327,38 @@ export function Workspace() {
             </span>
             {guests.isPending ? <Skeleton layout="inline" label="Loading running count" /> : <strong>{count}</strong>} running
           </div>
+        </div>
+          {view === "list" && (
+            <div className="ws-tools">
+              <label className="ws-search">
+                <IconSearch />
+                <input
+                  aria-label="Search guests"
+                  placeholder="Search by guest or reference"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </label>
+              <label className="ws-filter">
+                <IconAdjustmentsHorizontal />
+                <select
+                  aria-label="Filter by state"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                >
+                  <option value="all">All states</option>
+                  {Array.from(new Set(items.map((g) => g.state)))
+                    .sort()
+                    .map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                </select>
+              </label>
+              {guests.isPending ? <Skeleton layout="inline" label="Loading guest count" /> : <span>
+                {visible.length} {visible.length === 1 ? "guest" : "guests"}
+              </span>}
+            </div>
+          )}
         </div>
         {guests.error && (
           <p className="ws-error" role="alert">
@@ -329,35 +391,6 @@ export function Workspace() {
         )}
         {view === "list" && (
           <>
-            <div className="ws-tools">
-              <label className="ws-search">
-                <IconSearch />
-                <input
-                  aria-label="Search guests"
-                  placeholder="Search by guest or reference"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </label>
-              <label className="ws-filter">
-                <IconAdjustmentsHorizontal />
-                <select
-                  aria-label="Filter by state"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                >
-                  <option value="all">All states</option>
-                  {Array.from(new Set(items.map((g) => g.state)))
-                    .sort()
-                    .map((v) => (
-                      <option key={v}>{v}</option>
-                    ))}
-                </select>
-              </label>
-              {guests.isPending ? <Skeleton layout="inline" label="Loading guest count" /> : <span>
-                {visible.length} {visible.length === 1 ? "guest" : "guests"}
-              </span>}
-            </div>
             <div className="ws-scroll">
               <table className="ws-table">
                 <thead>
@@ -365,12 +398,15 @@ export function Workspace() {
                     <th>Guest</th>
                     <th>Status</th>
                     <th>Reference</th>
+                    <th>vCPUs</th>
+                    <th>Memory</th>
+                    <th title="Reserved guest disk capacity">Disk reserved</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {guests.isPending && (
-                    <tr><td colSpan={4}><Skeleton label="Loading your guests" /></td></tr>
+                    <tr><td colSpan={7}><Skeleton label="Loading your guests" /></td></tr>
                   )}
                   {visible.map((g) => (
                     <tr key={g.key} id={"guest-" + g.key} tabIndex={-1} className={jumped === g.key ? "ws-jumped" : undefined}>
@@ -391,6 +427,9 @@ export function Workspace() {
                       <td>
                         <code>{g.key.slice(0, 12)}</code>
                       </td>
+                      <td>{g.cpus ?? "—"}</td>
+                      <td>{capacity(g.memory_mib == null ? null : g.memory_mib * 1024 ** 2)}</td>
+                      <td>{capacity(g.disk_bytes)}</td>
                       <td>
                         <div className="ws-actions">
                           {g.state === "running" ? (
@@ -508,18 +547,37 @@ export function Workspace() {
           }}
         />
         <div className="ws-termbar">
-          <span><IconTerminal2 />{shellGuest?.os ?? "Terminal"}</span>
-          <button aria-label="Close terminal" title="Close terminal" onClick={() => {
-            setShellKey(null);
-            setPanelOpen(false);
-          }}><IconX /></button>
+          <div className="ws-shell-tabs" aria-label="Open terminals">
+            {tabs.map(t => (
+              <button key={t.id} aria-pressed={t.id === activeId} onClick={() => setActiveId(t.id)}>
+                <IconTerminal2 />{t.os} {t.id}
+              </button>
+            ))}
+          </div>
+          <button aria-label="New terminal tab"
+            title={activeTab && shellGuest?.os === "zircon" ? "Zircon provides one serial console" : "New terminal tab"}
+            disabled={shellGuest?.state !== "running" || (!!activeTab && shellGuest.os === "zircon")}
+            onClick={() => shellGuest && open(shellGuest, true)}><IconPlus /></button>
+          {activeTab && <button aria-label="Close terminal" title="Close active terminal"
+            onClick={() => {
+              const index = tabs.indexOf(activeTab);
+              const remaining = tabs.filter(t => t.id !== activeId);
+              setTabs(remaining);
+              setActiveId(remaining[Math.min(index, remaining.length - 1)]?.id ?? null);
+              if (!remaining.length) setPanelOpen(false);
+            }}><IconX /></button>}
         </div>
-        {shellGuest?.state === "running" ? (
-          <ShellConsole key={shellGuest.key} id={shellGuest.key}
-            endpoint={api + "/guests/" + shellGuest.key + "/terminal"} />
-        ) : (
-          <div className="ws-note">Select a running guest and choose Open terminal.</div>
-        )}
+        <div className="ws-shell-panes">
+          {tabs.map(t => (
+            <div key={t.id} className="ws-shell-pane" inert={t.id !== activeId}
+              aria-hidden={t.id !== activeId}>
+              {items.find(g => g.key === t.key)?.state === "running" ? (
+                <ShellConsole id={t.key} endpoint={api + "/guests/" + t.key + "/terminal"} />
+              ) : <div className="ws-note">This guest is unavailable.</div>}
+            </div>
+          ))}
+          {!tabs.length && <div className="ws-note">Select a running guest and choose Open terminal.</div>}
+        </div>
       </section>
       </div>
       <footer className="ws-footer">
