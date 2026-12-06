@@ -23,6 +23,7 @@ import {
   IconSearch,
   IconAdjustmentsHorizontal,
   IconCopy,
+  IconFingerprint,
   IconCheck,
   IconUser,
   IconFolder,
@@ -33,6 +34,7 @@ import { MachineMonitor } from "../machines/monitor/MachineMonitor";
 import { HerderSetup } from "./HerderSetup";
 import { GuestLogo } from "./GuestLogo";
 import { ShellConsole } from "../console/ShellConsole";
+import { api, authenticate, refreshSession, workspace, workspaceFetch } from "./session";
 import "./workspace.css";
 
 type Guest = {
@@ -53,14 +55,11 @@ function capacity(bytes: number | null | undefined) {
 }
 type Operation = "start" | "stop" | "restart";
 const selectedAtom = atom<string | null>(null);
-const workspace = location.pathname.slice(1);
-const api = "/v1/workspaces/" + workspace;
 const pageSize = 12;
 const listKey = ["workspace-guests", workspace];
-let authentication: Promise<void> | undefined;
 
 async function request(path: string, init?: RequestInit) {
-  const result = await fetch(api + path, { cache: "no-store", ...init });
+  const result = await workspaceFetch(api + path, init);
   if (result.status === 401)
     throw new Error(
       "This session has expired. Run ssh ui@ssh.tsiry-sandratraina.com for a new link.",
@@ -74,17 +73,6 @@ async function request(path: string, init?: RequestInit) {
       "The gateway could not complete the request (" + result.status + ").",
     );
   return result;
-}
-function authenticate() {
-  const key = new URLSearchParams(location.hash.slice(1)).get("key");
-  if (key && !authentication) {
-    history.replaceState(history.state, "", location.pathname);
-    authentication = request("/session", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + key },
-    }).then(() => {});
-  }
-  return authentication;
 }
 function GuestPicker({ items, loading, jump, close }: {
   items: Guest[];
@@ -206,16 +194,39 @@ export function Workspace() {
   const ready = guests.isSuccess;
   useEffect(() => {
     if (!ready) return;
-    const events = new EventSource(api + "/events");
-    events.addEventListener("guests", (event: MessageEvent<string>) => {
-      client.setQueryData(listKey, JSON.parse(event.data));
-      setLive(true);
-    });
-    events.onerror = () => {
-      setLive(false);
-      void client.invalidateQueries({ queryKey: listKey });
+    const check = () => {
+      if (document.visibilityState === "visible") void refreshSession(3900).catch(() => {
+        void client.invalidateQueries({ queryKey: listKey });
+      });
     };
-    return () => events.close();
+    const timer = window.setInterval(check, 3600000);
+    document.addEventListener("visibilitychange", check);
+    let disposed = false;
+    let retry: number;
+    let events: EventSource;
+    function connect() {
+      events = new EventSource(api + "/events");
+      events.addEventListener("guests", (event: MessageEvent<string>) => {
+        client.setQueryData(listKey, JSON.parse(event.data));
+        setLive(true);
+      });
+      events.onerror = () => {
+        setLive(false);
+        events.close();
+        retry = window.setTimeout(async () => {
+          await client.invalidateQueries({ queryKey: listKey });
+          if (!disposed) connect();
+        }, 3000);
+      };
+    }
+    connect();
+    return () => {
+      disposed = true;
+      events.close();
+      clearInterval(timer);
+      clearTimeout(retry);
+      document.removeEventListener("visibilitychange", check);
+    };
   }, [ready, client]);
   const items = guests.data ?? [];
   const monitored = items.find(g => g.key === monitorKey);
@@ -250,7 +261,15 @@ export function Workspace() {
       await client.invalidateQueries({ queryKey: listKey });
     },
   });
-  const [view, setView] = useState<"list" | "access">("list");
+  const [view, setView] = useState<"list" | "access" | "key">("list");
+  const identity = useQuery<{ fingerprint: string }>({
+    queryKey: ["workspace-identity", workspace],
+    enabled: view === "key",
+    queryFn: async () => {
+      await authenticate();
+      return (await request("/session")).json();
+    },
+  });
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [filter, setFilter] = useState("all");
@@ -423,7 +442,7 @@ export function Workspace() {
       <aside id="ws-sidebar" className="ws-nav" hidden={!sidebarOpen}>
         <div className="ws-navlabel">Workspace</div>
         <button
-          aria-current={view !== "access" ? "page" : undefined}
+          aria-current={view === "list" ? "page" : undefined}
           onClick={() => setView("list")}
         >
           <IconCube />
@@ -436,6 +455,10 @@ export function Workspace() {
           <IconKey />
           SSH access
         </button>
+        <button aria-current={view === "key" ? "page" : undefined} onClick={() => setView("key")}>
+          <IconFingerprint />
+          SSH fingerprint
+        </button>
         <a href="https://unkernel.dev" target="_blank" rel="noopener noreferrer">
           <IconArrowUpRight />
           unkernel.dev
@@ -444,7 +467,7 @@ export function Workspace() {
       <div className="ws-content" ref={content}>
       <main className="ws-main">
         <div className="ws-heading">
-          <h1>{view === "access" ? "SSH access" : "Sandboxes"}</h1>
+          <h1>{view === "key" ? "SSH fingerprint" : view === "access" ? "SSH access" : "Sandboxes"}</h1>
           {view === "access" && runningCounter}
         </div>
           {view === "list" && (
@@ -483,6 +506,16 @@ export function Workspace() {
           <p className="ws-error" role="alert">
             {guests.error.message}
           </p>
+        )}
+        {view === "key" && (
+          <section className="ws-guide ws-identity">
+            <div>
+              <label>SSH key used for this workspace</label>
+              {identity.isPending && <Skeleton layout="inline" label="Loading SSH fingerprint" />}
+              {identity.error && <p role="alert" className="ws-error">{identity.error.message}</p>}
+              {identity.data && command(identity.data.fingerprint)}
+            </div>
+          </section>
         )}
         {view === "access" && (
           <section className="ws-guide">
@@ -712,7 +745,7 @@ export function Workspace() {
         <span>
           <IconTerminal2 />
           workspace /{" "}
-          {view === "access" ? "ssh" : "sandboxes"}
+          {view === "key" ? "fingerprint" : view === "access" ? "ssh" : "sandboxes"}
         </span>
         <span>
           <i className={live ? "on" : ""} />

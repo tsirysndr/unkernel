@@ -621,3 +621,6 @@
 .ws-pagination button { padding: 4px; }
 .ws-pagination button:disabled { opacity: .4; }
 .ws-pagination svg { width: 18px; height: 18px; }
+
+.ws-identity { grid-template-columns: minmax(0, 1fr); }
+.ws-identity code { overflow-wrap: anywhere; white-space: normal; }

@@ -491,7 +491,10 @@ show up to 100 recent records and support SSH fingerprint prefix searches. In Lo
 ## Personal guest dashboard
 
 Run `ssh ui@ssh.tsiry-sandratraina.com` and open the printed HTTPS link. Each link
-can be redeemed once within ten minutes. Its browser session lasts eight hours.
+can be redeemed once within ten minutes. The dashboard renews its eight-hour
+session by signing a challenge with a non-exportable browser key. After 30 days
+without renewal, or when switching browser profiles, open a new SSH link.
+Select **SSH fingerprint** to see which SSH key owns the workspace.
 The dashboard lists guests owned by the authenticated SSH key, streams state
 changes over SSE, and opens an independent wterm terminal. Stop and restart
 disconnect active sessions on the selected guest.
