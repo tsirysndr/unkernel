@@ -207,6 +207,13 @@
   color: #fff;
   border-color: #eee;
 }
+.ws-sticky-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #080809;
+  border-bottom: 1px solid var(--ws-line);
+}
 .ws-tools {
   flex-wrap: wrap;
   gap: 10px;
@@ -466,13 +473,12 @@
   width: min(560px, calc(100% - 24px));
   max-height: 78dvh;
   color: #eee;
-  background: #171719;
+  background: #09090a;
   border: 1px solid #454548;
   box-shadow: 0 18px 70px #0009;
 }
 .ws-picker::backdrop {
   background: #0009;
-  backdrop-filter: blur(4px);
 }
 .ws-picker-panel { padding: 0; }
 .ws-picker-search, .ws-picker-results [role="option"] {
@@ -556,3 +562,27 @@
   .ws-top > span { display: none; }
 }
 .ws-rex-link { color: #eee; text-decoration: underline; }
+
+.ws-termbar {
+  justify-content: flex-start;
+  gap: 4px;
+  background: #080809;
+}
+.ws-shell-tabs {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+}
+.ws-shell-tabs button {
+  flex: none;
+  color: #a3a3a6;
+  border-bottom: 2px solid transparent;
+}
+.ws-shell-tabs button[aria-pressed="true"] {
+  color: #eee;
+  border-bottom-color: #999;
+}
+.ws-termbar button[aria-label="Close terminal"] { margin-left: auto; }
+.ws-shell-panes { position: relative; flex: 1; min-height: 0; }
+.ws-shell-pane { position: absolute; inset: 0; display: flex; }
+.ws-shell-pane[aria-hidden="true"] { visibility: hidden; }
