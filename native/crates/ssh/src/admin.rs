@@ -255,7 +255,8 @@ pub(super) async fn listen(addr: SocketAddr, b: Arc<Backend>) -> Result<()> {
         .layer(axum::Extension(super::admin_resources::reports(b.clone())))
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .layer(middleware::from_fn_with_state(hash, auth))
-        .with_state(b)
+        .with_state(b.clone())
+        .merge(super::workspace::routes(b))
         .merge(unkernel_ui::routes("/cluster"))
         .route("/", get(|| async { Redirect::temporary("/cluster") }));
     let listener = tokio::net::TcpListener::bind(addr).await?;

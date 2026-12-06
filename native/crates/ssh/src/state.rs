@@ -60,6 +60,8 @@ impl State {
             CREATE TABLE IF NOT EXISTS ssh_worker_weights (slot TEXT PRIMARY KEY REFERENCES ssh_workers(slot), weight INTEGER NOT NULL CHECK(weight > 0));
             CREATE TABLE IF NOT EXISTS ssh_moves(owner TEXT PRIMARY KEY,transfer TEXT NOT NULL UNIQUE,source TEXT NOT NULL,destination TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_placements (fingerprint TEXT PRIMARY KEY, slot TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ssh_workspaces(id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, ticket BLOB, session BLOB, expires INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS ssh_workspace_expiry ON ssh_workspaces(expires);
             CREATE TABLE IF NOT EXISTS ssh_guest_owners(owner TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,guest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_registration_policy (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), paused INTEGER NOT NULL CHECK(paused IN (0,1)));
