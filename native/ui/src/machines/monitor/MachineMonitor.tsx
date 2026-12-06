@@ -3,7 +3,6 @@
 import { Skeleton } from "../../shared/Skeleton";
 import { Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Machine } from "../api";
 import { connect } from "./connection";
 import type { sample } from "./model";
 import "./monitor.css";
@@ -62,8 +61,10 @@ function Meter({
 export function MachineMonitor({
   machine,
   close,
+  endpoint,
 }: {
-  machine: Machine;
+  machine: { id: string; name: string; metadata?: { os?: string | null; cpus?: number | null } | null };
+  endpoint?: string;
   close: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -87,8 +88,9 @@ export function MachineMonitor({
         setError("");
       },
       setError,
+      endpoint,
     );
-  }, [machine.id, attempt]);
+  }, [machine.id, attempt, endpoint]);
   const cpu = data?.pct;
   const cores = machine.metadata?.cpus;
   const query = filter.trim().toLowerCase();
@@ -113,7 +115,7 @@ export function MachineMonitor({
       </header>
       <p className="monitor-sub">
         {[
-          cores === undefined
+          cores == null
             ? undefined
             : cores + (cores === 1 ? " vCPU" : " vCPUs"),
           data?.system ?? os,
