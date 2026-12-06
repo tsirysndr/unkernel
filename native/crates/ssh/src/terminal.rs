@@ -60,6 +60,61 @@ impl std::fmt::Display for ClaimError {
 impl std::error::Error for ClaimError {}
 
 impl Backend {
+    pub(super) fn owner_key(&self, key: &str) -> String {
+        match &self.guest_scope {
+            Some(guest) => format!(
+                "{:x}",
+                Sha256::digest(format!("unkernel:ssh:{guest}:{key}"))
+            ),
+            None => key.to_owned(),
+        }
+    }
+
+    // A deleted sandbox retains its SSH account and private disk, with a NULL
+    // machine state. A missing account is a legitimate first Rex connection.
+    fn check_automatic_claim(&self, owner: &str) -> Result<()> {
+        let url = self.api.join(&format!("/v1/ssh-machines/{owner}"))?;
+        let mut response = self
+            .http
+            .get(url.as_str())
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()?;
+        if response.status() == 404 {
+            return Ok(());
+        }
+        ensure!(response.status().is_success(), "machine status unavailable");
+        let usage: serde_json::Value = response.body_mut().read_json()?;
+        match usage.get("state") {
+            Some(serde_json::Value::Null) => {
+                bail!("sandbox deleted; open an interactive SSH login to create it again")
+            }
+            Some(state) if state.is_string() => Ok(()),
+            _ => bail!("machine status unavailable"),
+        }
+    }
+
+    pub(super) async fn automatic(self: &Arc<Self>, owner: &str, claim: bool) -> Result<String> {
+        if let super::State::Remote(remote) = &self.state {
+            let result: Result<String, String> = remote.call("automatic", serde_json::json!({
+                "guest": self.quota["guest"], "owner": owner, "node": self.node_id, "claim": claim
+            })).await?;
+            return result.map_err(anyhow::Error::msg);
+        }
+        let guard = self.state.sandbox_lock(owner).await?;
+        let worker = self.clone();
+        let owner = owner.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            worker.check_automatic_claim(&owner)?;
+            if claim {
+                worker.claim(&owner)
+            } else {
+                Ok(String::new())
+            }
+        })
+        .await?
+    }
+
     async fn check_state(self: &Arc<Self>, key: &str) -> Result<()> {
         let api = self.clone();
         let url = api.api.join(&format!("/v1/ssh-machines/{key}"))?;
@@ -230,13 +285,8 @@ async fn claim_guest(
     trace: &super::Connection,
     mut ch: Option<&mut Transport<'_>>,
 ) -> Result<(Arc<Backend>, String, String)> {
-    let owner = match &backend.guest_scope {
-        Some(guest) => format!(
-            "{:x}",
-            Sha256::digest(format!("unkernel:ssh:{guest}:{key}"))
-        ),
-        None => key.to_owned(),
-    };
+    let owner = backend.owner_key(key);
+    let automatic = ch.is_none();
     let router = backend;
     let mut backend = router.place(&owner, key).await?;
     if let Some(guest) = &backend.guest_scope
@@ -251,10 +301,13 @@ async fn claim_guest(
         .execute(backend.state.db()?)
         .await?;
     }
-    async fn claim(backend: Arc<Backend>, owner: String) -> Result<String> {
+    async fn claim(backend: Arc<Backend>, owner: String, automatic: bool) -> Result<String> {
+        if automatic {
+            return backend.automatic(&owner, true).await;
+        }
         tokio::task::spawn_blocking(move || backend.claim(&owner)).await?
     }
-    let id = match claim(backend.clone(), owner.clone()).await {
+    let id = match claim(backend.clone(), owner.clone(), automatic).await {
         Ok(id) => id,
         Err(e)
             if backend.node_id.is_some()
@@ -279,7 +332,7 @@ async fn claim_guest(
                     _=tokio::time::sleep(Duration::from_secs(30)), if ch.is_some()=>ch.as_deref_mut().unwrap().data_bytes(b"unkernel: moving your stopped guest; waiting for its private disk\r\n".to_vec()).await?,
                 }
             };
-            claim(backend.clone(), owner.clone()).await?
+            claim(backend.clone(), owner.clone(), automatic).await?
         }
         Err(e)
             if matches!(
