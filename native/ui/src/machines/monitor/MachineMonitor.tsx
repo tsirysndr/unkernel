@@ -131,10 +131,12 @@ export function MachineMonitor({
         </p>
       ) : (
         !data && (
-          <Skeleton
-            label={error || "Loading guest measurements"}
-            layout="monitor"
-          />
+          <>
+            <p role="status">{error || "Waiting for the first guest measurements…"}</p>
+            <div aria-hidden="true">
+              <Skeleton label="Loading guest measurements" layout="monitor" />
+            </div>
+          </>
         )
       )}
       {data && (
