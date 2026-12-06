@@ -153,7 +153,7 @@ export function MachineMonitor({
               }
             />
             <Meter
-              label="Memory"
+              label={data.legacyFreeBSD ? "Memory (page queues)" : "Memory"}
               amount={
                 bytes(data.used) + " of " + bytes(data.total || undefined)
               }
