@@ -22,6 +22,7 @@ import {
   IconArrowUpRight,
 } from "@tabler/icons-react";
 import { Skeleton } from "../shared/Skeleton";
+import { GuestLogo } from "./GuestLogo";
 import { ShellConsole } from "../console/ShellConsole";
 import "./workspace.css";
 
@@ -104,7 +105,7 @@ function GuestPicker({ items, loading, jump, close }: {
           {matches.map((g, i) => (
             <div role="option" id={"ws-match-" + i} key={g.key} aria-selected={active === i}
               onClick={() => jump(g)}>
-              <IconCube /><strong>{g.os}</strong><small>{g.key.slice(0, 12)}</small>
+              <GuestLogo os={g.os} /><strong>{g.os}</strong><small>{g.key.slice(0, 12)}</small>
               <span>{g.state}</span>
             </div>
           ))}
@@ -374,7 +375,7 @@ export function Workspace() {
                   {visible.map((g) => (
                     <tr key={g.key} id={"guest-" + g.key} tabIndex={-1} className={jumped === g.key ? "ws-jumped" : undefined}>
                       <td>
-                        <IconCube />
+                        <GuestLogo os={g.os} />
                         {g.os}
                       </td>
                       <td>
