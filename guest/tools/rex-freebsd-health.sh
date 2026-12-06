@@ -18,11 +18,12 @@ daemon_pid() {
 }
 
 probe() {
-    timeout -k 2 20 "$rex" -S "$socket" --timeout 15s api call server.status >/dev/null
+    timeout -f -k 2 20 "$rex" -S "$socket" --timeout 15s api call server.status >/dev/null
 }
 
 start_server() {
-    timeout -k 2 45 "$rex" __internal autostart-status >/dev/null || return 1
+    # FreeBSD timeout otherwise waits for, then kills, the new daemon too.
+    timeout -f -k 2 45 "$rex" __internal autostart-status >/dev/null || return 1
     probe || return 1
     logger -t rex-health 'FreeBSD Rex recovery verified by server.status'
 }
