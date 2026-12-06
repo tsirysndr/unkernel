@@ -273,11 +273,15 @@ fn rex_machine_name(number: i64) -> String {
     let cycle = (FIRST.len() * LAST.len()) as u64;
     // A permutation spreads consecutive assignments across both word lists.
     let pair = ((index % cycle) * 37 % cycle) as usize;
-    let mut name = format!("{}-{}", FIRST[pair / LAST.len()], LAST[pair % LAST.len()]);
-    if index >= cycle {
-        name.push_str(&format!("-{}", index / cycle + 1));
+    let mut words = Vec::new();
+    let mut generation = index / cycle;
+    while generation > 0 {
+        generation -= 1;
+        words.push(FIRST[(generation % FIRST.len() as u64) as usize]);
+        generation /= FIRST.len() as u64;
     }
-    name
+    words.extend([FIRST[pair / LAST.len()], LAST[pair % LAST.len()]]);
+    words.join("-")
 }
 
 #[cfg(test)]
@@ -305,9 +309,9 @@ mod rex_name_tests {
     }
 
     #[test]
-    fn numbered_cycles_remain_unique() {
+    fn word_names_remain_unique_across_cycles() {
         let names: HashSet<_> = (1..=65536).map(rex_machine_name).collect();
         assert_eq!(names.len(), 65536);
-        assert_eq!(rex_machine_name(257), "amber-badger-2");
+        assert_eq!(rex_machine_name(257), "amber-amber-badger");
     }
 }
