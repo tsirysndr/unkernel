@@ -536,14 +536,32 @@ export function Workspace() {
                       <td>
                         <div className="ws-actions">
                           {g.state === "running" ? (
+                            <button
+                              className="ws-guest-action"
+                              onClick={() => open(g)}
+                            >
+                              <IconTerminal2 />
+                              Open terminal
+                            </button>
+                          ) : (
+                            <button
+                              className="ws-guest-action"
+                              disabled={
+                                action.isPending ||
+                                ["stopping", "unavailable"].includes(g.state)
+                              }
+                              onClick={() => change(g, "start")}
+                            >
+                              <IconPlayerPlay />
+                              Start
+                            </button>
+                          )}
+                          {["alpine", "debian", "fedora", "alma", "rocky", "arch", "gentoo", "slackware", "ubuntu", "opensuse", "nixos", "codex", "claude", "opencode", "kiro", "hermes", "openclaw"].includes(g.os) && (
+                            <button disabled={g.state !== "running"} onClick={() => setHerderGuest(g)}
+                              title={"Set up Herder for " + g.os} aria-label={"Set up Herder for " + g.os}>Herder</button>
+                          )}
+                          {g.state === "running" && (
                             <>
-                              <button
-                                className="ws-guest-action"
-                                onClick={() => open(g)}
-                              >
-                                <IconTerminal2 />
-                                Open terminal
-                              </button>
                               <button
                                 title={"Restart " + g.os}
                                 aria-label={"Restart " + g.os}
@@ -561,22 +579,6 @@ export function Workspace() {
                                 <IconPlayerStop />
                               </button>
                             </>
-                          ) : (
-                            <button
-                              className="ws-guest-action"
-                              disabled={
-                                action.isPending ||
-                                ["stopping", "unavailable"].includes(g.state)
-                              }
-                              onClick={() => change(g, "start")}
-                            >
-                              <IconPlayerPlay />
-                              Start
-                            </button>
-                          )}
-                          {["alpine", "debian", "fedora", "alma", "rocky", "arch", "gentoo", "slackware", "ubuntu", "opensuse", "nixos", "codex", "claude", "opencode", "kiro", "hermes", "openclaw"].includes(g.os) && (
-                            <button disabled={g.state !== "running"} onClick={() => setHerderGuest(g)}
-                              title={"Set up Herder for " + g.os} aria-label={"Set up Herder for " + g.os}>Herder</button>
                           )}
                           <button aria-label={"Monitor " + g.os} title={"Monitor " + g.os}
                             disabled={g.state !== "running"} onClick={() => setMonitorKey(g.key)}>
