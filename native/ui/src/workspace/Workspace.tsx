@@ -6,6 +6,8 @@ import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
   IconPlus,
+  IconMaximize,
+  IconMinimize,
   IconPlayerPlay,
   IconPlayerStop,
   IconRefresh,
@@ -138,6 +140,26 @@ export function Workspace() {
   const [tabs, setTabs] = useState<{ id: number; key: string; os: string }[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const nextTab = useRef(1);
+  const panel = useRef<HTMLElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    const update = () => setFullscreen(document.fullscreenElement === panel.current);
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
+  async function toggleFullscreen() {
+    if (document.fullscreenElement === panel.current) {
+      await document.exitFullscreen();
+    } else if (fullscreen) {
+      setFullscreen(false);
+    } else if (panel.current) {
+      try {
+        await panel.current.requestFullscreen();
+      } catch {
+        setFullscreen(true);
+      }
+    }
+  }
   const [panelOpen, setPanelOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [panelSize, setPanelSize] = useState(40);
@@ -244,7 +266,11 @@ export function Workspace() {
       const index = tabs.findIndex(t => t.id === id);
       setActiveId(remaining[Math.min(index, remaining.length - 1)]?.id ?? null);
     }
-    if (!remaining.length) setPanelOpen(false);
+    if (!remaining.length) {
+      if (document.fullscreenElement === panel.current) void document.exitFullscreen();
+      setFullscreen(false);
+      setPanelOpen(false);
+    }
   }
   function change(g: Guest, op: Operation) {
     select(g.key);
@@ -535,7 +561,7 @@ export function Workspace() {
           </p>
         )}
       </main>
-      <section id="ws-panel" className="ws-term" aria-label="Terminal panel" hidden={!panelOpen}
+      <section ref={panel} id="ws-panel" className={fullscreen ? "ws-term ws-fullscreen" : "ws-term"} aria-label="Terminal panel" hidden={!panelOpen}
         style={{ height: panelSize + "%" }}>
         <div className="ws-divider-handle" role="separator" tabIndex={0} aria-label="Resize terminal panel"
           aria-orientation="horizontal" aria-controls="ws-panel" aria-valuemin={20} aria-valuemax={80}
@@ -573,6 +599,9 @@ export function Workspace() {
             title={activeTab && shellGuest?.os === "zircon" ? "Zircon provides one serial console" : "New terminal tab"}
             disabled={shellGuest?.state !== "running" || (!!activeTab && shellGuest.os === "zircon")}
             onClick={() => shellGuest && open(shellGuest, true)}><IconPlus /></button>
+          <button className="ws-fullscreen-button" aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            aria-pressed={fullscreen} title={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            onClick={() => void toggleFullscreen()}>{fullscreen ? <IconMinimize /> : <IconMaximize />}</button>
         </div>
         <div className="ws-shell-panes">
           {tabs.map(t => (
