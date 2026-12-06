@@ -583,7 +583,8 @@
   color: #eee;
   border-bottom-color: #999;
 }
-.ws-termbar button[aria-label="Close terminal"] { margin-left: auto; }
+.ws-shell-tab { display: flex; flex: none; align-items: center; }
+.ws-shell-tab button[title="Close tab"] svg { width: 13px; height: 13px; }
 .ws-shell-panes { position: relative; flex: 1; min-height: 0; }
 .ws-shell-pane { position: absolute; inset: 0; display: flex; }
 .ws-shell-pane[aria-hidden="true"] { visibility: hidden; }
