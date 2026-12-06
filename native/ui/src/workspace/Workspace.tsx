@@ -396,7 +396,7 @@ export function Workspace() {
                           {g.state === "running" ? (
                             <>
                               <button
-                                className="primary"
+                                className="ws-guest-action"
                                 onClick={() => open(g)}
                               >
                                 <IconTerminal2 />
@@ -421,6 +421,7 @@ export function Workspace() {
                             </>
                           ) : (
                             <button
+                              className="ws-guest-action"
                               disabled={
                                 action.isPending ||
                                 ["stopping", "unavailable"].includes(g.state)
