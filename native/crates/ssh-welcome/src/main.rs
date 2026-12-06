@@ -26,6 +26,9 @@ For Debian with a preinstalled tool, use codex, claude, opencode, kiro, hermes, 
 
 "#;
 
+const DASHBOARD_COMMAND: &str = "ssh ui@ssh.tsiry-sandratraina.com";
+const DASHBOARD_HELP: &str = "Open the private, single-use link in your browser within 10 minutes. From the dashboard you can start, stop, or restart guests associated with that SSH key and open their terminals.";
+
 const DISCORD: &str = "https://discord.gg/4rekw95cNX";
 const INVITE: &str = "Share feedback and request features on";
 
@@ -104,6 +107,10 @@ In {rex}, choose 'Add Host' and enter <code class="accent">ssh://alpine@ssh.tsir
 Connect with your SSH key, then open the guest terminal.
 For Debian, use <code class="accent">ssh://debian@ssh.tsiry-sandratraina.com</code>. Use the same key on return visits.
 
+<strong role="heading" aria-level="2"># Dashboard</strong>
+Run <code class="accent">{DASHBOARD_COMMAND}</code> with the SSH key you use for your guests.
+{DASHBOARD_HELP}
+
 {INVITE} <a href="{DISCORD}">Discord</a>.</pre></main>
 <footer aria-label="Public cluster allocations"><strong class="mode">CLUSTER</strong><span id="stats">{summary}</span></footer>
 <script>
@@ -134,7 +141,7 @@ setInterval(async () => {{
 </script></body></html>"#)).into_response()
     } else {
         format!(
-            "{LOGO}\n\n{MESSAGE}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}Superlogical Rex: {rex_url}\n{INVITE} Discord at {DISCORD}\n\nCLUSTER  {summary}\n"
+            "{LOGO}\n\n{MESSAGE}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}Superlogical Rex: {rex_url}\n\n# Dashboard\nRun {DASHBOARD_COMMAND} with the SSH key you use for your guests.\n{DASHBOARD_HELP}\n\n{INVITE} Discord at {DISCORD}\n\nCLUSTER  {summary}\n"
         )
         .into_response()
     };
