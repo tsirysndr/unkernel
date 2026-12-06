@@ -58,6 +58,60 @@ function authenticate() {
   }
   return authentication;
 }
+function GuestPicker({ items, jump, close }: {
+  items: Guest[];
+  jump: (guest: Guest) => void;
+  close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+  const matches = items.filter(g => (g.os + " " + g.key).toLowerCase().includes(query.trim().toLowerCase()));
+  const active = Math.min(index, matches.length - 1);
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  useEffect(() => {
+    dialog.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [active, query]);
+  return (
+    <dialog ref={dialog} className="ws-picker" aria-label="Jump to guest"
+      onCancel={close} onClick={e => { if (e.target === dialog.current) close(); }}>
+      <div className="ws-picker-panel">
+        <label className="ws-picker-search">
+          <IconSearch />
+          <input autoFocus role="combobox" aria-label="Jump to guest" aria-controls="ws-matches"
+            aria-expanded="true" aria-autocomplete="list" aria-activedescendant={active >= 0 ? "ws-match-" + active : undefined}
+            placeholder="Search guests by name or reference…" value={query}
+            onChange={e => { setQuery(e.target.value); setIndex(0); }}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing || !matches.length) return;
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                setIndex((active + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                jump(matches[active]);
+              }
+            }} />
+        </label>
+        <div id="ws-matches" role="listbox" aria-label="Guests" className="ws-picker-results">
+          {matches.map((g, i) => (
+            <div role="option" id={"ws-match-" + i} key={g.key} aria-selected={active === i}
+              onClick={() => jump(g)}>
+              <IconCube /><strong>{g.os}</strong><small>{g.key.slice(0, 12)}</small>
+              <span>{g.state}</span>
+            </div>
+          ))}
+        </div>
+        {!matches.length && <p role="status">No matching guests</p>}
+        <footer>↑ ↓ Navigate　 ↵ Jump　 esc Close</footer>
+      </div>
+    </dialog>
+  );
+}
 export function Workspace() {
   const client = useQueryClient();
   const [selected, select] = useAtom(selectedAtom);
@@ -101,17 +155,33 @@ export function Workspace() {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const [copied, setCopied] = useState("");
-  const searchInput = useRef<HTMLInputElement>(null);
+  const [picker, setPicker] = useState(false);
+  const [jumped, setJumped] = useState("");
   useEffect(() => {
-    function focusSearch(e: KeyboardEvent) {
-      if (view === "list" && (e.metaKey || e.ctrlKey) && e.key === "k") {
+    function shortcut(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        searchInput.current?.focus();
+        e.stopPropagation();
+        if (!e.repeat) setPicker(value => !value);
       }
     }
-    window.addEventListener("keydown", focusSearch);
-    return () => window.removeEventListener("keydown", focusSearch);
-  }, [view]);
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  }, []);
+  function jump(g: Guest) {
+    setPicker(false);
+    setConfirm(null);
+    setSearch("");
+    setFilter("all");
+    select(g.key);
+    setJumped(g.key);
+    setView("list");
+    requestAnimationFrame(() => {
+      const row = document.getElementById("guest-" + g.key);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+    });
+  }
   const visible = items.filter(
     (g) =>
       (filter === "all" || g.state === filter) &&
@@ -168,15 +238,14 @@ export function Workspace() {
         </span>
         <button
           className="ws-jump"
-          onClick={() => {
-            setView("list");
-            requestAnimationFrame(() => searchInput.current?.focus());
-          }}
+          aria-haspopup="dialog"
+          onClick={() => setPicker(true)}
         >
           <IconSearch />
-          Find guest<kbd>⌘ K</kbd>
+          Jump to<kbd aria-hidden="true">{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>
         </button>
       </header>
+      {picker && <GuestPicker items={items} jump={jump} close={() => setPicker(false)} />}
       <aside className="ws-nav">
         <div className="ws-navlabel">Workspace</div>
         <button
@@ -264,7 +333,6 @@ export function Workspace() {
                 <input
                   aria-label="Search guests"
                   placeholder="Search by guest or reference"
-                  ref={searchInput}
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
@@ -300,7 +368,7 @@ export function Workspace() {
                 </thead>
                 <tbody>
                   {visible.map((g) => (
-                    <tr key={g.key}>
+                    <tr key={g.key} id={"guest-" + g.key} tabIndex={-1} className={jumped === g.key ? "ws-jumped" : undefined}>
                       <td>
                         <IconCube />
                         {g.os}
