@@ -320,6 +320,11 @@ export function Workspace() {
                   (current?.os ?? "alpine") +
                   "@ssh.tsiry-sandratraina.com",
               )}
+              <label>Connect with <a className="ws-rex-link" href="https://www.superlogical.com/rex"
+                target="_blank" rel="noopener noreferrer">Rex</a></label>
+              <p>Choose <strong>Add Host</strong> and paste this address.</p>
+              {command("ssh://" + (current?.os ?? "alpine") + "@ssh.tsiry-sandratraina.com")}
+              <p>Connect with the SSH key you used for this workspace, then open the guest terminal.</p>
             </div>
           </section>
         )}
