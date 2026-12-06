@@ -82,8 +82,8 @@ export function ShellConsole({
     };
   }, [id, endpoint, attempt, shellLabel]);
   return (
-    <div className="console">
-      {!loaded && !message && (
+    <div className="console" aria-busy={!loaded && !message}>
+      {!endpoint && !loaded && !message && (
         <Skeleton label={`Opening ${shellLabel.toLowerCase()}`} layout="console" />
       )}
       {message && (
