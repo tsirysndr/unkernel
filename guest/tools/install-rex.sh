@@ -43,6 +43,7 @@ tar -xzOf "$archive" rex > "$tmp"
 chmod 755 "$tmp"
 if [[ $target == freebsd-arm64 ]]; then
     install -d "$dest/usr/local/libexec"
+    install -m 755 "$root/guest/tools/rex-freebsd-health.sh" "$dest/usr/local/libexec/rex-health"
     mv "$tmp" "$dest/usr/local/libexec/rex"
     install -m 755 "$root/guest/tools/rex-freebsd.sh" "$dest/usr/local/bin/rex"
 else
