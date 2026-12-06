@@ -261,6 +261,15 @@ export function Workspace() {
       </div>
     );
   }
+  const runningCounter = (
+          <div className="ws-counter">
+            <span className={live ? "ws-live on" : "ws-live"}>
+              <i />
+              {live ? "Live" : ready ? "Reconnecting" : "Connecting"}
+            </span>
+            {guests.isPending ? <Skeleton layout="inline" label="Loading running count" /> : <strong>{count}</strong>} running
+          </div>
+  );
   return (
     <div className={"guest-workspace min-h-screen" + (sidebarOpen ? "" : " ws-nav-hidden")}>
       <header className="ws-top">
@@ -317,19 +326,12 @@ export function Workspace() {
       </aside>
       <div className="ws-content" ref={content}>
       <main className="ws-main">
-        <div className="ws-sticky-header">
         <div className="ws-heading">
           <h1>{view === "access" ? "SSH access" : "Guests"}</h1>
-          <div className="ws-counter">
-            <span className={live ? "ws-live on" : "ws-live"}>
-              <i />
-              {live ? "Live" : ready ? "Reconnecting" : "Connecting"}
-            </span>
-            {guests.isPending ? <Skeleton layout="inline" label="Loading running count" /> : <strong>{count}</strong>} running
-          </div>
+          {view === "access" && runningCounter}
         </div>
           {view === "list" && (
-            <div className="ws-tools">
+            <div className="ws-tools ws-sticky-header">
               <label className="ws-search">
                 <IconSearch />
                 <input
@@ -357,9 +359,9 @@ export function Workspace() {
               {guests.isPending ? <Skeleton layout="inline" label="Loading guest count" /> : <span>
                 {visible.length} {visible.length === 1 ? "guest" : "guests"}
               </span>}
+              {runningCounter}
             </div>
           )}
-        </div>
         {guests.error && (
           <p className="ws-error" role="alert">
             {guests.error.message}
