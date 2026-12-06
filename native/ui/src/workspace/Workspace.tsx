@@ -5,6 +5,7 @@ import { atom, useAtom } from "jotai";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
+  IconTrash,
   IconPlus,
   IconActivity,
   IconMaximize,
@@ -33,6 +34,7 @@ import { ShellConsole } from "../console/ShellConsole";
 import "./workspace.css";
 
 type Guest = {
+  instance?: string;
   key: string;
   os: string;
   state: string;
@@ -137,6 +139,21 @@ function GuestPicker({ items, loading, jump, close }: {
     </dialog>
   );
 }
+function DeleteSandbox({ guest, pending, error, cancel, confirm }: {
+  guest: Guest; pending: boolean; error?: string; cancel: () => void; confirm: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  return <dialog ref={dialog} className="ws-picker ws-delete" aria-labelledby="delete-title"
+    aria-describedby="delete-description" onCancel={event => { event.preventDefault(); if (!pending) cancel(); }}>
+    <h2 id="delete-title">Delete {guest.os} sandbox?</h2>
+    <p id="delete-description">This removes sandbox <code>{guest.instance?.slice(0, 12)}</code> from your workspace and ends any active sessions.
+      Your private disk is kept. Connecting again with the same SSH key creates a new sandbox using that disk.</p>
+    {error && <p role="alert" className="ws-error">{error}</p>}
+    <div className="ws-actions"><button autoFocus disabled={pending} onClick={cancel}>Cancel</button>
+      <button className="ws-destructive" disabled={pending} onClick={confirm}>{pending ? "Deleting…" : "Delete sandbox"}</button></div>
+  </dialog>;
+}
 export function Workspace() {
   const client = useQueryClient();
   const [selected, select] = useAtom(selectedAtom);
@@ -213,6 +230,21 @@ export function Workspace() {
       await client.invalidateQueries({ queryKey: listKey });
     },
   });
+  const [deleting, setDeleting] = useState<Guest | null>(null);
+  const removal = useMutation({
+    mutationFn: async (g: Guest) => {
+      await request("/guests/" + g.key + "/instances/" + g.instance, { method: "DELETE" });
+    },
+    onSuccess: async (_, g) => {
+      setDeleting(null);
+      const remaining = tabs.filter(t => t.key !== g.key);
+      setTabs(remaining);
+      if (!remaining.some(t => t.id === activeId)) setActiveId(remaining[0]?.id ?? null);
+      if (!remaining.length) setPanelOpen(false);
+      client.setQueryData<Guest[]>(listKey, rows => rows?.filter(row => row.instance !== g.instance));
+      await client.invalidateQueries({ queryKey: listKey });
+    },
+  });
   const [view, setView] = useState<"list" | "access">("list");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
@@ -221,7 +253,7 @@ export function Workspace() {
   const [jumped, setJumped] = useState("");
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
-      if (document.querySelector(".machine-monitor[open]")) return;
+      if (document.querySelector(".machine-monitor[open], .ws-delete[open]")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         e.stopPropagation();
@@ -362,6 +394,8 @@ export function Workspace() {
             aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)}><IconLayoutBottombar /></button>
         </div>
       </header>
+      {deleting && <DeleteSandbox guest={deleting} pending={removal.isPending} error={removal.error?.message}
+        cancel={() => setDeleting(null)} confirm={() => removal.mutate(deleting)} />}
       {herderGuest && <HerderSetup os={herderGuest.os} endpoint={api + "/guests/" + herderGuest.key + "/herder"} close={() => setHerderGuest(null)} />}
       {monitored?.state === "running" && (
         <MachineMonitor machine={{ id: monitored.key, name: monitored.os, metadata: { os: monitored.os, cpus: monitored.cpus } }}
@@ -535,6 +569,11 @@ export function Workspace() {
                           <button aria-label={"Monitor " + g.os} title={"Monitor " + g.os}
                             disabled={g.state !== "running"} onClick={() => setMonitorKey(g.key)}>
                             <IconActivity />
+                          </button>
+                          <button title={"Delete " + g.os + " sandbox"} aria-label={"Delete " + g.os + " sandbox"}
+                            disabled={!g.instance || action.isPending || g.state === "unavailable"}
+                            onClick={() => { removal.reset(); setConfirm(null); setDeleting(g); }}>
+                            <IconTrash />
                           </button>
                         </div>
                       </td>
