@@ -36,13 +36,17 @@ impl Worker {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.lock)?;
+            .open(&self.lock)?;
         lock.try_lock().context("machine already has a worker")?;
         let ready = tempfile::tempdir()?;
         let marker = ready.path().join("checkpoint");
         let mut guest = Command::new(std::env::current_exe()?)
             .args(self.argv)
             .env("UNKERNEL_API_CHECKPOINT_READY", &marker)
+            .env(
+                "UNKERNEL_API_BOOT_SPACING",
+                self.lock.with_file_name("boot-spacing-seconds"),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?))
             .stderr(Stdio::inherit())
