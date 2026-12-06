@@ -30,7 +30,45 @@ function rangeText(range: Range) {
   return format(range.start) + " – " + format(range.end - 1);
 }
 const inputTime = (s: number) => new Date(s * 1000).toISOString().slice(0, 19);
-const parse = (v: string) => Date.parse(v + "Z") / 1000;
+function parse(v: string) {
+  const iso = v.replace(" ", "T");
+  const seconds = Date.parse(iso + "Z") / 1000;
+  return Number.isFinite(seconds) && inputTime(seconds) === iso ? seconds : NaN;
+}
+function DateField({ label, value, change }: { label: string; value: string; change: (v: string) => void }) {
+  const id = useId();
+  const [month, setMonth] = useState<Date | null>(null);
+  const days = month ? new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 0)).getUTCDate() : 0;
+  function navigate(offset: number) {
+    if (month) setMonth(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + offset, 1)));
+  }
+  const toggle = useRef<HTMLButtonElement>(null);
+  return <div className="usage-date-field">
+    <label htmlFor={id}>{label}</label>
+    <div className="usage-date-input">
+      <input id={id} value={value.replace("T", " ")} placeholder="YYYY-MM-DD HH:mm:ss" required
+        autoComplete="off" spellCheck={false} onChange={e => change(e.target.value)} />
+      <button type="button" ref={toggle} aria-expanded={!!month} aria-label={label + " calendar"} onClick={() => {
+        const selected = Number.isFinite(parse(value)) ? new Date(parse(value) * 1000) : new Date();
+        setMonth(month ? null : new Date(Date.UTC(selected.getUTCFullYear(), selected.getUTCMonth(), 1)));
+      }}><IconCalendar /></button>
+    </div>
+    {month && <div className="usage-calendar">
+      <header><button type="button" aria-label="Previous month" onClick={() => navigate(-1)}><IconChevronLeft /></button>
+        {month.toLocaleDateString("en", { month: "long", year: "numeric", timeZone: "UTC" })}
+        <button type="button" aria-label="Next month" onClick={() => navigate(1)}><IconChevronRight /></button></header>
+      <div className="usage-days">
+        {["Su","Mo","Tu","We","Th","Fr","Sa"].map(d => <small key={d}>{d}</small>)}
+        {Array.from({length: days}, (_,i) => {
+          const date = month.toISOString().slice(0,8) + String(i+1).padStart(2,"0");
+          return <button key={date} type="button" aria-label={date} aria-pressed={value.startsWith(date)}
+            style={i === 0 ? {gridColumnStart: month.getUTCDay()+1} : undefined}
+            onClick={() => { change(date + "T" + (value.slice(11) || "00:00:00")); setMonth(null); toggle.current?.focus(); }}>{i+1}</button>;
+        })}
+      </div>
+    </div>}
+  </div>;
+}
 function RangePicker({ range, change }: { range: Range; change: (r: Range) => void }) {
   const id = useId(), panel = useRef<HTMLDivElement>(null);
   const [start, setStart] = useState(""), [end, setEnd] = useState("");
@@ -54,8 +92,8 @@ function RangePicker({ range, change }: { range: Range; change: (r: Range) => vo
       <form onSubmit={e => { e.preventDefault(); if (valid) { change(draft); panel.current?.hidePopover(); } }}>
         <div className="usage-fields">
           <h3>Date interval <small>UTC</small></h3>
-          <label>From<input type="datetime-local" step="1" value={start} onChange={e => setStart(e.target.value)} required /></label>
-          <label>Through<input type="datetime-local" step="1" value={end} onChange={e => setEnd(e.target.value)} required /></label>
+          <DateField label="From" value={start} change={setStart} />
+          <DateField label="Through" value={end} change={setEnd} />
           {!valid && <small>Choose up to 366 days ending today or earlier.</small>}
           <button className="usage-apply" disabled={!valid}>Apply interval</button>
         </div>
