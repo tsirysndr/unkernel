@@ -600,3 +600,12 @@
   z-index: 10;
 }
 .ws-term:is(:fullscreen, .ws-fullscreen) .ws-divider-handle { display: none; }
+
+.ws-herder { padding: 18px; }
+.ws-herder header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ws-herder h2 { font-size: 1rem; }
+.ws-herder p { padding: 0; margin: 14px 0; }
+.ws-herder label { display: block; margin-top: 16px; }
+.ws-herder input { width: 6em; }
+.ws-herder pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.ws-herder a { color: inherit; text-decoration: underline; }
