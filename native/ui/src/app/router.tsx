@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import {
   createHashHistory,
+  createBrowserHistory,
   createRootRoute,
   createRoute,
   createRouter,
@@ -12,10 +13,14 @@ import { Inventory } from "../machines/Inventory";
 import { NewMachine } from "../machines/NewMachine";
 import { MachineDetails } from "../machines/MachineDetails";
 
+import { Workspace } from "../workspace/Workspace";
+const workspacePage = /^\/[a-f0-9]{32}$/.test(location.pathname);
 const rootRoute = createRootRoute({
-  component: ["/cluster", "/admin", "/admin/"].includes(location.pathname)
-    ? ClusterWorkspace
-    : Shell,
+  component: workspacePage
+    ? Workspace
+    : ["/cluster", "/admin", "/admin/"].includes(location.pathname)
+      ? ClusterWorkspace
+      : Shell,
 });
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -33,8 +38,13 @@ const detailRoute = createRoute({
   component: DetailPage,
 });
 export const router = createRouter({
-  routeTree: rootRoute.addChildren([indexRoute, newRoute, detailRoute]),
-  history: createHashHistory(),
+  routeTree: rootRoute.addChildren([
+    indexRoute,
+    newRoute,
+    detailRoute,
+    createRoute({ getParentRoute: () => rootRoute, path: "$workspace" }),
+  ]),
+  history: workspacePage ? createBrowserHistory() : createHashHistory(),
 });
 declare module "@tanstack/react-router" {
   interface Register {
