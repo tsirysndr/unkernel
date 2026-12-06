@@ -588,3 +588,13 @@
 .ws-shell-panes { position: relative; flex: 1; min-height: 0; }
 .ws-shell-pane { position: absolute; inset: 0; display: flex; }
 .ws-shell-pane[aria-hidden="true"] { visibility: hidden; }
+
+.ws-fullscreen-button { margin-left: auto; flex: none; }
+.ws-content > .ws-term:is(:fullscreen, .ws-fullscreen) {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh !important;
+  z-index: 10;
+}
+.ws-term:is(:fullscreen, .ws-fullscreen) .ws-divider-handle { display: none; }
