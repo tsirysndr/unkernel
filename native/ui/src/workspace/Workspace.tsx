@@ -280,7 +280,7 @@ export function Workspace() {
           <IconKey />
           SSH access
         </button>
-        <a href="https://unkernel.dev">
+        <a href="https://unkernel.dev" target="_blank" rel="noopener noreferrer">
           <IconArrowUpRight />
           unkernel.dev
         </a>
