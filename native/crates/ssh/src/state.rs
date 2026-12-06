@@ -92,6 +92,9 @@ impl State {
             CREATE TABLE IF NOT EXISTS ssh_moves(owner TEXT PRIMARY KEY,transfer TEXT NOT NULL UNIQUE,source TEXT NOT NULL,destination TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_placements (fingerprint TEXT PRIMARY KEY, slot TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_workspaces(id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, ticket BLOB, session BLOB, expires INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS ssh_workspace_keys(
+                workspace TEXT PRIMARY KEY REFERENCES ssh_workspaces(id) ON DELETE CASCADE,
+                public_key BLOB NOT NULL, valid_until INTEGER NOT NULL, challenge TEXT, challenge_until INTEGER);
             CREATE INDEX IF NOT EXISTS ssh_workspace_expiry ON ssh_workspaces(expires);
             CREATE TABLE IF NOT EXISTS ssh_guest_owners(owner TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,guest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_registration_policy (
