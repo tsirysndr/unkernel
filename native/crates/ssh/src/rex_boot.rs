@@ -6,6 +6,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use futures_util::{SinkExt, StreamExt};
 use russh::{Channel, server::Msg};
 use serde_json::{Value as V, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -152,7 +153,7 @@ fn bootstrap_layout(args: &V) -> bool {
 
 impl Ids {
     fn needs_guest(&self, method: &str, args: &V) -> bool {
-        method == "target.resolve"
+        matches!(method, "target.resolve" | "session.list")
             || (method == "session.create" && !bootstrap_layout(args))
             || args["session_id"]
                 .as_str()
@@ -188,12 +189,38 @@ impl Ids {
         }
     }
 
-    fn new() -> Self {
+    fn for_owner(profile: &str, key: &str) -> Self {
+        // A desktop can retain these IDs across guest and gateway restarts.
+        let id = |kind: &str| {
+            let digest = Sha256::digest(format!("unkernel-rex/{profile}/{key}/{kind}").as_bytes());
+            let mut bytes: [u8; 16] = digest[..16].try_into().unwrap();
+            bytes[6] = (bytes[6] & 15) | 0x80;
+            bytes[8] = (bytes[8] & 63) | 0x80;
+            let n = u128::from_be_bytes(bytes);
+            let s = format!("{n:032x}");
+            format!(
+                "{kind}:{}-{}-{}-{}-{}",
+                &s[..8],
+                &s[8..12],
+                &s[12..16],
+                &s[16..20],
+                &s[20..]
+            )
+        };
         Self {
-            session: format!("session:{}", uuid()),
-            window: format!("window:{}", uuid()),
-            block: format!("block:{}", uuid()),
-            layer: format!("layer:{}", uuid()),
+            session: id("session"),
+            window: id("window"),
+            block: id("block"),
+            layer: id("layer"),
+        }
+    }
+
+    fn referenced(&self, value: &V) -> bool {
+        match value {
+            V::String(s) => [&self.session, &self.window, &self.block, &self.layer].contains(&s),
+            V::Array(a) => a.iter().any(|v| self.referenced(v)),
+            V::Object(a) => a.values().any(|v| self.referenced(v)),
+            _ => false,
         }
     }
 }
@@ -230,7 +257,14 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
     if let Some((b, t)) = entries.get_mut(&key) {
         // A fresh SSH status probe may follow a worker or guest restart.
         // Keep pending boot tickets on their original handoff.
-        if !probe || b.created.elapsed() < Duration::from_secs(30) || b.cold.load(Ordering::Acquire)
+        if !probe
+            || b.created.elapsed() < Duration::from_secs(30)
+            || (b.cold.load(Ordering::Acquire) && b.real.get().is_none())
+            || b.tickets
+                .lock()
+                .unwrap()
+                .values()
+                .any(|t| t.elapsed() < Duration::from_secs(60))
         {
             *t = Instant::now();
             if probe {
@@ -245,12 +279,12 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
     );
     let (tx, _) = watch::channel(None);
     let b = Arc::new(Boot {
+        ids: Ids::for_owner(&name, &guest.key),
         guest,
         name,
         host: OnceCell::new(),
         instance: uuid(),
         created: Instant::now(),
-        ids: Ids::new(),
         status: tx,
         cold: AtomicBool::new(false),
         real: OnceCell::new(),
@@ -278,6 +312,9 @@ pub(super) async fn serve(
     trace: Arc<Connection>,
     op: &'static str,
 ) -> Result<u32> {
+    if let Some(name @ ("openbsd" | "netbsd")) = backend.quota["guest"].as_str() {
+        bail!("{name} is SSH-only. Open an interactive SSH connection to this guest.");
+    }
     let b = boot(
         Guest {
             machine: Default::default(),
@@ -293,26 +330,12 @@ pub(super) async fn serve(
             Ok(Ok(mut v)) if !b.cold.load(Ordering::Acquire) => {
                 let actual = v["host_id"].as_str().context("missing Rex host ID")?;
                 let canonical = b.identity(actual).await?;
-                let alias = actual != canonical;
                 v["host_id"] = json!(canonical);
                 if op == "status" {
                     ch.data_bytes(serde_json::to_vec(&v)?).await?;
                     return Ok(0);
                 }
-                if alias {
-                    return channel(ch, b, true).await;
-                }
-                return terminal::run(
-                    terminal::Transport::Ssh(ch),
-                    b.guest.backend.clone(),
-                    key,
-                    public,
-                    (24, 80),
-                    false,
-                    &b.guest.trace,
-                    Some(op),
-                )
-                .await;
+                return channel(ch, b, true).await;
             }
             Ok(Err(_)) => b.cold.store(true, Ordering::Release),
             _ => b.cold.store(true, Ordering::Release),
@@ -537,7 +560,16 @@ async fn real(b: &Boot) -> Result<&Ids> {
                         .context("missing created session")?
                         .to_owned()
                 };
-                let reply = call(&mut ws, "session.attach", json!({"session_id":session})).await?;
+                let mut reply = call(&mut ws, "session.attach", json!({"session_id":session})).await?;
+                if reply["view"]["windows"].as_array().is_none_or(Vec::is_empty) {
+                    let mut block = json!({"flavor":"com.superlogical.terminal.shell"});
+                    if b.name == "xnu" {
+                        block["options"] = json!({"shell":"none","command":["/bin/sh","-i"]});
+                    }
+                    call(&mut ws, "session.new_window", json!({"session_id":session,
+                        "window_label":label,"layout":{"block":block}})).await?;
+                    reply = call(&mut ws, "session.attach", json!({"session_id":session})).await?;
+                }
                 let window = &reply["view"]["windows"][0];
                 Ok::<_, anyhow::Error>(Ids {
                     session,
@@ -812,10 +844,12 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
             Ok::<_, anyhow::Error>((guest, welcome))
         };
         if let Ok(Ok((mut guest, welcome))) =
-            tokio::time::timeout(Duration::from_secs(8), connect).await
+            tokio::time::timeout(Duration::from_millis(350), connect).await
         {
-            send(&mut ws, &welcome).await?;
-            return controls(&mut ws, &mut guest, b, None).await;
+            if welcome["type"] == "welcome" {
+                send(&mut ws, &welcome).await?;
+                return controls(&mut ws, &mut guest, b, None).await;
+            }
         }
         b.cold.store(true, Ordering::Release);
     }
@@ -850,7 +884,8 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
                 let v=v?;ensure!(v["type"]=="request","expected Rex request");let method=v["method"].as_str().unwrap_or("");let a=&v["payload"];
                 // A client may reconnect with a real session ID, or resolve a
                 // target before attaching any window. Both need the guest.
-                if b.ids.needs_guest(method, a) {
+                let ready = matches!(&*b.status.borrow(), Some(Ok(_)));
+                if b.ids.needs_guest(method, a) || (ready && matches!(method, "session.attach_all" | "session.bootstrap")) {
                     b.opened.send_replace(true);
                     deferred = Some(v);
                     break connect.await?;
@@ -949,6 +984,10 @@ async fn controls(
         tokio::select! {
             v=recv(ws)=>{
                 let mut v=v?;
+                if b.real.get().is_none() && b.ids.referenced(&v["payload"]) {
+                    b.opened.send_replace(true);
+                    real(b).await?;
+                }
                 if let Some(ids)=b.real.get(){b.ids.route_request(&mut v,ids);}
                 rewrite_field(&mut v,&["host_id"],canonical,host);
                 if let Some((local,real))=client{rewrite_field(&mut v,&["client_id","owner","owner_client_id"],local,real); }
@@ -1052,9 +1091,18 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_preserves_boot_ids_only_for_the_same_key_and_guest() {
+        let ids = Ids::for_owner("debian", "key-one");
+        let request = json!({"scope":{"session":ids.session},"queries":[ids.block]});
+        assert!(Ids::for_owner("debian", "key-one").referenced(&request));
+        assert!(!Ids::for_owner("debian", "key-two").referenced(&request));
+        assert!(!Ids::for_owner("alpine", "key-one").referenced(&request));
+    }
+
+    #[test]
     fn resolve_before_attach_and_reconnect_with_guest_ids() {
-        let boot = Ids::new();
-        let guest = Ids::new();
+        let boot = Ids::for_owner("alpine", "key");
+        let guest = Ids::for_owner("debian", "key");
         let mut query = json!({"method":"target.resolve","payload":{"kinds":["block"],
             "queries":[boot.block],"scope":{"session":boot.session,"window":boot.window}}});
         boot.route_request(&mut query, &guest);
