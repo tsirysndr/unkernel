@@ -41,6 +41,15 @@ fi
 if (( $+commands[atuin] )); then
     eval "$(atuin init zsh)"
 fi
+# The worker starts the monitor through a dedicated login PTY. Its sampler
+# must be able to start even when the interactive history database is busy.
+if [[ $OSTYPE == freebsd* ]] && (( ${preexec_functions[(Ie)_atuin_preexec]} )); then
+    _unkernel_atuin_preexec() {
+        [[ $1 == "exec /bin/sh -c 'stty -echo; echo UKMON_SCRIPT;"* ]] && return 0
+        _atuin_preexec "$@"
+    }
+    preexec_functions[${preexec_functions[(Ie)_atuin_preexec]}]=_unkernel_atuin_preexec
+fi
 if (( $+commands[zoxide] )); then
     eval "$(zoxide init zsh)"
 fi
