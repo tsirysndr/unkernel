@@ -21,6 +21,7 @@ import {
   IconFolder,
   IconArrowUpRight,
 } from "@tabler/icons-react";
+import { Skeleton } from "../shared/Skeleton";
 import { ShellConsole } from "../console/ShellConsole";
 import "./workspace.css";
 
@@ -59,8 +60,9 @@ function authenticate() {
   }
   return authentication;
 }
-function GuestPicker({ items, jump, close }: {
+function GuestPicker({ items, loading, jump, close }: {
   items: Guest[];
+  loading: boolean;
   jump: (guest: Guest) => void;
   close: () => void;
 }) {
@@ -107,7 +109,8 @@ function GuestPicker({ items, jump, close }: {
             </div>
           ))}
         </div>
-        {!matches.length && <p role="status">No matching guests</p>}
+        {loading && <Skeleton layout="sidebar" label="Loading guest results" />}
+        {!loading && !matches.length && <p role="status">No matching guests</p>}
         <footer>↑ ↓ Navigate　 ↵ Jump　 esc Close</footer>
       </div>
     </dialog>
@@ -260,7 +263,7 @@ export function Workspace() {
             aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)}><IconLayoutBottombar /></button>
         </div>
       </header>
-      {picker && <GuestPicker items={items} jump={jump} close={() => setPicker(false)} />}
+      {picker && <GuestPicker items={items} loading={guests.isPending} jump={jump} close={() => setPicker(false)} />}
       <aside id="ws-sidebar" className="ws-nav" hidden={!sidebarOpen}>
         <div className="ws-navlabel">Workspace</div>
         <button
@@ -291,17 +294,12 @@ export function Workspace() {
               <i />
               {live ? "Live" : ready ? "Reconnecting" : "Connecting"}
             </span>
-            <strong>{count}</strong> running
+            {guests.isPending ? <Skeleton layout="inline" label="Loading running count" /> : <strong>{count}</strong>} running
           </div>
         </div>
         {guests.error && (
           <p className="ws-error" role="alert">
             {guests.error.message}
-          </p>
-        )}
-        {guests.isPending && (
-          <p className="ws-note" role="status">
-            Loading your guests…
           </p>
         )}
         {view === "access" && (
@@ -355,9 +353,9 @@ export function Workspace() {
                     ))}
                 </select>
               </label>
-              <span>
+              {guests.isPending ? <Skeleton layout="inline" label="Loading guest count" /> : <span>
                 {visible.length} {visible.length === 1 ? "guest" : "guests"}
-              </span>
+              </span>}
             </div>
             <div className="ws-scroll">
               <table className="ws-table">
@@ -370,6 +368,9 @@ export function Workspace() {
                   </tr>
                 </thead>
                 <tbody>
+                  {guests.isPending && (
+                    <tr><td colSpan={4}><Skeleton label="Loading your guests" /></td></tr>
+                  )}
                   {visible.map((g) => (
                     <tr key={g.key} id={"guest-" + g.key} tabIndex={-1} className={jumped === g.key ? "ws-jumped" : undefined}>
                       <td>
