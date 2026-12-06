@@ -615,3 +615,9 @@
 .ws-delete p { padding: 0; margin: 14px 0; }
 .ws-delete .ws-actions { justify-content: flex-end; }
 .ws-delete .ws-destructive { color: #ffacac; border-color: #885151; }
+
+.ws-pagination { display: flex; align-items: center; gap: 10px; margin: 12px 0; font-size: 13px; }
+.ws-pagination span:first-child { margin-right: auto; }
+.ws-pagination button { padding: 4px; }
+.ws-pagination button:disabled { opacity: .4; }
+.ws-pagination svg { width: 18px; height: 18px; }
