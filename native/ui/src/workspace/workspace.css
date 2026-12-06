@@ -81,6 +81,9 @@
   text-decoration: none;
   font-weight: 700;
 }
+.ws-brand-suffix {
+  color: var(--color-accent);
+}
 .ws-brand img {
   width: 25px;
   height: 25px;

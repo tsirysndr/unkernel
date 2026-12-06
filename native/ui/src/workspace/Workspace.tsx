@@ -233,7 +233,7 @@ export function Workspace() {
       <header className="ws-top">
         <a className="ws-brand" href="/">
           <img src="/ui/logo.svg" alt="" />
-          unkernel
+          unkernel <span className="ws-brand-suffix">ssh</span>
         </a>
         <span className="ws-divider">/</span>
         <span>
