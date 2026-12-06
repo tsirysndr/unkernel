@@ -65,6 +65,8 @@ def check(directory):
             bob, cookie_b, _ = sessions[1]
             with sqlite3.connect(root / "gateway.sqlite") as db:
                 db.execute("INSERT INTO ssh_placements VALUES(?, 'primary')", (owner,))
+            assert request(bob + f"/guests/{owner}/monitor", Cookie=cookie_b)[0] == 404
+            assert request(alice + f"/guests/{owner}/monitor", Cookie=cookie_b)[0] == 401
             assert request(alice + "/guests", Cookie=cookie_b)[0] == 401
             assert request(bob + "/events", Cookie=cookie_a)[0] == 401
             assert request(bob + f"/guests/{owner}/stop", "POST", Origin=ORIGIN, Cookie=cookie_b)[0] == 404
