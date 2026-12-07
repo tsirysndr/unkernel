@@ -133,6 +133,13 @@ export function PrivateWorkers({ request, command }: Props) {
     {showForm && <div id="worker-enrollment">
       <h2>Connect a worker</h2>
       <p>Run sandboxes on your own machine. Only this workspace can place sandboxes on it.</p>
+      <h3>Before enrollment</h3>
+      <p>On a 64-bit Linux or macOS worker, install Python 3, curl and the OpenSSH client (including <code>ssh-keygen</code>). The agent connects outbound to the gateway on TCP ports 443 and 22022.</p>
+      <p>Install the native Unkernel CLI with the <code>serve</code> command. With Rust, Cargo and a C build toolchain installed, run:</p>
+      {command("cargo install --locked --git https://github.com/tsirysndr/unkernel --branch native/wasmtime-host unkernel")}
+      <p>Check the worker tools in the shell where you will run the agent:</p>
+      {command('command -v python3 && command -v curl && command -v ssh && command -v ssh-keygen && unkernel serve --help')}
+      <p>Guest images are needed when you start sandboxes. Get images from <a className="underline" href="https://github.com/tsirysndr/unkernel-assets" target="_blank" rel="noopener noreferrer">Unkernel assets</a>. Its installer supplies the standalone boot CLI. Linux sandboxes also need the writable disk template at <code>vendor/build/disk/kwdata.kwsparse.gz</code> under the worker directory.</p>
       <form className="ws-enrollment-form" onSubmit={e => { e.preventDefault(); register.mutate(); }}>
         <label htmlFor="ws-worker-name">Worker name</label>
         <input id="ws-worker-name" required maxLength={64} value={name} onChange={e => setName(e.target.value)} placeholder="Home server" />
@@ -141,7 +148,7 @@ export function PrivateWorkers({ request, command }: Props) {
         <button type="submit" disabled={!name.trim() || register.isPending}>Get enrollment token</button>
       </form>
       {register.error && <p role="alert">{register.error.message.includes("409") ? "That worker name is already in use. Choose another name." : register.error.message}</p>}
-      {ticket && <><p>On the worker, run this from the directory containing your Unkernel guest images. Install the native <a className="underline" href="https://github.com/tsirysndr/unkernel-assets" target="_blank" rel="noopener noreferrer">Unkernel CLI</a>, Python 3, and OpenSSH first.</p>
+      {ticket && <><p>From the worker directory, download and start the enrollment agent:</p>
         {command("curl -fsS " + location.origin + "/v1/workspaces/private-worker/agent.py -o unkernel-worker.py && python3 unkernel-worker.py")}
         <label>Paste this one-time token at the prompt within 10 minutes.</label>{command(ticket)}
         <p>Keep the agent running. To reconnect, run <code>python3 unkernel-worker.py</code> again.</p></>}
