@@ -47,6 +47,7 @@ fn worker_error(e: ureq::Error) -> anyhow::Error {
 
 #[derive(Clone)]
 struct Backend {
+    branch_target: Option<(String, String)>,
     worker_memory_mib: config::WorkerMemory,
     guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
     guest_scope: Option<String>,
@@ -131,6 +132,7 @@ pub async fn serve(o: Options) -> Result<()> {
             .unwrap_or(if guest == "zircon" { 1920 } else { 512 })
     };
     let backend = Arc::new(Backend {
+        branch_target: None,
         worker_memory_mib: o.worker_memory_mib,
         guest_workers: o.guest_workers,
         guest_scope: None,
@@ -592,6 +594,21 @@ impl server::Handler for Client {
         self.workspace_login = username == "ui" && workspace::origin().is_some();
         let fp = key.public_key.fingerprint(HashAlg::Sha256);
         let fingerprint: String = fp.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        if username.starts_with("branch-") {
+            let Some((owner, os)) = self.backend.state.branch_login(&fingerprint, username).await? else {
+                return Ok(server::Auth::reject());
+            };
+            let mut profile = (**self.username_profiles.as_ref().and_then(|profiles| profiles.get(&os)).unwrap_or(&self.backend)).clone();
+            profile.quota["guest"] = serde_json::json!(os);
+            let worker = Arc::new(profile).place(&owner, &fingerprint).await?;
+            let usage = workspace::usage(worker.clone(),owner.clone()).await.map_err(|_| anyhow::anyhow!("branch unavailable"))?;
+            let Some(id) = usage["id"].as_str().filter(|_| usage["parent_id"].is_string()) else {
+                return Ok(server::Auth::reject());
+            };
+            let mut backend = (*worker).clone();
+            backend.branch_target = Some((owner, id.to_owned()));
+            self.backend = Arc::new(backend);
+        }
         self.trace
             .event("authenticated", Some(&fingerprint), None, None)
             .await;

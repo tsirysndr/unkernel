@@ -176,14 +176,11 @@ mod tests {
 }
 
 impl Disk {
-    fn checkpoint_id(&self) -> io::Result<[u8; 32]> {
+    fn checkpoint_id(&self, copy: Option<&File>) -> io::Result<[u8; 32]> {
         use sha2::{Digest, Sha256};
         let Backing::File(f) = &self.file else {
             return Err(io::Error::other("checkpoint requires local disk images"));
         };
-        if self.overlay.is_none() && !self.readonly {
-            return Err(io::Error::other("checkpoint requires disk write overlays"));
-        }
         let mut hash = Sha256::new();
         hash.update(self.size.to_le_bytes());
         hash.update([self.readonly as u8]);
@@ -192,13 +189,35 @@ impl Disk {
         while at < self.size {
             let n = (self.size - at).min(buf.len() as u64) as usize;
             f.read_exact_at(&mut buf[..n], at)?;
+            if let Some(copy) = copy
+                && buf[..n].iter().any(|byte| *byte != 0)
+            {
+                copy.write_all_at(&buf[..n], at)?;
+            }
             hash.update(&buf[..n]);
             at += n as u64;
         }
         Ok(hash.finalize().into())
     }
-    pub fn save_overlay(&self, out: &mut impl io::Write) -> io::Result<()> {
-        out.write_all(&self.checkpoint_id()?)?;
+    pub fn save_overlay(
+        &self,
+        out: &mut impl io::Write,
+        checkpoint: &std::path::Path,
+    ) -> io::Result<()> {
+        // Managed SSH guests have one writable private disk. Copy it while
+        // the CPUs are parked, in the same pass that fingerprints its bytes.
+        let disk_path = checkpoint.with_extension("disk");
+        let mut copy = None;
+        if self.overlay.is_none() && !self.readonly {
+            let file = tempfile::NamedTempFile::new_in(disk_path.parent().unwrap())?;
+            file.as_file().set_len(self.size)?;
+            copy = Some(file);
+        }
+        out.write_all(&self.checkpoint_id(copy.as_ref().map(|f| f.as_file()))?)?;
+        if let Some(file) = copy {
+            file.as_file().sync_all()?;
+            file.persist_noclobber(disk_path)?;
+        }
         let n = self.overlay.as_ref().map_or(0, HashMap::len) as u64;
         out.write_all(&n.to_le_bytes())?;
         if let Some(pages) = &self.overlay {
@@ -212,7 +231,7 @@ impl Disk {
     pub fn restore_overlay(&mut self, input: &mut impl io::Read) -> io::Result<()> {
         let mut id = [0; 32];
         input.read_exact(&mut id)?;
-        if self.checkpoint_id()? != id {
+        if self.checkpoint_id(None)? != id {
             return Err(io::Error::other(
                 "checkpoint disk contents or access mode differ",
             ));

@@ -231,7 +231,7 @@ impl Backend {
         bail!(shortage.message(self.quota["guest"].as_str().unwrap_or("the guest")))
     }
 
-    async fn reserve_first_machine(&self, key: &str, eligible: &[String]) -> Result<bool> {
+    pub(super) async fn reserve_first_machine(&self, key: &str, eligible: &[String]) -> Result<bool> {
         let mut tx = self.state.db()?.begin_with("BEGIN IMMEDIATE").await?;
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ssh_placements WHERE fingerprint=?)")

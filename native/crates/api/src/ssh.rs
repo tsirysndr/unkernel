@@ -70,7 +70,7 @@ pub async fn migrate(
     Ok(())
 }
 
-fn private_disk(locks: &std::path::Path, key: &str, guest: &str) -> PathBuf {
+pub(super) fn private_disk(locks: &std::path::Path, key: &str, guest: &str) -> PathBuf {
     if guest == "xnu" {
         locks.join(format!("ssh-{key}-xnu.img"))
     } else {
@@ -198,6 +198,9 @@ pub(crate) async fn usage(
     let machine = row.and_then(|id| store.machines.get(&id));
     let profile = machine.and_then(|m| m.status.metadata.as_ref());
     Ok(Json(serde_json::json!({
+        "can_branch": machine.is_some_and(|m| matches!(m.branch_source(), Some(super::store::BranchSource::Live(_)))),
+        "parent_id": machine.and_then(|m| m.status.parent_id.as_deref()),
+        "name": machine.map(|m| &m.status.name),
         "remaining_seconds": remaining,
         "state": state,
         "id": machine.map(|m| &m.status.id),
@@ -205,6 +208,141 @@ pub(crate) async fn usage(
         "memory_mib": profile.and_then(|p| p.memory_mib),
         "disk_bytes": disk_bytes,
     })))
+}
+
+// Keep the captured RAM and the matching private disk from the same park point.
+// The worker owns all paths; callers can supply only account and instance IDs.
+pub(crate) async fn branch(
+    State(app): State<App>,
+    Path((owner, instance, child)): Path<(String, String, String)>,
+) -> Result<(StatusCode, Json<Status>), Error> {
+    if [&owner, &instance, &child]
+        .iter()
+        .any(|key| key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()))
+        || owner == child
+    {
+        return Err(Error::bad("invalid branch identifier"));
+    }
+    let (id, guest, size, daily, mut spec, meta, socket, dir, target) = {
+        let store = app.lock().await;
+        store.available()?;
+        crate::relocation::available(&store.db, &owner).await?;
+        let (id, guest, size, daily): (i64, String, u64, u32) =
+            sqlx::query_as::<_, (i64, String, i64, u32)>("SELECT machine_id,guest,disk_bytes,daily_seconds FROM ssh_accounts WHERE fingerprint=? AND machine_id IS NOT NULL AND (day!=unixepoch()/86400 OR used<daily_seconds)")
+            .bind(&owner).fetch_optional(&store.db).await.map_err(anyhow::Error::from)?
+            .map(|(id, guest, size, daily)| (id, guest, size as u64, daily)).ok_or_else(Error::missing)?;
+        let m = store
+            .machines
+            .get(&id)
+            .filter(|m| m.status.id == instance)
+            .ok_or_else(Error::missing)?;
+        let Some(super::store::BranchSource::Live(socket)) = m.branch_source() else {
+            return Err(Error::conflict("sandbox is not ready to branch"));
+        };
+        let meta = m
+            .status
+            .metadata
+            .clone()
+            .context("missing machine profile")?;
+        capacity(
+            &store,
+            meta.cpus,
+            meta.memory_mib.context("missing memory size")?,
+            size,
+        )
+        .await?;
+        let dir = tempfile::Builder::new()
+            .prefix("branch-")
+            .tempdir_in(&store.locks)
+            .map_err(anyhow::Error::from)?;
+        (
+            id,
+            guest.clone(),
+            size,
+            daily,
+            m.spec.clone(),
+            meta,
+            socket,
+            dir,
+            private_disk(&store.locks, &child, &guest),
+        )
+    };
+    let file = dir.path().join("state.kw");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(180),
+        unkernel_client::branch::capture(&socket, &file),
+    )
+    .await
+    .map_err(|_| Error::conflict("checkpoint timed out"))?
+    .map_err(|e| Error::conflict(format!("{e:#}")))?;
+    let mut store = app.lock().await;
+    store.available()?;
+    crate::relocation::available(&store.db, &owner).await?;
+    let m = store
+        .machines
+        .get(&id)
+        .filter(|m| m.status.id == instance)
+        .ok_or_else(Error::missing)?;
+    if !matches!(m.branch_source(), Some(super::store::BranchSource::Live(current)) if current == socket)
+    {
+        return Err(Error::conflict("source sandbox restarted during capture"));
+    }
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ssh_accounts WHERE fingerprint=?)")
+            .bind(&child)
+            .fetch_one(&store.db)
+            .await
+            .map_err(anyhow::Error::from)?;
+    if exists {
+        return Err(Error::conflict("branch already exists"));
+    }
+    let disk = file.with_extension("disk");
+    if fs::metadata(&disk).context("read captured disk")?.len() != size {
+        return Err(Error::conflict(
+            "captured disk size differs from reservation",
+        ));
+    }
+    capacity(
+        &store,
+        meta.cpus,
+        meta.memory_mib.context("missing memory size")?,
+        size.saturating_sub(fs::metadata(&disk).context("read captured disk")?.blocks() * 512),
+    )
+    .await?;
+    let opt = if crate::LINUX_DISTROS.contains(&guest.as_str()) {
+        "--data="
+    } else {
+        "--private-root-copy="
+    };
+    let arg = spec
+        .args
+        .iter_mut()
+        .find(|arg| arg.starts_with(opt))
+        .context("missing private disk")?;
+    *arg = format!("{opt}{}", target.display());
+    fs::hard_link(&disk, &target).context("publish branch disk")?;
+    let result = store
+        .create(
+            spec,
+            Some((
+                instance,
+                id,
+                file.to_str().context("invalid checkpoint path")?,
+            )),
+            Some((&child, &guest, size, daily)),
+        )
+        .await;
+    match result {
+        Ok(status) => {
+            let _ = dir.keep();
+            let _ = fs::remove_file(disk);
+            Ok((StatusCode::CREATED, Json(status)))
+        }
+        Err(err) => {
+            let _ = fs::remove_file(target);
+            Err(err)
+        }
+    }
 }
 
 fn disk_size(template: &std::path::Path) -> Result<u64> {
@@ -342,6 +480,12 @@ pub(crate) async fn connect(
     .fetch_optional(&store.db)
     .await
     .map_err(anyhow::Error::from)?;
+    if let Some(expected) = headers.get("x-unkernel-instance") {
+        let existing = account.as_ref().and_then(|(id, _, _)| *id).and_then(|id| store.machines.get(&id));
+        if !existing.is_some_and(|m| expected.as_bytes() == m.status.id.as_bytes() && m.status.parent_id.is_some()) {
+            return Err(Error::missing());
+        }
+    }
     let id = if let Some((Some(id), _, _)) = account {
         let machine = store.machines.get(&id).ok_or_else(Error::missing)?;
         if let Some(live) = &machine.live {

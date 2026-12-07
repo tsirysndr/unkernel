@@ -123,7 +123,7 @@ pub(crate) enum BranchSource {
 
 pub(crate) struct Machine {
     row_id: i64,
-    ssh_account: bool,
+    pub(crate) ssh_account: bool,
     next_charge: Option<tokio::time::Instant>,
     checkpoint: Option<String>,
     pub status: Status,
@@ -214,6 +214,15 @@ impl Machine {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if self.ssh_account && self.spec.command == "boot"
+            && self.spec.args.iter().any(|arg| arg == "--persist-disks")
+            && !self.spec.args.iter().any(|arg| arg == "--os=zircon" || arg == "--jit")
+        {
+            worker.env("UNKERNEL_SSH_BRANCHABLE", "1");
+            if let Some(checkpoint) = &self.checkpoint && Path::new(checkpoint).try_exists()? {
+                worker.env("UNKERNEL_SSH_RESUME", checkpoint);
+            }
+        }
         let run = getrandom::u64()?;
         let mut child = worker.spawn()?;
         let mut output = child.stderr.take().unwrap();
