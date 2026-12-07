@@ -259,7 +259,7 @@ async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
                 "ssh_login": aliases.get(&key), "key": key, "instance": usage["id"], "os": os, "state": usage["state"].as_str()?,
                 "can_branch": usage["can_branch"].as_bool().unwrap_or(false), "parent_id": usage["parent_id"], "name": usage["name"],
                 "cpus": usage["cpus"].as_u64(), "memory_mib": usage["memory_mib"].as_u64(),
-                "disk_bytes": usage["disk_bytes"], "network": usage["network"].as_u64()
+                "disk_bytes": usage["disk_bytes"].as_u64(), "network": usage["network"]
             }))
         })
         .buffered(6)
