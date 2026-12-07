@@ -16,6 +16,9 @@ body {
 }
 main { @apply min-h-0 flex-1 overflow-auto p-[clamp(1rem,4vw,3rem)]; }
 pre { @apply m-0 max-w-[120ch] whitespace-pre-wrap wrap-anywhere; font: inherit; }
+[role="heading"] {
+  color: #c58aff;
+}
 .accent, a, a:visited { @apply text-accent; }
 a { @apply underline underline-offset-[.18em]; }
 ::selection { @apply bg-accent text-canvas; }
