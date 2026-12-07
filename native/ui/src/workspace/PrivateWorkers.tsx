@@ -66,11 +66,12 @@ export function PrivateWorkers({ request, command }: Props) {
     <div>
       <h2>Connect a worker</h2>
       <p>Run sandboxes on your own machine. Only this workspace can place sandboxes on it.</p>
-      <form onSubmit={e => { e.preventDefault(); register.mutate(); }}>
-        <label>Worker name<input required maxLength={64} value={name} onChange={e => setName(e.target.value)} placeholder="Home server" /></label>
+      <form className="ws-enrollment-form" onSubmit={e => { e.preventDefault(); register.mutate(); }}>
+        <label htmlFor="ws-worker-name">Worker name</label>
+        <input id="ws-worker-name" required maxLength={64} value={name} onChange={e => setName(e.target.value)} placeholder="Home server" />
         <button type="button" disabled={!list.data || register.isPending}
           onClick={() => { if (list.data) setName(suggestName(list.data, name)); }}>Generate name</button>
-        <button disabled={!name.trim() || register.isPending}>Get enrollment token</button>
+        <button type="submit" disabled={!name.trim() || register.isPending}>Get enrollment token</button>
       </form>
       {register.error && <p role="alert">{register.error.message.includes("409") ? "That worker name is already in use. Choose another name." : register.error.message}</p>}
       {ticket && <><p>On the worker, run this from the directory containing your Unkernel guest images. Install the native unkernel CLI, Python 3, and OpenSSH first.</p>
