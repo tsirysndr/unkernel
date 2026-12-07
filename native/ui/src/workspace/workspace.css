@@ -258,8 +258,8 @@
   white-space: nowrap;
 }
 .ws-table :is(th, td):first-child {
-  width: 30%;
-  min-width: clamp(10rem, 22vw, 19rem);
+  width: 44%;
+  min-width: clamp(10rem, 28vw, 24rem);
   padding-left: clamp(15px, 2vw, 32px);
 }
 .ws-table th {
@@ -311,11 +311,31 @@
   background: #141415;
   font-size: 14px;
 }
-.ws-actions .ws-guest-action {
-  flex: none;
+.ws-table :is(td, th):last-child { width: 1%; text-align: right; }
+.ws-action-trigger { display: inline-grid; place-items: center; width: 32px; height: 32px; }
+.ws-action-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  min-width: 10rem;
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  background: #141415;
   color: #eee;
-  background: #292929;
+  border: 1px solid var(--ws-line);
+  box-shadow: 0 8px 24px #0008;
 }
+.ws-action-menu:popover-open { display: grid; }
+.ws-action-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  text-align: left;
+}
+.ws-action-menu button:enabled:is(:hover, :focus-visible) { background: #292929; }
 .ws-actions button:hover,
 .ws-nav button:hover {
   filter: brightness(1.18);
