@@ -453,7 +453,10 @@ pub(super) async fn run(
     let mut legacy_login = false;
     // The worker and the guest's PTY service start after the machine is admitted.
     // An emulated guest can take several minutes to start its Rex listener.
-    let readiness_timeout = Duration::from_secs(if operation.is_some() { 600 } else { 180 });
+    // On the smaller workers a cold BSD boot can spend several minutes
+    // compiling the SMP kernel and checking its private root filesystem.
+    let slow_boot = matches!(backend.quota["guest"].as_str(), Some("freebsd" | "openbsd" | "netbsd"));
+    let readiness_timeout = Duration::from_secs(if operation.is_some() || slow_boot { 600 } else { 180 });
     let mut ws = tokio::time::timeout(readiness_timeout, async {
         loop {
             let endpoint = if legacy_login {
