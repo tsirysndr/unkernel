@@ -682,3 +682,11 @@
 .ws-worker-row { display:flex; align-items:center; gap:.75rem; }
 .ws-worker-row button { display:inline-grid; place-items:center; width:2rem; height:2rem; color:inherit; background:transparent; }
 .ws-worker-row button:hover { background:#202020; }
+
+.ws-private-workers .ws-enrollment-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+}
+.ws-enrollment-form label, .ws-enrollment-form button[type="submit"] { grid-column: 1 / -1; }
+.ws-enrollment-form input { min-width: 0; }
