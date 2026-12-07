@@ -112,7 +112,10 @@ pub async fn connect_with_options(
         return Ok((Some(Network::Tailnet(child)), Some(stream)));
     }
     if tailnet.enabled() || !wisp.is_empty() || backend == Backend::User {
-        let overlay = if tailnet.enabled() {
+        let overlay = if let Ok(account) = std::env::var("UNKERNEL_SANDBOX_ACCOUNT") {
+            anyhow::ensure!(backend == Backend::User && external.is_none() && !tailnet.enabled() && wisp.is_empty(), "managed sandbox requires native user networking");
+            Some(tailnet::sandbox(&account).await?)
+        } else if tailnet.enabled() {
             Some(tailnet.native().await?)
         } else {
             None

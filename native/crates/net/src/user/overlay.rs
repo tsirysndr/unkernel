@@ -13,6 +13,7 @@ use ts_runtime::{DeviceState, Runtime, Status};
 use ts_stack::{CreateSocket, netsock::RawSocket};
 
 pub(crate) struct Overlay {
+    local_addresses: Option<Vec<IpAddr>>,
     runtime: Runtime,
     sockets: [(IpProtocol, RawSocket); 3],
     status: RwLock<Option<Status>>,
@@ -48,6 +49,7 @@ impl Overlay {
             .udp_bind((Ipv4Addr::UNSPECIFIED, port).into())
             .await?;
         Ok(Self {
+            local_addresses: None,
             resolver_port: resolver.local_addr().port(),
             resolver_transaction: Default::default(),
             resolver: tokio::sync::Mutex::new(resolver),
@@ -57,6 +59,16 @@ impl Overlay {
             accept_routes: config.accept_routes,
             exit: config.exit_node.is_some(),
         })
+    }
+
+    pub fn isolate_sandbox(&mut self) -> Result<()> {
+        self.local_addresses = Some(
+            if_addrs::get_if_addrs()?
+                .into_iter()
+                .map(|iface| iface.ip())
+                .collect(),
+        );
+        Ok(())
     }
 
     pub fn start(
@@ -110,6 +122,9 @@ impl Overlay {
     }
 
     async fn monitor(&self) -> Result<()> {
+        let status_path =
+            std::env::var_os("UNKERNEL_SANDBOX_NETWORK_STATUS").map(std::path::PathBuf::from);
+        let mut published = None;
         let mut state = self.runtime.watch_state();
         let mut peers = self.runtime.watch_netmap().await?;
         loop {
@@ -117,9 +132,23 @@ impl Overlay {
             match current {
                 DeviceState::Running => {
                     let status = self.runtime.status().await?;
+                    if let (Some(path), Some(node)) = (&status_path, &status.self_node) {
+                        let info = serde_json::json!({"hostname":node.display_name.trim_end_matches('.'),"ip":node.ipv4});
+                        if published.as_ref() != Some(&info) {
+                            let tmp = path.with_extension("new");
+                            std::fs::write(&tmp, info.to_string())?;
+                            std::fs::rename(tmp, path)?;
+                            published = Some(info);
+                        }
+                    }
                     *self.status.write().unwrap() = Some(status);
                 }
                 other => {
+                    if published.take().is_some()
+                        && let Some(path) = &status_path
+                    {
+                        let _ = std::fs::remove_file(path);
+                    }
                     *self.status.write().unwrap() = None;
                     match other {
                         DeviceState::NeedsLogin(url) => {
@@ -187,6 +216,36 @@ impl Overlay {
         let Ok(ip) = Ipv4Packet::new_checked(&frame[14..]) else {
             return Ok(false);
         };
+        if let Some(host) = &self.local_addresses {
+            let dst = ip.dst_addr();
+            let dhcp = (dst.is_broadcast() || dst == lan::GATEWAY)
+                && ip.next_header() == IpProtocol::Udp
+                && UdpPacket::new_checked(ip.payload())
+                    .is_ok_and(|p| (p.src_port(), p.dst_port()) == (68, 67));
+            let dns = dst == lan::DNS
+                && match ip.next_header() {
+                    IpProtocol::Udp => {
+                        UdpPacket::new_checked(ip.payload()).is_ok_and(|p| p.dst_port() == 53)
+                    }
+                    IpProtocol::Tcp => {
+                        TcpPacket::new_checked(ip.payload()).is_ok_and(|p| p.dst_port() == 53)
+                    }
+                    _ => false,
+                };
+            if !dhcp
+                && (ip.src_addr() != lan::GUEST
+                    || ip.version() != 4
+                    || (!dns
+                        && (dst.is_private()
+                            || dst.is_loopback()
+                            || dst.is_link_local()
+                            || dst.octets()[0] == 0
+                            || dst.octets()[0] >= 224
+                            || host.contains(&IpAddr::V4(dst)))))
+            {
+                return Ok(true);
+            }
+        }
         if ip.version() != 4 || ip.src_addr() != lan::GUEST || !self.claims(ip.dst_addr()) {
             return Ok(false);
         }

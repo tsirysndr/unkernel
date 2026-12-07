@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[Unit]
+Description=Private network controller for Unkernel SSH sandboxes
+After=tailscaled.service network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/unkernel-headscale --config /etc/unkernel-headscale/config.yaml serve
+DynamicUser=yes
+StateDirectory=unkernel-headscale
+RuntimeDirectory=unkernel-headscale
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

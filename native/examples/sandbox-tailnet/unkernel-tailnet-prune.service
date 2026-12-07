@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[Unit]
+Description=Remove network identities for deleted Unkernel sandboxes
+After=unkernel-headscale.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/unkernel-gateway/secrets.env
+ExecStart=/usr/bin/python3 /etc/unkernel-headscale/prune.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/unkernel-sandbox-enrollment

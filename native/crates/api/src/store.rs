@@ -189,7 +189,7 @@ impl Machine {
         Ok(())
     }
 
-    fn spawn(&mut self, locks: &Path) -> Result<()> {
+    fn spawn(&mut self, locks: &Path, network_owner: Option<&str>) -> Result<()> {
         let sockets = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir()?;
@@ -214,6 +214,12 @@ impl Machine {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        worker.env_remove("UNKERNEL_SANDBOX_ACCOUNT").env_remove("UNKERNEL_SANDBOX_INSTANCE");
+        if let Some(owner) = network_owner {
+            worker.env("UNKERNEL_SANDBOX_ACCOUNT", owner)
+                .env("UNKERNEL_SANDBOX_INSTANCE", &self.status.id)
+                .env("UNKERNEL_SANDBOX_NETWORK_STATUS", sockets.path().join("network.json"));
+        }
         if self.ssh_account && self.spec.command == "boot"
             && self.spec.args.iter().any(|arg| arg == "--persist-disks")
             && !self.spec.args.iter().any(|arg| arg == "--os=zircon" || arg == "--jit")
@@ -270,8 +276,17 @@ impl Machine {
             self.next_charge =
                 Some(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
         }
+        let network_owner: Option<String> = if self.ssh_account
+            && std::env::var_os("UNKERNEL_SSH_TAILNET_BROKER").is_some()
+            && self.spec.args.iter().any(|arg| arg == "--net=user")
+        {
+            Some(sqlx::query_scalar("SELECT fingerprint FROM ssh_accounts WHERE machine_id=?")
+                .bind(self.row_id).fetch_one(db).await.map_err(anyhow::Error::from)?)
+        } else {
+            None
+        };
         self.record(db, "running", None).await?;
-        if let Err(e) = self.spawn(locks) {
+        if let Err(e) = self.spawn(locks, network_owner.as_deref()) {
             self.record(db, "exited", Some(1)).await?;
             return Err(e.into());
         }
