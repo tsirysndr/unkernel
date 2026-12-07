@@ -919,6 +919,18 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
         Ok::<_, anyhow::Error>((ids, up))
     };
     tokio::pin!(connect);
+    let (log_tx, mut log_rx) = tokio::sync::mpsc::channel(16);
+    let boot_log = async {
+        loop {
+            if let Some(machine) = b.guest.machine.get() {
+                terminal::boot_output(machine.worker.clone(), machine.id.clone(), log_tx).await;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        std::future::pending::<()>().await
+    };
+    tokio::pin!(boot_log);
     let mut deferred = None;
     let (ids, (mut guest, real_client)) = loop {
         tokio::select! {
@@ -943,6 +955,10 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
                     resp["payload"]=payload;
                 },Err(e)=>resp["error"]=json!({"code":"unavailable","status":503,"message":e.to_string()})}
                 send(&mut ws,&resp).await?;
+            }
+            _ = &mut boot_log => unreachable!(),
+            Some(line) = log_rx.recv(), if attached => {
+                label_event(&mut ws, &b.ids, &format!("{} · {line}", b.name)).await?;
             }
             changed=updates.changed()=> {
                 changed?;
