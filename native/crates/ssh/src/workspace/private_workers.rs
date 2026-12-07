@@ -49,6 +49,43 @@ async fn workers(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> 
     )))
 }
 
+#[derive(Deserialize, serde::Serialize)]
+struct WorkerResources {
+    cpus: u64,
+    memory_bytes: u64,
+    disk_bytes: u64,
+    #[serde(default)]
+    cpu_overcommit: bool,
+}
+
+async fn resources(
+    State(b): State<App>,
+    Path((id, slot)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Api<Json<WorkerResources>> {
+    let (fp, _) = owner(&b, &id, &h).await?;
+    let (port, token): (u16, String) = sqlx::query_as(
+        "SELECT port,token FROM ssh_private_workers WHERE owner=? AND slot=? AND public_key IS NOT NULL",
+    )
+    .bind(fp)
+    .bind(slot)
+    .fetch_optional(db(&b)?)
+    .await
+    .map_err(unavailable)?
+    .ok_or(Code::NOT_FOUND)?;
+    let report = tokio::task::spawn_blocking(move || -> anyhow::Result<WorkerResources> {
+        let mut response = super::super::cluster::client()
+            .get(format!("http://127.0.0.1:{port}/v1/ssh-node/resources"))
+            .header("Authorization", format!("Bearer {token}"))
+            .call()?;
+        Ok(response.body_mut().with_config().limit(4096).read_json()?)
+    })
+    .await
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    Ok(Json(report))
+}
+
 #[derive(Deserialize)]
 struct NewWorker {
     name: String,
@@ -250,6 +287,10 @@ pub(super) fn routes() -> Router<App> {
         .route(
             "/v1/workspaces/{id}/workers/{slot}",
             axum::routing::delete(cancel),
+        )
+        .route(
+            "/v1/workspaces/{id}/workers/{slot}/resources",
+            get(resources),
         )
         .route("/v1/workspaces/{id}/workers/{slot}/placement", post(select))
         .route("/v1/workspaces/private-worker/enroll", post(enroll))
