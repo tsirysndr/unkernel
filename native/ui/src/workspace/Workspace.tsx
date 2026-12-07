@@ -629,9 +629,16 @@ export function Workspace() {
                     <tr key={g.key} id={"guest-" + g.key} tabIndex={-1} className={jumped === g.key ? "ws-jumped" : undefined}>
                       <td>
                         <GuestLogo os={g.os} />
-                        {g.os}{g.parent_id && <span title={"Branched from " + g.parent_id}><IconGitBranch size={14} /> {g.ssh_login ?? g.name}</span>
-                        }
-                        {g.ssh_login && command("ssh " + g.ssh_login + "@ssh.tsiry-sandratraina.com")}
+                        {g.os}
+                        {g.ssh_login ? (
+                          <details className="ws-branch-access">
+                            <summary aria-label={`SSH command for ${g.ssh_login}`}>
+                              <IconChevronRight size={14} aria-hidden="true" />
+                              {g.ssh_login}
+                            </summary>
+                            {command(`ssh ${g.ssh_login}@ssh.tsiry-sandratraina.com`)}
+                          </details>
+                        ) : g.parent_id && <span title={"Branched from " + g.parent_id}><IconGitBranch size={14} /> {g.name}</span>}
                       </td>
                       <td>
                         <span

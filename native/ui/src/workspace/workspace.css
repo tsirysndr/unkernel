@@ -273,6 +273,15 @@
   margin-right: 9px;
   color: #bbb;
 }
+.ws-branch-access summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  cursor: pointer;
+}
+.ws-branch-access summary::-webkit-details-marker { display: none; }
+.ws-branch-access[open] summary svg { transform: rotate(90deg); }
+.ws-branch-access .ws-command { white-space: normal; }
 .ws-table td code {
   color: #999;
   font-size: 13px;
