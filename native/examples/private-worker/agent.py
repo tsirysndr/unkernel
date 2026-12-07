@@ -5,7 +5,9 @@
 """:"
 set -eu
 as_root() {
-    if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
+    if [ "$(id -u)" = 0 ]; then "$@"
+    elif command -v sudo >/dev/null; then sudo "$@"
+    else doas "$@"; fi
 }
 ensure_python() {
     if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import ssl, fcntl, pathlib' >/dev/null 2>&1; then
@@ -29,13 +31,15 @@ case "$0" in
     sh|*/sh|-sh) ;;
     *) exec python3 "$0" "$@" ;;
 esac
-exec python3 - "$@" <<'# END OF WORKER AGENT'
+exec python3 -c 'import sys; s=sys.stdin.buffer.read(); exec(compile(s,"<worker-agent>","exec"),dict(__name__="__main__",PIPE_SOURCE=s))' "$@" <<'# END OF WORKER AGENT'
 ":"""
 import argparse
 import fcntl
 import getpass
 import hashlib
 import platform
+import plistlib
+import pwd
 import re
 import tarfile
 import tempfile
@@ -114,6 +118,16 @@ def install_archive(url, digest, members, scratch):
                         partial.unlink()
 
 
+def as_admin(*args):
+    prefix = []
+    if os.geteuid() != 0:
+        helper = shutil.which("sudo") or shutil.which("doas")
+        if not helper:
+            raise RuntimeError("This operation needs administrative access through sudo or doas.")
+        prefix.append(helper)
+    subprocess.run(prefix + list(args), check=True)
+
+
 def install_ssh():
     if all(shutil.which(cmd) for cmd in ("ssh", "ssh-keygen")):
         return
@@ -126,11 +140,13 @@ def install_ssh():
         ("brew", ["install", "openssh"]),
     ):
         if shutil.which(manager):
-            prefix = ["sudo"] if manager != "brew" and os.geteuid() != 0 else []
-            print("Installing the missing SSH client: " + " ".join(prefix+[manager]+args), flush=True)
-            if manager == "apt-get":
-                subprocess.run(prefix+[manager, "update"], check=True)
-            subprocess.run(prefix+[manager]+args, check=True)
+            print("Installing the missing SSH client with " + manager, flush=True)
+            if manager == "brew":
+                subprocess.run([manager] + args, check=True)
+            else:
+                if manager == "apt-get":
+                    as_admin(manager, "update")
+                as_admin(manager, *args)
             break
     if not all(shutil.which(cmd) for cmd in ("ssh", "ssh-keygen")):
         raise RuntimeError("Install OpenSSH (ssh and ssh-keygen) with your system package manager, then rerun.")
@@ -144,7 +160,11 @@ def prepare(state, workdir):
     if (system, arch) not in BINARYEN:
         raise RuntimeError("A 64-bit Linux or macOS worker on Intel or ARM is required.")
     tools = state/"tools"
-    bin_dir = tools/"bin"
+    alpine = system == "linux" and Path("/etc/alpine-release").is_file()
+    asset_platform = "linux-musl" if alpine else system
+    bin_dir = tools/("bin-musl" if alpine else "bin")
+    if alpine and subprocess.run(["apk", "info", "-e", "libstdc++"], stdout=subprocess.DEVNULL).returncode:
+        as_admin("apk", "add", "libstdc++")
     opt_dir = tools/"binaryen-133"
     os.environ["PATH"] = os.pathsep.join(map(str, (opt_dir/"bin", bin_dir, Path.home()/".local/bin", os.environ["PATH"])))
     install_ssh()
@@ -159,9 +179,17 @@ def prepare(state, workdir):
         tagfile.write_text(tag)
     base = ASSET_REPO+"/download/"+tag
     for tool in ("unkernel-native", "unkernel"):
-        if not shutil.which(tool):
-            archive = f"{tool}-{system}-{arch}.tar.gz"
-            manifest = archive+".sha256" if tool == "unkernel-native" else "SHA256SUMS"
+        existing = shutil.which(tool)
+        if alpine and existing:
+            try:
+                if subprocess.run([existing, "--help"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL).returncode:
+                    existing = None
+            except OSError:
+                existing = None
+        if not existing:
+            archive = f"{tool}-{asset_platform}-{arch}.tar.gz"
+            manifest = archive+".sha256" if alpine or tool == "unkernel-native" else "SHA256SUMS"
             install_archive(base+"/"+archive, checksums(base+"/"+manifest)[archive],
                             {tool: (bin_dir/tool, 0o755)}, state)
     native = shutil.which("unkernel-native")
@@ -217,6 +245,91 @@ def prepare(state, workdir):
     return native
 
 
+def service_manager():
+    if sys.platform == "darwin":
+        return "launchd"
+    if Path("/run/systemd/system").is_dir():
+        return "systemd"
+    if Path("/run/openrc").is_dir() and shutil.which("rc-service"):
+        return "openrc"
+    raise RuntimeError("No supported service manager is running. Use --foreground for an interactive worker.")
+
+
+def service_name(state):
+    suffix = hashlib.sha256(os.fsencode(state)).hexdigest()[:12]
+    return "unkernel-private-" + suffix
+
+
+def install_service(manager, state, origin, lock):
+    # Keep the exact enrolled script, including when the installer arrived on stdin.
+    script = state/"agent.py"
+    source = globals().get("PIPE_SOURCE")
+    pending = state/"agent.new"
+    pending.write_bytes(source if source is not None else Path(__file__).read_bytes())
+    pending.replace(script)
+    account = pwd.getpwuid(os.getuid())
+    name = service_name(state)
+    launcher = state/"run-service"
+    args = [sys.executable, str(script), "--foreground", "--origin", origin, "--state", str(state)]
+    # Services have a minimal environment. Preserve tool locations and the worker settings.
+    environment = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "XDG_CACHE_HOME")
+                   or k.startswith("UNKERNEL_")}
+    pending = state/"run-service.new"
+    pending.write_text("#!/bin/sh\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in environment.items()
+                       if re.fullmatch(r"[A-Z_][A-Z_0-9]*", k))
+                       + "exec " + " ".join(map(shlex.quote, args)) + "\n")
+    pending.chmod(0o700)
+    pending.replace(launcher)
+    if manager == "launchd":
+        label = "dev.unkernel." + name
+        dest = Path("/Library/LaunchDaemons")/(label + ".plist")
+        content = plistlib.dumps(dict(Label=label, ProgramArguments=[str(launcher)],
+                                      UserName=account.pw_name, RunAtLoad=True, KeepAlive=True,
+                                      ThrottleInterval=10))
+        activate = [["launchctl", "bootstrap", "system", str(dest)]]
+        status = "sudo launchctl print system/" + label
+    elif manager == "systemd":
+        dest = Path("/etc/systemd/system")/(name + ".service")
+        path = str(launcher).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+        if any(ord(c) < 32 for c in path):
+            raise ValueError("systemd requires a worker path without control characters")
+        content = (f"[Unit]\nDescription=Unkernel private worker\nAfter=network.target\n"
+                   f"[Service]\nUser={account.pw_uid}\nExecStart=:\"{path}\"\nRestart=always\nRestartSec=5\n"
+                   "[Install]\nWantedBy=multi-user.target\n").encode()
+        activate = [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", dest.name]]
+        status = "systemctl status " + dest.name
+    else:
+        dest = Path("/etc/init.d")/name
+        # openrc-run evaluates command_args. Expand the path only inside a quoted shell variable.
+        content = (f"#!/sbin/openrc-run\nsupervisor=supervise-daemon\nworker_launcher={shlex.quote(str(launcher))}\n"
+                   """command=/bin/sh\ncommand_args='"$worker_launcher"'\n"""
+                   f"command_user={account.pw_uid}\nrespawn_delay=5\nrespawn_max=0\n"
+                   "depend() { need localmount; after net; }\n").encode()
+        activate = [["rc-update", "add", name, "default"], ["rc-service", name, "start"]]
+        status = "rc-service " + name + " status"
+    root = []
+    if os.geteuid() != 0:
+        tool = shutil.which("sudo") or shutil.which("doas")
+        if not tool:
+            raise RuntimeError("Service installation needs sudo or doas. Enrollment is saved. Use --foreground to run now.")
+        root = [tool]
+    with tempfile.NamedTemporaryFile() as tmp:
+        tmp.write(content)
+        tmp.flush()
+        subprocess.run(root + ["install", "-o", "root", "-m", "755" if manager == "openrc" else "644",
+                               tmp.name, str(dest)], check=True)
+    # The service uses the same lock and registration. Release only after the temporary API has exited.
+    lock.close()
+    if manager == "launchd":
+        if subprocess.run(root + ["launchctl", "print", "system/"+label], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0:
+            subprocess.run(root + ["launchctl", "bootout", "system/"+label], check=True)
+        subprocess.run(root + ["launchctl", "enable", "system/"+label], check=True)
+    for cmd in activate:
+        subprocess.run(root + cmd, check=True)
+    print("Private worker service enabled. Check it with " + status, flush=True)
+
+
 def available_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -229,7 +342,9 @@ def main():
     parser.add_argument("--state", type=Path, default=Path.home()/".local/state/unkernel-private")
     parser.add_argument("--workdir", type=Path, help="existing prepared Unkernel asset directory")
     parser.add_argument("--prepare-only", action="store_true", help="install and check dependencies without enrolling")
+    parser.add_argument("--foreground", action="store_true", help="run in this terminal instead of installing a boot service")
     args = parser.parse_args()
+    manager = None if args.foreground or args.prepare_only else service_manager()
     origin = urlparse(args.origin)
     if origin.scheme != "https" or not origin.hostname or origin.username:
         parser.error("an HTTPS gateway origin is required")
@@ -237,7 +352,10 @@ def main():
     state = args.state.resolve()
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = (state/"agent.lock").open("a")
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise RuntimeError("This worker is already running. Stop the current agent before reinstalling its service.")
     location = state/"asset-directory"
     if args.workdir:
         workdir = args.workdir.resolve()
@@ -270,6 +388,9 @@ def main():
     token = secret.read_text()
     if config.exists() and json.loads(config.read_text())["origin"] != args.origin:
         parser.error("worker is enrolled at another gateway")
+    if config.exists() and manager:
+        install_service(manager, state, args.origin, lock)
+        return
     ticket = None if config.exists() else getpass.getpass("Single-use enrollment token: ").strip()
     port, control = available_port(), available_port()
     while port == control:
@@ -314,6 +435,11 @@ def main():
             pending = state/"registration.tmp"
             pending.write_text(json.dumps(registration))
             pending.replace(config)
+        if manager:
+            api.terminate()
+            api.wait()
+            install_service(manager, state, args.origin, lock)
+            return
         registration = json.loads(config.read_text())
         known = state/"known_hosts"
         known.write_text("byoc-gateway "+registration["host_key"]+"\n")
@@ -327,7 +453,7 @@ def main():
                        +"if 'sandbox-enrollment' in sys.argv and 'enroll' in sys.argv:\n"
                        +" r=subprocess.run(ssh,stdout=subprocess.PIPE,check=True)\n d=json.loads(r.stdout)\n"
                        +f" d['server']='http://127.0.0.1:{control}'\n print(json.dumps(d))\nelse:\n os.execv(ssh[0],ssh)\n")
-        print("Private worker enrolled. Keep this agent running.", flush=True)
+        print("Private worker agent running.", flush=True)
         while api.poll() is None:
             tunnel = subprocess.Popen([real_ssh,"-F",state/"ssh_config","-NT","-oExitOnForwardFailure=yes","-R",
                 f"127.0.0.1:{registration['port']}:127.0.0.1:{port}","-L",f"127.0.0.1:{control}:127.0.0.1:28448","sandbox-enrollment"])
