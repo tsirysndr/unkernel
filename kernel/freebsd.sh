@@ -273,7 +273,7 @@ install_pkgs() {
 	local repo=
 	case "$IMAGE_PKGS" in neofetch|"") repo="-r FreeBSD-ports" ;; esac
 	echo "image: installing $packages with pkg in a boot of freebsd.img ($log)"
-	(cd "$root" && python3 kernel/tools/freebsd-pkg-watch.py "$log" 300 "$limit" \
+	(cd "$root" && python3 kernel/tools/bsd-pkg-watch.py "$log" 300 "$limit" \
 		node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts "$@" \
 		$(kernel_args) --initrd none --disk "$out/freebsd.img" \
 		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" --distro none --mem 1024 \

@@ -51,6 +51,8 @@ PKGS_URL=${PKGS_URL:-ftp://ftp.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.
 PKGIN_URL=${PKGIN_URL:-http://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.1/All}
 # NetBSD's uv and uvx are native executables linked against the base set.
 # The pkgsrc archive also carries Python bindings and declares Python for them.
+PERL_PKG=perl-5.44.0nb2.tgz
+PERL_SHA512=7d81f4116ea8ce707424453c88432ef20a31b3ff04b0885c9cd091a72973a377b2df84f078dfe85f53461e124aff4d0b2544d3467197e29476ce7fdccf579721
 UV_PKG=py313-uv-0.12.13.tgz
 UV_SHA512=a354ce2d681bfbfbb16fd5eccae43a45a0e14e629a602251b9bb7a7d0daf06abf62fa95d5e674d9f939ca11049f8aab65e8ef979e95cf82191bbae139e3c20b1
 BASE_SHA512=e39dd71119b207c8dedd03875ec2eac6b11674acfba1ba33312ac98ed0aa77726a24b16e19db1bd1013dad64c399f6a68aaccedc8c3a2aa1d5ac2e2bcac391fe
@@ -246,6 +248,8 @@ do_image() {
 		tar -xzOf "$out/$UV_PKG" "lib/python3.13/site-packages/uv-0.12.13.dist-info/licenses/$license" \
 		    > "$stage/usr/local/share/licenses/uv/$license"
 	done
+	fetch "${PERL_PKG_URL:-https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/11.1/All/$PERL_PKG}" "$out/$PERL_PKG" "$PERL_SHA512"
+	sh "$root/guest/netbsd/stage-perl.sh" "$stage" "$out/$PERL_PKG"
 	install -m 755 "$root/guest/netbsd/kw9p" "$stage/etc/rc.d/kw9p"
 	mkdir -p "$stage/dev/fd" "$stage/dev/pts" "$stage/kern" "$stage/proc"
 	cat >> "$stage/etc/rc.conf" <<'RC'
@@ -287,7 +291,32 @@ CONF
 # unkernel (kernel/netbsd.sh image): neofetch at login
 [ -x /usr/pkg/bin/neofetch ] && neofetch
 PROFILE
+	cat > "$stage/usr/libexec/provision-image" <<'PROVISION'
+#!/bin/sh
+set -ex
+df -hi /
+/usr/local/bin/perl -Mstrict -MPOSIX -MTime::HiRes -e 'print "Perl runtime ready\n"'
+pkg_add pkgin
+pkgin -y update
+pkgin -y install "$@"
+/usr/local/bin/uv --version
+/usr/local/bin/uvx --version
+/bin/sh /usr/libexec/setup-console-user
+rm /usr/libexec/setup-console-user /usr/libexec/provision-image
+PROVISION
 	python3 -I "$root/kernel/tools/netbsd-image-spec.py" "$stage" > "$out/image.spec"
+	make_disk
+	local status
+	install_pkgs 1800 && return 0
+	status=$?
+	[ "$status" -eq 124 ] || return "$status"
+	cp "$out/pkgs.log" "$out/pkgs-first.log"
+	echo "image: retrying timed-out NetBSD provisioning on a fresh disk with --no-jit" >&2
+	make_disk
+	install_pkgs 3600 --no-jit
+}
+
+make_disk() {
 	rm -f "$out/netbsd.img"
 	# density: an inode per 8 KiB (makefs otherwise makes just enough inodes
 	# for the staged files, and pkgin's installs then fail with "no inodes
@@ -295,7 +324,6 @@ PROFILE
 	"$tools/bin/nbmakefs" -t ffs -B le -o version=2,density=8192 -s 1g -N "$stage/etc" \
 		-F "$out/image.spec" "$out/netbsd.img" "$stage"
 	ls -l "$out/netbsd.img"
-	install_pkgs
 }
 
 # Install sudo and optional IMAGE_PKGS in one
@@ -304,15 +332,19 @@ PROFILE
 # runs neofetch at login.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux perl $IMAGE_PKGS"
+	local limit=$1 status=0
+	shift
+	local packages="sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing pkgin with pkg_add, then $packages with pkgin, in a boot of netbsd.img ($log)"
-	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+	(cd "$root" && python3 kernel/tools/bsd-pkg-watch.py "$log" 300 "$limit" \
+		node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts "$@" \
 		$(kernel_args) --initrd none --disk "$out/netbsd.img" \
 		--append "root=ld0a" --distro none --mem 512 \
-		--timeout 5400 --input "root
-pkg_add pkgin && pkgin -y update && pkgin -y install $packages && /usr/local/bin/uv --version && /usr/local/bin/uvx --version && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
-" --input-delay 90 < /dev/null > "$log" 2>&1) || true
+		--timeout "$limit" --input "root
+/bin/sh /usr/libexec/provision-image $packages && echo KW-PKGS-\"OK\"; shutdown -p now
+" --input-delay 90) || status=$?
+	case "$status" in 0|1) ;; *) return "$status" ;; esac
 	# The marker is quoted in the typed (echoed) command, whole in the output.
 	grep -q '^KW-PKGS-OK' "$log" || { echo "image: configuring the default console user or installing $packages failed (see $log)" >&2; exit 1; }
 }

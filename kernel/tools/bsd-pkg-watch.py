@@ -25,7 +25,7 @@ def run(log, idle_limit, wall_limit, command):
                     if new_size != size:
                         size, last_output = new_size, now
                     if now - last_output >= idle_limit or now - start >= wall_limit:
-                        print(f"FreeBSD provisioning timed out after {now-start:.0f}s "
+                        print(f"{log.parent.name} provisioning timed out after {now-start:.0f}s "
                               f"({now-last_output:.0f}s without guest output)", file=sys.stderr)
                         return 124
         finally:
