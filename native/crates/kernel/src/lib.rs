@@ -11,7 +11,54 @@ pub use safepoints::MARKER as CHECKPOINT_COUNTER;
 pub fn prepare_smp(path: &Path) -> Result<Vec<u8>> {
     let raw = tempfile::NamedTempFile::new()?;
     fs::write(raw.path(), safepoints::instrument(&fs::read(path)?)?)?;
-    prepare(raw.path())
+    let prepared = prepare(raw.path())?;
+    if !needs_local_compaction(&prepared)? {
+        return Ok(prepared);
+    }
+
+    // Asyncify flattens large suspendable functions. Fold temporary assignments
+    // before removing the now-unused locals from their declarations.
+    fs::write(raw.path(), &prepared)?;
+    let compact = tempfile::NamedTempFile::new()?;
+    let status = Command::new("wasm-opt")
+        .arg(raw.path())
+        .args([
+            "--all-features",
+            "--disable-compact-imports",
+            "-g",
+            "--simplify-locals",
+            "--reorder-locals",
+            "-o",
+        ])
+        .arg(compact.path())
+        .status()
+        .context("compact checkpoint locals with Binaryen")?;
+    ensure!(
+        status.success(),
+        "checkpoint local compaction failed ({status})"
+    );
+    let bytes = fs::read(compact.path())?;
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&bytes)
+        .context("validate compacted checkpoint module")?;
+    Ok(bytes)
+}
+
+fn needs_local_compaction(bytes: &[u8]) -> Result<bool> {
+    // Wasmtime counts parameters in its 50,000-local limit. Leave room for
+    // the maximum 1,000 function parameters when inspecting body declarations.
+    for payload in Parser::new(0).parse_all(bytes) {
+        if let Payload::CodeSectionEntry(body) = payload? {
+            let mut count = 0u32;
+            for group in body.get_locals_reader()? {
+                count = count.saturating_add(group?.0);
+                if count > 49_000 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub const STACK_MEMORY: &str = "unkernel_asyncify_memory";
