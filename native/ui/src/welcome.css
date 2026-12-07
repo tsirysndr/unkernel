@@ -15,11 +15,14 @@ body {
   font: 1rem/1.55 Iosevka, ui-monospace, "SFMono-Regular", Consolas, monospace;
 }
 main { @apply min-h-0 flex-1 overflow-auto p-[clamp(1rem,4vw,3rem)]; }
-pre { @apply m-0 max-w-[120ch] whitespace-pre-wrap wrap-anywhere; font: inherit; }
+pre { @apply m-0 whitespace-pre-wrap wrap-anywhere; font: inherit; }
 [role="heading"] {
   color: #ffca8a;
 }
 code.accent {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
   background-color: var(--color-hover);
   padding: .1em .35em;
   -webkit-box-decoration-break: clone;
