@@ -629,3 +629,8 @@
 
 .ws-identity { grid-template-columns: minmax(0, 1fr); }
 .ws-identity code { overflow-wrap: anywhere; white-space: normal; }
+
+@keyframes ws-shell-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) {
+  .ws-shell-spinner { animation: ws-shell-spin 1s linear infinite; }
+}
