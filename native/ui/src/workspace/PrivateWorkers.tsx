@@ -15,8 +15,10 @@ const systems = "alpine debian nixos ubuntu fedora alma rocky arch gentoo opensu
 const colors = ["amber", "coral", "golden", "indigo", "jade", "silver", "violet", "cobalt"];
 const birds = ["falcon", "heron", "kestrel", "lark", "oriole", "osprey", "raven", "wren"];
 
-function suggestName(workers: Worker[], seed: number) {
+function suggestName(workers: Worker[], current: string) {
+  const seed = crypto.getRandomValues(new Uint32Array(1))[0];
   const taken = new Set(workers.map(worker => worker.name.toLowerCase()));
+  taken.add(current.trim().toLowerCase());
   for (let offset = 0; offset < colors.length * birds.length; offset++) {
     const index = (seed + offset) % (colors.length * birds.length);
     const candidate = colors[Math.floor(index / birds.length)] + "-" + birds[index % birds.length];
@@ -26,8 +28,7 @@ function suggestName(workers: Worker[], seed: number) {
 }
 
 export function PrivateWorkers({ request, command }: Props) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [seed] = useState(() => crypto.getRandomValues(new Uint32Array(1))[0]);
+  const [name, setName] = useState("");
   const [slot, setSlot] = useState("");
   const [os, setOs] = useState("alpine");
   const [issued, setIssued] = useState<{ slot: string; ticket: string } | null>(null);
@@ -37,14 +38,13 @@ export function PrivateWorkers({ request, command }: Props) {
     queryFn: async () => (await request("/workers")).json(),
     refetchInterval: 5000,
   });
-  const name = draft ?? (list.data ? suggestName(list.data, seed) : "");
   const ticket = issued && list.data?.some(w => w.slot === issued.slot && !w.enrolled) ? issued.ticket : null;
   const post = (path: string, value: unknown) => request(path, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value),
   });
   const register = useMutation({
     mutationFn: async () => (await post("/workers", { name })).json(),
-    onSuccess: async data => { setIssued(data); setSlot(data.slot); setDraft(null); await list.refetch(); },
+    onSuccess: async data => { setIssued(data); setSlot(data.slot); setName(""); await list.refetch(); },
     onError: () => { void list.refetch(); },
   });
   const cancel = useMutation({
@@ -67,7 +67,9 @@ export function PrivateWorkers({ request, command }: Props) {
       <h2>Connect a worker</h2>
       <p>Run sandboxes on your own machine. Only this workspace can place sandboxes on it.</p>
       <form onSubmit={e => { e.preventDefault(); register.mutate(); }}>
-        <label>Worker name<input required maxLength={64} value={name} onChange={e => setDraft(e.target.value)} placeholder="Home server" /></label>
+        <label>Worker name<input required maxLength={64} value={name} onChange={e => setName(e.target.value)} placeholder="Home server" /></label>
+        <button type="button" disabled={!list.data || register.isPending}
+          onClick={() => { if (list.data) setName(suggestName(list.data, name)); }}>Generate name</button>
         <button disabled={!name.trim() || register.isPending}>Get enrollment token</button>
       </form>
       {register.error && <p role="alert">{register.error.message.includes("409") ? "That worker name is already in use. Choose another name." : register.error.message}</p>}
