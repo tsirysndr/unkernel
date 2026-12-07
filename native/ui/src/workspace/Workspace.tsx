@@ -10,6 +10,7 @@ import {
   IconDotsVertical,
   IconSettings,
   IconChartBar,
+  IconServer,
   IconTrash,
   IconChevronLeft,
   IconChevronRight,
@@ -38,6 +39,7 @@ import { Skeleton } from "../shared/Skeleton";
 import { cancelWarmMonitor, forgetMonitor, warmMonitor } from "../machines/monitor/connection";
 import { MachineMonitor } from "../machines/monitor/MachineMonitor";
 import { ShellProbe } from "./ShellProbe";
+import { PrivateWorkers } from "./PrivateWorkers";
 import { Usage } from "./Usage";
 import { HerderSetup } from "./HerderSetup";
 import { GuestLogo } from "./GuestLogo";
@@ -339,7 +341,7 @@ export function Workspace() {
       await client.invalidateQueries({ queryKey: listKey });
     },
   });
-  const [view, setView] = useState<"list" | "access" | "key" | "usage">("list");
+  const [view, setView] = useState<"list" | "access" | "key" | "usage" | "workers">("list");
   const identity = useQuery<{ fingerprint: string }>({
     queryKey: ["workspace-identity", workspace],
     enabled: view === "key",
@@ -561,6 +563,9 @@ export function Workspace() {
           <IconCube />
           Sandboxes
         </button>
+        <button aria-current={view === "workers" ? "page" : undefined} onClick={() => setView("workers")}>
+          <IconServer />Private workers
+        </button>
         <button aria-current={view === "usage" ? "page" : undefined} onClick={() => setView("usage")}>
           <IconChartBar />
           Usage
@@ -584,7 +589,7 @@ export function Workspace() {
       <div className="ws-content" ref={content}>
       <main className="ws-main">
         <div className="ws-heading">
-          <h1>{view === "usage" ? "Usage" : view === "key" ? "SSH fingerprint" : view === "access" ? "SSH access" : "Sandboxes"}</h1>
+          <h1>{view === "workers" ? "Private workers" : view === "usage" ? "Usage" : view === "key" ? "SSH fingerprint" : view === "access" ? "SSH access" : "Sandboxes"}</h1>
           {view === "access" && runningCounter}
         </div>
           {view === "list" && (
@@ -624,6 +629,7 @@ export function Workspace() {
             {guests.error.message}
           </p>
         )}
+        {view === "workers" && <PrivateWorkers request={request} command={command} />}
         {view === "usage" && <Usage request={request} />}
         {view === "key" && (
           <section className="ws-guide ws-identity">
