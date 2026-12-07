@@ -137,8 +137,9 @@ export function PrivateWorkers({ request, command }: Props) {
       <p>On a 64-bit Linux or macOS worker, install Python 3, curl and the OpenSSH client (including <code>ssh-keygen</code>). The agent connects outbound to the gateway on TCP ports 443 and 22022.</p>
       <p>Install both Unkernel CLIs. The worker agent uses <code>unkernel-native</code> to serve sandboxes.</p>
       {command("curl -fsSL https://raw.githubusercontent.com/tsirysndr/unkernel-assets/main/install.sh | sh")}
+      <p>To prepare raw kernels for boot or precompilation, install <a className="underline" href="https://github.com/WebAssembly/binaryen/releases/tag/version_133" target="_blank" rel="noopener noreferrer">Binaryen 133</a>. Download and extract the archive for your OS and CPU, then add its <code>bin</code> directory to your PATH. On macOS you can also run <code>brew install binaryen</code>.</p>
       <p>Add the default install directory to your PATH and check the worker tools:</p>
-      {command('export PATH="$HOME/.local/bin:$PATH" && command -v python3 && command -v ssh && command -v ssh-keygen && unkernel-native serve --help')}
+      {command('export PATH="$HOME/.local/bin:$PATH" && command -v python3 && command -v ssh && command -v ssh-keygen && wasm-opt --version && unkernel-native serve --help')}
       <p>Guest images are needed when you start sandboxes. Get images from <a className="underline" href="https://github.com/tsirysndr/unkernel-assets" target="_blank" rel="noopener noreferrer">Unkernel assets</a>. Linux sandboxes also need the writable disk template at <code>vendor/build/disk/kwdata.kwsparse.gz</code> under the worker directory.</p>
       <form className="ws-enrollment-form" onSubmit={e => { e.preventDefault(); register.mutate(); }}>
         <label htmlFor="ws-worker-name">Worker name</label>
