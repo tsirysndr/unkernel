@@ -253,7 +253,7 @@ PY
 # Install sudo and optional IMAGE_PKGS in the guest, then provision its console user.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo atuin eza ripgrep fzf zoxide zsh git gh tig tmux uv $IMAGE_PKGS"
+	local packages="sudo atuin eza ripgrep fzf zoxide zsh git gh tig tmux perl5 uv $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	# The default tools all live in ports. Custom package lists may also
 	# select modules from the separate kmods repository.

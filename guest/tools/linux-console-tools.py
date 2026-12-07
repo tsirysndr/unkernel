@@ -18,7 +18,7 @@ for archive in sys.argv[2:]:
         for member in apk:
             name = member.name
             if not name.startswith(("lib/", "usr/lib/", "usr/libexec/git-core/",
-                                    "usr/bin/", "usr/share/git-core/", "usr/share/terminfo/")) and name not in (
+                                    "usr/bin/", "usr/share/perl5/", "usr/share/git-core/", "usr/share/terminfo/")) and name not in (
                                     "etc/ssl/certs/ca-certificates.crt", "etc/tigrc"):
                 continue
             if member.isdir():
@@ -55,5 +55,15 @@ if [ -z "${{GIT_SSL_CAINFO:-}}" ] && [ ! -r /etc/ssl/certs/ca-certificates.crt ]
 fi
 export TERMINFO_DIRS="${{TERMINFO_DIRS:-/usr/share/terminfo:/lib/terminfo:{prefix}/usr/share/terminfo}}"
 exec {prefix}/usr/bin/{name} "$@"
+""")
+    wrapper.chmod(0o755)
+
+
+if (dest / "usr/bin/perl").is_file():
+    wrapper = bin_dir / "perl"
+    wrapper.unlink(missing_ok=True)
+    wrapper.write_text(f"""#!/bin/sh
+export PERL5LIB="{prefix}/usr/lib/perl5/core_perl:{prefix}/usr/share/perl5/core_perl${{PERL5LIB:+:$PERL5LIB}}"
+exec {prefix}/lib/ld.so --library-path {prefix}/usr/lib/perl5/core_perl/CORE:{prefix}/lib:{prefix}/usr/lib {prefix}/usr/bin/perl "$@"
 """)
     wrapper.chmod(0o755)

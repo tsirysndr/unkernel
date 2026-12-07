@@ -21,7 +21,7 @@ stage=$work/root
 [ "$(cat "$stage/usr/lib/kw-distro")" = debian ]
 bin="$stage/usr/local/bin"
 platform=debian
-if [[ ! -x $stage/usr/bin/git || ! -x $stage/usr/bin/tig || ! -x $stage/usr/bin/tmux ]]; then
+if [[ ! -x $stage/usr/bin/git || ! -x $stage/usr/bin/tig || ! -x $stage/usr/bin/tmux || ! -x $stage/usr/bin/perl ]]; then
     platform=linux
 fi
 "$guest/tools/install-console-tools.sh" "$stage" "$platform" /root /home/user /etc/skel

@@ -113,6 +113,7 @@ for d in bin sbin usr/bin usr/sbin usr/libexec usr/lib usr/share; do
 	say "/$d"
 	cp -RPp "/$d" "$mnt/usr/../$d" 2>/dev/null || true
 done
+cp -RPp /System/Library/Perl "$mnt/System/Library/"
 say "Atuin, zoxide and eza"
 "$here/../../guest/tools/install-dev-tools.sh" "$mnt" darwin
 "$here/../../guest/tools/install-shell-tools.sh" "$mnt" darwin

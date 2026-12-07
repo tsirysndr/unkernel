@@ -33,6 +33,15 @@ case "$platform" in
             fetch_verified "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/$filename" "$cache/$filename" "$digest"
             archives+=("$cache/$filename")
         done < "$here/git-tools-apks"
+        if [[ ! -x $dest/usr/bin/perl ]]; then
+            for pin in \
+                '804b7ace03c76950d1cff6653480249bee38a98f249b16a5962c095201916106 perl-5.42.2-r0.apk' \
+                'ccd478f4d5346a25911d4ee977690e2695e0ca3acf3e6b1a8c1300b2f4311e2f libbz2-1.0.8-r6.apk'; do
+                read -r digest filename <<< "$pin"
+                fetch_verified "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/$filename" "$cache/$filename" "$digest"
+                archives+=("$cache/$filename")
+            done
+        fi
         python3 "$here/linux-console-tools.py" "$dest" "${archives[@]}"
         ;;
     darwin) ;;
