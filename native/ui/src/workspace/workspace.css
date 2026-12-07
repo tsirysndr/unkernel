@@ -258,6 +258,8 @@
   white-space: nowrap;
 }
 .ws-table :is(th, td):first-child {
+  width: 30%;
+  min-width: clamp(10rem, 22vw, 19rem);
   padding-left: clamp(15px, 2vw, 32px);
 }
 .ws-table th {
@@ -310,7 +312,6 @@
   font-size: 14px;
 }
 .ws-actions .ws-guest-action {
-  inline-size: calc(13ch + 40px);
   flex: none;
   color: #eee;
   background: #292929;

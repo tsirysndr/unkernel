@@ -668,11 +668,11 @@ export function Workspace() {
                               </button>
                           ) : g.state === "running" ? (
                             <button
-                              className="ws-guest-action"
+                              title="Open terminal"
+                              aria-label={`Open terminal for ${g.ssh_login ?? g.os}`}
                               onClick={() => open(g)}
                             >
-                              <IconTerminal2 />
-                              Open terminal
+                              <IconTerminal2 aria-hidden="true" />
                             </button>
                           ) : (
                             <button
