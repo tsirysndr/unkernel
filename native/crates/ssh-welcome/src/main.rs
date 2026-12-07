@@ -71,6 +71,11 @@ To manage your sandboxes in a browser, run this command with the SSH key you use
 
 Open the private link it prints within 10 minutes. The link works once. From the dashboard, you can see your sandboxes, start or stop them, restart them, or open a terminal in your browser.
 
+{network}
+Sandboxes you create with the same SSH key automatically share a private network, even on different workers. Each SSH key has its own network. No Tailscale account or setup is needed.
+
+To try it, expand a running sandbox’s hostname in the dashboard and copy its ping command. Run it in another sandbox created with the same key. You can also ping the private IP shown there.
+
 Need a hand or have an idea? {discord}."#,
         welcome = heading("Welcome to Unkernel Sandbox", 1),
         alpine = command("ssh ssh.tsiry-sandratraina.com"),
@@ -82,6 +87,7 @@ Need a hand or have an idea? {discord}."#,
         rex_address = command("ssh://debian@ssh.tsiry-sandratraina.com"),
         dashboard = heading("Dashboard", 2),
         ui = command("ssh ui@ssh.tsiry-sandratraina.com"),
+        network = heading("Private networking", 2),
         discord = link("Join us on Discord", "https://discord.gg/4rekw95cNX"),
     )
 }
