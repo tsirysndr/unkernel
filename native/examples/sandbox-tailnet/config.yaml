@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+server_url: http://100.111.58.95:8448
+listen_addr: 100.111.58.95:8448
+metrics_listen_addr: 127.0.0.1:19091
+grpc_listen_addr: 127.0.0.1:50448
+noise:
+  private_key_path: /var/lib/unkernel-headscale/noise.key
+prefixes:
+  v4: 100.120.0.0/16
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+derp:
+  urls: [https://controlplane.tailscale.com/derpmap/default]
+  auto_update_enabled: true
+  update_frequency: 3h
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/unkernel-headscale/headscale.sqlite3
+    write_ahead_log: true
+policy:
+  mode: file
+  path: /etc/unkernel-headscale/policy.json
+dns:
+  magic_dns: true
+  base_domain: sandbox.internal
+  override_local_dns: false
+unix_socket: /run/unkernel-headscale/control.sock
+unix_socket_permission: "0600"
+logtail:
+  enabled: false

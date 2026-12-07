@@ -5437,6 +5437,7 @@ dependencies = [
  "geiserx_ts_runtime",
  "getrandom 0.4.3",
  "hickory-proto",
+ "if-addrs",
  "netstack-smoltcp",
  "rustix",
  "serde",
