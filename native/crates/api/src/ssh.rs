@@ -201,6 +201,10 @@ pub(crate) async fn usage(
         "can_branch": machine.is_some_and(|m| matches!(m.branch_source(), Some(super::store::BranchSource::Live(_)))),
         "parent_id": machine.and_then(|m| m.status.parent_id.as_deref()),
         "name": machine.map(|m| &m.status.name),
+        "network": machine.and_then(|m| m.live.as_ref()).and_then(|live| {
+            let bytes = std::fs::read(live.sockets.path().join("network.json")).ok()?;
+            serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+        }),
         "remaining_seconds": remaining,
         "state": state,
         "id": machine.map(|m| &m.status.id),
