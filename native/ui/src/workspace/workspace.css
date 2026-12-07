@@ -690,3 +690,14 @@
 }
 .ws-enrollment-form label, .ws-enrollment-form button[type="submit"] { grid-column: 1 / -1; }
 .ws-enrollment-form input { min-width: 0; }
+.ws-worker-list { margin: 1rem 0; min-width: 0; }
+.ws-worker-toolbar { display: flex; align-items: stretch; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.ws-worker-toolbar :is(select, button) { padding: .45rem .75rem; border: 1px solid var(--ws-line); background: #101010; color: inherit; }
+.ws-worker-toolbar .ws-add-worker { margin-left: auto; display: inline-flex; align-items: center; gap: .4rem; }
+.ws-worker-scroll { overflow-x: auto; }
+.ws-worker-scroll table { border-collapse: collapse; width: 100%; text-align: left; }
+.ws-worker-scroll :is(th, td) { padding: .7rem .6rem; white-space: nowrap; border-bottom: 1px solid var(--ws-line); }
+.ws-worker-scroll thead { font-size: .85em; color: var(--ws-muted); }
+.ws-worker-scroll tbody th { font-weight: 500; }
+.ws-worker-scroll td:last-child { text-align: right; }
+.ws-placement-only { grid-template-columns: 1fr; }
