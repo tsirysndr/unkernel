@@ -179,21 +179,27 @@ fn banner(line: &[u8]) -> Option<Os> {
     None
 }
 
-pub fn prepare_for_boot(path: PathBuf) -> Result<PathBuf> {
+pub fn precompile_for_boot(path: PathBuf) -> Result<()> {
     let bytes = fs::read(&path).with_context(|| format!("read kernel {}", path.display()))?;
-    if inspect(&bytes)?.prepared {
-        Ok(path)
+    let info = inspect(&bytes)?;
+    let regular = if info.prepared {
+        path.clone()
     } else {
-        prepared(&path, &bytes)
+        cached_prepare(&path, &bytes, false)?
+    };
+    eprintln!("Compiling or loading cached native code for {}...", regular.display());
+    unkernel_runtime::load_kernel(regular)?;
+    if !info.prepared && info.shared && matches!(info.os, Os::Freebsd | Os::Netbsd | Os::Openbsd | Os::Xnu) {
+        let checkpoint = cached_prepare(&path, &bytes, true)?;
+        eprintln!("Precompiling the SMP checkpoint kernel...");
+        unkernel_runtime::load_for_session(checkpoint, true)?;
     }
+    Ok(())
 }
 
-fn prepared(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
-    cached_prepare(path, bytes, false)
-}
 fn cached_prepare(path: &Path, bytes: &[u8], smp_checkpoint: bool) -> Result<PathBuf> {
     let dir = Path::new(if smp_checkpoint {
-        "vendor/build/native/checkpoint-smp-v1"
+        "vendor/build/native/checkpoint-smp-v2"
     } else {
         "vendor/build/native/prepared-v1"
     });

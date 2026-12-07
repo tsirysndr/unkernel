@@ -18,7 +18,7 @@ use std::{
 use unkernel_console::Terminal;
 use unkernel_kernel as prepare;
 use unkernel_net as network;
-use unkernel_runtime::{GuestConfig, boot, load_kernel};
+use unkernel_runtime::{GuestConfig, boot};
 
 #[derive(Parser)]
 #[command(about = "Native Wasmtime host for unkernel kernels")]
@@ -622,12 +622,7 @@ async fn command() -> Result<std::process::ExitCode> {
         }
         Command::Precompile { kernel } => {
             let kernel = assets::local(kernel)?;
-            let path = preset::prepare_for_boot(kernel)?;
-            eprintln!(
-                "Compiling or loading cached native code for {}...",
-                path.display()
-            );
-            load_kernel(path)?;
+            preset::precompile_for_boot(kernel)?;
             0
         }
         Command::NetworkHelper { backend } => {
