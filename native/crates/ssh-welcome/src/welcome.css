@@ -40,7 +40,7 @@ pre {
   font: inherit;
 }
 [role="heading"] {
-  color: #c58aff;
+  color: #ffca8a;
 }
 .accent, a, a:visited {
   color: var(--color-accent);
