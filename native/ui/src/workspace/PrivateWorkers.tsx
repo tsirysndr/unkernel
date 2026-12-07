@@ -134,7 +134,7 @@ export function PrivateWorkers({ request, command }: Props) {
       <h2>Connect a worker</h2>
       <p>Run sandboxes on your own machine. Only this workspace can place sandboxes on it.</p>
       <p>Run this command on a 64-bit Linux or macOS worker. It installs the tools and prepares the Linux images. Generate a token below when the agent asks for one.</p>
-      {command(`(curl -fsSL "${location.origin}/agent.py" -o unkernel-worker.py || wget -O unkernel-worker.py "${location.origin}/agent.py") && sh unkernel-worker.py`)}
+      {command(`curl -fsSL ${location.origin}/agent.py | sh`)}
       <form className="ws-enrollment-form" onSubmit={e => { e.preventDefault(); register.mutate(); }}>
         <label htmlFor="ws-worker-name">Worker name</label>
         <input id="ws-worker-name" required maxLength={64} value={name} onChange={e => setName(e.target.value)} placeholder="Home server" />
@@ -145,7 +145,7 @@ export function PrivateWorkers({ request, command }: Props) {
       {register.error && <p role="alert">{register.error.message.includes("409") ? "That worker name is already in use. Choose another name." : register.error.message}</p>}
       {ticket && <>
         <label>Paste this one-time token at the prompt within 10 minutes.</label>{command(ticket)}
-        <p>Keep the agent running. To reconnect, run <code>python3 unkernel-worker.py</code> again.</p></>}
+        <p>Keep the agent running. To reconnect, run the same command again.</p></>}
     </div>}
     <div><h2>Place a new sandbox</h2><p>Select where to run a new OS for this SSH key. Existing sandboxes keep their worker.</p>
       <form onSubmit={e => { e.preventDefault(); place.mutate(); }}>
