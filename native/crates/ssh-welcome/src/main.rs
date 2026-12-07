@@ -50,10 +50,10 @@ These sandboxes run real kernels compiled to WebAssembly. Learn more about {unke
 {ssh}
 Want a different operating system? Use its name as the SSH username. For example, to start Debian, run {debian}.
 
-Linux: alpine, debian, nixos, ubuntu, fedora, alma, rocky, arch, gentoo, opensuse, slackware
-BSD: freebsd, netbsd, openbsd
-Zircon: zircon
-Debian with a tool preinstalled: codex, claude, opencode, kiro, hermes, openclaw
+- Linux: alpine, debian, nixos, ubuntu, fedora, alma, rocky, arch, gentoo, opensuse, slackware
+- BSD: freebsd, netbsd, openbsd
+- Zircon: zircon
+- Debian with a tool preinstalled: codex, claude, opencode, kiro, hermes, openclaw
 
 {rex_heading}
 Prefer a terminal app? Supported sandboxes come with {rex} preinstalled.
