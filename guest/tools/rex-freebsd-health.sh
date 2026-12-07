@@ -23,7 +23,7 @@ probe() {
 
 start_server() {
     # FreeBSD timeout otherwise waits for, then kills, the new daemon too.
-    timeout -f -k 2 45 "$rex" __internal autostart-status >/dev/null || return 1
+    timeout -f -k 2 250 "$rex" --timeout 4m __internal autostart-status >/dev/null || return 1
     probe || return 1
     logger -t rex-health 'FreeBSD Rex recovery verified by server.status'
 }
