@@ -141,7 +141,7 @@ export function PrivateWorkers({ request, command }: Props) {
         <button type="submit" disabled={!name.trim() || register.isPending}>Get enrollment token</button>
       </form>
       {register.error && <p role="alert">{register.error.message.includes("409") ? "That worker name is already in use. Choose another name." : register.error.message}</p>}
-      {ticket && <><p>On the worker, run this from the directory containing your Unkernel guest images. Install the native unkernel CLI, Python 3, and OpenSSH first.</p>
+      {ticket && <><p>On the worker, run this from the directory containing your Unkernel guest images. Install the native <a className="underline" href="https://github.com/tsirysndr/unkernel-assets" target="_blank" rel="noopener noreferrer">Unkernel CLI</a>, Python 3, and OpenSSH first.</p>
         {command("curl -fsS " + location.origin + "/v1/workspaces/private-worker/agent.py -o unkernel-worker.py && python3 unkernel-worker.py")}
         <label>Paste this one-time token at the prompt within 10 minutes.</label>{command(ticket)}
         <p>Keep the agent running. To reconnect, run <code>python3 unkernel-worker.py</code> again.</p></>}
