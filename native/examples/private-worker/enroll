@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+exec sudo -n /usr/local/lib/unkernel-byoc/broker "$1" "${SSH_ORIGINAL_COMMAND:-}"

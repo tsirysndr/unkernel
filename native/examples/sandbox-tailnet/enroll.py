@@ -31,13 +31,18 @@ def control(*args):
     return json.loads(result.stdout)
 
 
-def worker_client(api, token):
+def worker_client(api, token, limit=None):
     http = build_opener(ProxyHandler({}), NoRedirect())
 
     def get(path):
         headers = {"Authorization": "Bearer " + (token or os.environ["UNKERNEL_API_TOKEN"])}
         with http.open(Request(api.rstrip("/") + path, headers=headers), timeout=5) as r:
-            return json.load(r)
+            if limit is None:
+                return json.load(r)
+            data = r.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("worker response too large")
+            return json.loads(data)
 
     return get
 

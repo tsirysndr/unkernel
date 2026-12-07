@@ -87,6 +87,10 @@ impl State {
             .await?;
         sqlx::raw_sql("CREATE TABLE IF NOT EXISTS ssh_workers (
             slot TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE, api TEXT NOT NULL UNIQUE, token TEXT);
+            CREATE TABLE IF NOT EXISTS ssh_private_workers(
+                slot TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, ticket BLOB UNIQUE,
+                expires INTEGER NOT NULL, public_key TEXT UNIQUE, identity TEXT, token TEXT, port INTEGER UNIQUE);
+            CREATE INDEX IF NOT EXISTS ssh_private_owner ON ssh_private_workers(owner);
             CREATE TABLE IF NOT EXISTS ssh_client_keys (fingerprint TEXT PRIMARY KEY, public_key TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_worker_weights (slot TEXT PRIMARY KEY REFERENCES ssh_workers(slot), weight INTEGER NOT NULL CHECK(weight > 0));
             CREATE TABLE IF NOT EXISTS ssh_moves(owner TEXT PRIMARY KEY,transfer TEXT NOT NULL UNIQUE,source TEXT NOT NULL,destination TEXT NOT NULL);
