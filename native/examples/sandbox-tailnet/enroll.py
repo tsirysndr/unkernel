@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+"""Forced SSH command. The authorized key fixes the worker slot."""
+import base64
+import fcntl
+import json
+import os
+import re
+import secrets
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+CONFIG = Path("/etc/unkernel-headscale")
+STATE = Path("/var/lib/unkernel-sandbox-enrollment")
+GATEWAY = "file:/var/lib/unkernel-gateway/gateway.sqlite3?mode=ro"
+POLICY = {"grants": [{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]}]}
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def control(*args):
+    result = subprocess.run(["/usr/local/bin/unkernel-headscale", "-c", str(CONFIG / "config.yaml"),
+                             *args, "-o", "json"], capture_output=True, timeout=10, check=True)
+    return json.loads(result.stdout)
+
+
+def worker_client(api, token):
+    http = build_opener(ProxyHandler({}), NoRedirect())
+
+    def get(path):
+        headers = {"Authorization": "Bearer " + (token or os.environ["UNKERNEL_API_TOKEN"])}
+        with http.open(Request(api.rstrip("/") + path, headers=headers), timeout=5) as r:
+            return json.load(r)
+
+    return get
+
+
+def authorize(slot, account, instance):
+    with sqlite3.connect(GATEWAY, uri=True) as db:
+        route = db.execute("""
+            SELECT coalesce(g.fingerprint,p.fingerprint),w.api,w.token,w.identity
+            FROM ssh_placements p JOIN ssh_workers w USING(slot)
+            LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint
+            WHERE p.fingerprint=? AND p.slot=? AND NOT EXISTS
+            (SELECT 1 FROM ssh_moves WHERE owner=p.fingerprint AND source=p.slot)
+        """, (account, slot)).fetchone()
+    if route is None:
+        raise ValueError("invalid placement")
+    owner, api, token, identity = route
+    get = worker_client(api, token)
+    if get("/v1/ssh-node")["id"] != identity:
+        raise ValueError("worker identity changed")
+    guest = get("/v1/ssh-machines/" + account)
+    if guest["id"] != instance or guest["state"] != "running":
+        raise ValueError("instance changed")
+    return owner, guest["name"].replace("_", "-").lower()
+
+
+def controller_user(owner):
+    return "u-" + base64.b32encode(bytes.fromhex(owner)).decode().rstrip("=").lower()
+
+
+def enroll(owner, instance, name):
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or len(name) > 48:
+        raise ValueError("invalid sandbox hostname")
+    # Full fingerprints become DNS-compatible controller usernames.
+    username = controller_user(owner)
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    with (STATE / "lock").open("a") as lock, sqlite3.connect(STATE / "identities.sqlite3") as db:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if control("policy", "get") != POLICY:
+            raise ValueError("controller owner policy mismatch")
+        users = control("users", "list") or []
+        user = next((u for u in users if u["name"] == username), None)
+        if user is None:
+            user = control("users", "create", username)
+        db.execute("""CREATE TABLE IF NOT EXISTS nodes (
+            instance TEXT PRIMARY KEY, owner TEXT NOT NULL, hostname TEXT NOT NULL UNIQUE,
+            machine_key TEXT NOT NULL, node_key TEXT NOT NULL)""")
+        row = db.execute("SELECT owner,hostname,machine_key,node_key FROM nodes WHERE instance=?",
+                         (instance,)).fetchone()
+        if row is None:
+            hostname = name
+            words = ("amber", "birch", "cedar", "coral", "fern", "jade", "lunar", "maple", "mist", "oak", "pine", "swift")
+            while db.execute("SELECT 1 FROM nodes WHERE hostname=?", (hostname,)).fetchone():
+                hostname = secrets.choice(words) + "-" + hostname
+                if len(hostname) > 63:
+                    hostname = secrets.choice(words) + "-" + name
+            row = (owner, hostname, "privkey:" + secrets.token_hex(32), "privkey:" + secrets.token_hex(32))
+            db.execute("INSERT INTO nodes VALUES(?,?,?,?,?)", (instance, *row))
+            db.commit()
+        if row[0] != owner:
+            raise ValueError("instance ownership changed")
+        key = control("preauthkeys", "create", "--user", str(user["id"]), "--expiration", "5m")
+        return dict(server="http://100.111.58.95:8448", hostname=row[1], machineKey=row[2],
+                    nodeKey=row[3], authKey=key["key"])
+
+
+def main():
+    os.umask(0o077)
+    cmd = re.fullmatch(r"enroll ([a-f0-9]{64}) ([a-f0-9]{64})", os.getenv("SSH_ORIGINAL_COMMAND", ""))
+    if not cmd or len(sys.argv) != 2:
+        raise ValueError("invalid enrollment request")
+    account, instance = cmd.groups()
+    owner, name = authorize(sys.argv[1], account, instance)
+    print(json.dumps(enroll(owner, instance, name)))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        sys.exit("Enrollment refused (" + type(exc).__name__ + ")")

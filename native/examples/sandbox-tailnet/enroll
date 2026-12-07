@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+set -eu
+set -a
+. /etc/unkernel-gateway/secrets.env
+exec /usr/bin/python3 /etc/unkernel-headscale/enroll.py "$1"
