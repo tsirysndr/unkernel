@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { IconX } from "@tabler/icons-react";
 import { workspace } from "./session";
 
 type Worker = { slot: string; name: string; enrolled: boolean };
@@ -11,23 +12,48 @@ type Props = {
 };
 const systems = "alpine debian nixos ubuntu fedora alma rocky arch gentoo opensuse slackware freebsd netbsd openbsd zircon xnu codex claude opencode kiro hermes openclaw".split(" ");
 
+const colors = ["amber", "coral", "golden", "indigo", "jade", "silver", "violet", "cobalt"];
+const birds = ["falcon", "heron", "kestrel", "lark", "oriole", "osprey", "raven", "wren"];
+
+function suggestName(workers: Worker[], seed: number) {
+  const taken = new Set(workers.map(worker => worker.name.toLowerCase()));
+  for (let offset = 0; offset < colors.length * birds.length; offset++) {
+    const index = (seed + offset) % (colors.length * birds.length);
+    const candidate = colors[Math.floor(index / birds.length)] + "-" + birds[index % birds.length];
+    if (!taken.has(candidate)) return candidate;
+  }
+  return "";
+}
+
 export function PrivateWorkers({ request, command }: Props) {
-  const [name, setName] = useState("");
+  const [draft, setDraft] = useState<string | null>(null);
+  const [seed] = useState(() => crypto.getRandomValues(new Uint32Array(1))[0]);
   const [slot, setSlot] = useState("");
   const [os, setOs] = useState("alpine");
-  const [ticket, setTicket] = useState("");
+  const [issued, setIssued] = useState<{ slot: string; ticket: string } | null>(null);
   const [login, setLogin] = useState("");
   const list = useQuery<Worker[]>({
     queryKey: ["private-workers", workspace],
     queryFn: async () => (await request("/workers")).json(),
     refetchInterval: 5000,
   });
+  const name = draft ?? (list.data ? suggestName(list.data, seed) : "");
+  const ticket = issued && list.data?.some(w => w.slot === issued.slot && !w.enrolled) ? issued.ticket : null;
   const post = (path: string, value: unknown) => request(path, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value),
   });
   const register = useMutation({
     mutationFn: async () => (await post("/workers", { name })).json(),
-    onSuccess: data => { setTicket(data.ticket); setSlot(data.slot); setName(""); void list.refetch(); },
+    onSuccess: async data => { setIssued(data); setSlot(data.slot); setDraft(null); await list.refetch(); },
+    onError: () => { void list.refetch(); },
+  });
+  const cancel = useMutation({
+    mutationFn: (worker: Worker) => request("/workers/" + worker.slot, { method: "DELETE" }),
+    onSuccess: (_, worker) => {
+      if (issued?.slot === worker.slot) setIssued(null);
+      if (slot === worker.slot) { setSlot(""); setLogin(""); }
+    },
+    onSettled: () => list.refetch(),
   });
   const place = useMutation({
     mutationFn: async () => {
@@ -41,16 +67,21 @@ export function PrivateWorkers({ request, command }: Props) {
       <h2>Connect a worker</h2>
       <p>Run sandboxes on your own machine. Only this workspace can place sandboxes on it.</p>
       <form onSubmit={e => { e.preventDefault(); register.mutate(); }}>
-        <label>Worker name<input required maxLength={64} value={name} onChange={e => setName(e.target.value)} placeholder="Home server" /></label>
+        <label>Worker name<input required maxLength={64} value={name} onChange={e => setDraft(e.target.value)} placeholder="Home server" /></label>
         <button disabled={!name.trim() || register.isPending}>Get enrollment token</button>
       </form>
-      {register.error && <p role="alert">{register.error.message}</p>}
+      {register.error && <p role="alert">{register.error.message.includes("409") ? "That worker name is already in use. Choose another name." : register.error.message}</p>}
       {ticket && <><p>On the worker, run this from the directory containing your Unkernel guest images. Install the native unkernel CLI, Python 3, and OpenSSH first.</p>
         {command("curl -fsS " + location.origin + "/v1/workspaces/private-worker/agent.py -o unkernel-worker.py && python3 unkernel-worker.py")}
         <label>Paste this one-time token at the prompt within 10 minutes.</label>{command(ticket)}
         <p>Keep the agent running. To reconnect, run <code>python3 unkernel-worker.py</code> again.</p></>}
       {list.error && <p role="alert">{list.error.message}</p>}
-      {list.data?.map(w => <p key={w.slot}>{w.name} · {w.enrolled ? "Enrolled" : "Awaiting enrollment"}</p>)}
+      {cancel.error && <p role="alert">{cancel.error.message.includes("404") ? "This enrollment is no longer pending." : cancel.error.message}</p>}
+      {list.data?.map(w => <p key={w.slot} className="ws-worker-row">
+        <span>{w.name} · {w.enrolled ? "Enrolled" : "Awaiting enrollment"}</span>
+        {!w.enrolled && <button type="button" aria-label={"Cancel enrollment for " + w.name} title="Cancel enrollment"
+          disabled={cancel.isPending} onClick={() => cancel.mutate(w)}><IconX size={16} /></button>}
+      </p>)}
     </div>
     <div><h2>Place a new sandbox</h2><p>Select where to run a new OS for this SSH key. Existing sandboxes keep their worker.</p>
       <form onSubmit={e => { e.preventDefault(); place.mutate(); }}>

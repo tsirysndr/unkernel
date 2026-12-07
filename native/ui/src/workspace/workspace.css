@@ -679,3 +679,6 @@
 .ws-private-workers input, .ws-private-workers select, .ws-private-workers form button { padding:.5rem .75rem; border:1px solid #383838; background:#101010; color:inherit; font:inherit; }
 .ws-private-workers button:disabled { opacity:.5; }
 .ws-private-workers .ws-command code { overflow-wrap:anywhere; white-space:normal; }
+.ws-worker-row { display:flex; align-items:center; gap:.75rem; }
+.ws-worker-row button { display:inline-grid; place-items:center; width:2rem; height:2rem; color:inherit; background:transparent; }
+.ws-worker-row button:hover { background:#202020; }

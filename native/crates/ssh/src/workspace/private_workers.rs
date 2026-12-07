@@ -78,6 +78,17 @@ async fn register(
     .execute(&mut *tx)
     .await
     .map_err(unavailable)?;
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ssh_private_workers WHERE owner=? AND name=? COLLATE NOCASE)",
+    )
+    .bind(&fp)
+    .bind(name)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(unavailable)?;
+    if taken {
+        return Err(Code::CONFLICT);
+    }
     let added=sqlx::query("INSERT INTO ssh_private_workers(slot,owner,name,ticket,expires)
         SELECT ?,?,?,?,unixepoch()+600 WHERE (SELECT count(*) FROM ssh_private_workers WHERE owner=?)<8")
         .bind(&slot).bind(&fp).bind(name).bind(hash(&ticket)).bind(&fp).execute(&mut *tx).await.map_err(unavailable)?;
@@ -90,6 +101,27 @@ async fn register(
         Json(json!({"slot":slot,"ticket":ticket})),
     )
         .into_response())
+}
+
+async fn cancel(
+    State(b): State<App>,
+    Path((id, slot)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Api<Code> {
+    same_origin(&h)?;
+    let (fp, _) = owner(&b, &id, &h).await?;
+    let deleted = sqlx::query(
+        "DELETE FROM ssh_private_workers WHERE slot=? AND owner=? AND public_key IS NULL",
+    )
+    .bind(slot)
+    .bind(fp)
+    .execute(db(&b)?)
+    .await
+    .map_err(unavailable)?;
+    if deleted.rows_affected() == 0 {
+        return Err(Code::NOT_FOUND);
+    }
+    Ok(Code::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -215,6 +247,10 @@ async fn select(
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/v1/workspaces/{id}/workers", get(workers).post(register))
+        .route(
+            "/v1/workspaces/{id}/workers/{slot}",
+            axum::routing::delete(cancel),
+        )
         .route("/v1/workspaces/{id}/workers/{slot}/placement", post(select))
         .route("/v1/workspaces/private-worker/enroll", post(enroll))
         .route(
