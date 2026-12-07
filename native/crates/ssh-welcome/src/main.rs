@@ -71,6 +71,17 @@ To manage your sandboxes in a browser, run this command with the SSH key you use
 
 Open the private link it prints within 10 minutes. The link works once. From the dashboard, you can see your sandboxes, start or stop them, restart them, or open a terminal in your browser.
 
+{byoc}
+Bring your own compute. Turn a 64-bit Linux or macOS machine into a private worker for your sandboxes. Only your SSH key’s workspace can place sandboxes on it.
+
+Run this command on the machine you want to use as a worker.
+
+{install_worker}
+
+When the agent asks for a token, open ‘Private workers’ in your dashboard, name the worker, and choose ‘Get enrollment token’. Paste the token into the worker terminal and keep the agent running.
+
+Under ‘Place a new sandbox’, select your worker and an operating system. Then connect over SSH with your usual key.
+
 {network}
 Sandboxes you create with the same SSH key automatically share a private network, even on different workers. Each SSH key has its own network. No Tailscale account or setup is needed.
 
@@ -87,6 +98,8 @@ Need a hand or have an idea? {discord}."#,
         rex_address = command("ssh://debian@ssh.tsiry-sandratraina.com"),
         dashboard = heading("Dashboard", 2),
         ui = command("ssh ui@ssh.tsiry-sandratraina.com"),
+        byoc = heading("BYOC", 2),
+        install_worker = command("curl -fsSL https://ssh.tsiry-sandratraina.com/agent.py | sh"),
         network = heading("Private networking", 2),
         discord = link("Join us on Discord", "https://discord.gg/4rekw95cNX"),
     )
