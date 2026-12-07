@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { atom, useAtom } from "jotai";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
   IconLoader2,
   IconGitBranch,
+  IconDotsVertical,
+  IconSettings,
   IconChartBar,
   IconTrash,
   IconChevronLeft,
@@ -141,6 +143,46 @@ function GuestPicker({ items, loading, jump, close }: {
     </dialog>
   );
 }
+function SandboxActions({ name, children }: { name: string; children: ReactNode }) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (!opened) return;
+    const dismiss = (e: Event) => {
+      if (!(e.target instanceof Node && menu.current?.contains(e.target))) menu.current?.hidePopover();
+    };
+    window.addEventListener("resize", dismiss);
+    window.addEventListener("scroll", dismiss, true);
+    return () => {
+      window.removeEventListener("resize", dismiss);
+      window.removeEventListener("scroll", dismiss, true);
+    };
+  }, [opened]);
+  return <>
+    <button ref={trigger} className="ws-action-trigger" popoverTarget={id}
+      title={`Actions for ${name}`} aria-label={`Actions for ${name}`}>
+      <IconDotsVertical aria-hidden="true" />
+    </button>
+    <div ref={menu} id={id} popover="auto" className="ws-action-menu" role="group"
+      aria-label={`Actions for ${name}`} onToggle={event => {
+        const open = event.newState === "open";
+        setOpened(open);
+        if (!open || !trigger.current) return;
+        const anchor = trigger.current.getBoundingClientRect();
+        const panel = event.currentTarget;
+        panel.style.left = Math.max(8, anchor.right - panel.offsetWidth) + "px";
+        panel.style.top = (anchor.bottom + panel.offsetHeight + 12 <= window.innerHeight
+          ? anchor.bottom + 4 : Math.max(8, anchor.top - panel.offsetHeight - 4)) + "px";
+      }} onClick={event => {
+        if (event.target instanceof Element && event.target.closest("button:enabled")) event.currentTarget.hidePopover();
+      }}>
+      {children}
+    </div>
+  </>;
+}
+
 function SandboxConfirmation({ operation, guest, pending, error, cancel, confirm }: {
   operation: "Stop" | "Delete"; guest: Guest; pending: boolean; error?: string; cancel: () => void; confirm: () => void;
 }) {
@@ -657,13 +699,13 @@ export function Workspace() {
                       <td>{capacity(g.memory_mib == null ? null : g.memory_mib * 1024 ** 2)}</td>
                       <td>{capacity(g.disk_bytes)}</td>
                       <td>
-                        <div className="ws-actions">
+                        <SandboxActions name={g.ssh_login ?? g.os}>
                           {shells[g.key] && (shells[g.key] !== "retry" || g.state === "running") ? (
                             shells[g.key] === "retry" ?
-                              <button className="ws-guest-action" onClick={() => shellStatus(g.key, "checking")}>
+                              <button onClick={() => shellStatus(g.key, "checking")}>
                                 <IconRefresh />Retry shell
                               </button> :
-                              <button className="ws-guest-action" disabled aria-busy="true" title="Waiting for the guest shell">
+                              <button disabled aria-busy="true" title="Waiting for the guest shell">
                                 <IconLoader2 className="ws-shell-spinner" />Starting…
                               </button>
                           ) : g.state === "running" ? (
@@ -672,11 +714,10 @@ export function Workspace() {
                               aria-label={`Open terminal for ${g.ssh_login ?? g.os}`}
                               onClick={() => open(g)}
                             >
-                              <IconTerminal2 aria-hidden="true" />
+                              <IconTerminal2 aria-hidden="true" />Open terminal
                             </button>
                           ) : (
                             <button
-                              className="ws-guest-action"
                               disabled={
                                 action.isPending ||
                                 ["stopping", "unavailable"].includes(g.state)
@@ -690,7 +731,7 @@ export function Workspace() {
                           <button disabled={g.state !== "running" || !herderSystems.has(g.os)}
                             onClick={() => setHerderGuest(g)}
                             title={herderSystems.has(g.os) ? "Set up Herder for " + g.os : "Herder is unavailable for " + g.os}
-                            aria-label={"Set up Herder for " + g.os}>Herder</button>
+                            aria-label={"Set up Herder for " + g.os}><IconSettings />Herder</button>
                           {g.state === "running" && (
                             <>
                               <button
@@ -699,7 +740,7 @@ export function Workspace() {
                                 disabled={action.isPending}
                                 onClick={() => change(g, "restart")}
                               >
-                                <IconRefresh />
+                                <IconRefresh />Restart
                               </button>
                               <button
                                 title={"Stop " + g.os}
@@ -707,27 +748,27 @@ export function Workspace() {
                                 disabled={action.isPending}
                                 onClick={() => change(g, "stop")}
                               >
-                                <IconPlayerStop />
+                                <IconPlayerStop />Stop
                               </button>
                             </>
                           )}
                           <button aria-label={"Live branch " + g.os} title={g.can_branch ? "Capture RAM and disk. Start the branch to resume it." : "Live branching unavailable for this sandbox"}
                             disabled={!g.can_branch || !g.instance || branch.isPending}
                             onClick={() => branch.mutate(g)}>
-                            {branch.isPending && branch.variables?.key === g.key ? <IconLoader2 className="ws-shell-spinner" /> : <IconGitBranch />}
+                            {branch.isPending && branch.variables?.key === g.key ? <IconLoader2 className="ws-shell-spinner" /> : <IconGitBranch />}Live branch
                           </button>
                           <button aria-label={"Monitor " + g.os} title={"Monitor " + g.os}
                             onFocus={() => warmMonitor(g.instance || g.key, api + "/guests/" + g.key + "/monitor")}
                             onPointerEnter={() => { if (g.state === "running") warmMonitor(g.instance || g.key, api + "/guests/" + g.key + "/monitor"); }}
                             disabled={g.state !== "running"} onClick={() => setMonitorKey(g.key)}>
-                            <IconActivity />
+                            <IconActivity />Monitor
                           </button>
                           <button title={"Delete " + g.os + " sandbox"} aria-label={"Delete " + g.os + " sandbox"}
                             disabled={!g.instance || action.isPending || g.state === "unavailable"}
                             onClick={() => { removal.reset(); setConfirm(null); setDeleting(g); }}>
-                            <IconTrash />
+                            <IconTrash />Delete
                           </button>
-                        </div>
+                        </SandboxActions>
                       </td>
                     </tr>
                   ))}
