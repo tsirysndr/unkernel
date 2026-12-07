@@ -3,9 +3,16 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 #
 # PROVIDE: kwforward
-# REQUIRE: NETWORKING
-# BEFORE: LOGIN
+# REQUIRE: FILESYSTEMS
+# BEFORE: netif LOGIN
 
 case "$1" in
-start|faststart|quietstart) /usr/libexec/kwforward </dev/null & ;;
+start|faststart|quietstart)
+    # The gateway uses vsock. Local PTYs are usable before DHCP finishes.
+    /usr/libexec/kwforward </dev/null &
+    if [ -x /usr/local/libexec/rex ] && id unkernel >/dev/null 2>&1; then
+        /usr/sbin/daemon -f -u unkernel /usr/bin/env HOME=/home/unkernel \
+            USER=unkernel LOGNAME=unkernel /usr/local/bin/rex __internal autostart-status
+    fi
+    ;;
 esac
