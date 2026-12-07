@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { IconX } from "@tabler/icons-react";
+import { IconChevronLeft, IconChevronRight, IconPlus, IconSearch, IconX } from "@tabler/icons-react";
 import { workspace } from "./session";
 
 type Worker = { slot: string; name: string; enrolled: boolean };
@@ -27,7 +27,37 @@ function suggestName(workers: Worker[], current: string) {
   return "";
 }
 
+type Resources = { cpus: number; memory_bytes: number; disk_bytes: number; cpu_overcommit: boolean };
+
+function resourceSize(bytes: number) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  const index = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, bytes)) / 10));
+  return (bytes / 1024 ** index).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " " + units[index];
+}
+
+function CapacityCells({ worker, request }: { worker: Worker; request: Props["request"] }) {
+  const report = useQuery<Resources>({
+    queryKey: ["worker-resources", workspace, worker.slot],
+    queryFn: async ({ signal }) => (await request("/workers/" + worker.slot + "/resources", { signal })).json(),
+    enabled: worker.enrolled,
+    staleTime: 15000,
+    refetchInterval: 30000,
+    retry: false,
+  });
+  if (!worker.enrolled) return <td colSpan={3}>Awaiting enrollment</td>;
+  if (report.isError) return <td colSpan={3}>Resources unavailable</td>;
+  if (!report.data) return <td colSpan={3}>Loading resources…</td>;
+  const r = report.data;
+  return <><td>{r.cpus}{r.cpu_overcommit && " · overcommit"}</td><td>{resourceSize(r.memory_bytes)}</td><td>{resourceSize(r.disk_bytes)}</td></>;
+}
+
+const pageSize = 5;
+
 export function PrivateWorkers({ request, command }: Props) {
+  const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
+  const [page, setPage] = useState(1);
   const [name, setName] = useState("");
   const [slot, setSlot] = useState("");
   const [os, setOs] = useState("alpine");
@@ -44,7 +74,7 @@ export function PrivateWorkers({ request, command }: Props) {
   });
   const register = useMutation({
     mutationFn: async () => (await post("/workers", { name })).json(),
-    onSuccess: async data => { setIssued(data); setSlot(data.slot); setName(""); await list.refetch(); },
+    onSuccess: async data => { setIssued(data); setAdding(true); setSlot(data.slot); setName(""); await list.refetch(); },
     onError: () => { void list.refetch(); },
   });
   const cancel = useMutation({
@@ -62,8 +92,45 @@ export function PrivateWorkers({ request, command }: Props) {
     },
     onSuccess: setLogin,
   });
-  return <section className="ws-guide ws-private-workers">
-    <div>
+  if (!list.data) return <p role="status">{list.error?.message ?? "Loading private workers…"}</p>;
+  const hasWorkers = list.data.length > 0;
+  const filtered = list.data.filter(w => w.name.toLowerCase().includes(search.trim().toLowerCase())
+    && (status === "all" || (w.enrolled ? "enrolled" : "pending") === status));
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const currentPage = Math.min(page, pages);
+  const first = (currentPage - 1) * pageSize;
+  const showForm = !hasWorkers || adding;
+  return <>
+    {hasWorkers && <section className="ws-worker-list" aria-label="Private worker inventory">
+      <div className="ws-worker-toolbar">
+        <label className="ws-search"><IconSearch size={16}/><input aria-label="Filter workers by name" placeholder="Search workers"
+          value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /></label>
+        <select aria-label="Filter workers by status" value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}>
+          <option value="all">All statuses</option><option value="pending">Pending</option><option value="enrolled">Enrolled</option>
+        </select>
+        <button className="ws-add-worker" aria-expanded={adding} aria-controls="worker-enrollment"
+          onClick={() => setAdding(!adding)}>{adding ? <IconX size={16}/> : <IconPlus size={16}/>} {adding ? "Close form" : "Add worker"}</button>
+      </div>
+      <div className="ws-worker-scroll"><table aria-label="Private workers">
+        <thead><tr><th>Worker</th><th>Status</th><th>Available vCPUs</th><th>Available memory</th><th>Available disk</th><th aria-label="Actions"/></tr></thead>
+        <tbody>{filtered.slice(first, first + pageSize).map(w => <tr key={w.slot}>
+          <th scope="row">{w.name}</th><td>{w.enrolled ? "Enrolled" : "Pending"}</td>
+          <CapacityCells worker={w} request={request}/>
+          <td>{!w.enrolled && <button type="button" aria-label={"Cancel enrollment for " + w.name} title="Cancel enrollment"
+            disabled={cancel.isPending} onClick={() => cancel.mutate(w)}><IconX size={16}/></button>}</td>
+        </tr>)}{!filtered.length && <tr><td colSpan={6}>No matching workers.</td></tr>}</tbody>
+      </table></div>
+      <nav className="ws-pagination" aria-label="Worker pages">
+        <span aria-live="polite">{filtered.length ? first + 1 : 0}–{Math.min(first + pageSize, filtered.length)} of {filtered.length}</span>
+        <button aria-label="Previous worker page" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}><IconChevronLeft/></button>
+        <span>Page {currentPage} of {pages}</span>
+        <button aria-label="Next worker page" disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}><IconChevronRight/></button>
+      </nav>
+    </section>}
+    {list.error && <p role="alert">{list.error.message}</p>}
+    {cancel.error && <p role="alert">{cancel.error.message.includes("404") ? "This enrollment is no longer pending." : cancel.error.message}</p>}
+    <section className={"ws-guide ws-private-workers" + (showForm ? "" : " ws-placement-only")}>
+    {showForm && <div id="worker-enrollment">
       <h2>Connect a worker</h2>
       <p>Run sandboxes on your own machine. Only this workspace can place sandboxes on it.</p>
       <form className="ws-enrollment-form" onSubmit={e => { e.preventDefault(); register.mutate(); }}>
@@ -78,14 +145,7 @@ export function PrivateWorkers({ request, command }: Props) {
         {command("curl -fsS " + location.origin + "/v1/workspaces/private-worker/agent.py -o unkernel-worker.py && python3 unkernel-worker.py")}
         <label>Paste this one-time token at the prompt within 10 minutes.</label>{command(ticket)}
         <p>Keep the agent running. To reconnect, run <code>python3 unkernel-worker.py</code> again.</p></>}
-      {list.error && <p role="alert">{list.error.message}</p>}
-      {cancel.error && <p role="alert">{cancel.error.message.includes("404") ? "This enrollment is no longer pending." : cancel.error.message}</p>}
-      {list.data?.map(w => <p key={w.slot} className="ws-worker-row">
-        <span>{w.name} · {w.enrolled ? "Enrolled" : "Awaiting enrollment"}</span>
-        {!w.enrolled && <button type="button" aria-label={"Cancel enrollment for " + w.name} title="Cancel enrollment"
-          disabled={cancel.isPending} onClick={() => cancel.mutate(w)}><IconX size={16} /></button>}
-      </p>)}
-    </div>
+    </div>}
     <div><h2>Place a new sandbox</h2><p>Select where to run a new OS for this SSH key. Existing sandboxes keep their worker.</p>
       <form onSubmit={e => { e.preventDefault(); place.mutate(); }}>
         <label>Worker<select value={slot} onChange={e => {setSlot(e.target.value);setLogin("");}}>
@@ -100,5 +160,5 @@ export function PrivateWorkers({ request, command }: Props) {
       {place.error && <p role="alert">{place.error.message.includes("409") ? "This OS is already assigned to another worker." : place.error.message.includes("503") ? "The worker could not accept this OS. Check the agent, images, and capacity." : place.error.message}</p>}
       {login && command(login)}
     </div>
-  </section>;
+  </section></>;
 }
