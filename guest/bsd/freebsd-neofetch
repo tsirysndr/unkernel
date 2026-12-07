@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+
+# Explicit options and pipelines retain the package command's behavior.
+if [ "$#" -gt 0 ] || [ ! -t 1 ]; then
+    exec /usr/local/bin/neofetch "$@"
+fi
+umask 077
+dir=${XDG_CACHE_HOME:-"$HOME/.cache"}/unkernel
+mkdir -p "$dir" || exec /usr/local/bin/neofetch
+sample=$dir/neofetch
+refresh() {
+    # Several terminals can request a refresh at the same time.
+    lockf -k -t 0 "$sample.lock" sh -c '
+        sample=$1
+        tmp=$(mktemp "$sample.XXXXXXXX") || exit 1
+        trap '\''rm -f "$tmp"'\'' EXIT
+        /usr/local/bin/neofetch >"$tmp" && test -s "$tmp" && mv "$tmp" "$sample"
+    ' sh "$sample"
+}
+if [ ! -s "$sample" ]; then
+    refresh || exec /usr/local/bin/neofetch
+fi
+cat "$sample"
+stamp=$(stat -f %m "$sample")
+printf 'Sampled at %s\n' "$(date -r "$stamp" '+%H:%M:%S %Z')"
+if [ $(( $(date +%s) - stamp )) -ge 60 ]; then
+    refresh </dev/null >/dev/null 2>&1 &
+fi
