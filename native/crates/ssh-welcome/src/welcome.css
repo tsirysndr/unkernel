@@ -39,6 +39,9 @@ pre {
   white-space: pre-wrap;
   font: inherit;
 }
+[role="heading"] {
+  color: #c58aff;
+}
 .accent, a, a:visited {
   color: var(--color-accent);
 }
