@@ -34,7 +34,6 @@ main {
 }
 pre {
   margin: 0px;
-  max-width: 120ch;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   font: inherit;
@@ -43,6 +42,9 @@ pre {
   color: #ffca8a;
 }
 code.accent {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
   background-color: var(--color-hover);
   padding: .1em .35em;
   -webkit-box-decoration-break: clone;
