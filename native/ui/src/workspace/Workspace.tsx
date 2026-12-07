@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { atom, useAtom } from "jotai";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
+  IconLoader2,
   IconChartBar,
   IconTrash,
   IconChevronLeft,
@@ -33,6 +34,7 @@ import {
 import { Skeleton } from "../shared/Skeleton";
 import { cancelWarmMonitor, forgetMonitor, warmMonitor } from "../machines/monitor/connection";
 import { MachineMonitor } from "../machines/monitor/MachineMonitor";
+import { ShellProbe } from "./ShellProbe";
 import { Usage } from "./Usage";
 import { HerderSetup } from "./HerderSetup";
 import { GuestLogo } from "./GuestLogo";
@@ -58,6 +60,7 @@ function capacity(bytes: number | null | undefined) {
 }
 type Operation = "start" | "stop" | "restart";
 const selectedAtom = atom<string | null>(null);
+const herderSystems = new Set(["alpine", "debian", "fedora", "alma", "rocky", "arch", "gentoo", "slackware", "ubuntu", "opensuse", "nixos", "codex", "claude", "opencode", "kiro", "hermes", "openclaw"]);
 const pageSize = 12;
 const listKey = ["workspace-guests", workspace];
 
@@ -239,11 +242,30 @@ export function Workspace() {
   const current = items.find((g) => g.key === selected) ?? items[0];
   const activeTab = tabs.find(t => t.id === activeId);
   const shellGuest = activeTab ? items.find(g => g.key === activeTab.key) : current;
+  const [shells, setShells] = useState<Record<string, "starting" | "checking" | "retry">>({});
+  const shellStatus = useCallback((key: string, status?: "starting" | "checking" | "retry") => {
+    setShells(previous => {
+      const next = { ...previous };
+      if (status) next[key] = status;
+      else delete next[key];
+      return next;
+    });
+  }, []);
+  const finishProbe = useCallback((key: string, ready: boolean) => {
+    shellStatus(key, ready ? undefined : "retry");
+  }, [shellStatus]);
   const action = useMutation({
     mutationFn: async ({ key, op }: { key: string; op: Operation }) => {
       await request("/guests/" + key + "/" + op, { method: "POST" });
     },
-    onSuccess: async () => {
+    onMutate: ({ key, op }) => {
+      if (op !== "stop") shellStatus(key, "starting");
+    },
+    onError: (_, {key, op}) => {
+      if (op !== "stop") shellStatus(key);
+    },
+    onSuccess: async (_, {key, op}) => {
+      shellStatus(key, op === "stop" ? undefined : "checking");
       setStopping(null);
       setConfirm(null);
       await client.invalidateQueries({ queryKey: listKey });
@@ -255,6 +277,7 @@ export function Workspace() {
       await request("/guests/" + g.key + "/instances/" + g.instance, { method: "DELETE" });
     },
     onSuccess: async (_, g) => {
+      shellStatus(g.key);
       setDeleting(null);
       const remaining = tabs.filter(t => t.key !== g.key);
       setTabs(remaining);
@@ -356,6 +379,7 @@ export function Workspace() {
   }, [ready, xnu?.instance, xnu?.key, monitorKey, view]);
   const count = items.filter((g) => g.state === "running").length;
   function open(g: Guest, newTab = false) {
+    if (shells[g.key] || g.state !== "running") return;
     select(g.key);
     let tab = (!newTab || g.os === "zircon") && tabs.find(t => t.key === g.key);
     if (!tab) {
@@ -432,6 +456,9 @@ export function Workspace() {
   );
   return (
     <div className={"guest-workspace min-h-screen" + (sidebarOpen ? "" : " ws-nav-hidden")}>
+      {items.filter(g => shells[g.key] === "checking").map(g =>
+        <ShellProbe key={g.key} guest={g.key} serial={g.os === "zircon"} finish={finishProbe} />
+      )}
       <header className="ws-top">
         <a className="ws-brand" href="/">
           <img src="/ui/logo.svg" alt="" />
@@ -613,7 +640,15 @@ export function Workspace() {
                       <td>{capacity(g.disk_bytes)}</td>
                       <td>
                         <div className="ws-actions">
-                          {g.state === "running" ? (
+                          {shells[g.key] && (shells[g.key] !== "retry" || g.state === "running") ? (
+                            shells[g.key] === "retry" ?
+                              <button className="ws-guest-action" onClick={() => shellStatus(g.key, "checking")}>
+                                <IconRefresh />Retry shell
+                              </button> :
+                              <button className="ws-guest-action" disabled aria-busy="true" title="Waiting for the guest shell">
+                                <IconLoader2 className="ws-shell-spinner" />Starting…
+                              </button>
+                          ) : g.state === "running" ? (
                             <button
                               className="ws-guest-action"
                               onClick={() => open(g)}
@@ -634,10 +669,10 @@ export function Workspace() {
                               Start
                             </button>
                           )}
-                          {["alpine", "debian", "fedora", "alma", "rocky", "arch", "gentoo", "slackware", "ubuntu", "opensuse", "nixos", "codex", "claude", "opencode", "kiro", "hermes", "openclaw"].includes(g.os) && (
-                            <button disabled={g.state !== "running"} onClick={() => setHerderGuest(g)}
-                              title={"Set up Herder for " + g.os} aria-label={"Set up Herder for " + g.os}>Herder</button>
-                          )}
+                          <button disabled={g.state !== "running" || !herderSystems.has(g.os)}
+                            onClick={() => setHerderGuest(g)}
+                            title={herderSystems.has(g.os) ? "Set up Herder for " + g.os : "Herder is unavailable for " + g.os}
+                            aria-label={"Set up Herder for " + g.os}>Herder</button>
                           {g.state === "running" && (
                             <>
                               <button
@@ -763,7 +798,7 @@ export function Workspace() {
           </div>
           <button aria-label="New terminal tab"
             title={activeTab && shellGuest?.os === "zircon" ? "Zircon provides one serial console" : "New terminal tab"}
-            disabled={shellGuest?.state !== "running" || (!!activeTab && shellGuest.os === "zircon")}
+            disabled={shellGuest?.state !== "running" || !!shells[shellGuest.key] || (!!activeTab && shellGuest.os === "zircon")}
             onClick={() => shellGuest && open(shellGuest, true)}><IconPlus /></button>
           <button className="ws-fullscreen-button" aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
             aria-pressed={fullscreen} title={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
@@ -773,7 +808,7 @@ export function Workspace() {
           {tabs.map(t => (
             <div key={t.id} className="ws-shell-pane" inert={t.id !== activeId}
               aria-hidden={t.id !== activeId}>
-              {items.find(g => g.key === t.key)?.state === "running" ? (
+              {shells[t.key] ? <div className="ws-note">{shells[t.key] === "retry" ? "Shell check timed out." : "Waiting for the guest shell…"}</div> : items.find(g => g.key === t.key)?.state === "running" ? (
                 <ShellConsole id={t.key} endpoint={api + "/guests/" + t.key + "/terminal"} />
               ) : <div className="ws-note">This sandbox is unavailable.</div>}
             </div>
