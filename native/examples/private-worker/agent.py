@@ -7,21 +7,29 @@ set -eu
 as_root() {
     if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
 }
-if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import ssl, fcntl, pathlib' >/dev/null 2>&1; then
-    echo "Installing Python 3 for the worker agent..."
-    if command -v apt-get >/dev/null; then as_root apt-get update && as_root apt-get install -y python3 ca-certificates
-    elif command -v dnf >/dev/null; then as_root dnf install -y python3 ca-certificates
-    elif command -v apk >/dev/null; then as_root apk add python3 ca-certificates
-    elif command -v pacman >/dev/null; then as_root pacman -S --needed --noconfirm python ca-certificates
-    elif command -v zypper >/dev/null; then as_root zypper --non-interactive install python3 ca-certificates
-    elif command -v brew >/dev/null; then brew install python && PATH="$(brew --prefix)/bin:$PATH"
-    elif [ "$(uname -s)" = Darwin ]; then
-        echo "Approve the macOS command line tools installation. Setup will resume when Python is available."
-        xcode-select --install
-        until xcode-select -p >/dev/null 2>&1 && python3 -c 'import ssl, fcntl, pathlib' >/dev/null 2>&1; do sleep 5; done
-    else echo "No supported Python package manager found." >&2; exit 1; fi
-fi
-exec python3 "$0" "$@"
+ensure_python() {
+    if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import ssl, fcntl, pathlib' >/dev/null 2>&1; then
+        echo "Installing Python 3 for the worker agent..."
+        if command -v apt-get >/dev/null; then as_root apt-get update && as_root apt-get install -y python3 ca-certificates
+        elif command -v dnf >/dev/null; then as_root dnf install -y python3 ca-certificates
+        elif command -v apk >/dev/null; then as_root apk add python3 ca-certificates
+        elif command -v pacman >/dev/null; then as_root pacman -S --needed --noconfirm python ca-certificates
+        elif command -v zypper >/dev/null; then as_root zypper --non-interactive install python3 ca-certificates
+        elif command -v brew >/dev/null; then brew install python && PATH="$(brew --prefix)/bin:$PATH"
+        elif [ "$(uname -s)" = Darwin ]; then
+            echo "Approve the macOS command line tools installation. Setup will resume when Python is available."
+            xcode-select --install
+            until xcode-select -p >/dev/null 2>&1 && python3 -c 'import ssl, fcntl, pathlib' >/dev/null 2>&1; do sleep 5; done
+        else echo "No supported Python package manager found." >&2; exit 1; fi
+    fi
+}
+# Keep installers away from the incoming script stream. sudo reads the terminal.
+ensure_python </dev/null
+case "$0" in
+    sh|*/sh|-sh) ;;
+    *) exec python3 "$0" "$@" ;;
+esac
+exec python3 - "$@" <<'# END OF WORKER AGENT'
 ":"""
 import argparse
 import fcntl
@@ -340,3 +348,4 @@ if __name__ == "__main__":
         main()
     except (EOFError, OSError, ValueError, RuntimeError, subprocess.CalledProcessError, tarfile.TarError, KeyError) as exc:
         sys.exit("Worker setup: " + str(exc))
+# END OF WORKER AGENT
