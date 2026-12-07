@@ -243,16 +243,29 @@ for dp, dns, fns in os.walk(stage):
         else:
             print(f"./{r} type=file {own} mode={mode:04o}")
 PY
+	make_disk
+	local status
+	install_pkgs 1500 && return 0
+	status=$?
+	[ "$status" -eq 124 ] || return "$status"
+	cp "$out/pkgs.log" "$out/pkgs-first.log"
+	echo "image: retrying timed-out package installation on a fresh disk with --no-jit" >&2
+	make_disk
+	install_pkgs 3600 --no-jit
+}
+
+make_disk() {
 	rm -f "$out/freebsd.img"
 	"$MAKEFS" -t ffs -B le -o version=1,bsize=4096,fsize=4096,density=16384 \
 		-s 2g -F "$out/image.spec" "$out/freebsd.img" "$stage"
 	ls -l "$out/freebsd.img"
-	install_pkgs
 }
 
 # Install sudo and optional IMAGE_PKGS in the guest, then provision its console user.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
+	local limit=$1 status=0
+	shift
 	local packages="sudo atuin eza ripgrep fzf zoxide zsh git gh tig tmux perl5 uv $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	# The default tools all live in ports. Custom package lists may also
@@ -260,12 +273,14 @@ install_pkgs() {
 	local repo=
 	case "$IMAGE_PKGS" in neofetch|"") repo="-r FreeBSD-ports" ;; esac
 	echo "image: installing $packages with pkg in a boot of freebsd.img ($log)"
-	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
+	(cd "$root" && python3 kernel/tools/freebsd-pkg-watch.py "$log" 300 "$limit" \
+		node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts "$@" \
 		$(kernel_args) --initrd none --disk "$out/freebsd.img" \
 		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" --distro none --mem 1024 \
-		--timeout 1500 --input "root
-{10}pkg install -y $repo $packages && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
-" --input-delay 120 < /dev/null > "$log" 2>&1) || true
+		--timeout "$limit" --input "root
+{10}df -hi /; pkg install -y $repo $packages && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
+" --input-delay 120) || status=$?
+	case "$status" in 0|1) ;; *) return "$status" ;; esac
 	# The marker is quoted in the typed (echoed) command, whole in the output.
 	grep -q '^KW-PKGS-OK' "$log" || { echo "image: configuring the default console user or installing $packages failed (see $log)" >&2; exit 1; }
 }
