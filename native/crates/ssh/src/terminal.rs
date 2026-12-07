@@ -252,6 +252,49 @@ where
 // checks as an SSH Rex channel. Only SSH channels carry PTY events.
 pub(super) struct RexMachine {
     pub name: String,
+    pub worker: Arc<Backend>,
+    pub id: String,
+}
+
+pub(super) async fn boot_output(worker: Arc<Backend>, id: String, lines: tokio::sync::mpsc::Sender<String>) {
+    // Start at the current end. Reconnecting to a warm sandbox must never
+    // replay an earlier serial login. Match the run as well as the byte offset.
+    let mut cursor = None;
+    let mut partial = Vec::new();
+    loop {
+        let worker = worker.clone();
+        let id = id.clone();
+        let read = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut url = worker.api.join(&format!("/v1/machines/{id}/logs"))?;
+            if let Some((run, offset)) = cursor {
+                url.query_pairs_mut().append_pair("run", &format!("{run}"))
+                    .append_pair("offset", &format!("{offset}")).append_pair("follow", "true");
+            }
+            let mut response = worker.http.get(url.as_str())
+                .header("Authorization", format!("Bearer {}", worker.token)).call()?;
+            ensure!(response.status().is_success(), "boot log unavailable");
+            let header = |key: &str| -> Result<u64> {
+                Ok(response.headers().get(key).context("missing boot log cursor")?.to_str()?.parse()?)
+            };
+            Ok((header("x-log-run")?, header("x-log-offset")?, response.body_mut().read_to_vec()?))
+        }).await;
+        let Ok(Ok((run, start, bytes))) = read else { return };
+        let previous = cursor.replace((run, start + bytes.len() as u64));
+        if previous != Some((run, start)) {
+            partial.clear();
+            continue;
+        }
+        for byte in bytes {
+            if matches!(byte, b'\r' | b'\n') {
+                if partial.is_empty() { continue; }
+                let line = String::from_utf8_lossy(&partial).into_owned();
+                partial.clear();
+                if lines.send(line).await.is_err() { return; }
+            } else if byte.is_ascii_graphic() || byte == b' ' {
+                if partial.len() < 256 { partial.push(byte); }
+            }
+        }
+    }
 }
 
 pub(super) enum Transport<'a> {
@@ -439,7 +482,7 @@ pub(super) async fn run(
         machine
             .get_or_try_init(|| async {
                 let name = backend.state.rex_name(&id).await?;
-                Ok::<_, anyhow::Error>(RexMachine { name })
+                Ok::<_, anyhow::Error>(RexMachine { name, worker: backend.clone(), id: id.clone() })
             })
             .await?;
     }
@@ -457,7 +500,24 @@ pub(super) async fn run(
     // compiling the SMP kernel and checking its private root filesystem.
     let slow_boot = matches!(backend.quota["guest"].as_str(), Some("freebsd" | "openbsd" | "netbsd"));
     let readiness_timeout = Duration::from_secs(if operation.is_some() || slow_boot { 600 } else { 180 });
-    let mut ws = tokio::time::timeout(readiness_timeout, async {
+    let progress_writer = match &ch {
+        Transport::Ssh(channel) if operation.is_none() => Some(channel.make_writer()),
+        _ => None,
+    };
+    let progress = async {
+        if let Some(mut writer) = progress_writer {
+            use tokio::io::AsyncWriteExt;
+            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+            let print = async {
+                while let Some(line) = rx.recv().await {
+                    if writer.write_all(format!("{line}\r\n").as_bytes()).await.is_err() { break; }
+                }
+            };
+            tokio::join!(boot_output(backend.clone(), id.clone(), tx), print);
+        }
+        std::future::pending::<()>().await
+    };
+    let ready = tokio::time::timeout(readiness_timeout, async {
         loop {
             let endpoint = if legacy_login {
                 &terminal_endpoint
@@ -518,9 +578,12 @@ pub(super) async fn run(
                 _ => continue,
             }
         }
-    })
-    .await
-    .context("guest shell did not become ready")??;
+    });
+    let mut ws = tokio::select! {
+        biased;
+        result = ready => result.context("guest shell did not become ready")??,
+        _ = progress => unreachable!(),
+    };
     trace
         .event("shell_opened", Some(key), Some(&id), None)
         .await;
