@@ -145,7 +145,7 @@ export function PrivateWorkers({ request, command }: Props) {
       {register.error && <p role="alert">{register.error.message.includes("409") ? "That worker name is already in use. Choose another name." : register.error.message}</p>}
       {ticket && <>
         <label>Paste this one-time token at the prompt within 10 minutes.</label>{command(ticket)}
-        <p>Keep the agent running. To reconnect, run the same command again.</p></>}
+        <p>After enrollment, the installer sets up a background service that starts at boot. Approve the administrator prompt if asked.</p></>}
     </div>}
     <div><h2>Place a new sandbox</h2><p>Select where to run a new OS for this SSH key. Existing sandboxes keep their worker.</p>
       <form onSubmit={e => { e.preventDefault(); place.mutate(); }}>
