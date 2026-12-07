@@ -253,7 +253,12 @@ do_image() {
 	"$LLVM_BIN/clang" --target=aarch64-unknown-openbsd --sysroot="$out/kw9p-sysroot" \
 	    -O2 -Wall -Werror -fuse-ld=lld -nodefaultlibs "$root/guest/src/kwforward.c" \
 	    -Wl,-l:libutil.so.22.0,-l:libc.so.104.0 -o "$stage/usr/libexec/kwforward"
-	echo '/usr/libexec/kwforward </dev/null &' >> "$stage/etc/rc.local"
+	# Accept gateway PTYs once rc has mounted the disks and initialized utmp.
+	# Later daemon startup does not need to hold up an authenticated login.
+	awk '/^make_keys$/ { print "/usr/libexec/kwforward </dev/null &"; n++ }
+	     { print }
+	     END { if (n != 1) exit 1 }' "$stage/etc/rc" > "$out/rc.early"
+	cat "$out/rc.early" > "$stage/etc/rc"
 	install -m 755 "$out/mount_kw9p" "$stage/sbin/mount_kw9p"
 	echo /sbin/mount_kw9p >> "$stage/etc/rc.local"
 	echo openbsd > "$stage/etc/myname"
@@ -286,11 +291,6 @@ RC
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
-	cat >> "$stage/root/.profile" <<'PROFILE'
-
-# unkernel (kernel/openbsd.sh image): neofetch at login
-[ -x /usr/local/bin/neofetch ] && neofetch
-PROFILE
 	python3 -I "$root/kernel/tools/openbsd-spec.py" "$stage" \
 		"$set" "$stage/var/sysmerge/etc.tgz" > "$out/image.spec"
 	make_ffs "$stage" "$out/image.spec" 2g "$out/openbsd.img"

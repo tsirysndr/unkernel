@@ -35,7 +35,8 @@ su unkernel -c 'cat >> /home/unkernel/.zshrc' <<'ZSHRC'
 typeset -U path
 path=(/usr/local/bin /usr/pkg/bin $path)
 command -v eza >/dev/null 2>&1 && alias ls='eza -l'
-if [[ -o login ]]; then
+[[ -x /usr/libexec/kw-neofetch ]] && alias neofetch=/usr/libexec/kw-neofetch
+if [[ -o login && $OSTYPE == netbsd* ]]; then
     . /usr/libexec/console-neofetch.sh
 fi
 if (( $+commands[atuin] )); then

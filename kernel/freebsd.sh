@@ -207,14 +207,10 @@ RC
 	cat > "$stage/etc/fstab" <<'FSTAB'
 /dev/kwblk0	/		ufs	rw	1	1
 FSTAB
-	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
+	install -m 755 "$root/guest/bsd/freebsd-neofetch" "$stage/usr/libexec/kw-neofetch"
+	printf '%s\n' "alias neofetch=/usr/libexec/kw-neofetch" >> "$stage/root/.profile"
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
-	cat >> "$stage/root/.profile" <<'PROFILE'
-
-# unkernel (kernel/freebsd.sh image): neofetch at login
-[ -x /usr/local/bin/neofetch ] && neofetch
-PROFILE
 	# (sed -i differs between BSD and GNU sed: a new file instead.)
 	sed -e 's#^console	none				unknown	off secure#console	"/usr/libexec/getty 3wire"	vt100	on secure#' \
 		"$stage/etc/ttys" > "$stage/etc/ttys.new" && mv "$stage/etc/ttys.new" "$stage/etc/ttys"
