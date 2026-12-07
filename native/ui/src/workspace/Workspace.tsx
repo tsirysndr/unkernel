@@ -49,6 +49,7 @@ type Guest = {
   instance?: string;
   parent_id?: string;
   ssh_login?: string;
+  network?: { hostname: string; ip: string };
   can_branch?: boolean;
   name?: string;
   key: string;
@@ -672,6 +673,11 @@ export function Workspace() {
                       <td>
                         <GuestLogo os={g.os} />
                         {g.os}
+                        {g.network && <details className="ws-branch-access">
+                          <summary aria-label={`Private network for ${g.os}`}><IconChevronRight size={14} />{g.network.hostname.split(".")[0]}</summary>
+                          {command(`ping ${g.network.hostname}`)}
+                          <code>{g.network.ip}</code>
+                        </details>}
                         {g.ssh_login ? (
                           <details className="ws-branch-access">
                             <summary aria-label={`SSH command for ${g.ssh_login}`}>
