@@ -10,6 +10,12 @@ if [ "${1-}" = __unkernel_boot ]; then
     run=$HOME/.local/state/rex/run
     umask 077
     mkdir -p "$run" || exit 1
+    # Some guest sockstat builds omit Unix listeners. Also recognize the
+    # foreground process while it is restoring saved sessions before binding.
+    if pgrep -U "$(id -u)" -lf '^(/usr/local/libexec/)?rex server run ' |
+        awk -v addr="unix://$run/server.sock" '$5 == "--listen" && $6 == addr {found=1} END {exit !found}'; then
+        exit 0
+    fi
     if [ -S "$run/server.sock" ]; then
         listeners=$(sockstat -u -l) || exit 1
         if printf '%s\n' "$listeners" | awk -v s="$run/server.sock" '$NF == s {found=1} END {exit !found}'; then
