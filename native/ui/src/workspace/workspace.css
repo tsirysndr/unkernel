@@ -281,7 +281,13 @@
 }
 .ws-branch-access summary::-webkit-details-marker { display: none; }
 .ws-branch-access[open] summary svg { transform: rotate(90deg); }
-.ws-branch-access .ws-command { white-space: normal; }
+.ws-branch-access .ws-command { contain: inline-size; }
+.ws-branch-access .ws-command code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ws-table td code {
   color: #999;
   font-size: 13px;
