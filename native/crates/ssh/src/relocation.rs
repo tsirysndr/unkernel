@@ -186,6 +186,9 @@ impl Backend {
             return Ok(Arc::new(next));
         }
         let db = self.state.db()?;
+        let private: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ssh_placements WHERE fingerprint=? AND slot GLOB 'private-*')")
+            .bind(key).fetch_one(db).await?;
+        ensure!(!private, "private worker unavailable or full");
         // All local gateway processes use the same coordinator DB and lock directory.
         let path: String =
             sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name='main'")
