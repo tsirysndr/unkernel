@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
-"""Run from an Unkernel worker asset directory, with unkernel and OpenSSH on PATH."""
+"""Run from an Unkernel worker asset directory, with unkernel-native and OpenSSH on PATH."""
 import argparse
 import fcntl
 import getpass
@@ -54,9 +54,9 @@ def main():
     while port == control:
         control = available_port()
     real_ssh = shutil.which("ssh")
-    binary = shutil.which("unkernel")
+    binary = shutil.which("unkernel-native") or shutil.which("unkernel")
     if not real_ssh or not binary:
-        parser.error("install unkernel and OpenSSH first")
+        parser.error("install unkernel-native and OpenSSH first")
     shimdir = state/"bin"
     shimdir.mkdir(exist_ok=True)
     shim = shimdir/"ssh"
