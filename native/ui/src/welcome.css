@@ -19,6 +19,31 @@ pre { @apply m-0 max-w-[120ch] whitespace-pre-wrap wrap-anywhere; font: inherit;
 [role="heading"] {
   color: #ffca8a;
 }
+code.accent {
+  background-color: var(--color-hover);
+  padding: .1em .35em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  font: inherit;
+}
+button.copy {
+  display: inline-grid;
+  place-items: center;
+  width: 1.55em;
+  height: 1.55em;
+  vertical-align: middle;
+  border: 0;
+  padding: .2em;
+  background: transparent;
+  color: #aab6b9;
+  cursor: pointer;
+  font: inherit;
+}
+.copy svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.copy:hover, .copy:focus-visible, .copy.copied { color: var(--color-accent); }
+.copy .check, .copy.copied g { display: none; }
+.copy.copied .check { display: inline; }
+.sr-status { @apply sr-only; }
 .accent, a, a:visited { @apply text-accent; }
 a { @apply underline underline-offset-[.18em]; }
 ::selection { @apply bg-accent text-canvas; }

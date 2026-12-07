@@ -24,7 +24,7 @@ fn welcome_copy(html: bool) -> String {
     };
     let command = |value: &str| {
         if html {
-            format!(r#"<code class="accent">{value}</code>"#)
+            format!(r#"<code class="accent">{value}</code><button type="button" class="copy" aria-label="Copy {value}" title="Copy to clipboard"><svg viewBox="0 0 20 20" aria-hidden="true"><g><rect x="7" y="7" width="10" height="10" rx="1"/><path d="M5 13H3V3h10v2"/></g><path class="check" d="m3 10 4 4 10-10"/></svg></button>"#)
         } else {
             value.to_owned()
         }
@@ -151,7 +151,29 @@ async fn welcome(headers: HeaderMap) -> Response {
 
 {message}</pre></main>
 <footer aria-label="Public cluster allocations"><strong class="mode">CLUSTER</strong><span id="stats">{summary}</span></footer>
+<span class="sr-status" role="status" id="copy-status"></span>
 <script>
+document.querySelectorAll("button.copy").forEach(button => {{
+  let timer;
+  button.addEventListener("click", async () => {{
+    const status = document.getElementById("copy-status");
+    try {{
+      await navigator.clipboard.writeText(button.previousElementSibling.textContent);
+      button.classList.add("copied");
+      status.textContent = "Copied to clipboard";
+      clearTimeout(timer);
+      timer = setTimeout(() => button.classList.remove("copied"), 1500);
+    }} catch {{
+      const range = document.createRange();
+      range.selectNodeContents(button.previousElementSibling);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      status.textContent = "Clipboard unavailable. Use the copy shortcut to copy the selected text.";
+      window.alert(status.textContent);
+    }}
+  }});
+}});
 const stats = document.getElementById("stats");
 function render(summary) {{
   const parts = summary.trim().split(" · ");
