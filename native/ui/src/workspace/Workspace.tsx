@@ -172,7 +172,7 @@ function SandboxActions({ name, children }: { name: string; children: ReactNode 
         if (!open || !trigger.current) return;
         const anchor = trigger.current.getBoundingClientRect();
         const panel = event.currentTarget;
-        panel.style.left = Math.max(8, anchor.right - panel.offsetWidth) + "px";
+        panel.style.left = Math.max(8, Math.min(anchor.left, document.documentElement.clientWidth - panel.offsetWidth - 8)) + "px";
         panel.style.top = (anchor.bottom + panel.offsetHeight + 12 <= window.innerHeight
           ? anchor.bottom + 4 : Math.max(8, anchor.top - panel.offsetHeight - 4)) + "px";
       }} onClick={event => {

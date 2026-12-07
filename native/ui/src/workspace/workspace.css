@@ -329,6 +329,9 @@
 .ws-action-menu:popover-open { display: grid; }
 .ws-action-menu button {
   display: flex;
+  justify-content: flex-start;
+  border: 0;
+  box-shadow: none;
   align-items: center;
   gap: 10px;
   width: 100%;
