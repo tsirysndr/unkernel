@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
+mod private_workers;
 use super::Backend;
 use axum::{
     Json, Router,
@@ -425,8 +426,9 @@ async fn branch_sandbox(
         .await
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let child = secret();
-    if !b
-        .reserve_first_machine(&child, &[slot])
+    let private = slot.starts_with("private-");
+    if !private && !b
+        .reserve_first_machine(&child, std::slice::from_ref(&slot))
         .await
         .map_err(|_| Code::FORBIDDEN)?
     {
@@ -441,6 +443,9 @@ async fn branch_sandbox(
             let mut tx = db.begin().await?;
             sqlx::query("INSERT INTO ssh_guest_owners(owner,fingerprint,guest) VALUES(?,?,?)")
                 .bind(&child).bind(&fp).bind(os).execute(&mut *tx).await?;
+            if private {
+                private_workers::reserve(&mut tx, &b, &slot, &fp, &child).await?;
+            }
             sqlx::query("INSERT INTO ssh_branch_logins(owner,login) VALUES(?,?)").bind(&child).bind(login).execute(&mut *tx).await?;
             tx.commit().await
         }.await;
@@ -781,6 +786,7 @@ pub(super) fn routes(b: App) -> Router {
         )
         .route("/v1/workspaces/{id}/session/challenge", post(challenge))
         .route("/v1/workspaces/{id}/session/renew", post(renew))
+        .merge(private_workers::routes())
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))
         .route("/v1/workspaces/{id}/usage", get(activity))

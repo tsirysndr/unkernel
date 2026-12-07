@@ -151,6 +151,19 @@ impl Backend {
         let Some((slot, identity, api, token)) = row else {
             return Ok(None);
         };
+        if slot.starts_with("private-") {
+            let route: Option<(u16, String, String)> = sqlx::query_as(
+                "SELECT w.port,w.identity,w.token FROM ssh_private_workers w
+                 JOIN ssh_guest_owners g ON g.fingerprint=w.owner
+                 WHERE w.slot=? AND g.owner=? AND w.public_key IS NOT NULL")
+                .bind(slot).bind(key).fetch_optional(self.state.db()?).await?;
+            let (port, id, token) = route.context("private worker unavailable")?;
+            let mut backend = (**self).clone();
+            backend.api = format!("http://127.0.0.1:{port}").parse()?;
+            backend.node_id = Some(id);
+            backend.token = token;
+            return Ok(Some(Arc::new(backend)));
+        }
         if let Some(pins) = self.pinned_workers() {
             ensure!(
                 identity.as_ref().is_some_and(|id| pins.contains(id)),
