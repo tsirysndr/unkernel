@@ -119,6 +119,7 @@ async fn export(store: &Store, key: &str) -> Result<Option<Guest>> {
         .context("account with detached disk cannot be moved")?;
     let machine = store.machines.get(&id).context("missing machine")?;
     ensure!(machine.live.is_none(), "machine is active");
+    ensure!(machine.status.parent_id.is_none(), "moving an SSH branch between workers is unsupported");
     let spec = machine.spec.clone();
     ensure!(
         spec.command == "boot"

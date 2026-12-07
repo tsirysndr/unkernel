@@ -283,6 +283,9 @@ async fn branch(
         store.available()?;
         let id = store.resolve(&selector)?;
         let m = store.machines.get(&id).ok_or_else(Error::missing)?;
+        if m.ssh_account {
+            return Err(Error::conflict("branch this sandbox through its SSH workspace"));
+        }
         let source = m.branch_source().ok_or_else(|| Error::conflict("branch requires a running branchable guest or a new machine with its branch checkpoint"))?;
         let dir = tempfile::Builder::new()
             .prefix("branch-")
@@ -386,6 +389,14 @@ async fn replace(
     m.spec = spec;
     Ok(Json(m.status()))
 }
+fn unlink_branch_file(path: &std::path::Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("remove branch file {}", path.display())),
+    }
+}
+
 async fn remove(
     State(state): State<App>,
     Path(selector): Path<String>,
@@ -404,15 +415,28 @@ async fn remove(
             .fetch_optional(&state.db)
             .await
             .map_err(anyhow::Error::from)?;
+    let branch_disk = if checkpoint.is_some() && m.ssh_account {
+        let (owner, guest): (String, String) = sqlx::query_as(
+            "SELECT fingerprint,guest FROM ssh_accounts WHERE machine_id=?",
+        ).bind(id).fetch_one(&state.db).await.map_err(anyhow::Error::from)?;
+        Some(ssh::private_disk(&state.locks, &owner, &guest))
+    } else { None };
+    let mut tx = state.db.begin().await.map_err(anyhow::Error::from)?;
+    if let Some(disk) = &branch_disk {
+        // Keep the account discoverable for a retry if storage cleanup fails.
+        let checkpoint = std::path::Path::new(checkpoint.as_ref().unwrap());
+        unlink_branch_file(&checkpoint.with_extension("disk"))?;
+        unlink_branch_file(checkpoint)?;
+        unlink_branch_file(disk)?;
+        sqlx::query("DELETE FROM ssh_accounts WHERE machine_id=?").bind(id).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
+    }
     sqlx::query("DELETE FROM machines WHERE id=?")
-        .bind(id)
-        .execute(&state.db)
-        .await
-        .map_err(anyhow::Error::from)?;
+        .bind(id).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
+    tx.commit().await.map_err(anyhow::Error::from)?;
     state.machines.remove(&id);
     if let Some(checkpoint) = checkpoint {
         let checkpoint = PathBuf::from(checkpoint);
-        if let Err(error) = std::fs::remove_file(&checkpoint) {
+        if let Err(error) = std::fs::remove_file(&checkpoint) && error.kind() != std::io::ErrorKind::NotFound {
             eprintln!("remove branch checkpoint: {error}");
         }
         if let Some(dir) = checkpoint.parent() {
@@ -637,6 +661,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
         .route("/v1/machines/{id}/terminals", get(terminals::open))
         .route("/v1/machines/{id}/tcp/{port}", get(terminals::tcp))
         .route("/v1/machines/{id}/rex/{operation}", get(terminals::rex))
+        .route("/v1/ssh-machines/{owner}/instances/{instance}/branches/{child}", post(ssh::branch))
         .route("/v1/machines/{id}/branch", post(branch))
         .route("/v1/machines/{id}/config", get(config))
         .route("/v1/machines/{id}/logs", get(logs))

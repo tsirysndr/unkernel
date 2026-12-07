@@ -96,6 +96,7 @@ impl State {
                 workspace TEXT PRIMARY KEY REFERENCES ssh_workspaces(id) ON DELETE CASCADE,
                 public_key BLOB NOT NULL, valid_until INTEGER NOT NULL, challenge TEXT, challenge_until INTEGER);
             CREATE INDEX IF NOT EXISTS ssh_workspace_expiry ON ssh_workspaces(expires);
+            CREATE TABLE IF NOT EXISTS ssh_branch_logins(owner TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS ssh_guest_owners(owner TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,guest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_registration_policy (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), paused INTEGER NOT NULL CHECK(paused IN (0,1)));
@@ -123,6 +124,14 @@ impl State {
             Self::Local(db) => Ok(db),
             Self::Remote(_) => anyhow::bail!("local coordinator database required"),
         }
+    }
+
+    pub(super) async fn branch_login(&self, fingerprint: &str, login: &str) -> Result<Option<(String,String)>> {
+        if let Self::Remote(remote) = self {
+            return remote.call("branch-login", serde_json::json!([fingerprint, login])).await;
+        }
+        Ok(sqlx::query_as("SELECT g.owner,g.guest FROM ssh_branch_logins l JOIN ssh_guest_owners g USING(owner) JOIN ssh_placements p ON p.fingerprint=g.owner WHERE g.fingerprint=? AND l.login=?")
+            .bind(fingerprint).bind(login).fetch_optional(self.db()?).await?)
     }
 
     pub(super) async fn rex_name(&self, machine: &str) -> Result<String> {

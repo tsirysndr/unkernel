@@ -6,6 +6,7 @@ import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
   IconLoader2,
+  IconGitBranch,
   IconChartBar,
   IconTrash,
   IconChevronLeft,
@@ -44,6 +45,10 @@ import "./workspace.css";
 
 type Guest = {
   instance?: string;
+  parent_id?: string;
+  ssh_login?: string;
+  can_branch?: boolean;
+  name?: string;
   key: string;
   os: string;
   state: string;
@@ -143,8 +148,8 @@ function SandboxConfirmation({ operation, guest, pending, error, cancel, confirm
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="ws-picker ws-delete" aria-labelledby="confirmation-title"
     aria-describedby="confirmation-description" onCancel={event => { event.preventDefault(); if (!pending) cancel(); }}>
-    <h2 id="confirmation-title">{operation} {guest.os} sandbox?</h2>
-    <p id="confirmation-description">{operation === "Stop" ? "Active sessions will disconnect. You can start this sandbox again from the dashboard." : <>This removes sandbox <code>{guest.instance?.slice(0, 12)}</code> from your workspace and ends any active sessions.
+    <h2 id="confirmation-title">{operation} {guest.ssh_login ?? guest.os} {guest.parent_id ? "branch" : "sandbox"}?</h2>
+    <p id="confirmation-description">{operation === "Stop" ? "Active sessions will disconnect. You can start this sandbox again from the dashboard." : guest.parent_id ? "Deleting this branch ends its sessions and permanently deletes its saved disk changes and checkpoint. Its parent and other branches keep their files." : <>This removes sandbox <code>{guest.instance?.slice(0, 12)}</code> from your workspace and ends any active sessions.
       Your private disk is kept. An interactive SSH login with the same key creates a new sandbox using that disk. Automatic Rex reconnects keep it deleted.</>}</p>
     {error && <p role="alert" className="ws-error">{error}</p>}
     <div className="ws-actions"><button autoFocus disabled={pending} onClick={cancel}>Cancel</button>
@@ -270,6 +275,10 @@ export function Workspace() {
       setConfirm(null);
       await client.invalidateQueries({ queryKey: listKey });
     },
+  });
+  const branch = useMutation({
+    mutationFn: (g: Guest) => request("/guests/" + g.key + "/instances/" + g.instance + "/branch", { method: "POST" }),
+    onSuccess: () => client.invalidateQueries({ queryKey: listKey }),
   });
   const [deleting, setDeleting] = useState<Guest | null>(null);
   const removal = useMutation({
@@ -435,13 +444,13 @@ export function Workspace() {
       <label>Connect to a sandbox</label>
       {command(
         "ssh " +
-          (current?.os ?? "alpine") +
+          (current?.ssh_login ?? current?.os ?? "alpine") +
           "@ssh.tsiry-sandratraina.com",
       )}
       <label>Connect with <a className="ws-rex-link" href="https://www.superlogical.com/rex"
         target="_blank" rel="noopener noreferrer">Rex</a></label>
       <p>Choose <strong>Add Host</strong> and paste this address.</p>
-      {command("ssh://debian@ssh.tsiry-sandratraina.com")}
+      {command("ssh://" + (current?.ssh_login ?? "debian") + "@ssh.tsiry-sandratraina.com")}
       <p>Connect with the SSH key you used for this workspace, then open the sandbox terminal.</p>
     </>
   );
@@ -620,7 +629,9 @@ export function Workspace() {
                     <tr key={g.key} id={"guest-" + g.key} tabIndex={-1} className={jumped === g.key ? "ws-jumped" : undefined}>
                       <td>
                         <GuestLogo os={g.os} />
-                        {g.os}
+                        {g.os}{g.parent_id && <span title={"Branched from " + g.parent_id}><IconGitBranch size={14} /> {g.ssh_login ?? g.name}</span>
+                        }
+                        {g.ssh_login && command("ssh " + g.ssh_login + "@ssh.tsiry-sandratraina.com")}
                       </td>
                       <td>
                         <span
@@ -693,6 +704,11 @@ export function Workspace() {
                               </button>
                             </>
                           )}
+                          <button aria-label={"Live branch " + g.os} title={g.can_branch ? "Capture RAM and disk. Start the branch to resume it." : "Live branching unavailable for this sandbox"}
+                            disabled={!g.can_branch || !g.instance || branch.isPending}
+                            onClick={() => branch.mutate(g)}>
+                            {branch.isPending && branch.variables?.key === g.key ? <IconLoader2 className="ws-shell-spinner" /> : <IconGitBranch />}
+                          </button>
                           <button aria-label={"Monitor " + g.os} title={"Monitor " + g.os}
                             onFocus={() => warmMonitor(g.instance || g.key, api + "/guests/" + g.key + "/monitor")}
                             onPointerEnter={() => { if (g.state === "running") warmMonitor(g.instance || g.key, api + "/guests/" + g.key + "/monitor"); }}
@@ -756,6 +772,7 @@ export function Workspace() {
             <button onClick={() => setConfirm(null)}>Cancel</button>
           </div>
         )}
+        {branch.error && <p role="alert">{branch.error.message}</p>}
         {action.error && !stopping && (
           <p className="ws-error" role="alert">
             {action.error.message}

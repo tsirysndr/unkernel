@@ -61,6 +61,7 @@ impl std::error::Error for ClaimError {}
 
 impl Backend {
     pub(super) fn owner_key(&self, key: &str) -> String {
+        if let Some((owner, _)) = &self.branch_target { return owner.clone(); }
         match &self.guest_scope {
             Some(guest) => format!(
                 "{:x}",
@@ -94,6 +95,11 @@ impl Backend {
     }
 
     pub(super) async fn automatic(self: &Arc<Self>, owner: &str, claim: bool) -> Result<String> {
+        if self.branch_target.is_some() {
+            let worker = self.clone();
+            let key = owner.to_owned();
+            return tokio::task::spawn_blocking(move || if claim { worker.claim(&key) } else { worker.check_automatic_claim(&key).map(|_| String::new()) }).await?;
+        }
         if let super::State::Remote(remote) = &self.state {
             let result: Result<String, String> = remote.call("automatic", serde_json::json!({
                 "guest": self.quota["guest"], "owner": owner, "node": self.node_id, "claim": claim
@@ -141,6 +147,7 @@ impl Backend {
             .http
             .put(url.as_str())
             .header("Authorization", format!("Bearer {}", self.token));
+        if let Some((_, instance)) = &self.branch_target { request = request.header("x-unkernel-instance",instance); }
         if let Some(id) = &self.node_id {
             request = request.header("x-unkernel-node", id);
         }
@@ -287,7 +294,7 @@ async fn claim_guest(
     let owner = backend.owner_key(key);
     let automatic = ch.is_none();
     let router = backend;
-    let mut backend = router.place(&owner, key).await?;
+    let mut backend = if router.branch_target.is_some() { router.clone() } else { router.place(&owner, key).await? };
     if let Some(guest) = &backend.guest_scope
         && matches!(backend.state, super::State::Local(_))
     {
@@ -309,7 +316,7 @@ async fn claim_guest(
     let id = match claim(backend.clone(), owner.clone(), automatic).await {
         Ok(id) => id,
         Err(e)
-            if backend.node_id.is_some()
+            if backend.branch_target.is_none() && backend.node_id.is_some()
                 && matches!(
                     e.to_string().as_str(),
                     "resource limit reached: vCPUs"

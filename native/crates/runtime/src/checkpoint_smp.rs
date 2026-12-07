@@ -63,7 +63,7 @@ pub(crate) fn save(
             out.write_all(&ram.bytes(at, CHUNK.min(ram.len() - at))?)?;
         }
         for disk in &h.disks {
-            disk.save_overlay(out)?;
+            disk.save_overlay(out, path)?;
         }
         crate::checkpoint::save_transport(h, out)
     })
