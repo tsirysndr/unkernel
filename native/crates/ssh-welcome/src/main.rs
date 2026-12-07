@@ -14,23 +14,77 @@ const LOGO: &str = r#"              __
  (__  |__  ) / / /
 /____/____/_/ /_/"#;
 
-const MESSAGE: &str = r#"Welcome to Unkernel Sandbox! Free, instant SSH sandboxes running real Linux and BSD kernels compiled to WebAssembly, with Superlogical Rex preinstalled. No signup, no setup, no configuration.
-Reconnect with the same SSH key and OS to return to your guest.
+fn welcome_copy(html: bool) -> String {
+    let heading = |text: &str, level| {
+        if html {
+            format!(r#"<strong role="heading" aria-level="{level}"># {text}</strong>"#)
+        } else {
+            format!("# {text}")
+        }
+    };
+    let command = |value: &str| {
+        if html {
+            format!(r#"<code class="accent">{value}</code>"#)
+        } else {
+            value.to_owned()
+        }
+    };
+    let link = |label: &str, url: &str| {
+        if html {
+            format!(r#"<a href="{url}" target="_blank" rel="noopener">{label}</a>"#)
+        } else {
+            format!("{label} ({url})")
+        }
+    };
+    format!(
+        r#"{welcome}
 
-"#;
+Open a terminal and run this command to get your own free Alpine Linux sandbox. No signup required.
 
-const SSH_COMMAND: &str = "ssh alpine@ssh.tsiry-sandratraina.com";
-const NIXOS_COMMAND: &str = "ssh nixos@ssh.tsiry-sandratraina.com";
-const GUESTS: &str = r#"Choose alpine, debian, nixos, ubuntu, fedora, alma, rocky, arch, gentoo, opensuse, slackware, freebsd, netbsd, openbsd, or zircon as the SSH username.
-For Debian with a preinstalled tool, use codex, claude, opencode, kiro, hermes, or openclaw.
+{alpine}
 
-"#;
+Your first connection starts the sandbox. Boot messages may appear while you wait for the login prompt. To come back later, run the same command with the same SSH key.
 
-const DASHBOARD_COMMAND: &str = "ssh ui@ssh.tsiry-sandratraina.com";
-const DASHBOARD_HELP: &str = "Open the private, single-use link in your browser within 10 minutes. From the dashboard you can start, stop, or restart guests associated with that SSH key and open their terminals.";
+These sandboxes run real kernels compiled to WebAssembly. Learn more about {unkernel}.
 
-const DISCORD: &str = "https://discord.gg/4rekw95cNX";
-const INVITE: &str = "Share feedback and request features on";
+{ssh}
+Want a different operating system? Replace alpine in the command with the name you want. For example, to start Debian, run {debian}.
+
+Linux: alpine, debian, nixos, ubuntu, fedora, alma, rocky, arch, gentoo, opensuse, slackware
+BSD: freebsd, netbsd, openbsd
+Zircon: zircon
+Debian with a tool preinstalled: codex, claude, opencode, kiro, hermes, openclaw
+
+{rex_heading}
+Prefer a terminal app? Supported sandboxes come with {rex} preinstalled.
+
+In the app, choose ‘Add Host’ and paste this address to open a Debian sandbox.
+
+{rex_address}
+
+Select the same SSH key you use in your terminal, then open the sandbox terminal. For Alpine, replace debian with alpine. OpenBSD and NetBSD use SSH only.
+
+{dashboard}
+To manage your sandboxes in a browser, run this command with the SSH key you used to create them.
+
+{ui}
+
+Open the private link it prints within 10 minutes. The link works once. From the dashboard, you can see your sandboxes, start or stop them, restart them, or open a terminal in your browser.
+
+Need a hand or have an idea? {discord}."#,
+        welcome = heading("Welcome to Unkernel Sandbox", 1),
+        alpine = command("ssh alpine@ssh.tsiry-sandratraina.com"),
+        unkernel = link("Unkernel", "https://unkernel.dev"),
+        ssh = heading("SSH", 2),
+        debian = command("ssh debian@ssh.tsiry-sandratraina.com"),
+        rex_heading = heading("Rex", 2),
+        rex = link("Superlogical Rex", "https://www.superlogical.com/rex"),
+        rex_address = command("ssh://debian@ssh.tsiry-sandratraina.com"),
+        dashboard = heading("Dashboard", 2),
+        ui = command("ssh ui@ssh.tsiry-sandratraina.com"),
+        discord = link("Join us on Discord", "https://discord.gg/4rekw95cNX"),
+    )
+}
 
 fn allocation_summary(sample: &str, now: u64) -> Option<String> {
     let fields = sample
@@ -88,30 +142,14 @@ async fn welcome(headers: HeaderMap) -> Response {
         });
 
     let summary = status().await;
-    let rex_url = "https://www.superlogical.com/rex";
+    let message = welcome_copy(html);
     let body = if html {
-        let rex = format!(r#"<a href="{rex_url}" target="_blank" rel="noopener">Rex</a>"#);
-        let message = MESSAGE
-            .replacen("Unkernel", r#"<a href="https://unkernel.dev" target="_blank" rel="noopener">Unkernel</a>"#, 1)
-            .replace("Rex", &rex);
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
 <link rel="stylesheet" href="/welcome.css"></head>
 <body><main><pre><span class="accent">{LOGO}</span>
 
-{message}<strong role="heading" aria-level="2"># SSH</strong>
-Connect with <span class="accent">{SSH_COMMAND}</span>
-For NixOS, use <span class="accent">{NIXOS_COMMAND}</span>
-{GUESTS}<strong role="heading" aria-level="2"># Rex</strong>
-In {rex}, choose 'Add Host' and enter <code class="accent">ssh://alpine@ssh.tsiry-sandratraina.com</code>.
-Connect with your SSH key, then open the guest terminal.
-For Debian, use <code class="accent">ssh://debian@ssh.tsiry-sandratraina.com</code>. Use the same key on return visits.
-
-<strong role="heading" aria-level="2"># Dashboard</strong>
-Run <code class="accent">{DASHBOARD_COMMAND}</code> with the SSH key you use for your guests.
-{DASHBOARD_HELP}
-
-{INVITE} <a href="{DISCORD}">Discord</a>.</pre></main>
+{message}</pre></main>
 <footer aria-label="Public cluster allocations"><strong class="mode">CLUSTER</strong><span id="stats">{summary}</span></footer>
 <script>
 const stats = document.getElementById("stats");
@@ -140,10 +178,7 @@ setInterval(async () => {{
 }}, 30000);
 </script></body></html>"#)).into_response()
     } else {
-        format!(
-            "{LOGO}\n\n{MESSAGE}Connect with {SSH_COMMAND}\nFor NixOS, use {NIXOS_COMMAND}\n{GUESTS}Superlogical Rex: {rex_url}\n\n# Dashboard\nRun {DASHBOARD_COMMAND} with the SSH key you use for your guests.\n{DASHBOARD_HELP}\n\n{INVITE} Discord at {DISCORD}\n\nCLUSTER  {summary}\n"
-        )
-        .into_response()
+        format!("{LOGO}\n\n{message}\n\nCLUSTER  {summary}\n").into_response()
     };
     (
         [
