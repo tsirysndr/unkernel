@@ -169,6 +169,10 @@ fn internal(e: anyhow::Error) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
+async fn branch_login(State(c): State<Coordinator>, Json([fp,login]): Json<[String;2]>) -> Result<Json<Option<(String,String)>>,StatusCode> {
+    c.backend.state.branch_login(&fp,&login).await.map(Json).map_err(internal)
+}
+
 async fn rex_name(
     State(c): State<Coordinator>,
     Json(machine): Json<String>,
@@ -381,6 +385,7 @@ pub(super) async fn listen(
 ) -> Result<()> {
     let hash: [u8; 32] = Sha256::digest(token()?.as_bytes()).into();
     let app = Router::new()
+        .route("/v1/cluster/branch-login", post(branch_login))
         .route("/v1/cluster/rex-name", post(rex_name))
         .route("/v1/cluster/rex-host", post(rex_host))
         .route("/v1/cluster/automatic", post(automatic))

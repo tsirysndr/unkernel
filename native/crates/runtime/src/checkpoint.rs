@@ -21,6 +21,7 @@ use wasmtime::{Global, Instance, Memory, Store, Val};
 #[derive(Default)]
 pub struct Options {
     pub inherit_network: bool,
+    pub consume_restore: bool,
     pub save: Option<PathBuf>,
     pub restore: Option<PathBuf>,
     pub branch_socket: Option<PathBuf>,
@@ -120,7 +121,7 @@ pub(crate) fn save(
         out.write_all(ram.data(&*store))?;
         out.write_all(stack.data(&*store))?;
         for disk in &store.data().disks {
-            disk.save_overlay(out)?;
+            disk.save_overlay(out, path)?;
         }
         save_transport(store.data(), out)
     })

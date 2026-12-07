@@ -299,11 +299,51 @@ def test_live_branch(root, cpus=1):
         server.close()
 
 
+def test_delete_ssh_branch(root):
+    db = root.resolve() / "delete-branch.sqlite"
+    server = Server(db)
+    locks = Path(str(db) + ".workers")
+    owners = [secrets.token_hex(32) for _ in range(3)]
+    disks = [locks / f"ssh-{owner}.img" for owner in owners]
+    try:
+        machines = []
+        for disk in disks:
+            disk.write_bytes(disk.name.encode())
+            machines.append(server.call("POST", body={"command": "boot", "args": ["--data=" + str(disk)]}, status=201)["id"])
+    finally:
+        server.close()
+
+    with sqlite3.connect(db) as conn:
+        ids = [conn.execute("SELECT row_id FROM machine_ids WHERE public_id=?", (mid,)).fetchone()[0] for mid in machines]
+        for index, mid in enumerate(ids):
+            conn.execute("INSERT INTO ssh_accounts(fingerprint,machine_id,guest,disk_bytes,daily_seconds) VALUES(?,?,'alpine',128,60)", (owners[index], mid))
+            if index:
+                folder = locks / f"branch-{index}"
+                folder.mkdir()
+                checkpoint = folder / "state.kw"
+                if index == 1:
+                    checkpoint.write_bytes(b"pending restore")
+                    os.link(disks[index], checkpoint.with_suffix(".disk"))
+                conn.execute("INSERT INTO branches VALUES(?,?,?)", (mid, ids[0], str(checkpoint)))
+
+    server = Server(db)
+    try:
+        for index in (1, 2):
+            server.call("DELETE", "/" + machines[index], status=204)
+            assert not disks[index].exists() and not (locks / f"branch-{index}").exists()
+            assert disks[0].read_bytes() == disks[0].name.encode()
+            if index == 1:
+                assert disks[2].read_bytes() == disks[2].name.encode()
+    finally:
+        server.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         test(Path(temp))
         test_live_branch(Path(temp))
         test_inventory(Path(temp))
+        test_delete_ssh_branch(Path(temp))
         smp_root = Path(temp) / "smp"
         smp_root.mkdir()
         test_live_branch(smp_root, cpus=2)

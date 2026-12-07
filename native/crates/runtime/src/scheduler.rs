@@ -124,6 +124,11 @@ pub fn run(store: &mut Store<Host>, instance: Instance, idle: Option<i64>) -> Re
         } else {
             crate::checkpoint::restore(store, instance, stack_mem, &path)?
         };
+        if store.data().checkpoint.consume_restore {
+            // Later boots use the child's writable disk. Keep the checkpoint
+            // for retry until the entire restore has succeeded.
+            std::fs::remove_file(path)?;
+        }
     }
     loop {
         if store.data().smp.is_none()

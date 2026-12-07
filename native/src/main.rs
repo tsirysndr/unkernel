@@ -420,6 +420,7 @@ async fn run(options: Run) -> Result<u8> {
             stats: stats.clone(),
             snapshot: !options.session.persist_disks,
             checkpoint: unkernel_runtime::checkpoint::Options {
+                consume_restore: options.session.persist_disks && options.session.restore.is_some(),
                 inherit_network: options.net.is_none() && options.session.net_mtu.is_none(),
                 branch_socket,
                 save: options.session.save,
@@ -634,7 +635,11 @@ async fn command() -> Result<std::process::ExitCode> {
             0
         }
         Command::Run(options) => run(options).await?,
-        Command::Boot(options) => {
+        Command::Boot(mut options) => {
+            if std::env::var_os("UNKERNEL_SSH_BRANCHABLE").is_some() && options.session.persist_disks {
+                options.session.branchable = true;
+                options.session.restore = std::env::var_os("UNKERNEL_SSH_RESUME").map(PathBuf::from);
+            }
             wait_for_boot_slot()?;
             run(options.resolve()?).await?
         }

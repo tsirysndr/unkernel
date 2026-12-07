@@ -234,6 +234,12 @@ shares the saved checkpoint and gets its own disk overlay when started. Branchin
 a running child captures its current state. Each branch owns its checkpoint, so deleting
 its parent is safe. Keep the kernel, initrd and backing images available.
 
+In the SSH dashboard, a live branch gets a private persistent disk and its own
+`branch-…` SSH username. Use the command shown on its row with the same SSH
+key. Rex accepts the same address with an `ssh://` prefix on supported guests.
+The first start resumes the captured RAM. Later starts boot from the branch’s
+disk. Deleting the branch permanently removes that disk and its saved checkpoint.
+
 From the CLI, set `UNKERNEL_API_TOKEN` and run `unkernel branch MACHINE`.
 It prints the new machine status, including its ID and `parent_id`.
 Use `--api URL` for a different server. For standalone guests:

@@ -207,7 +207,7 @@ async fn accounts(b: &Backend, fp: &str) -> Api<Vec<(String, String)>> {
     sqlx::query_as("SELECT p.fingerprint,coalesce(g.guest,?) FROM ssh_placements p LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint WHERE coalesce(g.fingerprint,p.fingerprint)=? ORDER BY 2")
         .bind(b.quota["guest"].as_str().unwrap_or("alpine")).bind(fp).fetch_all(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)
 }
-async fn usage(b: App, key: String) -> Api<Value> {
+pub(super) async fn usage(b: App, key: String) -> Api<Value> {
     tokio::task::spawn_blocking(move || {
         let url = b
             .api
@@ -240,6 +240,9 @@ async fn worker_for(b: &App, key: &str, os: &str) -> Api<App> {
         .ok_or(Code::NOT_FOUND)
 }
 async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
+    let aliases: std::collections::HashMap<String,String> = sqlx::query_as("SELECT l.owner,l.login FROM ssh_branch_logins l JOIN ssh_guest_owners g USING(owner) WHERE g.fingerprint=?")
+        .bind(fp).fetch_all(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.into_iter().collect();
+    let aliases = &aliases;
     let entries = accounts(b, fp).await?;
     Ok(stream::iter(entries)
         .map(|(key, os)| async move {
@@ -253,7 +256,8 @@ async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
             };
             let usage = usage?;
             Some(json!({
-                "key": key, "instance": usage["id"], "os": os, "state": usage["state"].as_str()?,
+                "ssh_login": aliases.get(&key), "key": key, "instance": usage["id"], "os": os, "state": usage["state"].as_str()?,
+                "can_branch": usage["can_branch"].as_bool().unwrap_or(false), "parent_id": usage["parent_id"], "name": usage["name"],
                 "cpus": usage["cpus"].as_u64(), "memory_mib": usage["memory_mib"].as_u64(),
                 "disk_bytes": usage["disk_bytes"].as_u64()
             }))
@@ -389,6 +393,105 @@ async fn herder(
     .map_err(|_| Code::BAD_GATEWAY)??;
     Ok(([("cache-control", "no-store")], Json(result)).into_response())
 }
+async fn branch_sandbox(
+    State(b): State<App>,
+    Path((id, key, instance)): Path<(String, String, String)>,
+    h: HeaderMap,
+) -> Api<Code> {
+    same_origin(&h)?;
+    let (fp, _) = owner(&b, &id, &h).await?;
+    let os = accounts(&b, &fp)
+        .await?
+        .into_iter()
+        .find(|(k, _)| k == &key)
+        .ok_or(Code::NOT_FOUND)?
+        .1;
+    let guard = b
+        .state
+        .sandbox_lock(&key)
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let worker = worker_for(&b, &key, &os).await?;
+    let current = usage(worker.clone(), key.clone()).await?;
+    if current["id"].as_str() != Some(&instance)
+        || current["can_branch"] != true
+        || current["remaining_seconds"].as_i64().unwrap_or(0) <= 0
+    {
+        return Err(Code::CONFLICT);
+    }
+    let slot: String = sqlx::query_scalar("SELECT slot FROM ssh_placements WHERE fingerprint=?")
+        .bind(&key)
+        .fetch_one(db(&b)?)
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let child = secret();
+    if !b
+        .reserve_first_machine(&child, &[slot])
+        .await
+        .map_err(|_| Code::FORBIDDEN)?
+    {
+        return Err(Code::CONFLICT);
+    }
+    // Finish recording the result even if the requesting browser disconnects.
+    tokio::spawn(async move {
+        let _guard = guard;
+        let db = db(&b)?;
+        let login = format!("branch-{}", b.state.rex_name(&child).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?);
+        let link: Result<(), sqlx::Error> = async {
+            let mut tx = db.begin().await?;
+            sqlx::query("INSERT INTO ssh_guest_owners(owner,fingerprint,guest) VALUES(?,?,?)")
+                .bind(&child).bind(&fp).bind(os).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO ssh_branch_logins(owner,login) VALUES(?,?)").bind(&child).bind(login).execute(&mut *tx).await?;
+            tx.commit().await
+        }.await;
+        let result: Api<Code> = if link.is_ok() {
+            let url = worker
+                .api
+                .join(&format!(
+                    "/v1/ssh-machines/{key}/instances/{instance}/branches/{child}"
+                ))
+                .map_err(|_| Code::BAD_GATEWAY)?;
+            tokio::task::spawn_blocking(move || {
+                let response = worker
+                    .http
+                    .post(url.as_str())
+                    .header("Authorization", format!("Bearer {}", worker.token))
+                    .config()
+                    .timeout_global(Some(Duration::from_secs(200)))
+                    .build()
+                    .send_empty()
+                    .map_err(|_| Code::BAD_GATEWAY)?;
+                Ok(Code::from_u16(response.status().as_u16()).unwrap_or(Code::BAD_GATEWAY))
+            })
+            .await
+            .map_err(|_| Code::BAD_GATEWAY)?
+        } else {
+            Ok(Code::SERVICE_UNAVAILABLE)
+        };
+        // A transport error can follow a committed capture. Preserve its owner
+        // and placement so the next inventory refresh can recover the child.
+        let status: Code = result?;
+        if status != Code::CREATED {
+            let mut tx = db.begin().await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+            for query in [
+                "DELETE FROM ssh_branch_logins WHERE owner=?",
+                "DELETE FROM ssh_guest_owners WHERE owner=?",
+                "DELETE FROM ssh_placements WHERE fingerprint=?",
+            ] {
+                sqlx::query(query)
+                    .bind(&child)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+            }
+            tx.commit().await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+            return Err(status);
+        }
+        Ok(Code::CREATED)
+    })
+    .await
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+}
 async fn remove_sandbox(
     State(b): State<App>,
     Path((id, key, instance)): Path<(String, String, String)>,
@@ -417,6 +520,7 @@ async fn remove_sandbox(
         .api
         .join(&format!("/v1/machines/{instance}"))
         .map_err(|_| Code::BAD_GATEWAY)?;
+    let branch = current["parent_id"].is_string();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
         let auth = format!("Bearer {}", worker.token);
@@ -462,7 +566,15 @@ async fn remove_sandbox(
         }
     })
     .await
-    .map_err(|_| Code::BAD_GATEWAY)?
+    .map_err(|_| Code::BAD_GATEWAY)??;
+    if branch {
+        let mut tx = db(&b)?.begin().await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        sqlx::query("DELETE FROM ssh_placements WHERE fingerprint=?").bind(&key).execute(&mut *tx).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        sqlx::query("DELETE FROM ssh_branch_logins WHERE owner=?").bind(&key).execute(&mut *tx).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        sqlx::query("DELETE FROM ssh_guest_owners WHERE owner=? AND fingerprint=?").bind(&key).bind(fp).execute(&mut *tx).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        tx.commit().await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    }
+    Ok(Code::NO_CONTENT)
 }
 async fn action(
     State(b): State<App>,
@@ -672,6 +784,10 @@ pub(super) fn routes(b: App) -> Router {
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))
         .route("/v1/workspaces/{id}/usage", get(activity))
+        .route(
+            "/v1/workspaces/{id}/guests/{key}/instances/{instance}/branch",
+            post(branch_sandbox),
+        )
         .route("/v1/workspaces/{id}/guests/{key}/herder", post(herder))
         .route(
             "/v1/workspaces/{id}/guests/{key}/instances/{instance}",

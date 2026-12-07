@@ -45,6 +45,10 @@ struct Guest {
 impl Guest {
     async fn check_sandbox(&self) -> Result<()> {
         let owner = self.backend.owner_key(&self.key);
+        if self.backend.branch_target.is_some() {
+            self.backend.automatic(&owner, false).await?;
+            return Ok(());
+        }
         self.backend
             .place(&owner, &self.key)
             .await?
@@ -258,10 +262,11 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
         .as_str()
         .unwrap_or("alpine")
         .to_owned();
+    let identity_key = guest.backend.branch_target.as_ref().map_or(&guest.key, |(owner,_)| owner);
     let key = (
         guest.backend.api.to_string(),
         name.clone(),
-        guest.key.clone(),
+        identity_key.clone(),
     );
     let mut entries = BOOTS.get_or_init(Default::default).lock().unwrap();
     entries.retain(|_, (b, t)| Arc::strong_count(b) > 1 || t.elapsed() < Duration::from_secs(60));
@@ -290,7 +295,7 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
     );
     let (tx, _) = watch::channel(None);
     let b = Arc::new(Boot {
-        ids: Ids::for_owner(&name, &guest.key),
+        ids: Ids::for_owner(&name, identity_key),
         guest,
         name,
         host: OnceCell::new(),
@@ -666,6 +671,9 @@ impl Boot {
     async fn identity(&self, candidate: &str) -> Result<&String> {
         self.host
             .get_or_try_init(|| async {
+                if let Some((owner,_)) = &self.guest.backend.branch_target {
+                    return self.guest.backend.state.rex_host(&format!("branch:{owner}"), &uuid()).await;
+                }
                 let owner = format!("{}:{}", self.name, self.guest.key);
                 self.guest.backend.state.rex_host(&owner, candidate).await
             })
