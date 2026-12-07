@@ -134,7 +134,7 @@ export function PrivateWorkers({ request, command }: Props) {
       <h2>Connect a worker</h2>
       <p>Run sandboxes on your own machine. Only this workspace can place sandboxes on it.</p>
       <p>Run this command on a 64-bit Linux or macOS worker. It installs the tools and prepares the Linux images. Generate a token below when the agent asks for one.</p>
-      {command(`(curl -fsSL "${location.origin}/v1/workspaces/private-worker/agent.py" -o unkernel-worker.py || wget -O unkernel-worker.py "${location.origin}/v1/workspaces/private-worker/agent.py") && sh unkernel-worker.py`)}
+      {command(`(curl -fsSL "${location.origin}/agent.py" -o unkernel-worker.py || wget -O unkernel-worker.py "${location.origin}/agent.py") && sh unkernel-worker.py`)}
       <form className="ws-enrollment-form" onSubmit={e => { e.preventDefault(); register.mutate(); }}>
         <label htmlFor="ws-worker-name">Worker name</label>
         <input id="ws-worker-name" required maxLength={64} value={name} onChange={e => setName(e.target.value)} placeholder="Home server" />

@@ -40,6 +40,7 @@ ssh.tsiry-sandratraina.com {
 		header X-Content-Type-Options nosniff
 		file_server
 	}
+	rewrite /agent.py /v1/workspaces/private-worker/agent.py
 	@cluster path /cluster /ui/* /favicon.svg /v1/admin/* /v1/workspaces/*
 	reverse_proxy @cluster 127.0.0.1:7783 {
 		flush_interval -1
