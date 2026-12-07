@@ -48,7 +48,7 @@ Your first connection starts the sandbox. Boot messages may appear while you wai
 These sandboxes run real kernels compiled to WebAssembly. Learn more about {unkernel}.
 
 {ssh}
-Want a different operating system? Replace alpine in the command with the name you want. For example, to start Debian, run {debian}.
+Want a different operating system? Use its name as the SSH username. For example, to start Debian, run {debian}.
 
 Linux: alpine, debian, nixos, ubuntu, fedora, alma, rocky, arch, gentoo, opensuse, slackware
 BSD: freebsd, netbsd, openbsd
@@ -73,7 +73,7 @@ Open the private link it prints within 10 minutes. The link works once. From the
 
 Need a hand or have an idea? {discord}."#,
         welcome = heading("Welcome to Unkernel Sandbox", 1),
-        alpine = command("ssh alpine@ssh.tsiry-sandratraina.com"),
+        alpine = command("ssh ssh.tsiry-sandratraina.com"),
         unkernel = link("Unkernel", "https://unkernel.dev"),
         ssh = heading("SSH", 2),
         debian = command("ssh debian@ssh.tsiry-sandratraina.com"),
