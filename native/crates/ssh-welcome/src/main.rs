@@ -78,7 +78,7 @@ Run this command on the machine you want to use as a worker.
 
 {install_worker}
 
-When the agent asks for a token, open ‘Private workers’ in your dashboard, name the worker, and choose ‘Get enrollment token’. Paste the token into the worker terminal and keep the agent running.
+When the agent asks for a token, open ‘Private workers’ in your dashboard, name the worker, and choose ‘Get enrollment token’. Paste the token into the worker terminal. The installer sets up a background service so the worker reconnects after a reboot.
 
 Under ‘Place a new sandbox’, select your worker and an operating system. Then connect over SSH with your usual key.
 
