@@ -24,7 +24,7 @@ default_dir="$repo/vendor/build/workerd"
 [ "$os" = linux ] || default_dir="$default_dir-$os"
 [ -z "$cluster_addr" ] || default_dir="$default_dir-cluster"
 runtime=${UNKERNEL_WORKERD_DIR:-"$default_dir"}
-mkdir -p "$runtime/state"
+mkdir -p "$runtime/state" "$runtime/imports"
 runtime=$(cd "$runtime" && pwd)
 if [ -n "${UNKERNEL_WORKERD_BUNDLE:-}" ]; then
     cp "$UNKERNEL_WORKERD_BUNDLE" "$runtime/worker.js"

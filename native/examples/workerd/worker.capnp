@@ -16,6 +16,7 @@ const config :Workerd.Config = (
         (name = "MANAGED", fromEnvironment = "UNKERNEL_WORKERD_MANAGED"),
         (name = "ENROLL", service = "enroll"),
         (name = "CONTROL", service = "control"),
+        (name = "IMPORTS", service = "imports"),
         (name = "IMAGES", service = "images"),
         (name = "CATALOG", json = embed "images.json"),
         (name = "MONITOR", text = embed "monitor.sh"),
@@ -34,6 +35,7 @@ const config :Workerd.Config = (
     (name = "capacity", external = (address = "unix:capacity.sock", http = ())),
     (name = "enroll", external = (address = "unix:enroll.sock", http = ())),
     (name = "control", network = (allow = ["private","public"], tlsOptions = (trustBrowserCas = true))),
+    (name = "imports", disk = (path = "imports")),
     (name = "images", disk = (path = "images")),
     (name = "do-storage", disk = (path = "state", writable = true))
   ],

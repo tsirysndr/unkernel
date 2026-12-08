@@ -12,6 +12,7 @@ import { forkSandbox, importCheckpoint, readCheckpoint } from "./branch.js";
 import { spawnCpu, workerdClock } from "./cpu.js";
 import { guestNetwork } from "./network.js";
 import { rexSocket } from "./rex.js";
+import { importDisk } from "./cold-import.js";
 import { guestSocket, monitor, setupHerder, syncGuest } from "./dashboard.js";
 
 export class Sandbox {
@@ -138,6 +139,7 @@ export class Sandbox {
 	async fetch(request) {
 		const url = new URL(request.url);
 		const storage = this.ctx.storage;
+		if (url.pathname === "/cold-import") return importDisk(this, await request.json());
 		if (url.pathname.startsWith("/import/")) return importCheckpoint(storage, url.pathname, request);
 		if (url.pathname.startsWith("/fork/")) {
 			if (!this.kernel || this.error || !this.kernel.exports?.kw_resume || this.system === "zircon")
