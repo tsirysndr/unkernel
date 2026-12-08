@@ -59,7 +59,7 @@ my $first = mkdir('/run/console-started', 0700);
 my $child;
 if ($first && defined($child = fork()) && !$child) {
     # Controller.VsockConnect supplies a private stream for each host request.
-    # Requests select a guest loopback TCP port or one of the two Rex operations.
+    # Requests select a guest loopback TCP port, Rex operation or monitor sample.
     open STDIN, '<', '/dev/null' or die $!;
     open STDOUT, '>', '/dev/null' or die $!;
     open STDERR, '>', '/dev/null' or die $!;
@@ -125,7 +125,8 @@ if ($first && defined($child = fork()) && !$child) {
                 $port or exit 1;
                 socket(my $tcp, AF_INET, SOCK_STREAM, 0) or exit 1;
                 connect($tcp, sockaddr_in($port, inet_aton('127.0.0.1'))) or exit 1;
-                syswrite($peer, $ack) == length($ack) or exit 1;
+                my $connected = pack('CCv v V V V', 1, 0, 14, 1, 2, 0, 0xffffffff);
+                syswrite($peer, $connected) == length($connected) or exit 1;
                 my $sender = fork();
                 defined $sender or exit 1;
                 if (!$sender) {
@@ -135,6 +136,17 @@ if ($first && defined($child = fork()) && !$child) {
                 copy_stream($tcp, $peer);
                 waitpid($sender, 0);
                 exit 0;
+            }
+            if ($request eq pack('CCv v x8 CvC', 1, 0, 14, 1, 0x8c, 1, 0)) {
+                syswrite($peer, $ack) == length($ack) or exit 1;
+                open STDOUT, '>&', $peer or exit 1;
+                close $peer;
+                pipe(my $r, my $w) or exit 1;
+                syswrite($w, "sample\n") == 7 or exit 1;
+                close $w;
+                open STDIN, '<&', $r or exit 1;
+                exec '/bin/sh', '/usr/lib/unkernel-monitor.sh';
+                exit 127;
             }
             my $op = unpack('C', substr($request, 17));
             exit 1 unless $op <= 1 &&
