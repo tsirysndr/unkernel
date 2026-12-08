@@ -29,13 +29,13 @@ const config :Workerd.Config = (
         (className = "Registry", uniqueKey = "unkernel-workerd-registry-v1", enableSql = true),
         (className = "Sandbox", uniqueKey = "unkernel-workerd-sandbox-v1", enableSql = true, preventEviction = true)
       ],
-      durableObjectStorage = (localDisk = "state")
+      durableObjectStorage = (localDisk = "do-storage")
     )),
     (name = "capacity", external = (address = "unix:capacity.sock", http = ())),
     (name = "enroll", external = (address = "unix:enroll.sock", http = ())),
     (name = "control", network = (allow = ["private","public"], tlsOptions = (trustBrowserCas = true))),
     (name = "images", disk = (path = "images")),
-    (name = "state", disk = (path = "state", writable = true))
+    (name = "do-storage", disk = (path = "state", writable = true))
   ],
   sockets = [(name = "api", address = "127.0.0.1:7781", http = (), service = "api")]
 );

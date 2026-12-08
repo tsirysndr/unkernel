@@ -13,12 +13,24 @@ export UNKERNEL_WORKERD_MANAGED=0
 if [ -n "${UNKERNEL_WORKERD_ENROLL_SSH:-}${UNKERNEL_WORKERD_ENROLL_SOCKET:-}" ]; then export UNKERNEL_WORKERD_MANAGED=1; fi
 export UNKERNEL_WORKERD_NETWORK=${UNKERNEL_WORKERD_NETWORK:-1}
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
+cluster_addr=${UNKERNEL_WORKERD_CLUSTER_ADDR:-}
+if [ -n "$cluster_addr${WORKERD_CLUSTER_BUCKET:-}" ]; then
+    : "${cluster_addr:?set UNKERNEL_WORKERD_CLUSTER_ADDR to a private cluster listener}"
+    : "${WORKERD_CLUSTER_BUCKET:?set a dedicated cluster bucket and prefix}"
+    : "${WORKERD_CLUSTER_KEY_FILE:-${WORKERD_CLUSTER_KEY:?set a shared cluster key or key file}}"
+    set -- --cluster-addr="$cluster_addr" "$@"
+fi
 default_dir="$repo/vendor/build/workerd"
 [ "$os" = linux ] || default_dir="$default_dir-$os"
+[ -z "$cluster_addr" ] || default_dir="$default_dir-cluster"
 runtime=${UNKERNEL_WORKERD_DIR:-"$default_dir"}
 mkdir -p "$runtime/state"
 runtime=$(cd "$runtime" && pwd)
-bun build "$repo/js/workerd/worker.js" --target=browser --external=kernel.wasm --external=cloudflare:sockets --outfile="$runtime/worker.js"
+if [ -n "${UNKERNEL_WORKERD_BUNDLE:-}" ]; then
+    cp "$UNKERNEL_WORKERD_BUNDLE" "$runtime/worker.js"
+else
+    bun build "$repo/js/workerd/worker.js" --target=browser --external=kernel.wasm --external=cloudflare:sockets --outfile="$runtime/worker.js"
+fi
 build="$repo/vendor/build"
 flavor=""
 [ "$UNKERNEL_WORKERD_CPUS" -le 1 ] || flavor=-mp
@@ -42,8 +54,8 @@ python3 "$repo/native/examples/workerd/runtime/images.py" "$images" "$runtime/im
 ln -sf "$repo/native/crates/api/src/monitor.sh" "$runtime/monitor.sh"
 ln -sf "$repo/native/crates/api/guest/herder-setup.sh" "$runtime/herder-setup.sh"
 ln -sf "$repo/native/crates/api/guest/herder-control" "$runtime/herder-control"
+if [ "$UNKERNEL_WORKERD_CPUS" -gt 1 ] || [ -n "$cluster_addr" ]; then set -- --experimental "$@"; fi
 if [ "$UNKERNEL_WORKERD_CPUS" -gt 1 ]; then
-    set -- --experimental "$@"
     sed '/name = "TOKEN"/a\
         (name = "CPU", unsafeEval = void),
 ' "$repo/native/examples/workerd/worker.capnp" > "$runtime/worker.capnp"
