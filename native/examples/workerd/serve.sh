@@ -22,6 +22,7 @@ else
 fi
 ln -sf "$repo/vendor/build/distro/alpine.erofs" "$runtime/alpine.erofs"
 if [ "$UNKERNEL_WORKERD_CPUS" -gt 1 ]; then
+    set -- --experimental "$@"
     sed '/name = "TOKEN"/a\
         (name = "CPU", unsafeEval = void),
 ' "$repo/native/examples/workerd/worker.capnp" > "$runtime/worker.capnp"
