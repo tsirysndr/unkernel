@@ -45,10 +45,10 @@ index dac2b647a6a01bb96278ce0871fa14f7e393de00..e1f66acae55eb4a5b7b5f63cf56730d7
  };
 diff --git a/src/workerd/api/unkernel-cpu.inc b/src/workerd/api/unkernel-cpu.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..a54df8ad4d20671704ff242b2cf2eddba84b3fcf
+index 0000000000000000000000000000000000000000..dc19a891ffd1a3455e897ef37e5dabc986e6a15c
 --- /dev/null
 +++ b/src/workerd/api/unkernel-cpu.inc
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,195 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +// Copyright (C) 2026 Tsiry Sandratraina
 +// Included by the self-hosted runtime's unsafe.c++ outside its namespaces.
@@ -60,6 +60,9 @@ index 0000000000000000000000000000000000000000..a54df8ad4d20671704ff242b2cf2eddb
 +#include <mutex>
 +#include <thread>
 +#include <vector>
++#ifdef __APPLE__
++#include <sys/random.h>
++#endif
 +#include <unistd.h>
 +#include <v8-value-serializer.h>
 +#include <v8-wasm.h>
