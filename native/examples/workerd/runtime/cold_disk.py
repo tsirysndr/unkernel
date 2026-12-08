@@ -103,11 +103,33 @@ def pack(base, source, output):
         hash=digest.hexdigest(), chunks=entries)))
 
 
+def pack_zbi(source, output):
+    output.mkdir(mode=0o700)
+    digest = hashlib.sha256()
+    chunks = []
+    size = 0
+    with source.open("rb") as disk:
+        while data := disk.read(1 << 20):
+            (output / str(len(chunks))).write_bytes(data)
+            digest.update(data)
+            size += len(data)
+            chunks.append(hashlib.sha256(data).hexdigest())
+    (output / "disk.json").write_text(json.dumps(dict(format="zbi", size=size,
+        hash=digest.hexdigest(), chunks=chunks)))
+
+
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("export", "pack"))
-    p.add_argument("--template", action="store_true", help="base is a gzip-compressed kwsparse template")
-    for field in ("base", "source", "output"):
-        p.add_argument(field, type=Path)
-    args = p.parse_args()
-    (export_raw if args.action == "export" else pack)(Base(args.base, args.template), args.source, args.output)
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for action in ("pack", "export", "pack-zbi"):
+        cmd = actions.add_parser(action)
+        if action != "pack-zbi":
+            cmd.add_argument("--template", action="store_true", help="base is a gzip-compressed kwsparse template")
+            cmd.add_argument("base", type=Path)
+        cmd.add_argument("source", type=Path)
+        cmd.add_argument("output", type=Path)
+    args = parser.parse_args()
+    if args.action == "pack-zbi":
+        pack_zbi(args.source, args.output)
+    else:
+        (export_raw if args.action == "export" else pack)(Base(args.base, args.template), args.source, args.output)

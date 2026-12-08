@@ -4,7 +4,7 @@ import kernelModule from "kernel.wasm";
 import { readKwsparse } from "../core/kwsparse.ts";
 import { bundledBoot } from "../core/kernel.ts";
 
-const hex = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
+export const sha256 = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
 const bad = message => new Response(message, { status: 409 });
 const hashPattern = /^[a-f0-9]{64}$/;
 
@@ -14,7 +14,7 @@ export async function restoreMachine(registry, owner, instance) {
 	const res = await registry.env.IMPORTS.fetch(path + "machine.json");
 	if (!res.ok) return new Response("no staged machine", { status: 404 });
 	const metadata = await res.arrayBuffer();
-	const transfer = await hex(metadata);
+	const transfer = await sha256(metadata);
 	const m = JSON.parse(new TextDecoder().decode(metadata));
 	const image = Object.hasOwn(registry.env.CATALOG, m.guest) && registry.env.CATALOG[m.guest];
 	if (!image || m.owner !== owner || m.instance !== instance || m.cpus !== registry.cpus ||
@@ -46,46 +46,69 @@ export async function importDisk(box, machine) {
 	const response = await box.env.IMPORTS.fetch(path + "disk.json");
 	if (!response.ok) return bad("missing disk manifest");
 	const bytes = await response.arrayBuffer();
-	if (await hex(bytes) !== machine.manifest) return bad("disk manifest changed");
+	if (await sha256(bytes) !== machine.manifest) return bad("disk manifest changed");
 	const disk = JSON.parse(new TextDecoder().decode(bytes));
 	const image = box.env.CATALOG[machine.guest];
-	if (!box.coldBase) {
-		if (image.system === "linux") {
-			const data = bundledBoot(kernelModule).datadisk;
-			box.coldBase = { digest: await hex(data), size: (await readKwsparse(data)).size };
-		} else {
-			if (image.system === "zircon") return bad("Zircon uses an ephemeral root");
-			const head = await box.env.IMAGES.fetch("http://images/" + image.path, { method: "HEAD" });
-			if (!head.ok) return bad("base image unavailable");
-			box.coldBase = { digest: image.digest, size: Number(head.headers.get("Content-Length")) };
-		}
-	}
-	const { digest: base, size } = box.coldBase;
-	if (disk.base !== base || disk.size !== size || !Number.isSafeInteger(disk.size) || disk.size <= 0 || disk.size % 4096 || !Array.isArray(disk.chunks))
-		return bad("disk base or size mismatch");
+	if (!Number.isSafeInteger(disk.size) || disk.size < 1 || !Array.isArray(disk.chunks))
+		return bad("invalid disk geometry");
 	sql.exec("CREATE TABLE IF NOT EXISTS cold_progress (slot INTEGER PRIMARY KEY, cursor INTEGER NOT NULL)");
 	sql.exec("INSERT OR IGNORE INTO cold_progress VALUES (1,0)");
-	sql.exec("CREATE TABLE IF NOT EXISTS disk_meta (id INTEGER PRIMARY KEY, base TEXT NOT NULL, bytes INTEGER NOT NULL, uid TEXT NOT NULL, gen INTEGER NOT NULL)");
-	sql.exec("INSERT OR IGNORE INTO disk_meta VALUES(1,?,?,?,0)", base, disk.size, crypto.randomUUID());
-	sql.exec("CREATE TABLE IF NOT EXISTS disk_blocks (block INTEGER PRIMARY KEY, data BLOB NOT NULL)");
 	const idx = sql.exec("SELECT cursor FROM cold_progress").one().cursor;
-	if (idx < disk.chunks.length) {
-		const r = await box.env.IMPORTS.fetch(path + idx);
-		if (!r.ok) return bad("disk chunk unavailable");
-		const buf = await r.arrayBuffer();
-		if (!buf.byteLength || buf.byteLength % 4100 || buf.byteLength > 256 * 4100 || await hex(buf) !== disk.chunks[idx])
-			return bad("invalid disk chunk");
-		const view = new DataView(buf);
-		store.transactionSync(() => {
-			if (sql.exec("SELECT cursor FROM cold_progress").one().cursor !== idx) return;
-			for (let off = 0; off < buf.byteLength; off += 4100) {
-				const block = view.getUint32(off, true);
-				if (block >= disk.size / 4096) throw Error("block exceeds disk size");
-				sql.exec("INSERT INTO disk_blocks VALUES(?,?)", block, buf.slice(off+4, off+4100));
+	if (image.system === "zircon") {
+		const chunkSize = 1024 * 1024;
+		if (disk.format !== "zbi" || !hashPattern.test(disk.hash) ||
+			disk.size > Number(box.env.MEMORY_MIB) * chunkSize || disk.chunks.length !== Math.ceil(disk.size / chunkSize))
+			return bad("invalid Zircon boot image");
+		sql.exec("CREATE TABLE IF NOT EXISTS cold_zbi (part INTEGER PRIMARY KEY, data BLOB NOT NULL)");
+		if (idx < disk.chunks.length) {
+			const r = await box.env.IMPORTS.fetch(path + idx);
+			if (!r.ok) return bad("boot image chunk unavailable");
+			const data = await r.arrayBuffer();
+			if (data.byteLength !== Math.min(chunkSize, disk.size - idx * chunkSize) || await sha256(data) !== disk.chunks[idx])
+				return bad("invalid boot image chunk");
+			store.transactionSync(() => {
+				if (sql.exec("SELECT cursor FROM cold_progress").one().cursor !== idx) return;
+				sql.exec("INSERT INTO cold_zbi VALUES(?,?)", idx, data);
+				sql.exec("UPDATE cold_progress SET cursor=?", idx + 1);
+			});
+			return Response.json({ cursor: idx + 1, total: disk.chunks.length });
+		}
+		await store.put("coldZbi", { bytes: disk.size, digest: disk.hash });
+	} else {
+		if (!box.coldBase) {
+			if (image.system === "linux") {
+				const data = bundledBoot(kernelModule).datadisk;
+				box.coldBase = { digest: await sha256(data), size: (await readKwsparse(data)).size };
+			} else {
+				const head = await box.env.IMAGES.fetch("http://images/" + image.path, { method: "HEAD" });
+				if (!head.ok) return bad("base image unavailable");
+				box.coldBase = { digest: image.digest, size: Number(head.headers.get("Content-Length")) };
 			}
-			sql.exec("UPDATE cold_progress SET cursor=?", idx+1);
-		});
-		return Response.json({ cursor: idx+1, total: disk.chunks.length });
+		}
+		const { digest: base, size } = box.coldBase;
+		if (disk.base !== base || disk.size !== size || disk.size % 4096)
+			return bad("disk base or size mismatch");
+		sql.exec("CREATE TABLE IF NOT EXISTS disk_meta (id INTEGER PRIMARY KEY, base TEXT NOT NULL, bytes INTEGER NOT NULL, uid TEXT NOT NULL, gen INTEGER NOT NULL)");
+		sql.exec("INSERT OR IGNORE INTO disk_meta VALUES(1,?,?,?,0)", base, disk.size, crypto.randomUUID());
+		sql.exec("CREATE TABLE IF NOT EXISTS disk_blocks (block INTEGER PRIMARY KEY, data BLOB NOT NULL)");
+		if (idx < disk.chunks.length) {
+			const r = await box.env.IMPORTS.fetch(path + idx);
+			if (!r.ok) return bad("disk chunk unavailable");
+			const buf = await r.arrayBuffer();
+			if (!buf.byteLength || buf.byteLength % 4100 || buf.byteLength > 256 * 4100 || await sha256(buf) !== disk.chunks[idx])
+				return bad("invalid disk chunk");
+			const view = new DataView(buf);
+			store.transactionSync(() => {
+				if (sql.exec("SELECT cursor FROM cold_progress").one().cursor !== idx) return;
+				for (let off = 0; off < buf.byteLength; off += 4100) {
+					const block = view.getUint32(off, true);
+					if (block >= disk.size / 4096) throw Error("block exceeds disk size");
+					sql.exec("INSERT INTO disk_blocks VALUES(?,?)", block, buf.slice(off+4, off+4100));
+				}
+				sql.exec("UPDATE cold_progress SET cursor=?", idx+1);
+			});
+			return Response.json({ cursor: idx+1, total: disk.chunks.length });
+		}
 	}
 	await store.put("diskBytes", disk.size);
 	await store.put("spec", {owner:machine.owner,instance:machine.instance,guest:machine.guest,seconds:machine.seconds,network:!!machine.network});

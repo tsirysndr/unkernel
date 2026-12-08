@@ -124,7 +124,7 @@ Match the gateway CPU count to the worker and supply a Linux bundle with its SMP
 
 A staged transfer preserves the SSH owner, public instance ID and sandbox name across runtimes. Stop the native guest and acquire its relocation export before reading its raw disk. Keep the source fenced until the destination has passed its shell and private network checks.
 
-Run `runtime/cold_disk.py pack --template BASE RAW DIRECTORY` for Linux. Use the compressed data disk template embedded in the destination kernel for `BASE`. For a writable BSD root, omit `--template` and supply the destination's immutable root image. The tool writes only the blocks that differ from the base.
+Run `runtime/cold_disk.py pack --template BASE RAW DIRECTORY` for Linux. Use the compressed data disk template embedded in the destination kernel for `BASE`. For a writable BSD root, omit `--template` and supply the destination's immutable root image. The tool writes only the blocks that differ from the base. For a private Zircon boot image, use `runtime/cold_disk.py pack-zbi ZBI DIRECTORY`. The worker preserves that image in the sandbox’s Durable Object and verifies its digest on boot.
 
 Stage the resulting directory under `$UNKERNEL_WORKERD_DIR/imports/OWNER/INSTANCE/`. Place a `machine.json` beside `disk.json` with the native owner, instance, guest, name, CPU count (`cpus`), RAM in MiB (`memory`), network flag, daily allowance (`seconds`), UTC day number (`day`), seconds already used (`used`), immutable guest image SHA-256 (`image`) and the SHA-256 of `disk.json` (`manifest`). Send an authenticated `POST /v1/cold-import/OWNER/INSTANCE` until the worker returns `{"ready":true}`. Retries resume from the last committed chunk. The imported instance starts on an explicit start or claim.
 
