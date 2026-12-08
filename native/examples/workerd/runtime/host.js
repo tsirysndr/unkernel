@@ -2,13 +2,14 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { availableParallelism } from "node:os";
 import { createReadStream } from "node:fs";
-import { rm, statfs, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { join, dirname } from "node:path";
 
-const exec = promisify(execFile);
+function exec(file, args, options) {
+	return new Promise((resolve, reject) => execFile(file, args, options, (error, stdout) => error ? reject(error) : resolve(stdout)));
+}
 async function indexImages(directory, destination, system) {
 	async function image(path) {
 		const hash = createHash("sha256");
@@ -41,14 +42,15 @@ async function indexImages(directory, destination, system) {
 async function resources(dir) {
 	let memory;
 	if (process.platform === "darwin") {
-		const {stdout} = await exec("/usr/bin/vm_stat", {timeout:3000});
+		const stdout = await exec("/usr/bin/vm_stat", [], {timeout:3000});
 		const page = Number(stdout.match(/page size of (\d+) bytes/)[1]);
 		memory = page * [...stdout.matchAll(/^Pages (?:free|inactive|speculative):\s+(\d+)/gm)].reduce((n, m) => n + Number(m[1]), 0);
 	} else {
 		memory = Number((await Bun.file("/proc/meminfo").text()).match(/^MemAvailable:\s+(\d+)/m)[1]) * 1024;
 	}
-	const disk = await statfs(dir);
-	return {cpus: availableParallelism(), memory_bytes: memory, disk_bytes: disk.bavail * disk.bsize};
+	const stdout = await exec("df", ["-Pk", dir], {timeout:3000, env:{...process.env, LC_ALL:"C"}});
+	const diskBytes = Number(stdout.trimEnd().split("\n").at(-1).match(/\s(\d+)\s+\d+%\s/)[1]) * 1024;
+	return {cpus: availableParallelism(), memory_bytes: memory, disk_bytes: diskBytes};
 }
 
 const [mode, ...args] = process.argv.slice(2);
@@ -61,7 +63,7 @@ else if (mode === "resources" || mode === "enroll") {
 			if (req.method === "GET" && mode === "resources" && path === "/resources") return Response.json(await resources(directory));
 			const ids = /^\/([a-f0-9]{64})\/([a-f0-9]{64})$/.exec(path);
 			if (req.method === "GET" && mode === "enroll" && ids) {
-				const {stdout} = await exec("ssh", ["-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","--",process.env.UNKERNEL_WORKERD_ENROLL_SSH,"enroll",ids[1],ids[2]], {timeout:20000});
+				const stdout = await exec("ssh", ["-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","--",process.env.UNKERNEL_WORKERD_ENROLL_SSH,"enroll",ids[1],ids[2]], {timeout:20000});
 				return Response.json(JSON.parse(stdout));
 			}
 			return new Response(null, {status:404});
