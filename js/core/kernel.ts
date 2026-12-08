@@ -135,6 +135,10 @@ export interface KernelStats {
 }
 
 export interface KernelConfig {
+	/** Use host timers for shared-memory waits when native waitAsync callbacks lack the host I/O context. */
+	pollSharedMemory?: boolean;
+	/** Host monotonic time in the performance.now() time base, optionally mirrored to CPU threads. */
+	monotonicNow?: () => number;
 	/** Compiled vmlinux (wasm64) or vmlinux32.wasm (lowered), or a bundle of either. */
 	module: WebAssembly.Module;
 	/** Memory type to import; default: moduleIsMemory64(module). */
@@ -619,9 +623,19 @@ export class Kernel {
 	 * changes from 0 (an IPI: the sender notifies). Calls `done` once that
 	 * happens, at once if it already did, or after `timeoutMs`.
 	 */
-	watchIrqWord(done: () => void, timeoutMs: number): void {
+	watchIrqWord(done: () => void, timeoutMs: number): (() => void) | undefined {
 		if (!this.secondaries.length || this.irqAddr === undefined) return;
-		const r = Atomics.waitAsync(new Int32Array(this.memory.buffer), this.irqAddr >> 2, 0, timeoutMs);
+		const words = new Int32Array(this.memory.buffer);
+		const index = this.irqAddr >> 2;
+		if (this.opts.pollSharedMemory) {
+			if (Atomics.load(words, index)) {
+				queueMicrotask(done);
+				return;
+			}
+			const timer = setInterval(() => { if (Atomics.load(words, index)) done(); }, 4);
+			return () => clearInterval(timer);
+		}
+		const r = Atomics.waitAsync(words, index, 0, timeoutMs);
 		if (r.async) void r.value.then(done);
 		else if (r.value === "not-equal") queueMicrotask(done);
 	}
@@ -795,7 +809,7 @@ export class Kernel {
 			},
 			awake: () => {},
 		};
-		reader.start();
+		reader.start(this.opts.pollSharedMemory);
 	}
 
 	/** A batch this host took out of the ring (or one another CPU posted, "out"): in order. */

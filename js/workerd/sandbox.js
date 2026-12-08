@@ -9,7 +9,7 @@ import { openSqliteDisk } from "./disk.ts";
 import { VsockHost } from "../core/vsock.ts";
 import { watchDefaultUser } from "../core/tty.ts";
 import { forkSandbox, importCheckpoint, readCheckpoint } from "./branch.js";
-import { spawnCpu } from "./cpu.js";
+import { spawnCpu, workerdClock } from "./cpu.js";
 import { guestNetwork } from "./network.js";
 import { rexSocket } from "./rex.js";
 
@@ -23,7 +23,7 @@ export class Sandbox {
 		this.run = Date.now();
 	}
 	async start() {
-		const { datadisk } = bundledBoot(kernelModule);
+		const { datadisk, cmdline } = bundledBoot(kernelModule);
 		const base = SparseBase.fromKwsparse(await readKwsparse(datadisk));
 		base.identity = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", datadisk)), b => b.toString(16).padStart(2, "0")).join("");
 		const disk = await openSqliteDisk(this.ctx.storage, base);
@@ -36,8 +36,14 @@ export class Sandbox {
 		watchDefaultUser(this.host, console.error);
 		const spec = await this.ctx.storage.get("spec");
 		this.net = spec.network ? await guestNetwork(this, spec) : undefined;
-		this.kernel = new Kernel({ net: this.net, module: kernelModule, restore, vsock: true,
-			onVsockPacket: packet => this.host.receive(packet), onVsockInit: (cid, max) => this.host.deviceReady(cid, max), cpus: Number(this.env.CPUS), spawnCpu: this.env.CPU && (init => spawnCpu(this.env.CPU, init)), memoryMiB: Number(this.env.MEMORY_MIB),
+		// workerd forbids blocking Atomics.wait on the service isolate. Use the
+		// kernel's spinning lock path and keep idle waits on the host event loop.
+		const cpus = Number(this.env.CPUS);
+		const clock = cpus > 1 ? workerdClock() : undefined;
+		this.kernel = new Kernel({ pollSharedMemory: cpus > 1, monotonicNow: clock?.now,
+			cmdline: cpus > 1 ? [cmdline, "kw_spin_us=0"].filter(Boolean).join(" ") : cmdline,
+			net: this.net, module: kernelModule, restore, vsock: true,
+			onVsockPacket: packet => this.host.receive(packet), onVsockInit: (cid, max) => this.host.deviceReady(cid, max), cpus, spawnCpu: this.env.CPU && (init => spawnCpu(this.env.CPU, init, clock)), memoryMiB: Number(this.env.MEMORY_MIB),
 			onStage: stage => { if (stage === "start" && restore) this.ctx.storage.sql.exec("DROP TABLE IF EXISTS checkpoint"); },
 			disks: [root, disk], jit: false, write: bytes => {
 				this.offset += bytes.length;

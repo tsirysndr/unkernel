@@ -339,8 +339,8 @@ export class ConsoleRingReader {
 	}
 
 	/** Start the loop. */
-	start(): void {
-		this.#loop();
+	start(poll = false): void {
+		this.#loop(poll);
 	}
 
 	/** Stop the loop (after a last take()). */
@@ -350,7 +350,7 @@ export class ConsoleRingReader {
 		this.ring.kick();
 	}
 
-	#loop(): void {
+	#loop(poll: boolean): void {
 		if (this.#stopped || this.#armed) return;
 		const got = this.take();
 		const mode = got ? 2 : 1;
@@ -359,17 +359,17 @@ export class ConsoleRingReader {
 		Atomics.store(c, WAITING, mode);
 		if (mode === 1 && this.ring.committedAtTail()) {
 			Atomics.store(c, WAITING, 0);
-			queueMicrotask(() => this.#loop());
+			queueMicrotask(() => this.#loop(poll));
 			return;
 		}
 		const again = () => {
 			this.#armed = false;
 			Atomics.compareExchange(c, WAITING, mode, 0);
-			this.#loop();
+			this.#loop(poll);
 		};
 		this.#armed = true;
 		const wait = (Atomics as { waitAsync?: typeof Atomics.waitAsync }).waitAsync;
-		if (typeof wait === "function") {
+		if (!poll && typeof wait === "function") {
 			const r = wait(c, WAITING, mode, mode === 2 ? LAZY_MS : 60000);
 			if (r.async) void r.value.then(again);
 			else queueMicrotask(again);
