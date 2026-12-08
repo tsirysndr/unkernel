@@ -44,6 +44,29 @@ ssh -p 2222 alpine@127.0.0.1
 
 For a separate coordinator, bind the worker on a private encrypted network with `serve.sh --socket-addr=api=PRIVATE_IP:7781`. Set `UNKERNEL_WORKER_TOKEN` on the coordinator to this worker's API token. Use the coordinator's existing gateway config and run `unkernel-gateway join --config PATH http://PRIVATE_IP:7781`. Every gateway that handles the profile needs a route to this address. The worker accepts installed profiles that match its configured CPU count and memory size. Set the gateway profile to `network = true` to enable the guest network.
 
+## S3-backed failover for a compatible group of workers
+
+The experimental workerd cluster can recover a sandbox's committed SQLite state on a second host. Each member needs the same kernel, image contents, profile settings, API token and worker JavaScript bundle. Build the bundle once and distribute it to the members. Keep each member's state directory on its own persistent local disk.
+
+```sh
+bun build js/workerd/worker.js --target=browser --external=kernel.wasm --external=cloudflare:sockets --outfile=/tmp/unkernel-worker.js
+export UNKERNEL_WORKERD_BUNDLE=/tmp/unkernel-worker.js
+export WORKERD_CLUSTER_BUCKET=s3://your-bucket/unkernel-pilot
+export WORKERD_CLUSTER_KEY_FILE=/run/secrets/unkernel-cluster-key
+export AWS_REGION=us-east-1
+export AWS_CREDENTIALS_FILE=/run/secrets/unkernel-s3-credentials
+export UNKERNEL_WORKERD_CLUSTER_ADDR=100.64.0.10:7000
+native/examples/workerd/serve.sh --socket-addr=api=100.64.0.10:7781
+```
+
+Use each member's Tailscale address for both listeners. Generate one shared 32-byte key with `openssl rand -hex 32`. The AWS credentials file takes `AWS_ACCESS_KEY_ID=...` and `AWS_SECRET_ACCESS_KEY=...` lines. Set `AWS_ENDPOINT_URL` for a compatible object store. Use an independent bucket or prefix and a fresh cluster state directory. Existing standalone sandboxes require explicit migration. The default cluster directory has a `-cluster` suffix.
+
+Register one stable API address for the group with the Unkernel coordinator. Route that address to healthy members using the cluster listener's `/ready` endpoint. The registry and slot limit are shared across the group. Allow enough capacity on the surviving member to run its guests after a failure. Keep privately owned BYOC workers in separate trust domains.
+
+After a crash, SSH can cold-boot the same instance on a surviving host and recover flushed guest files. Open connections and uncheckpointed guest RAM are lost. The shared object store must remain reachable when a compute host fails. [workerd cluster guide](https://workerd.dev/docs/cluster/)
+
+On 2026-12-08 a one-vCPU Debian pilot used Linux and macOS workers over Tailscale with a dedicated MinIO bucket. After SIGKILL of the Linux worker and redirection of the test gateway to macOS, the same instance ID was available at 21.3 seconds. SSH read the synced file at 29.7 seconds and Rex listed sessions at 33.3 seconds. A Rex terminal command also verified the file. Five file writes with `dd conv=fsync` took 45–55 ms each, including command overhead. The object store stayed online during the test.
+
 ## Guest profiles
 
 The Linux worker discovers Alpine, Debian, NixOS, Ubuntu, Fedora, Alma, Rocky, Arch, Gentoo, openSUSE and Slackware images in `vendor/build/distro`. Debian tool images use the gateway usernames `codex`, `claude`, `opencode`, `kiro`, `hermes` and `openclaw`. Supply `NAME.erofs` or `profiles/NAME.erofs`. Only installed images pass admission. Set `UNKERNEL_WORKERD_IMAGES` to use a different image directory.
