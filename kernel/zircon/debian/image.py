@@ -146,6 +146,10 @@ def debian_package(files, rootfs, additions, busybox, tools):
     ids["usr/lib/starnix-console-login"] = inode
     nodes[inode] = (1, b"", 0o100755, 0, 0)
     contents[f"data/system/{inode}"] = add_blob(files, (HERE / "console-login.pl").read_bytes())
+    inode = len(nodes) + 2
+    ids["usr/lib/unkernel-monitor.sh"] = inode
+    nodes[inode] = (1, b"", 0o100444, 0, 0)
+    contents[f"data/system/{inode}"] = add_blob(files, (HERE.parents[2] / "native/crates/api/src/monitor.sh").read_bytes())
     # Debian is the passwordless local console administrator.
     inode = len(nodes) + 2
     ids["etc/sudoers.d/console"] = inode
