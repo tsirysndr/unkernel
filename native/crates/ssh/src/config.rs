@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 use std::{collections::HashMap, net::SocketAddr, num::NonZeroU32, path::PathBuf};
 
+pub(super) type WorkerCpus = HashMap<String, NonZeroU32>;
 pub(super) type WorkerMemory = HashMap<String, HashMap<String, NonZeroU32>>;
 
 use anyhow::{Context, Result, ensure};
@@ -61,6 +62,9 @@ struct Settings {
     /// Allow a registered worker for an OS (repeat to allow additional workers).
     #[arg(long, value_name = "GUEST=WORKER_ID")]
     guest_worker: Vec<String>,
+    /// CPU count for workers that serve a fixed SMP kernel configuration.
+    #[arg(skip)]
+    worker_cpus: WorkerCpus,
     /// Per-worker memory defaults by guest profile, configured in TOML.
     #[arg(skip)]
     worker_memory_mib: WorkerMemory,
@@ -133,6 +137,7 @@ struct Settings {
 }
 
 pub(super) struct Gateway {
+    pub worker_cpus: WorkerCpus,
     pub worker_memory_mib: WorkerMemory,
     pub guest_username: bool,
     pub admin_listen: Option<SocketAddr>,
@@ -302,6 +307,14 @@ impl Options {
             file.worker_memory_mib.is_empty() || coordinator.is_none(),
             "configure worker-memory-mib on the coordinator host"
         );
+        ensure!(
+            file.worker_cpus.is_empty() || coordinator.is_none(),
+            "configure worker-cpus on the coordinator host"
+        );
+        for (identity, cpus) in &file.worker_cpus {
+            validate_identity(identity)?;
+            ensure!(cpus.get() <= 64, "worker-cpus exceeds 64 CPUs");
+        }
         for (identity, guests) in &file.worker_memory_mib {
             validate_identity(identity)?;
             for guest in guests.keys() {
@@ -309,6 +322,7 @@ impl Options {
             }
         }
         Ok(Gateway {
+            worker_cpus: file.worker_cpus,
             worker_memory_mib: file.worker_memory_mib,
             guest_username,
             guest_workers,

@@ -129,6 +129,9 @@ impl Join {
 impl Backend {
     pub(super) fn quota_for_worker(&self, identity: &str) -> serde_json::Value {
         let mut quota = self.quota.clone();
+        if let Some(cpus) = self.worker_cpus.get(identity) {
+            quota["cpus"] = serde_json::json!(cpus.get());
+        }
         if let Some(guest) = quota["guest"].as_str()
             && let Some(memory) = self
                 .worker_memory_mib
