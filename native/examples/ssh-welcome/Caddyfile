@@ -41,21 +41,22 @@ ssh.tsiry-sandratraina.com {
 		file_server
 	}
 	@privateWorkerAgent {
-		path /agent.py /v1/workspaces/private-worker/agent.py
+		path /agent.sh /agent.py /v1/workspaces/private-worker/agent.sh /v1/workspaces/private-worker/agent.py
 		file {
 			root /usr/local/share/unkernel-private-worker
-			try_files /agent.py
+			try_files /agent.sh
 		}
 	}
 	handle @privateWorkerAgent {
 		root * /usr/local/share/unkernel-private-worker
-		rewrite * /agent.py
+		rewrite * /agent.sh
 		header Content-Type text/plain
 		header Cache-Control no-cache
 		header X-Content-Type-Options nosniff
 		file_server
 	}
-	rewrite /agent.py /v1/workspaces/private-worker/agent.py
+	rewrite /agent.sh /v1/workspaces/private-worker/agent.sh
+	rewrite /agent.py /v1/workspaces/private-worker/agent.sh
 	@cluster path /cluster /ui/* /favicon.svg /v1/admin/* /v1/workspaces/*
 	reverse_proxy @cluster 127.0.0.1:7783 {
 		flush_interval -1
