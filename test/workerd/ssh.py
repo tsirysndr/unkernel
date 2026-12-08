@@ -76,10 +76,11 @@ def main():
         temp = Path(directory)
         api, ssh_port = port(), port()
         origin = f"http://127.0.0.1:{api}"
+        cpus = int(os.environ.get("UNKERNEL_WORKERD_CPUS", "1"))
         config = temp / "gateway.toml"
         config.write_text(f'listen = "127.0.0.1:{ssh_port}"\napi = "{origin}"\n'
                           f'host-key = "{temp}/host"\ngateway-database = "{temp}/gateway.sqlite"\n'
-                          'guest = "alpine"\ncpus = 1\nnetwork = false\nmemory-mib = 512\n')
+                          f'guest = "alpine"\ncpus = {cpus}\nnetwork = false\nmemory-mib = 512\n')
         env = {**os.environ, "UNKERNEL_API_TOKEN": secrets.token_hex(32), "UNKERNEL_WORKERD_DIR": directory}
         keys = [temp / "owner", temp / "neighbor"]
         for key in keys:
@@ -96,6 +97,9 @@ def main():
         subprocess.run([GATEWAY, "join", "--config", config, origin], env=env, check=True)
         gateway = services.enter_context(process([GATEWAY, "ssh-server", "--config", config], env=env))
         ready(ssh_port, gateway)
+        if cpus > 1:
+            shell(keys[0], ssh_port, 'printf "online-%s/%s\\n" "$(cat /sys/devices/system/cpu/online)" "$(nproc)"',
+                  f"online-0-{cpus - 1}/{cpus}\r\n".encode())
         shell(keys[0], ssh_port, "echo disk-''marker > ~/state-check; sync; cat ~/state-check", b"\rdisk-marker\r\n")
         shell(keys[1], ssh_port, "test ! -e ~/state-check && echo separate-''disk", b"\rseparate-disk\r\n")
         worker.kill()
