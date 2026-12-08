@@ -1,0 +1,71 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (C) 2026 Tsiry Sandratraina -->
+# Run Alpine inside self-hosted workerd
+
+The existing Unkernel SSH gateway authenticates the user's key. The coordinator assigns its owner ID to a worker. On this backend, a Durable Object runs the Linux WebAssembly kernel in V8 and streams the serial console over a WebSocket. A second Durable Object stores the worker identity and owner-to-machine mapping. Reconnecting with the same SSH key returns to the same console.
+
+## Start a local worker and gateway
+
+From the repository root, prepare the Linux kernel bundle at `vendor/build/bundle/unkernel.wasm` and the Alpine EROFS image at `vendor/build/distro/alpine.erofs`. The bundle must include its initramfs and sparse data disk template. The launcher links the two existing files into its runtime directory. It requires Bun and workerd. The integration test used workerd 1.20261207.1.
+
+```sh
+cargo build --release -p unkernel-ssh --bin unkernel-gateway
+umask 077
+mkdir -p vendor/build/workerd
+openssl rand -hex 32 > vendor/build/workerd/api-token
+export UNKERNEL_API_TOKEN="$(cat vendor/build/workerd/api-token)"
+npm exec --yes --package=workerd@1.20261207.1 -- native/examples/workerd/serve.sh
+```
+
+Generate the token once. In a second terminal, use the same token and create a dedicated gateway configuration. Keep the gateway database, host key, and workerd state directory across restarts.
+
+```sh
+export UNKERNEL_API_TOKEN="$(cat vendor/build/workerd/api-token)"
+cat > vendor/build/workerd/gateway.toml <<'TOML'
+listen = "127.0.0.1:2222"
+api = "http://127.0.0.1:7781"
+guest = "alpine"
+cpus = 1
+memory-mib = 512
+network = false
+host-key = "ssh_host_ed25519_key"
+gateway-database = "gateway.sqlite3"
+TOML
+target/release/unkernel-gateway join --config vendor/build/workerd/gateway.toml http://127.0.0.1:7781
+target/release/unkernel-gateway ssh-server --config vendor/build/workerd/gateway.toml
+```
+
+Connect from a third terminal.
+
+```sh
+ssh -p 2222 alpine@127.0.0.1
+```
+
+For a separate coordinator, bind the worker on a private encrypted network with `serve.sh --socket-addr=api=PRIVATE_IP:7781`. Set `UNKERNEL_WORKER_TOKEN` on the coordinator to this worker's API token. Use the coordinator's existing gateway config and run `unkernel-gateway join --config PATH http://PRIVATE_IP:7781`. Every gateway that handles the profile needs a route to this address. The worker admits the Alpine profile with networking disabled, one CPU and the configured memory size.
+
+## Memory and storage
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `UNKERNEL_WORKERD_MEMORY_MIB` | 512 | RAM allocated per kernel. Match the gateway's `memory-mib` to this value. |
+| `UNKERNEL_WORKERD_SLOTS` | 2 | Maximum registered sandboxes on the worker. Allow host RAM for all guest allocations, V8, images and filesystem caches. |
+| `UNKERNEL_WORKERD_DIR` | `vendor/build/workerd` | Runtime files and durable state. Choose a persistent local filesystem. |
+
+The verified 512 MiB configuration uses the stock self-hosted binary. The guest sees slightly less usable memory after kernel reservations. Other sizes depend on the kernel and available host memory.
+
+The Alpine base image is shared and read-only. Each guest's ext4 data disk stores its changed 4 KiB blocks in its own SQLite database under `state/`. Guest flushes commit the changed blocks. Run `sync` before deliberately interrupting the worker. A process restart cold-boots the kernel on the next SSH claim. Committed files and worker identity survive. In-memory shells and running commands end. Keep the entire state directory together with its matching assets when moving or backing up a stopped worker. A different data disk template is rejected on mount.
+
+## Scope and verification
+
+This backend currently serves one serial console per sandbox. Simultaneous connections to the same sandbox share it. A separate SSH key receives a separate sandbox. The backend implements coordinator admission, SSH claims, daily wall-clock leases, boot logs and interactive terminals. Daily allowance starts at first claim and includes elapsed time during a worker outage. Slots count registered disks. The worker has no management endpoint to delete or relocate them yet.
+
+Guest networking, Rex transport, multiple guest CPUs, branching, and dashboard lifecycle actions require additional backend support. The guest CPU uses the decoded interpreter with its dynamic JIT disabled. For untrusted multi-tenant workloads, place the runtime inside an independently isolated host environment. [Cloudflare's workerd security guidance](https://github.com/cloudflare/workerd#security)
+
+With Bun, workerd, Python 3, OpenSSH, the gateway binary, and the boot assets available, run the checks from the repository root.
+
+```sh
+npm exec --yes --package=workerd@1.20261207.1 -- sh test/workerd/disk.sh
+npm exec --yes --package=workerd@1.20261207.1 -- python3 test/workerd/ssh.py
+```
+
+The SSH check creates temporary keys, registers a worker with a local coordinator, writes and syncs a file through SSH, checks a second key's filesystem, kills workerd, and reads the saved file through SSH after restarting the process.

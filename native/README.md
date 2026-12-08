@@ -406,7 +406,9 @@ coordinator minimizes assigned guests divided by weight. Rejoining without
 
 ### Multiple workers and SSH gateways
 
-Each worker runs `unkernel serve` with its own machine database, guest images
+The [self-hosted workerd backend](examples/workerd/README.md) runs Alpine inside a Durable Object with a SQLite-backed disk.
+
+Each native worker runs `unkernel serve` with its own machine database, guest images
 and disks. The SSH coordinator owns the gateway SQLite database. It stores
 worker identities, API credentials, SSH key placements, events and rate limits.
 Additional SSH gateways contact the coordinator over HTTP and connect directly
