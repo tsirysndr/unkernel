@@ -1,12 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <!-- Copyright (C) 2026 Tsiry Sandratraina -->
-# Run Alpine inside self-hosted workerd
+# Run Unkernel sandboxes inside self-hosted workerd
 
-The existing Unkernel SSH gateway authenticates the user's key. The coordinator assigns its owner ID to a worker. On this backend, a Durable Object runs the Linux WebAssembly kernel in V8 and streams the serial console over a WebSocket. A second Durable Object stores the worker identity and owner-to-machine mapping. Reconnecting with the same SSH key returns to the same console.
+The existing Unkernel SSH gateway authenticates the user's key. The coordinator assigns its owner ID to a worker. On this backend, a Durable Object runs the selected WebAssembly kernel in V8 and opens guest terminals over WebSockets. A second Durable Object stores the worker identity and owner-to-machine mapping. Reconnecting with the same SSH key returns to the same sandbox.
 
 ## Start a local worker and gateway
 
-From the repository root, prepare the Linux kernel bundle at `vendor/build/bundle/unkernel.wasm` and the Alpine EROFS image at `vendor/build/distro/alpine.erofs`. The bundle must include its initramfs and sparse data disk template. The launcher links the two existing files into its runtime directory. It requires Bun and workerd. The integration test used workerd 1.20261207.1.
+From the repository root, prepare the Linux kernel bundle at `vendor/build/bundle/unkernel.wasm` and the Alpine EROFS image at `vendor/build/distro/alpine.erofs`. The bundle must include its initramfs and sparse data disk template. The launcher indexes installed profiles and reads immutable guest images from a read-only disk binding. It requires Bun, Python 3 and workerd. The integration test used workerd 1.20261207.1.
 
 ```sh
 cargo build --release -p unkernel-ssh --bin unkernel-gateway
@@ -25,6 +25,7 @@ cat > vendor/build/workerd/gateway.toml <<'TOML'
 listen = "127.0.0.1:2222"
 api = "http://127.0.0.1:7781"
 guest = "alpine"
+guest-username = true
 cpus = 1
 memory-mib = 512
 network = false
@@ -41,25 +42,37 @@ Connect from a third terminal.
 ssh -p 2222 alpine@127.0.0.1
 ```
 
-For a separate coordinator, bind the worker on a private encrypted network with `serve.sh --socket-addr=api=PRIVATE_IP:7781`. Set `UNKERNEL_WORKER_TOKEN` on the coordinator to this worker's API token. Use the coordinator's existing gateway config and run `unkernel-gateway join --config PATH http://PRIVATE_IP:7781`. Every gateway that handles the profile needs a route to this address. The worker accepts Alpine profiles that match its configured CPU count and memory size. Set the gateway profile to `network = true` to enable the guest network.
+For a separate coordinator, bind the worker on a private encrypted network with `serve.sh --socket-addr=api=PRIVATE_IP:7781`. Set `UNKERNEL_WORKER_TOKEN` on the coordinator to this worker's API token. Use the coordinator's existing gateway config and run `unkernel-gateway join --config PATH http://PRIVATE_IP:7781`. Every gateway that handles the profile needs a route to this address. The worker accepts installed profiles that match its configured CPU count and memory size. Set the gateway profile to `network = true` to enable the guest network.
+
+## Guest profiles
+
+The Linux worker discovers Alpine, Debian, NixOS, Ubuntu, Fedora, Alma, Rocky, Arch, Gentoo, openSUSE and Slackware images in `vendor/build/distro`. Debian tool images use the gateway usernames `codex`, `claude`, `opencode`, `kiro`, `hermes` and `openclaw`. Supply `NAME.erofs` or `profiles/NAME.erofs`. Only installed images pass admission. Set `UNKERNEL_WORKERD_IMAGES` to use a different image directory.
+
+For another kernel, launch a separate worker on its own private address or port and register it with the coordinator. Each kernel family has a separate default state directory. Keep this directory stable across restarts.
+
+```sh
+UNKERNEL_WORKERD_OS=freebsd native/examples/workerd/serve.sh --socket-addr=api=127.0.0.1:7782
+```
+
+FreeBSD, NetBSD and OpenBSD use the respective built kernel and root image under `vendor/build/OS`. XNU uses the host-supplied APFS image, UUID and kext bundle under `vendor/build/xnu`. Zircon uses `vendor/build/zircon/debian.zbi` as the Starnix boot image. Use the same memory allocation in the gateway profile and worker. XNU defaults to 2048 MiB and Zircon to 1920 MiB.
 
 ## Memory and storage
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `UNKERNEL_WORKERD_MEMORY_MIB` | 512 | RAM allocated per kernel. Match the gateway's `memory-mib` to this value. |
+| `UNKERNEL_WORKERD_MEMORY_MIB` | 512 on Linux and BSD | RAM allocated per kernel. Match the gateway's `memory-mib` to this value. |
 | `UNKERNEL_WORKERD_SLOTS` | 2 | Maximum registered sandboxes on the worker. Allow host RAM for all guest allocations, V8, images and filesystem caches. |
 | `UNKERNEL_WORKERD_DIR` | `vendor/build/workerd` | Runtime files and durable state. Choose a persistent local filesystem. |
 
 The verified 512 MiB configuration uses the stock self-hosted binary. The guest sees slightly less usable memory after kernel reservations. Other sizes depend on the kernel and available host memory.
 
-The Alpine base image is shared and read-only. Each guest's ext4 data disk stores its changed 4 KiB blocks in its own SQLite database under `state/`. Guest flushes commit the changed blocks. Run `sync` before deliberately interrupting the worker. A process restart cold-boots the kernel on the next SSH claim. Committed files and worker identity survive. In-memory shells and running commands end. Keep the entire state directory together with its matching assets when moving or backing up a stopped worker. A different data disk template is rejected on mount.
+The Linux distro image is shared and read-only. Linux data disks and writable BSD and XNU roots store their changed 4 KiB blocks in a per-sandbox SQLite database under `state/`. Guest flushes commit the changed blocks. Run `sync` before deliberately interrupting the worker. A process restart cold-boots the kernel on the next SSH claim. Committed files and worker identity survive. In-memory shells and running commands end. Keep the entire state directory together with its matching assets when moving or backing up a stopped worker. A different data disk template is rejected on mount.
 
 ## Scope and verification
 
-This backend currently serves one serial console per sandbox. Simultaneous connections to the same sandbox share it. A separate SSH key receives a separate sandbox. The backend implements coordinator admission, SSH claims, daily wall-clock leases, boot logs and interactive terminals. Daily allowance starts at first claim and includes elapsed time during a worker outage. Slots count allocated sandbox instances. The dashboard can start, stop, restart, branch and delete instances. A live branch copies the running kernel checkpoint and the changed disk blocks into a separate Durable Object. Deleting the branch removes both.
+Linux and BSD-family guests open an independent PTY for each terminal tab. Zircon uses its shared serial console and an ephemeral Starnix filesystem. Rebuild its Debian ZBI to include the guest monitor helper. The workspace monitor streams guest samples over SSE. The host capacity endpoint reports available worker resources to the dashboard. A separate SSH key receives a separate sandbox. The backend implements coordinator admission, SSH claims, daily wall-clock leases, boot logs and interactive terminals. Daily allowance starts at first claim and includes elapsed time during a worker outage. Slots count allocated sandbox instances. The dashboard can start, stop, restart, delete instances and branch kernels that expose checkpoint support. A live branch copies the running kernel checkpoint and the changed disk blocks into a separate Durable Object. Deleting the branch removes both.
 
-Rex uses the Alpine image’s installed server through the guest vsock device. To enable managed networking, set `UNKERNEL_WORKERD_ENROLL_SSH` to the SSH alias for the gateway enrollment helper. Configure its existing forced-command key and known host key on the worker. The helper registers each sandbox with Headscale and the guest receives a private address and DNS name. The guest CPU uses the decoded interpreter with its dynamic JIT disabled. For untrusted multi-tenant workloads, place the runtime inside an independently isolated host environment. [Cloudflare's workerd security guidance](https://github.com/cloudflare/workerd#security)
+Rex uses the installed guest server through vsock on Linux, FreeBSD, XNU and Zircon. OpenBSD and NetBSD are SSH-only. Linux guests with Herder installed can enroll through the dashboard and use SSH loopback forwarding. To enable managed networking, set `UNKERNEL_WORKERD_ENROLL_SSH` to the SSH alias for the gateway enrollment helper. Configure its existing forced-command key and known host key on the worker. The helper registers each sandbox with Headscale and the guest receives a private address and DNS name. The guest CPU uses the decoded interpreter with its dynamic JIT disabled. For untrusted multi-tenant workloads, place the runtime inside an independently isolated host environment. [Cloudflare's workerd security guidance](https://github.com/cloudflare/workerd#security)
 
 With Bun, workerd, Python 3, OpenSSH, the gateway binary, and the boot assets available, run the checks from the repository root.
 

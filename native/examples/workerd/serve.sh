@@ -2,25 +2,46 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 set -eu
+umask 077
+os=${UNKERNEL_WORKERD_OS:-linux}
 : "${UNKERNEL_API_TOKEN:?set a private worker token}"
-export UNKERNEL_WORKERD_MEMORY_MIB=${UNKERNEL_WORKERD_MEMORY_MIB:-512}
+case "$os" in xnu) memory=2048 ;; zircon) memory=1920 ;; *) memory=512 ;; esac
+export UNKERNEL_WORKERD_MEMORY_MIB=${UNKERNEL_WORKERD_MEMORY_MIB:-$memory}
 export UNKERNEL_WORKERD_SLOTS=${UNKERNEL_WORKERD_SLOTS:-2}
 export UNKERNEL_WORKERD_CPUS=${UNKERNEL_WORKERD_CPUS:-1}
 export UNKERNEL_WORKERD_MANAGED=0
 if [ -n "${UNKERNEL_WORKERD_ENROLL_SSH:-}${UNKERNEL_WORKERD_ENROLL_SOCKET:-}" ]; then export UNKERNEL_WORKERD_MANAGED=1; fi
 export UNKERNEL_WORKERD_NETWORK=${UNKERNEL_WORKERD_NETWORK:-1}
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
-runtime=${UNKERNEL_WORKERD_DIR:-"$repo/vendor/build/workerd"}
+default_dir="$repo/vendor/build/workerd"
+[ "$os" = linux ] || default_dir="$default_dir-$os"
+runtime=${UNKERNEL_WORKERD_DIR:-"$default_dir"}
 mkdir -p "$runtime/state"
+runtime=$(cd "$runtime" && pwd)
 bun build "$repo/js/workerd/worker.js" --target=browser --external=kernel.wasm --external=cloudflare:sockets --outfile="$runtime/worker.js"
-bundle=${UNKERNEL_WORKERD_KERNEL:-"$repo/vendor/build/bundle/unkernel.wasm"}
-if [ "$UNKERNEL_WORKERD_CPUS" -gt 1 ]; then
+build="$repo/vendor/build"
+flavor=""
+[ "$UNKERNEL_WORKERD_CPUS" -le 1 ] || flavor=-mp
+case "$os" in
+    linux) kernel="$build/bundle/unkernel.wasm"; image_dir="$build/distro" ;;
+    freebsd|openbsd|netbsd) kernel="$build/$os/$os${flavor}32.wasm"; image_dir="$build/$os" ;;
+    xnu) kernel="$build/xnu/obj${flavor:+-smp}/RELEASE_ARM64_WASM/kernel.wasm"; image_dir="$build/xnu" ;;
+    zircon) kernel="$build/zircon/zircon${flavor:+-smp}.wasm"; image_dir="$build/zircon" ;;
+    *) echo "Unknown workerd OS: $os" >&2; exit 1 ;;
+esac
+bundle=${UNKERNEL_WORKERD_KERNEL:-"$kernel"}
+if [ "$os" = linux ] && [ "$UNKERNEL_WORKERD_CPUS" -gt 1 ]; then
     bun "$repo/native/examples/workerd/runtime/smp-kernel.ts" "$bundle" "$runtime/smp.wasm"
     ln -sf smp.wasm "$runtime/kernel.wasm"
 else
     ln -sf "$bundle" "$runtime/kernel.wasm"
 fi
-ln -sf "$repo/vendor/build/distro/alpine.erofs" "$runtime/alpine.erofs"
+images=$(cd "${UNKERNEL_WORKERD_IMAGES:-$image_dir}" && pwd)
+ln -sfn "$images" "$runtime/images"
+python3 "$repo/native/examples/workerd/runtime/images.py" "$images" "$runtime/images.json" "$os"
+ln -sf "$repo/native/crates/api/src/monitor.sh" "$runtime/monitor.sh"
+ln -sf "$repo/native/crates/api/guest/herder-setup.sh" "$runtime/herder-setup.sh"
+ln -sf "$repo/native/crates/api/guest/herder-control" "$runtime/herder-control"
 if [ "$UNKERNEL_WORKERD_CPUS" -gt 1 ]; then
     set -- --experimental "$@"
     sed '/name = "TOKEN"/a\
@@ -30,6 +51,9 @@ else
     cp "$repo/native/examples/workerd/worker.capnp" "$runtime/"
 fi
 cd "$runtime"
+capacity=$(mktemp -d /tmp/unkernel-capacity.XXXXXXXX)
+python3 "$repo/native/examples/workerd/runtime/resources.py" "$capacity/api.sock" "$runtime/state" "$$" &
+set -- --external-addr="capacity=unix:$capacity/api.sock" "$@"
 if [ "$UNKERNEL_WORKERD_MANAGED" = 0 ]; then exec workerd serve worker.capnp "$@"; fi
 if [ -n "${UNKERNEL_WORKERD_ENROLL_SOCKET:-}" ]; then
     exec workerd serve worker.capnp --external-addr="enroll=unix:$UNKERNEL_WORKERD_ENROLL_SOCKET" "$@"

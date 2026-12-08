@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import kernelModule from "kernel.wasm";
 import { Kernel, bundledBoot } from "../core/kernel.ts";
-import { BaseDisk, SparseBase } from "../core/block.ts";
+import { BaseDisk, HttpBase, SparseBase } from "../core/block.ts";
 import { readKwsparse } from "../core/kwsparse.ts";
 import { openSqliteDisk } from "./disk.ts";
 
@@ -12,58 +12,95 @@ import { forkSandbox, importCheckpoint, readCheckpoint } from "./branch.js";
 import { spawnCpu, workerdClock } from "./cpu.js";
 import { guestNetwork } from "./network.js";
 import { rexSocket } from "./rex.js";
+import { guestSocket, monitor, setupHerder, syncGuest } from "./dashboard.js";
 
 export class Sandbox {
 	constructor(ctx, env) {
 		this.ctx = ctx;
 		this.env = env;
-		this.clients = new Set();
 		this.output = new Uint8Array();
+		this.serial = new Set();
 		this.offset = 0;
 		this.run = Date.now();
 	}
 	async start() {
-		const { datadisk, cmdline } = bundledBoot(kernelModule);
-		const base = SparseBase.fromKwsparse(await readKwsparse(datadisk));
-		base.identity = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", datadisk)), b => b.toString(16).padStart(2, "0")).join("");
-		const disk = await openSqliteDisk(this.ctx.storage, base);
-		const image = new Uint8Array(this.env.ALPINE);
-		const root = new BaseDisk({ size: image.length, identity: Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", image)), b => b.toString(16).padStart(2,"0")).join(""),
-			read: (offset, length) => image.subarray(offset, offset + length) });
+		const spec = await this.ctx.storage.get("spec");
+		const image = this.env.CATALOG[spec.guest ?? "alpine"];
+		if (!image) throw new Error("guest root image is unavailable");
+		this.system = image.system;
 		const restore = readCheckpoint(this.ctx.storage.sql);
-		this.diskBytes = disk.size;
+		const cpus = Number(this.env.CPUS);
+		let { cmdline, initrd, datadisk } = bundledBoot(kernelModule);
+		const disks = [];
+		const openImage = async descriptor => {
+			const base = await HttpBase.open("http://images/" + descriptor.path, {
+				fetch: (url, options) => this.env.IMAGES.fetch(url, { headers: options.headers }),
+				strict: true, prefetch: false
+			});
+			base.identity = descriptor.digest;
+			return base;
+		};
+		if (this.system === "zircon") {
+			const response = await this.env.IMAGES.fetch("http://images/" + image.path);
+			if (!response.ok) throw new Error("Zircon boot image is unavailable");
+			// Read the ZBI in chunks: workerd limits a single response.arrayBuffer().
+			const bytes = Number(response.headers.get("Content-Length"));
+			if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error("invalid boot image length");
+			initrd = new Uint8Array(bytes);
+			let offset = 0;
+			for await (const chunk of response.body) { initrd.set(chunk, offset); offset += chunk.length; }
+			if (offset !== bytes) throw new Error("incomplete boot image");
+			this.diskBytes = bytes;
+		} else {
+			let base = await openImage(image);
+			if (this.system === "linux") {
+				disks.push(new BaseDisk(base));
+				base = SparseBase.fromKwsparse(await readKwsparse(datadisk));
+				base.identity = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", datadisk)), b => b.toString(16).padStart(2, "0")).join("");
+			} else {
+				cmdline = { freebsd: "vfs.root.mountfrom=ufs:/dev/kwblk0", netbsd: "root=ld0a", openbsd: "",
+					xnu: "fips_mode=64 rd=uuid boot-uuid=" + image.uuid + (cpus > 1 ? " cpu_boot_timeout_secs=60" : "") }[this.system];
+			}
+			const disk = await openSqliteDisk(this.ctx.storage, base);
+			disks.push(disk);
+			this.diskBytes = disk.size;
+			this.rootDisk = disk;
+			if (image.kexts) disks.push(new BaseDisk(await openImage(image.kexts)));
+		}
+		if (await this.ctx.storage.get("diskBytes") !== this.diskBytes)
+			await this.ctx.storage.put("diskBytes", this.diskBytes);
 		this.host = new VsockHost({ send: packet => this.kernel.vsock.deliver(packet) });
 		watchDefaultUser(this.host, console.error);
-		const spec = await this.ctx.storage.get("spec");
 		this.net = spec.network ? await guestNetwork(this, spec) : undefined;
+		// Starnix waits for its board Ethernet device before starting the console.
+		// An unplugged NIC satisfies device discovery without forwarding any frames.
+		if (!this.net && this.system === "zircon") this.net = { mac: Uint8Array.of(2, 0, 0, 0, 0, 1), send() {} };
 		// workerd forbids blocking Atomics.wait on the service isolate. Use the
 		// kernel's spinning lock path and keep idle waits on the host event loop.
-		const cpus = Number(this.env.CPUS);
 		const clock = cpus > 1 ? workerdClock() : undefined;
-		this.kernel = new Kernel({ pollSharedMemory: cpus > 1, monotonicNow: clock?.now,
-			cmdline: cpus > 1 ? [cmdline, "kw_spin_us=0"].filter(Boolean).join(" ") : cmdline,
+		this.kernel = new Kernel({ initrd, pollSharedMemory: true, monotonicNow: clock?.now,
+			cmdline: this.system === "linux" && cpus > 1 ? [cmdline, "kw_spin_us=0"].filter(Boolean).join(" ") : cmdline,
 			net: this.net, module: kernelModule, restore, vsock: true,
 			onVsockPacket: packet => this.host.receive(packet), onVsockInit: (cid, max) => this.host.deviceReady(cid, max), cpus, spawnCpu: this.env.CPU && (init => spawnCpu(this.env.CPU, init, clock)), memoryMiB: Number(this.env.MEMORY_MIB),
 			onStage: stage => { if (stage === "start" && restore) this.ctx.storage.sql.exec("DROP TABLE IF EXISTS checkpoint"); },
-			disks: [root, disk], jit: false, write: bytes => {
+			disks, jit: false, write: bytes => {
 				this.offset += bytes.length;
 				const tail = bytes.subarray(-32768);
 				const previous = this.output.subarray(Math.max(0, this.output.length + tail.length - 32768));
 				this.output = new Uint8Array(previous.length + tail.length);
 				this.output.set(previous);
 				this.output.set(tail, previous.length);
-				for (const socket of this.clients) {
-					try { socket.send(bytes); } catch { this.clients.delete(socket); }
-				}
+				for (const socket of this.serial) { try { socket.send(bytes); } catch { this.serial.delete(socket); } }
 			} });
 		this.finished = this.kernel.boot().then(result => { this.error = result.reason; })
 			.catch(error => { this.error = String(error); console.error(error.stack); })
 			.finally(() => {
 				this.enrollment?.abort();
-				this.net?.close();
+				this.net?.close?.();
 				if (this.tunnel) { this.ctx.waitUntil(this.tunnel.close()); this.tunnel = undefined; }
 				this.host.shutdown();
-				for (const socket of this.clients) socket.close(1011, "kernel exited");
+				for (const socket of this.serial) socket.close(1001, "guest exited");
+				this.serial.clear();
 			});
 		this.ctx.waitUntil(this.finished);
 	}
@@ -95,7 +132,7 @@ export class Sandbox {
 			await this.claim(lease.seconds);
 			return;
 		}
-		await this.kernel.requestSync().catch(() => false);
+		await syncGuest(this).catch(() => false);
 		this.kernel.stop({ reason: "daily running time exhausted" });
 	}
 	async fetch(request) {
@@ -103,14 +140,15 @@ export class Sandbox {
 		const storage = this.ctx.storage;
 		if (url.pathname.startsWith("/import/")) return importCheckpoint(storage, url.pathname, request);
 		if (url.pathname.startsWith("/fork/")) {
-			if (!this.kernel || this.error) return new Response("parent stopped", { status: 409 });
+			if (!this.kernel || this.error || !this.kernel.exports?.kw_resume || this.system === "zircon")
+				return new Response("running guest does not support a live checkpoint", { status: 409 });
 			const child = this.env.SANDBOX.get(this.env.SANDBOX.idFromName(url.pathname.slice(6)));
 			try {
 				const identity = await request.json();
 				const spec = await storage.get("spec");
 				await forkSandbox(this.kernel, storage, child);
 				const inherited = await child.fetch("http://child/inherit", { method: "POST",
-					body: JSON.stringify({ seconds: spec.seconds, network: spec.network, ...identity }) });
+					body: JSON.stringify({ guest: spec.guest ?? "alpine", seconds: spec.seconds, network: spec.network, ...identity }) });
 				if (!inherited.ok) throw new Error("child configuration failed");
 				return new Response(null, { status: 201 });
 			} catch (error) { return new Response(String(error), { status: 409 }); }
@@ -129,7 +167,7 @@ export class Sandbox {
 				if (url.pathname === "/claim") await storage.put("spec", await request.json());
 				if (url.pathname === "/stop" || url.pathname === "/restart") {
 					if (this.kernel && !this.error) {
-						if (!await this.kernel.requestSync()) return new Response("disk sync timed out", { status: 409 });
+						if (!await syncGuest(this).catch(() => false)) return new Response("disk sync timed out", { status: 409 });
 						this.kernel.stop();
 						await this.finished;
 					}
@@ -146,9 +184,11 @@ export class Sandbox {
 				? Math.max(0, Math.ceil((lease.deadline - Date.now()) / 1000)) : (lease?.seconds ?? (await storage.get("spec"))?.seconds);
 			const net = this.tunnel?.status();
 			return Response.json({ network: net?.addresses?.length ? { hostname: net.name, ip: net.addresses[0].split("/")[0] } : null,
-				state: this.kernel && !this.error ? "running" : "exited", can_branch: !!this.kernel?.exports?.kw_resume && !this.error, disk_bytes: this.diskBytes, remaining_seconds: remaining });
+				state: this.kernel && !this.error ? "running" : "exited", can_branch: this.system !== "zircon" && !!this.kernel?.exports?.kw_resume && !this.error, disk_bytes: this.diskBytes ?? await storage.get("diskBytes"), remaining_seconds: remaining });
 		}
 		if (!this.kernel || this.error) return new Response(this.error || "kernel stopped", { status: 503 });
+		if (url.pathname === "/monitor") return monitor(this);
+		if (url.pathname === "/herder") return this.system === "linux" ? setupHerder(this) : new Response("Herder requires Linux", { status: 400 });
 		if (url.pathname.endsWith("/logs")) {
 			let offset = Number(url.searchParams.get("offset"));
 			if (url.searchParams.get("run") !== String(this.run) || !Number.isSafeInteger(offset) || offset > this.offset)
@@ -161,24 +201,25 @@ export class Sandbox {
 			});
 		}
 		if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
-		if (url.pathname.includes("/rex/")) return rexSocket(this.ctx, this.host, url.pathname.split("/").pop());
-		this.kernel.setConsoleSize(Number(url.searchParams.get("cols")), Number(url.searchParams.get("rows")));
-		const [client, socket] = Object.values(new WebSocketPair());
-		socket.binaryType = "arraybuffer";
-		socket.accept();
-		this.clients.add(socket);
-		socket.send(this.output.length ? this.output : new TextEncoder().encode("Booting Alpine…\r\n"));
-		socket.addEventListener("close", () => this.clients.delete(socket));
-		socket.addEventListener("error", () => this.clients.delete(socket));
-		socket.addEventListener("message", ({ data }) => {
-			if (typeof data !== "string") this.kernel.sendInput(new Uint8Array(data));
-			else {
-				try {
-					const { cols, rows } = JSON.parse(data);
-					if (Number.isInteger(cols) && cols > 0 && Number.isInteger(rows) && rows > 0) this.kernel.setConsoleSize(cols, rows);
-				} catch {}
-			}
-		});
-		return new Response(null, { status: 101, webSocket: client });
+		if (url.pathname.includes("/rex/")) {
+			const op = url.pathname.split("/").pop();
+			if (this.system === "linux") return rexSocket(this.ctx, this.host, op);
+			if (["openbsd", "netbsd"].includes(this.system)) return new Response("SSH-only guest", { status: 400 });
+			return guestSocket(this, url, null, op);
+		}
+		const tcp = /\/tcp\/(\d+)$/.exec(url.pathname);
+		const port = tcp && Number(tcp[1]);
+		if (tcp && (!port || port > 65535)) return new Response("invalid port", { status: 400 });
+		if (this.system === "zircon" && !port) {
+			const [client, socket] = Object.values(new WebSocketPair());
+			socket.accept();
+			socket.binaryType = "arraybuffer";
+			this.serial.add(socket);
+			if (this.output.length) socket.send(this.output);
+			socket.addEventListener("message", ({ data }) => { if (typeof data !== "string") this.kernel.sendInput(new Uint8Array(data)); });
+			socket.addEventListener("close", () => this.serial.delete(socket));
+			return new Response(null, { status: 101, webSocket: client });
+		}
+		return guestSocket(this, url, port);
 	}
 }

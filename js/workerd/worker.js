@@ -28,6 +28,8 @@ export class Registry {
 		this.sql.exec("INSERT OR IGNORE INTO node VALUES (1, ?)", randomId());
 		this.sql.exec("CREATE TABLE IF NOT EXISTS machines (owner TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)");
 		const columns = this.sql.exec("PRAGMA table_info(machines)").toArray();
+		if (!columns.some(col => col.name === "guest"))
+			this.sql.exec("ALTER TABLE machines ADD COLUMN guest TEXT NOT NULL DEFAULT 'alpine'");
 		if (!columns.some(col => col.name === "instance")) {
 			this.sql.exec("ALTER TABLE machines ADD COLUMN instance TEXT");
 			this.sql.exec("UPDATE machines SET instance=id || id");
@@ -50,13 +52,21 @@ export class Registry {
 		if (expected && expected !== node) return failure(409, "worker identity changed");
 		const pinned = request.headers.get("x-unkernel-instance");
 		const usage = /^\/v1\/ssh-machines\/([a-f0-9]{64})$/.exec(path);
+		if (path === "/v1/ssh-node/resources" && method === "GET") {
+			const reply = await this.env.CAPACITY.fetch("http://capacity/resources");
+			if (!reply.ok) return failure(503, "worker capacity unavailable");
+			const host = await reply.json();
+			const available = Math.max(0, this.slots - this.sql.exec("SELECT count(*) AS n FROM machines WHERE instance IS NOT NULL").one().n);
+			return Response.json({ cpus: Math.min(host.cpus, available * this.cpus), cpu_overcommit: false,
+				memory_bytes: Math.min(host.memory_bytes, available * this.memoryMiB * 1048576), disk_bytes: host.disk_bytes });
+		}
 		if (path === "/v1/ssh-node" && method === "GET")
 			return Response.json({ id: node, keys: Array.from(this.sql.exec("SELECT owner FROM machines"), row => row.owner), relocation: 0 });
 		if ((path === "/v1/ssh-node" && method === "POST") || (usage && method === "PUT")) {
 			const spec = await request.json().catch(() => null);
 			if (!spec) return failure(400, "missing machine configuration");
-			if (spec.guest !== "alpine" || spec.cpus !== this.cpus || spec.memory_mib !== this.memoryMiB || (spec.network && this.env.NETWORK !== "1"))
-				return failure(422, `requires an available Alpine network profile with ${this.cpus} CPUs and ${this.memoryMiB} MiB`);
+			if (typeof spec.guest !== "string" || !Object.hasOwn(this.env.CATALOG, spec.guest) || spec.cpus !== this.cpus || spec.memory_mib !== this.memoryMiB || (spec.network && this.env.NETWORK !== "1"))
+				return failure(422, `requires a locally installed guest profile with ${this.cpus} CPUs and ${this.memoryMiB} MiB`);
 			if (!Number.isInteger(spec.daily_seconds) || spec.daily_seconds < 1 || spec.daily_seconds > 86400)
 				return failure(422, "invalid daily running time");
 			const existing = usage && this.sql.exec("SELECT * FROM machines WHERE owner = ?", usage[1]).toArray()[0];
@@ -64,15 +74,16 @@ export class Registry {
 				return failure(429, "worker capacity reached");
 			if (!usage) return Response.json(node);
 			if (pinned && (!existing?.parent || existing.instance !== pinned)) return failure(409, "branch changed");
+			if (existing && existing.guest !== spec.guest) return failure(409, "guest profile changed");
 			if (existing?.pending) return failure(409, "branch capture in progress");
 			const id = existing?.id ?? randomId();
 			const instance = existing?.instance ?? (randomId() + randomId());
 			if (!existing?.instance) {
 				if (this.full()) return failure(429, "worker capacity reached");
-				this.sql.exec("INSERT INTO machines(owner,id,instance) VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET instance=excluded.instance", usage[1], id, instance);
+				this.sql.exec("INSERT INTO machines(owner,id,instance,guest) VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET instance=excluded.instance", usage[1], id, instance, spec.guest);
 			}
 			const started = await this.sandbox(id).fetch("http://sandbox/claim", {
-				method: "POST", body: JSON.stringify({ seconds: spec.daily_seconds, network: !!spec.network, owner: usage[1], instance })
+				method: "POST", body: JSON.stringify({ guest: spec.guest, seconds: spec.daily_seconds, network: !!spec.network, owner: usage[1], instance })
 			});
 			return started.ok ? Response.json({ id: instance }) : started;
 		}
@@ -81,18 +92,18 @@ export class Registry {
 			if (!machine || machine.pending) return failure(404, "unknown owner");
 			if (!machine.instance) return Response.json({ id: null, state: null });
 			const status = await this.sandbox(machine.id).fetch("http://sandbox/status");
-			return Response.json({ id: machine.instance, parent_id: machine.parent, name: "alpine-" + machine.id.slice(0, 16),
+			return Response.json({ id: machine.instance, parent_id: machine.parent, name: machine.guest + "-" + machine.id.slice(0, 16),
 				cpus: this.cpus, memory_mib: this.memoryMiB, ...await status.json() });
 		}
 		const fork = /^\/v1\/ssh-machines\/([a-f0-9]{64})\/instances\/([a-f0-9]{64})\/branches\/([a-f0-9]{64})$/.exec(path);
 		if (fork && method === "POST") {
 			const [, owner, instance, child] = fork;
-			const [source] = this.sql.exec("SELECT id FROM machines WHERE owner=? AND instance=? AND pending=0", owner, instance);
+			const [source] = this.sql.exec("SELECT id,guest FROM machines WHERE owner=? AND instance=? AND pending=0", owner, instance);
 			if (!source) return failure(404, "unknown parent");
 			if (this.full()) return failure(429, "worker capacity reached");
 			const id = randomId(), childInstance = randomId() + randomId();
-			if (!this.sql.exec("INSERT OR IGNORE INTO machines(owner,id,instance,parent,pending) VALUES(?,?,?,?,1) RETURNING id",
-				child, id, childInstance, instance).toArray().length) return failure(409, "child already exists");
+			if (!this.sql.exec("INSERT OR IGNORE INTO machines(owner,id,instance,parent,guest,pending) VALUES(?,?,?,?,?,1) RETURNING id",
+				child, id, childInstance, instance, source.guest).toArray().length) return failure(409, "child already exists");
 			try {
 				const res = await this.sandbox(source.id).fetch("http://parent/fork/" + id, {
 					method: "POST", body: JSON.stringify({ owner: child, instance: childInstance })
@@ -106,7 +117,12 @@ export class Registry {
 				return failure(409, String(error));
 			}
 		}
-		const target = /^\/v1\/machines\/([a-f0-9]{32}|[a-f0-9]{64})(?:\/(terminals|logs|start|stop|restart|rex\/(?:status|dial)))?$/.exec(path);
+		const monitorId = path === "/v1/events" && method === "GET" && new URL(request.url).searchParams.get("monitor");
+		if (monitorId && /^[a-f0-9]{64}$/.test(monitorId)) {
+			const [m] = this.sql.exec("SELECT id FROM machines WHERE instance=? AND pending=0", monitorId);
+			return m ? this.sandbox(m.id).fetch("http://sandbox/monitor") : failure(404, "unknown instance");
+		}
+		const target = /^\/v1\/machines\/([a-f0-9]{32}|[a-f0-9]{64})(?:\/(herder|tcp\/\d{1,5}|terminals|logs|start|stop|restart|rex\/(?:status|dial)))?$/.exec(path);
 		if (target) {
 			const [, key, op] = target;
 			const [m] = this.sql.exec("SELECT * FROM machines WHERE (instance=? OR (id=? AND instance=id||id)) AND pending=0", key, key);
@@ -121,9 +137,10 @@ export class Registry {
 				} else this.sql.exec("UPDATE machines SET instance=NULL WHERE instance=?", m.instance);
 				return new Response(null, { status: 204 });
 			}
+			if (method === "POST" && op === "herder") return box.fetch("http://sandbox/herder", { method });
 			if (method === "POST" && ["stop","start","restart"].includes(op)) return box.fetch("http://sandbox/" + op);
 			if (method === "GET" && !op) return box.fetch("http://sandbox/status");
-			if (method === "GET" && (op === "terminals" || op === "logs" || op?.startsWith("rex/"))) return box.fetch(request);
+			if (method === "GET" && (op === "terminals" || op === "logs" || op?.startsWith("tcp/") || op?.startsWith("rex/"))) return box.fetch(request);
 		}
 		return failure(404, "unknown worker endpoint");
 	}

@@ -1309,6 +1309,24 @@ export interface GuestSocket extends AsyncDisposable {
  */
 export async function connectGuest(vsock: Vsock, port: number, opts: ConnectOptions = {}): Promise<GuestSocket> {
 	const payload = encodeTtyOpen({ cols: 0, rows: 0, connect: port });
+	return guestStream(vsock, port, payload, opts);
+}
+
+/** Open the fixed status or dial stream implemented by the BSD and Starnix guest helpers. */
+export function connectRex(vsock: Vsock, dial: boolean, opts: ConnectOptions = {}): Promise<GuestSocket> {
+	const { parts, opt } = openParts({ cols: 0, rows: 0 });
+	opt(0x8b, Uint8Array.of(Number(dial)));
+	return guestStream(vsock, 0, joinParts(parts), opts);
+}
+
+/** Open the Starnix console service's fixed read-only monitor stream. */
+export function connectMonitor(vsock: Vsock, opts: ConnectOptions = {}): Promise<GuestSocket> {
+	const { parts, opt } = openParts({ cols: 0, rows: 0 });
+	opt(0x8c, Uint8Array.of(0));
+	return guestStream(vsock, 0, joinParts(parts), opts);
+}
+
+async function guestStream(vsock: Vsock, port: number, payload: Uint8Array, opts: ConnectOptions): Promise<GuestSocket> {
 	let s: Awaited<ReturnType<typeof openSession>>;
 	try {
 		s = await openSession(vsock, payload, { port: opts.ttyPort, timeout: opts.timeout, signal: opts.signal });
@@ -1318,7 +1336,7 @@ export async function connectGuest(vsock: Vsock, port: number, opts: ConnectOpti
 		throw e;
 	}
 	const { conn, reader, writer, parser, opened } = s;
-	if (!(opened.features & TTY_FEATURE_CONNECT)) {
+	if (port && !(opened.features & TTY_FEATURE_CONNECT)) {
 		conn.reset();
 		throw new PtyError("EPROTO", "kwtty: the guest opened a session without the CONNECT feature");
 	}
