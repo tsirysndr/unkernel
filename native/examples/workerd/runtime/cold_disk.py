@@ -20,7 +20,10 @@ class Base:
         self.file = path.open("rb")
         self.blocks = None
         with path.open("rb") as stream:
-            self.digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+            self.digest = digest.hexdigest()
         self.size = path.stat().st_size
         if sparse:
             packed = gzip.decompress(self.file.read())
