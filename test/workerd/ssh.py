@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
-"""Boot two Alpine sandboxes through a local coordinator and SSH gateway."""
+"""Boot two sandboxes through a local coordinator and SSH gateway."""
+import json
 import os
 import secrets
 import select
@@ -12,9 +13,10 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
+GUEST = os.environ.get("UNKERNEL_TEST_DISTRO", "alpine")
 GATEWAY = ROOT / "target/release/unkernel-gateway"
 
 
@@ -50,7 +52,7 @@ def shell(key, ssh_port, command, expected):
     args = ["ssh", "-F", "/dev/null", "-tt", "-i", key, "-p", str(ssh_port),
             "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
             "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={key.parent}/known",
-            "alpine@127.0.0.1"]
+            f"{GUEST}@127.0.0.1"]
     with process(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as ssh:
         output = b""
         deadline = time.monotonic() + 90
@@ -62,7 +64,7 @@ def shell(key, ssh_port, command, expected):
             if not chunk:
                 break
             output += chunk
-            if not sent and b"Welcome to Alpine" in output:
+            if not sent and ("⇒".encode() in output or b"$ " in output or b"# " in output):
                 ssh.stdin.write(command.encode() + b"\r")
                 ssh.stdin.flush()
                 sent = True
@@ -80,7 +82,7 @@ def main():
         config = temp / "gateway.toml"
         config.write_text(f'listen = "127.0.0.1:{ssh_port}"\napi = "{origin}"\n'
                           f'host-key = "{temp}/host"\ngateway-database = "{temp}/gateway.sqlite"\n'
-                          f'guest = "alpine"\ncpus = {cpus}\nnetwork = false\nmemory-mib = 512\n')
+                          f'guest = "{GUEST}"\ncpus = {cpus}\nnetwork = false\nmemory-mib = 512\n')
         env = {**os.environ, "UNKERNEL_API_TOKEN": secrets.token_hex(32), "UNKERNEL_WORKERD_DIR": directory}
         keys = [temp / "owner", temp / "neighbor"]
         for key in keys:
@@ -100,13 +102,20 @@ def main():
         if cpus > 1:
             shell(keys[0], ssh_port, 'printf "online-%s/%s\\n" "$(cat /sys/devices/system/cpu/online)" "$(nproc)"',
                   f"online-0-{cpus - 1}/{cpus}\r\n".encode())
-        shell(keys[0], ssh_port, "echo disk-''marker > ~/state-check; sync; cat ~/state-check", b"\rdisk-marker\r\n")
-        shell(keys[1], ssh_port, "test ! -e ~/state-check && echo separate-''disk", b"\rseparate-disk\r\n")
+        shell(keys[0], ssh_port, "echo disk-''marker > ~/state-check; sync; cat ~/state-check", b"disk-marker\r\n")
+        auth = {"Authorization": "Bearer " + env["UNKERNEL_API_TOKEN"]}
+        with urlopen(Request(origin + "/v1/ssh-node", headers=auth), timeout=5) as report:
+            owner, = json.load(report)["keys"]
+        with urlopen(Request(origin + "/v1/ssh-machines/" + owner, headers=auth), timeout=5) as report:
+            machine = json.load(report)
+        assert machine["name"].startswith(GUEST + "-")
+        subprocess.run(["bun", ROOT / "test/workerd/dashboard.ts", origin, machine["id"]], env=env, check=True)
+        shell(keys[1], ssh_port, "test ! -e ~/state-check && echo separate-''disk", b"separate-disk\r\n")
         worker.kill()
         worker.wait()
         worker = services.enter_context(process(command, env=env))
         ready(api, worker)
-        shell(keys[0], ssh_port, "cat ~/state-check", b"\rdisk-marker\r\n")
+        shell(keys[0], ssh_port, "cat ~/state-check", b"disk-marker\r\n")
         print("PASS: coordinator admission, SSH, separate owner disks and restart persistence")
 
 
