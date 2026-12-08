@@ -52,6 +52,16 @@ def inventory(worker):
     return [], keys
 
 
+def guest_status(worker, key):
+    try:
+        return get(worker, "/v1/ssh-machines/" + key)
+    except HTTPError as error:
+        # Pending imports and accounts removed since the inventory have no visible instance.
+        if error.code == 404 and json.load(error) == {"error": "unknown owner"}:
+            return {"state": None}
+        raise
+
+
 def main():
     with sqlite3.connect("file:/var/lib/unkernel-gateway/gateway.sqlite3?mode=ro", uri=True) as db:
         workers = db.execute("SELECT api,identity,token FROM ssh_workers").fetchall()
@@ -82,7 +92,7 @@ def main():
                 for machine in listed:
                     count(machine)
                 responding.add(urlsplit(worker[0]).hostname)
-                guests.extend((worker, pool.submit(get, worker, "/v1/ssh-machines/" + key)) for key in keys)
+                guests.extend((worker, pool.submit(guest_status, worker, key)) for key in keys)
             except PROBE_ERRORS as exc:
                 complete = False
                 print(f"Inventory {worker[1]}: {type(exc).__name__}", file=sys.stderr)
