@@ -12,7 +12,7 @@ import { forkSandbox, importCheckpoint, readCheckpoint } from "./branch.js";
 import { spawnCpu, workerdClock } from "./cpu.js";
 import { guestNetwork } from "./network.js";
 import { rexSocket } from "./rex.js";
-import { importDisk } from "./cold-import.js";
+import { importDisk, sha256 } from "./cold-import.js";
 import { guestSocket, monitor, setupHerder, syncGuest } from "./dashboard.js";
 
 export class Sandbox {
@@ -42,16 +42,27 @@ export class Sandbox {
 			return base;
 		};
 		if (this.system === "zircon") {
-			const response = await this.env.IMAGES.fetch("http://images/" + image.path);
-			if (!response.ok) throw new Error("Zircon boot image is unavailable");
-			// Read the ZBI in chunks: workerd limits a single response.arrayBuffer().
-			const bytes = Number(response.headers.get("Content-Length"));
-			if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error("invalid boot image length");
-			initrd = new Uint8Array(bytes);
-			let offset = 0;
-			for await (const chunk of response.body) { initrd.set(chunk, offset); offset += chunk.length; }
-			if (offset !== bytes) throw new Error("incomplete boot image");
-			this.diskBytes = bytes;
+			const saved = await this.ctx.storage.get("coldZbi");
+			if (saved) {
+				initrd = new Uint8Array(saved.bytes);
+				let offset = 0;
+				for (const row of this.ctx.storage.sql.exec("SELECT data FROM cold_zbi ORDER BY part")) {
+					initrd.set(new Uint8Array(row.data), offset);
+					offset += row.data.byteLength;
+				}
+				if (offset !== saved.bytes || await sha256(initrd) !== saved.digest) throw new Error("invalid saved Zircon boot image");
+			} else {
+				const response = await this.env.IMAGES.fetch("http://images/" + image.path);
+				if (!response.ok) throw new Error("Zircon boot image is unavailable");
+				// Read the ZBI in chunks: workerd limits a single response.arrayBuffer().
+				const bytes = Number(response.headers.get("Content-Length"));
+				if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error("invalid boot image length");
+				initrd = new Uint8Array(bytes);
+				let offset = 0;
+				for await (const chunk of response.body) { initrd.set(chunk, offset); offset += chunk.length; }
+				if (offset !== bytes) throw new Error("incomplete boot image");
+			}
+			this.diskBytes = initrd.length;
 		} else {
 			let base = await openImage(image);
 			if (this.system === "linux") {
