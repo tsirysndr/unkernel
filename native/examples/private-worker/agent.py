@@ -53,6 +53,7 @@ import socket
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlparse
@@ -152,22 +153,7 @@ def install_ssh():
         raise RuntimeError("Install OpenSSH (ssh and ssh-keygen) with your system package manager, then rerun.")
 
 
-def prepare(state, workdir):
-    system = platform.system().lower()
-    arch = platform.machine().lower()
-    if arch == "arm64":
-        arch = "aarch64"
-    if (system, arch) not in BINARYEN:
-        raise RuntimeError("A 64-bit Linux or macOS worker on Intel or ARM is required.")
-    tools = state/"tools"
-    alpine = system == "linux" and Path("/etc/alpine-release").is_file()
-    asset_platform = "linux-musl" if alpine else system
-    bin_dir = tools/("bin-musl" if alpine else "bin")
-    if alpine and subprocess.run(["apk", "info", "-e", "libstdc++"], stdout=subprocess.DEVNULL).returncode:
-        as_admin("apk", "add", "libstdc++")
-    opt_dir = tools/"binaryen-133"
-    os.environ["PATH"] = os.pathsep.join(map(str, (opt_dir/"bin", bin_dir, Path.home()/".local/bin", os.environ["PATH"])))
-    install_ssh()
+def asset_base(state):
     tagfile = state/"assets-release"
     if tagfile.exists():
         tag = tagfile.read_text().strip()
@@ -177,7 +163,19 @@ def prepare(state, workdir):
         if not re.fullmatch(r"v[\w.-]+", tag):
             raise RuntimeError("Cannot resolve the worker asset release")
         tagfile.write_text(tag)
-    base = ASSET_REPO+"/download/"+tag
+    return ASSET_REPO+"/download/"+tag
+
+
+def prepare_native(state, workdir, system, arch, base):
+    tools = state/"tools"
+    alpine = system == "linux" and Path("/etc/alpine-release").is_file()
+    asset_platform = "linux-musl" if alpine else system
+    bin_dir = tools/("bin-musl" if alpine else "bin")
+    if alpine and subprocess.run(["apk", "info", "-e", "libstdc++"], stdout=subprocess.DEVNULL).returncode:
+        as_admin("apk", "add", "libstdc++")
+    opt_dir = tools/"binaryen-133"
+    os.environ["PATH"] = os.pathsep.join(map(str, (opt_dir/"bin", bin_dir, Path.home()/".local/bin", os.environ["PATH"])))
+    install_ssh()
     for tool in ("unkernel-native", "unkernel"):
         existing = shutil.which(tool)
         if alpine and existing:
@@ -209,23 +207,8 @@ def prepare(state, workdir):
                         digest, members, state)
         subprocess.run([opt_dir/"bin/wasm-opt", "--version"], check=True)
 
-    workdir.mkdir(parents=True, exist_ok=True)
-    build = workdir/"vendor/build"
-    managed = workdir == state/"workdir"
-    if managed:
-        if any(not (build/name).is_file() for name in LINUX_FILES):
-            name = "worker-linux.tar.gz"
-            install_archive(base+"/"+name, checksums(base+"/"+name+".sha256")[name],
-                            {name: (build/name, 0o600) for name in LINUX_FILES}, state)
-        alpine = build/"distro/alpine.erofs"
-        if not alpine.is_file():
-            sums = checksums(base+"/SHA256SUMS")
-            download(base+"/alpine.erofs", alpine, sums["alpine.erofs"])
-        os.environ.setdefault("UNKERNEL_RELEASE_URL", base)
+    build = prepare_images(state, workdir, base, LINUX_FILES)
     kernel = build/LINUX_FILES[0]
-    if not kernel.is_file() or not (build/LINUX_FILES[-1]).is_file():
-        raise RuntimeError("Worker directory needs a Linux bundle and writable disk template. "
-                           "Use --workdir with a prepared tree, or run from an empty directory for automatic setup.")
     if not (build/LINUX_FILES[1]).is_file():
         os.environ.setdefault("UNKERNEL_GUEST_CPUS", "1")
     # The native cache is host-specific. Recompile after changes to the kernel or runner.
@@ -242,7 +225,118 @@ def prepare(state, workdir):
             print("Precompiling "+kernel.name+" for this worker…", flush=True)
             subprocess.run([native, "precompile", kernel], cwd=workdir, check=True)
         stamp.write_text(json.dumps(current))
-    return native
+    return [native, "serve", "--database", str(state/"machines.sqlite3")]
+
+
+def prepare_images(state, workdir, base, files):
+    workdir.mkdir(parents=True, exist_ok=True)
+    build = workdir/"vendor/build"
+    managed = workdir == state/"workdir"
+    if managed:
+        if any(not (build/name).is_file() for name in files):
+            name = "worker-linux.tar.gz"
+            install_archive(base+"/"+name, checksums(base+"/"+name+".sha256")[name],
+                            {name: (build/name, 0o600) for name in files}, state)
+        alpine = build/"distro/alpine.erofs"
+        if not alpine.is_file():
+            sums = checksums(base+"/SHA256SUMS")
+            download(base+"/alpine.erofs", alpine, sums["alpine.erofs"])
+        os.environ.setdefault("UNKERNEL_RELEASE_URL", base)
+    kernel = build/LINUX_FILES[0]
+    if not kernel.is_file() or (LINUX_FILES[-1] in files and not (build/LINUX_FILES[-1]).is_file()):
+        raise RuntimeError("Worker directory is missing required Linux boot assets. "
+                           "Use --workdir with a prepared tree, or run from an empty directory for automatic setup.")
+    return build
+
+
+# Use matching SDK and launcher sources, independent of the host's checkout.
+WORKERD_SOURCE = "a9999e074a06086c4f9492f457df9a9117fc44d3"
+WORKERD_SOURCE_SHA = "9c390a31e98700625064ec893bde85143a89fb83a6ee5bcd1177581f3f34d8fc"
+BUN_DIGESTS = {
+    "darwin-x64-baseline": "fb0121739a7e80e7511b6bfe4d2116422b48ba18a013acadef0c425348e95891",
+    "darwin-aarch64": "b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10",
+    "linux-x64-baseline": "dcb23a18a1c2fff12d57bcef696dbbb42eb67fde29f43816ecb595459a24c463",
+    "linux-aarch64": "18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84",
+    "linux-x64-musl-baseline": "96fb94108eed872ff623ed39007d6b5699a83a5d0086fcfba84921c18145e3e6",
+    "linux-aarch64-musl": "d655765d3a0c0fdf707e27c7aa1a4f2c84f1bbc1f759db7e6e3d3c5be414396c",
+}
+
+
+def workerd_sources(tools):
+    dest = tools/("sdk-"+WORKERD_SOURCE)
+    if not dest.is_dir():
+        with tempfile.TemporaryDirectory(dir=tools) as tmp:
+            archive = Path(tmp)/"src.tar.gz"
+            download("https://codeload.github.com/tsirysndr/unkernel/tar.gz/"+WORKERD_SOURCE,
+                     archive, WORKERD_SOURCE_SHA)
+            root = Path(tmp)/"sdk"
+            with tarfile.open(archive, "r:gz") as tar:
+                for entry in tar:
+                    path = Path(entry.name)
+                    if path.parts[:1] != ("unkernel-"+WORKERD_SOURCE,) or ".." in path.parts:
+                        raise ValueError("invalid SDK archive path")
+                    rel = Path(*path.parts[1:])
+                    if not entry.isfile() or not (rel.parts[:1] == ("js",) or
+                            rel.parts[:3] == ("native", "examples", "workerd") or
+                            str(rel) in ("native/crates/api/src/monitor.sh", "native/crates/api/guest/herder-control",
+                                         "native/crates/api/guest/herder-setup.sh")):
+                        continue
+                    output = root/rel
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    with tar.extractfile(entry) as data, output.open("wb") as out:
+                        shutil.copyfileobj(data, out)
+            root.rename(dest)
+    return dest
+
+
+def prepare_workerd(state, workdir, system, arch, base):
+    tools = state/"tools"
+    bindir = tools/("workerd-"+base.rsplit("/", 1)[1])
+    bindir.mkdir(parents=True, exist_ok=True)
+    os.environ["PATH"] = os.pathsep.join(map(str, (bindir, Path.home()/".bun/bin", os.environ["PATH"])))
+    install_ssh()
+    musl = system == "linux" and Path("/etc/alpine-release").is_file()
+    if musl:
+        missing = [package for package in ("gcompat", "libstdc++")
+                   if subprocess.run(["apk", "info", "-e", package], stdout=subprocess.DEVNULL).returncode]
+        if missing:
+            as_admin("apk", "add", "--no-cache", *missing)
+    binary = bindir/"workerd"
+    if not binary.is_file():
+        archive = f"workerd-unkernel-{system}-{arch}.tar.gz"
+        install_archive(base+"/"+archive, checksums(base+"/"+archive+".sha256")[archive],
+                        {"./workerd": (binary, 0o755)}, state)
+    subprocess.run([binary, "--version"], check=True)
+    if not shutil.which("bun"):
+        flavor = system + ("-x64" if arch == "x86_64" else "-aarch64")
+        if musl:
+            flavor += "-musl"
+        if arch == "x86_64":
+            flavor += "-baseline"
+        name = "bun-"+flavor
+        with tempfile.TemporaryDirectory(dir=tools) as tmp:
+            archive = Path(tmp)/"bun.zip"
+            download("https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/"+name+".zip",
+                     archive, BUN_DIGESTS[flavor])
+            with zipfile.ZipFile(archive) as z, z.open(name+"/bun") as data, (Path(tmp)/"bun").open("wb") as out:
+                shutil.copyfileobj(data, out)
+            (Path(tmp)/"bun").chmod(0o755)
+            (Path(tmp)/"bun").replace(bindir/"bun")
+    src = workerd_sources(tools)
+    build = prepare_images(state, workdir, base, (LINUX_FILES[0],))
+    os.environ.setdefault("UNKERNEL_WORKERD_CPUS", os.environ.get("UNKERNEL_GUEST_CPUS", "4"))
+    os.environ.setdefault("UNKERNEL_WORKERD_MEMORY_MIB", "512")
+    os.environ.update(UNKERNEL_WORKERD_DIR=str(state/"workerd"), UNKERNEL_WORKERD_OS="linux",
+                      UNKERNEL_WORKERD_KERNEL=str(build/LINUX_FILES[0]), UNKERNEL_WORKERD_IMAGES=str(build/"distro"),
+                      UNKERNEL_WORKERD_ENROLL_SSH="sandbox-enrollment")
+    bundle = tools/("worker-"+WORKERD_SOURCE+".js")
+    if not bundle.is_file():
+        pending = bundle.with_suffix(".new.js")
+        subprocess.run(["bun", "build", src/"js/workerd/worker.js", "--target=browser", "--external=kernel.wasm",
+                        "--external=cloudflare:sockets", "--outfile="+str(pending)], check=True)
+        pending.replace(bundle)
+    os.environ["UNKERNEL_WORKERD_BUNDLE"] = str(bundle)
+    return ["sh", str(src/"native/examples/workerd/serve.sh")]
 
 
 def service_manager():
@@ -340,6 +434,8 @@ def main():
     parser = argparse.ArgumentParser(description="Prepare this machine and connect it to your private Unkernel workspace.")
     parser.add_argument("--origin", default="https://ssh.tsiry-sandratraina.com")
     parser.add_argument("--state", type=Path, default=Path.home()/".local/state/unkernel-private")
+    parser.add_argument("--runtime", choices=("workerd", "wasmtime"),
+                        help="use workerd for a new worker (existing workers keep their runtime)")
     parser.add_argument("--workdir", type=Path, help="existing prepared Unkernel asset directory")
     parser.add_argument("--prepare-only", action="store_true", help="install and check dependencies without enrolling")
     parser.add_argument("--foreground", action="store_true", help="run in this terminal instead of installing a boot service")
@@ -366,7 +462,27 @@ def main():
     else:
         workdir = state/"workdir"
     print("Preparing private worker in "+str(workdir), flush=True)
-    binary = prepare(state, workdir)
+    runtime_file = state/"runtime"
+    previous = runtime_file.read_text().strip() if runtime_file.exists() else None
+    if previous is None and ((state/"machines.sqlite3").exists() or (state/"registration.json").exists()):
+        previous = "wasmtime"
+    runtime = args.runtime or previous or "workerd"
+    if previous and runtime != previous:
+        parser.error("This state directory belongs to "+previous+". Migrate its disks and registration before switching runtimes.")
+    system = platform.system().lower()
+    arch = {"arm64":"aarch64"}.get(platform.machine().lower(), platform.machine().lower())
+    if system not in ("darwin", "linux") or arch not in ("aarch64", "x86_64"):
+        parser.error("A 64-bit Linux or macOS worker on Intel or ARM is required.")
+    base = asset_base(state)
+    if runtime == "workerd":
+        command = prepare_workerd(state, workdir, system, arch, base)
+    elif runtime == "wasmtime":
+        command = prepare_native(state, workdir, system, arch, base)
+    else:
+        parser.error("Unknown saved worker runtime")
+    pending = runtime_file.with_suffix(".new")
+    pending.write_text(runtime)
+    pending.replace(runtime_file)
     location.write_text(str(workdir))
     if args.prepare_only:
         print("Worker tools and Linux assets are ready.")
@@ -403,10 +519,12 @@ def main():
     shim.chmod(0o700)
     env = dict(os.environ, UNKERNEL_API_TOKEN=token, UNKERNEL_SSH_TAILNET_BROKER="sandbox-enrollment",
                PATH=str(shimdir)+os.pathsep+os.environ["PATH"])
-    api = subprocess.Popen([binary, "serve", "--listen", f"127.0.0.1:{port}", "--database", state/"machines.sqlite3"], env=env, cwd=workdir)
+    listen = f"127.0.0.1:{port}"
+    command += ["--socket-addr=api="+listen] if runtime == "workerd" else ["--listen", listen]
+    api = subprocess.Popen(command, env=env, cwd=workdir)
     tunnel = None
     try:
-        for _ in range(100):
+        for _ in range(1500 if runtime == "workerd" else 100):
             if api.poll() is not None:
                 raise RuntimeError("worker API stopped")
             try:
