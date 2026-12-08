@@ -1,0 +1,31 @@
+Subject: [PATCH] cluster: allow a slower minimum snapshot upload rate
+
+SPDX-License-Identifier: Apache-2.0
+Copyright (C) 2026 Tsiry Sandratraina
+
+diff --git a/src/workerd/server/cluster/client.rs b/src/workerd/server/cluster/client.rs
+index 46bbe46..d2e67f4 100644
+--- a/src/workerd/server/cluster/client.rs
++++ b/src/workerd/server/cluster/client.rs
+@@ -587,7 +587,20 @@ impl<D: Dialect> Client<D> {
+             Payload::Bytes(bytes) => bytes.len() as u64,
+             Payload::File(path) => std::fs::metadata(path).map_or(0, |m| m.len()),
+         };
+-        let head = REQUEST_TIMEOUT + Duration::from_secs(size >> 20);
++        // File uploads include the time spent sending a snapshot before S3
++        // returns response headers. Allow slower worker uplinks to set their
++        // minimum transfer rate without extending lease or metadata requests.
++        let bytes_per_second = if matches!(&body, Payload::File(_)) {
++            std::env::var("WORKERD_CLUSTER_UPLOAD_KIB_PER_SEC")
++                .ok()
++                .and_then(|value| value.parse::<u64>().ok())
++                .and_then(|kib| kib.checked_mul(1024))
++                .filter(|&rate| rate > 0)
++                .unwrap_or(1 << 20)
++        } else {
++            1 << 20
++        };
++        let head = REQUEST_TIMEOUT + Duration::from_secs(size / bytes_per_second);
+         let sent = SystemTime::now();
+         let (url, bounds) = (url.to_owned(), (head, REQUEST_TIMEOUT));
+         let response = if call.stream {
