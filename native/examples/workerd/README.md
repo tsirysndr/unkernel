@@ -82,4 +82,4 @@ export PATH="$(cd ../workerd-smp/bazel-bin/src/workerd/server && pwd):$PATH"
 export UNKERNEL_WORKERD_CPUS=2
 ```
 
-Match the gateway CPU count to the worker and supply a Linux bundle with its SMP kernel. The secondary CPU binding is experimental.
+Match the gateway CPU count to the worker and supply a Linux bundle with its SMP kernel. With the patched binary on your PATH, run `UNKERNEL_WORKERD_CPUS=4 python3 test/workerd/ssh.py` to check that Alpine reaches a shell with four online vCPUs. The secondary CPU binding is experimental.
