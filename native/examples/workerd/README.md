@@ -46,7 +46,7 @@ For a separate coordinator, bind the worker on a private encrypted network with 
 
 ## S3-backed failover for a compatible group of workers
 
-The experimental workerd cluster can recover a sandbox's committed SQLite state on a second host. Each member needs the same kernel, image contents, profile settings, API token and worker JavaScript bundle. Build the bundle once and distribute it to the members. Keep each member's state directory on its own persistent local disk.
+The experimental workerd cluster can recover a sandbox's committed SQLite state on a second host. Set `WORKERD_CLUSTER_UPLOAD_KIB_PER_SEC` to the minimum sustained snapshot upload rate in KiB/s on workers with limited upstream bandwidth. The default is 1024. Each member needs the same kernel, image contents, profile settings, API token and worker JavaScript bundle. Build the bundle once and distribute it to the members. Keep each member's state directory on its own persistent local disk.
 
 ```sh
 bun build js/workerd/worker.js --target=browser --external=kernel.wasm --external=cloudflare:sockets --outfile=/tmp/unkernel-worker.js

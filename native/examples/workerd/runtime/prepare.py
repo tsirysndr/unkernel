@@ -14,11 +14,11 @@ revision = subprocess.check_output(["git", "-C", checkout, "rev-parse", "HEAD"],
 if revision != "39a8328857fc2ae9eee64e9f8301861d4098cab8":
     sys.exit("Expected workerd v1.20261207.1")
 api = checkout / "src/workerd/api"
-patch = here / "patches/0001-host-secondary-sandbox-cpus.patch"
 apply = ["git", "-C", checkout, "apply"]
-if subprocess.run([*apply, "--reverse", "--check", patch], stderr=subprocess.DEVNULL).returncode:
-    subprocess.run([*apply, "--check", patch], check=True)
-    subprocess.run([*apply, patch], check=True)
+for patch in sorted((here / "patches").glob("*.patch")):
+    if subprocess.run([*apply, "--reverse", "--check", patch], stderr=subprocess.DEVNULL).returncode:
+        subprocess.run([*apply, "--check", patch], check=True)
+        subprocess.run([*apply, patch], check=True)
 with tempfile.TemporaryDirectory() as directory:
     bundle = Path(directory) / "cpu.js"
     subprocess.run(["bun", "build", here / "cpu-entry.js", "--target=browser", "--format=iife",
