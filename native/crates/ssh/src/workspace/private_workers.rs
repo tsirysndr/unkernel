@@ -295,7 +295,11 @@ pub(super) fn routes() -> Router<App> {
         .route("/v1/workspaces/{id}/workers/{slot}/placement", post(select))
         .route("/v1/workspaces/private-worker/enroll", post(enroll))
         .route(
+            "/v1/workspaces/private-worker/agent.sh",
+            get(|| async { include_str!("../../../../examples/private-worker/agent.sh") }),
+        )
+        .route(
             "/v1/workspaces/private-worker/agent.py",
-            get(|| async { include_str!("../../../../examples/private-worker/agent.py") }),
+            get(|| async { include_str!("../../../../examples/private-worker/agent.sh") }),
         )
 }

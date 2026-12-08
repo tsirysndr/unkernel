@@ -99,7 +99,7 @@ Need a hand or have an idea? {discord}."#,
         dashboard = heading("Dashboard", 2),
         ui = command("ssh ui@ssh.tsiry-sandratraina.com"),
         byoc = heading("BYOC", 2),
-        install_worker = command("curl -fsSL https://ssh.tsiry-sandratraina.com/agent.py | sh"),
+        install_worker = command("curl -fsSL https://ssh.tsiry-sandratraina.com/agent.sh | sh"),
         network = heading("Private networking", 2),
         discord = link("Join us on Discord", "https://discord.gg/4rekw95cNX"),
     )
