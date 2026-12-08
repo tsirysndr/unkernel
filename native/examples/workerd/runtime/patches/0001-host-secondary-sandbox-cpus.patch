@@ -1,0 +1,243 @@
+diff --git a/src/workerd/api/BUILD.bazel b/src/workerd/api/BUILD.bazel
+index bba5b70bffed700f909429d7867c4fcb53d051c8..c764e6b62d8df248d700473d4d9d605704df087f 100644
+--- a/src/workerd/api/BUILD.bazel
++++ b/src/workerd/api/BUILD.bazel
+@@ -110,6 +110,8 @@ filegroup(
+         "system-streams.h",
+         "trace.h",
+         "tracing.h",
++        "unkernel-cpu.inc",
++        "unkernel-cpu-js.inc",
+         "unsafe.h",
+         "url-bridge.h",
+         "url-standard.h",
+diff --git a/src/workerd/api/unsafe.c++ b/src/workerd/api/unsafe.c++
+index 266e9aaf56a8de34045a6d5b03d529cd3dfedec3..50cf3462df3e17fcdec74421b03c448f4795a8d4 100644
+--- a/src/workerd/api/unsafe.c++
++++ b/src/workerd/api/unsafe.c++
+@@ -9,6 +9,8 @@
+ 
+ #include <span>
+ 
++#include "unkernel-cpu.inc"
++
+ namespace workerd::api {
+ 
+ namespace {
+diff --git a/src/workerd/api/unsafe.h b/src/workerd/api/unsafe.h
+index dac2b647a6a01bb96278ce0871fa14f7e393de00..e1f66acae55eb4a5b7b5f63cf56730d7b6b47fb0 100644
+--- a/src/workerd/api/unsafe.h
++++ b/src/workerd/api/unsafe.h
+@@ -68,10 +68,14 @@ class UnsafeEval final: public jsg::Object {
+ 
+   jsg::JsValue newWasmModule(jsg::Lock& js, kj::Array<kj::byte> src);
+ 
++  using CpuHandle = jsg::Function<kj::Array<kj::String>(bool)>;
++  CpuHandle startSandboxCpu(jsg::Lock& js, jsg::JsValue init);
++
+   JSG_RESOURCE_TYPE(UnsafeEval) {
+     JSG_METHOD(eval);
+     JSG_METHOD(newFunction);
+     JSG_METHOD(newAsyncFunction);
++    JSG_METHOD(startSandboxCpu);
+     JSG_METHOD(newWasmModule);
+   }
+ };
+diff --git a/src/workerd/api/unkernel-cpu.inc b/src/workerd/api/unkernel-cpu.inc
+new file mode 100644
+index 0000000000000000000000000000000000000000..a54df8ad4d20671704ff242b2cf2eddba84b3fcf
+--- /dev/null
++++ b/src/workerd/api/unkernel-cpu.inc
+@@ -0,0 +1,192 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Copyright (C) 2026 Tsiry Sandratraina
++// Included by the self-hosted runtime's unsafe.c++ outside its namespaces.
++#include <atomic>
++#include <chrono>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <vector>
++#include <unistd.h>
++#include <v8-value-serializer.h>
++#include <v8-wasm.h>
++
++namespace workerd::api {
++namespace {
++constexpr char cpuSource[] =
++#include "unkernel-cpu-js.inc"
++;
++
++struct CpuTransfer final : v8::ValueSerializer::Delegate, v8::ValueDeserializer::Delegate {
++  std::vector<std::shared_ptr<v8::BackingStore>> buffers;
++  std::vector<v8::CompiledWasmModule> modules;
++  std::vector<uint8_t> wire;
++
++  void ThrowDataCloneError(v8::Local<v8::String> msg) override {
++    v8::Isolate::GetCurrent()->ThrowException(v8::Exception::TypeError(msg));
++  }
++  v8::Maybe<uint32_t> GetSharedArrayBufferId(v8::Isolate*, v8::Local<v8::SharedArrayBuffer> value) override {
++    auto store = value->GetBackingStore();
++    for (size_t i = 0; i < buffers.size(); ++i) if (buffers[i] == store) return v8::Just(static_cast<uint32_t>(i));
++    buffers.push_back(std::move(store));
++    return v8::Just(static_cast<uint32_t>(buffers.size() - 1));
++  }
++  v8::Maybe<uint32_t> GetWasmModuleTransferId(v8::Isolate*, v8::Local<v8::WasmModuleObject> value) override {
++    modules.push_back(value->GetCompiledModule());
++    return v8::Just(static_cast<uint32_t>(modules.size() - 1));
++  }
++  v8::MaybeLocal<v8::SharedArrayBuffer> GetSharedArrayBufferFromId(v8::Isolate* iso, uint32_t id) override {
++    if (id >= buffers.size()) return {};
++    return v8::SharedArrayBuffer::New(iso, buffers[id]);
++  }
++  v8::MaybeLocal<v8::WasmModuleObject> GetWasmModuleFromId(v8::Isolate* iso, uint32_t id) override {
++    if (id >= modules.size()) return {};
++    return v8::WasmModuleObject::FromCompiledModule(iso, modules[id]);
++  }
++};
++
++class CpuThread {
++  std::mutex mutex;
++  v8::Isolate* isolate = nullptr;
++  std::atomic<bool> stopping{false};
++  std::vector<std::string> messages;
++  size_t queuedBytes = 0;
++  std::thread thread;
++  static inline std::atomic<unsigned> active{0};
++
++  void enqueue(std::string message) {
++    std::lock_guard guard(mutex);
++    if (queuedBytes + message.size() > 4 * 1024 * 1024) {
++      if (!stopping.exchange(true)) messages.push_back(R"({"t":"trap","error":"secondary CPU output queue overflow"})");
++      return;
++    }
++    queuedBytes += message.size();
++    messages.push_back(std::move(message));
++  }
++  static void post(const v8::FunctionCallbackInfo<v8::Value>& info) {
++    v8::String::Utf8Value s(info.GetIsolate(), info[0]);
++    if (*s) static_cast<CpuThread*>(info.GetIsolate()->GetData(0))->enqueue(std::string(*s, s.length()));
++  }
++  static void randomFill(const v8::FunctionCallbackInfo<v8::Value>& info) {
++    auto view = info[0].As<v8::Uint8Array>();
++    auto store = view->Buffer()->GetBackingStore();
++    auto dest = static_cast<uint8_t*>(store->Data()) + view->ByteOffset();
++    for (size_t offset = 0; offset < view->ByteLength(); offset += 256) {
++      if (getentropy(dest + offset, std::min<size_t>(256, view->ByteLength() - offset)) != 0) {
++        info.GetIsolate()->ThrowError("getentropy failed");
++        return;
++      }
++    }
++  }
++  static void encode(const v8::FunctionCallbackInfo<v8::Value>& info) {
++    auto iso = info.GetIsolate();
++    v8::String::Utf8Value utf(iso, info[0]);
++    if (!*utf) return;
++    auto buffer = v8::ArrayBuffer::New(iso, utf.length());
++    if (utf.length()) memcpy(buffer->Data(), *utf, utf.length());
++    info.GetReturnValue().Set(v8::Uint8Array::New(buffer, 0, utf.length()));
++  }
++  static void decode(const v8::FunctionCallbackInfo<v8::Value>& info) {
++    auto view = info[0].As<v8::Uint8Array>();
++    auto store = view->Buffer()->GetBackingStore();
++    auto data = static_cast<const char*>(store->Data());
++    v8::Local<v8::String> value;
++    if (v8::String::NewFromUtf8(info.GetIsolate(), data ? data + view->ByteOffset() : "",
++        v8::NewStringType::kNormal, view->ByteLength()).ToLocal(&value)) info.GetReturnValue().Set(value);
++  }
++  bool execute(v8::Isolate* iso, CpuTransfer& transfer) {
++    v8::HandleScope handles(iso);
++    auto context = v8::Context::New(iso);
++    v8::Context::Scope scope(context);
++    auto global = context->Global();
++    auto key = [&](const char* s) { return v8::String::NewFromUtf8(iso, s).ToLocalChecked(); };
++    auto bind = [&](const char* name, v8::FunctionCallback callback) {
++      return global->Set(context, key(name), v8::Function::New(context, callback).ToLocalChecked()).FromMaybe(false);
++    };
++    if (!bind("cpuPost", post) || !bind("cpuEncode", encode) || !bind("cpuDecode", decode) || !bind("cpuRandom", randomFill)) return false;
++    v8::Local<v8::Script> script;
++    v8::Local<v8::Value> ignored, init, start, tick;
++    v8::ValueDeserializer reader(iso, transfer.wire.data(), transfer.wire.size(), &transfer);
++    if (!reader.ReadHeader(context).FromMaybe(false) || !reader.ReadValue(context).ToLocal(&init) ||
++        !v8::Script::Compile(context, key(cpuSource)).ToLocal(&script) || !script->Run(context).ToLocal(&ignored) ||
++        !global->Get(context, key("cpuStart")).ToLocal(&start) || !global->Get(context, key("cpuTick")).ToLocal(&tick) ||
++        !start.As<v8::Function>()->Call(context, global, 1, &init).ToLocal(&ignored)) return false;
++    while (!stopping) {
++      v8::HandleScope iteration(iso);
++      if (!tick.As<v8::Function>()->Call(context, global, 0, nullptr).ToLocal(&ignored)) return false;
++      iso->PerformMicrotaskCheckpoint();
++      std::this_thread::sleep_for(std::chrono::microseconds(100));
++    }
++    return true;
++  }
++ public:
++  CpuTransfer transfer;
++  void start(v8::IsolateGroup group) {
++    JSG_REQUIRE(active.fetch_add(1) < 64 || (active.fetch_sub(1), false), Error, "secondary CPU limit reached");
++    try {
++      thread = std::thread([this, group = std::move(group)] {
++        KJ_DEFER(active.fetch_sub(1));
++        v8::Isolate::CreateParams params;
++#ifdef V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
++        params.array_buffer_allocator_shared.reset(v8::ArrayBuffer::Allocator::NewDefaultAllocator(group));
++#else
++        params.array_buffer_allocator_shared.reset(v8::ArrayBuffer::Allocator::NewDefaultAllocator());
++#endif
++        auto iso = v8::Isolate::New(group, params);
++        {
++          std::lock_guard guard(mutex);
++          isolate = iso;
++        }
++        {
++          v8::Locker locker(iso);
++          v8::Isolate::Scope scope(iso);
++          iso->SetData(0, this);
++          if (!stopping && !execute(iso, transfer) && !stopping)
++            enqueue(R"({"t":"trap","error":"secondary isolate failed"})");
++        }
++        {
++          std::lock_guard guard(mutex);
++          isolate = nullptr;
++        }
++        iso->Dispose();
++      });
++    } catch (...) { active.fetch_sub(1); throw; }
++  }
++  void stop() {
++    stopping = true;
++    {
++      std::lock_guard guard(mutex);
++      if (isolate) isolate->TerminateExecution();
++    }
++    if (thread.joinable()) thread.join();
++  }
++  ~CpuThread() { stop(); }
++  kj::Array<kj::String> poll() {
++    std::lock_guard guard(mutex);
++    auto result = kj::heapArrayBuilder<kj::String>(messages.size());
++    for (auto& item : messages) result.add(kj::heapString(item.c_str(), item.size()));
++    messages.clear();
++    queuedBytes = 0;
++    return result.finish();
++  }
++};
++} // namespace
++
++UnsafeEval::CpuHandle UnsafeEval::startSandboxCpu(jsg::Lock& js, jsg::JsValue init) {
++  auto cpu = std::make_shared<CpuThread>();
++  auto& transfer = cpu->transfer;
++  v8::ValueSerializer writer(js.v8Isolate, &transfer);
++  writer.WriteHeader();
++  jsg::check(writer.WriteValue(js.v8Context(), init));
++  auto data = writer.Release();
++  transfer.wire.assign(data.first, data.first + data.second);
++  free(data.first);
++  cpu->start(js.v8Isolate->GetGroup());
++  return [cpu](jsg::Lock&, bool stop) {
++    if (stop) cpu->stop();
++    return cpu->poll();
++  };
++}
++} // namespace workerd::api
