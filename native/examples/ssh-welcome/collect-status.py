@@ -3,10 +3,13 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Publish worker coverage and observed allocations for the public welcome page."""
 from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 import http.client
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
@@ -19,41 +22,79 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def allocation(worker):
+ACTIVE = {"starting", "running", "paused", "stopping"}
+PROBE_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError)
+
+
+def get(worker, path):
     origin, identity, token = worker
     client = build_opener(ProxyHandler({}), NoRedirect())
+    request = Request(origin.rstrip("/") + path, headers={
+        "Authorization": "Bearer " + (token or os.environ["UNKERNEL_API_TOKEN"]),
+        "X-Unkernel-Node": identity,
+    })
+    with client.open(request, timeout=4) as response:
+        return json.load(response)
 
-    def get(path):
-        request = Request(origin.rstrip("/") + path, headers={
-            "Authorization": "Bearer " + (token or os.environ["UNKERNEL_API_TOKEN"])
-        })
-        with client.open(request, timeout=5) as response:
-            return json.load(response)
 
-    if get("/v1/ssh-node")["id"] != identity:
+def inventory(worker):
+    node = get(worker, "/v1/ssh-node")
+    if node["id"] != worker[1]:
         raise ValueError("worker identity changed")
-    active = [m["metadata"] for m in get("/v1/machines")
-              if m["state"] in ("starting", "running", "paused", "stopping")]
-    return len(active), sum(m["cpus"] for m in active), sum(m["memory_mib"] for m in active)
+    try:
+        return get(worker, "/v1/machines"), []
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+    keys = set(node["keys"])
+    if not all(re.fullmatch("[0-9a-f]{64}", key) for key in keys):
+        raise ValueError("invalid machine owner")
+    return [], keys
 
 
 def main():
     with sqlite3.connect("file:/var/lib/unkernel-gateway/gateway.sqlite3?mode=ro", uri=True) as db:
         workers = db.execute("SELECT api,identity,token FROM ssh_workers").fetchall()
-    if not workers:
+    hosts = {urlsplit(worker[0]).hostname for worker in workers}
+    if not hosts:
         raise ValueError("no registered workers")
-    with ThreadPoolExecutor(max_workers=min(8, len(workers))) as pool:
-        probes = [(w[1], pool.submit(allocation, w)) for w in workers]
-        samples = []
-        for identity, probe in probes:
+    responding = set()
+    complete = True
+    machines = cpus = memory = 0
+
+    def count(machine):
+        nonlocal machines, cpus, memory
+        if machine["state"] in ACTIVE:
+            spec = machine.get("metadata", machine)
+            cpu, mib = int(spec["cpus"]), int(spec["memory_mib"])
+            if cpu < 1 or mib < 1:
+                raise ValueError("invalid allocation")
+            machines += 1
+            cpus += cpu
+            memory += mib
+
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        nodes = [(w, pool.submit(inventory, w)) for w in workers]
+        guests = []
+        for worker, probe in nodes:
             try:
-                samples.append(probe.result())
-            except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
-                print(f"Skipping worker {identity}: {type(exc).__name__}", file=sys.stderr)
-    machines, cpus, memory = (sum(values) for values in zip((0, 0, 0), *samples))
+                listed, keys = probe.result()
+                for machine in listed:
+                    count(machine)
+                responding.add(urlsplit(worker[0]).hostname)
+                guests.extend((worker, pool.submit(get, worker, "/v1/ssh-machines/" + key)) for key in keys)
+            except PROBE_ERRORS as exc:
+                complete = False
+                print(f"Inventory {worker[1]}: {type(exc).__name__}", file=sys.stderr)
+        for worker, probe in guests:
+            try:
+                count(probe.result())
+            except PROBE_ERRORS as exc:
+                complete = False
+                print(f"Allocation {worker[1]}: {type(exc).__name__}", file=sys.stderr)
     directory = Path(os.environ["RUNTIME_DIRECTORY"])
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as out:
-        print(int(time.time()), len(workers), machines, cpus, memory, len(samples), file=out)
+        print(int(time.time()), len(hosts), machines, cpus, memory, len(responding), int(complete), file=out)
         os.fchmod(out.fileno(), 0o644)
     os.replace(out.name, directory / "allocations")
 

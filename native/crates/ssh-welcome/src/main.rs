@@ -24,7 +24,9 @@ fn welcome_copy(html: bool) -> String {
     };
     let command = |value: &str| {
         if html {
-            format!(r#"<code class="accent">{value}</code><button type="button" class="copy" aria-label="Copy {value}" title="Copy to clipboard"><svg viewBox="0 0 20 20" aria-hidden="true"><g><rect x="7" y="7" width="10" height="10" rx="1"/><path d="M5 13H3V3h10v2"/></g><path class="check" d="m3 10 4 4 10-10"/></svg></button>"#)
+            format!(
+                r#"<code class="accent">{value}</code><button type="button" class="copy" aria-label="Copy {value}" title="Copy to clipboard"><svg viewBox="0 0 20 20" aria-hidden="true"><g><rect x="7" y="7" width="10" height="10" rx="1"/><path d="M5 13H3V3h10v2"/></g><path class="check" d="m3 10 4 4 10-10"/></svg></button>"#
+            )
         } else {
             value.to_owned()
         }
@@ -111,11 +113,36 @@ fn allocation_summary(sample: &str, now: u64) -> Option<String> {
         .map(str::parse::<u64>)
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    let (at, workers, guests, cpus, memory, reporting) = match fields.as_slice() {
-        [at, workers, guests, cpus, memory] => (*at, *workers, *guests, *cpus, *memory, *workers),
-        [at, workers, guests, cpus, memory, reporting] => {
-            (*at, *workers, *guests, *cpus, *memory, *reporting)
+    let (at, workers, guests, cpus, memory, reporting, complete) = match fields.as_slice() {
+        [at, workers, guests, cpus, memory] => {
+            (*at, *workers, *guests, *cpus, *memory, *workers, true)
         }
+        [at, workers, guests, cpus, memory, reporting] => (
+            *at,
+            *workers,
+            *guests,
+            *cpus,
+            *memory,
+            *reporting,
+            workers == reporting,
+        ),
+        [
+            at,
+            workers,
+            guests,
+            cpus,
+            memory,
+            reporting,
+            complete @ 0..=1,
+        ] => (
+            *at,
+            *workers,
+            *guests,
+            *cpus,
+            *memory,
+            *reporting,
+            *complete == 1,
+        ),
         _ => return None,
     };
     if now.checked_sub(at)? > 90 || workers == 0 || reporting > workers {
@@ -131,8 +158,12 @@ fn allocation_summary(sample: &str, now: u64) -> Option<String> {
     } else {
         format!("{reporting}/{workers} workers reporting")
     };
+    if !complete && guests == 0 {
+        return Some(format!("{coverage} · allocations unknown"));
+    }
+    let lower = if complete { "" } else { "≥" };
     Some(format!(
-        "{coverage} · {guests} active guests · {cpus} vCPUs allocated · {:.1} GiB RAM allocated",
+        "{coverage} · {lower}{guests} active guests · {lower}{cpus} vCPUs allocated · {lower}{:.1} GiB RAM allocated",
         memory as f64 / 1024.0
     ))
 }
@@ -284,7 +315,7 @@ mod tests {
         assert_eq!(
             allocation_summary("100 3 7 28 6144 2", 150).as_deref(),
             Some(
-                "2/3 workers reporting · 7 active guests · 28 vCPUs allocated · 6.0 GiB RAM allocated"
+                "2/3 workers reporting · ≥7 active guests · ≥28 vCPUs allocated · ≥6.0 GiB RAM allocated"
             )
         );
         assert_eq!(
@@ -294,6 +325,14 @@ mod tests {
         assert_eq!(
             allocation_summary("100 3 8 28 7680 3", 150),
             allocation_summary("100 3 8 28 7680", 150)
+        );
+        assert_eq!(
+            allocation_summary("100 4 17 56 8704 4 1", 150).as_deref(),
+            Some("4 workers · 17 active guests · 56 vCPUs allocated · 8.5 GiB RAM allocated")
+        );
+        assert_eq!(
+            allocation_summary("100 4 0 0 0 4 0", 150).as_deref(),
+            Some("4 workers · allocations unknown")
         );
         for sample in [
             "99 3 8 28 7680",
