@@ -41,7 +41,7 @@ Connect from a third terminal.
 ssh -p 2222 alpine@127.0.0.1
 ```
 
-For a separate coordinator, bind the worker on a private encrypted network with `serve.sh --socket-addr=api=PRIVATE_IP:7781`. Set `UNKERNEL_WORKER_TOKEN` on the coordinator to this worker's API token. Use the coordinator's existing gateway config and run `unkernel-gateway join --config PATH http://PRIVATE_IP:7781`. Every gateway that handles the profile needs a route to this address. The worker admits the Alpine profile with networking disabled, one CPU and the configured memory size.
+For a separate coordinator, bind the worker on a private encrypted network with `serve.sh --socket-addr=api=PRIVATE_IP:7781`. Set `UNKERNEL_WORKER_TOKEN` on the coordinator to this worker's API token. Use the coordinator's existing gateway config and run `unkernel-gateway join --config PATH http://PRIVATE_IP:7781`. Every gateway that handles the profile needs a route to this address. The worker accepts Alpine profiles that match its configured CPU count and memory size. Set the gateway profile to `network = true` to enable the guest network.
 
 ## Memory and storage
 
@@ -57,9 +57,9 @@ The Alpine base image is shared and read-only. Each guest's ext4 data disk store
 
 ## Scope and verification
 
-This backend currently serves one serial console per sandbox. Simultaneous connections to the same sandbox share it. A separate SSH key receives a separate sandbox. The backend implements coordinator admission, SSH claims, daily wall-clock leases, boot logs and interactive terminals. Daily allowance starts at first claim and includes elapsed time during a worker outage. Slots count registered disks. The worker has no management endpoint to delete or relocate them yet.
+This backend currently serves one serial console per sandbox. Simultaneous connections to the same sandbox share it. A separate SSH key receives a separate sandbox. The backend implements coordinator admission, SSH claims, daily wall-clock leases, boot logs and interactive terminals. Daily allowance starts at first claim and includes elapsed time during a worker outage. Slots count allocated sandbox instances. The dashboard can start, stop, restart, branch and delete instances. A live branch copies the running kernel checkpoint and the changed disk blocks into a separate Durable Object. Deleting the branch removes both.
 
-Guest networking, Rex transport, multiple guest CPUs, branching, and dashboard lifecycle actions require additional backend support. The guest CPU uses the decoded interpreter with its dynamic JIT disabled. For untrusted multi-tenant workloads, place the runtime inside an independently isolated host environment. [Cloudflare's workerd security guidance](https://github.com/cloudflare/workerd#security)
+Rex uses the Alpine image’s installed server through the guest vsock device. To enable managed networking, set `UNKERNEL_WORKERD_ENROLL_SSH` to the SSH alias for the gateway enrollment helper. Configure its existing forced-command key and known host key on the worker. The helper registers each sandbox with Headscale and the guest receives a private address and DNS name. The guest CPU uses the decoded interpreter with its dynamic JIT disabled. For untrusted multi-tenant workloads, place the runtime inside an independently isolated host environment. [Cloudflare's workerd security guidance](https://github.com/cloudflare/workerd#security)
 
 With Bun, workerd, Python 3, OpenSSH, the gateway binary, and the boot assets available, run the checks from the repository root.
 

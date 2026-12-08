@@ -10,7 +10,12 @@ const config :Workerd.Config = (
       bindings = [
         (name = "TOKEN", fromEnvironment = "UNKERNEL_API_TOKEN"),
         (name = "MEMORY_MIB", fromEnvironment = "UNKERNEL_WORKERD_MEMORY_MIB"),
+        (name = "CPUS", fromEnvironment = "UNKERNEL_WORKERD_CPUS"),
         (name = "SLOTS", fromEnvironment = "UNKERNEL_WORKERD_SLOTS"),
+        (name = "NETWORK", fromEnvironment = "UNKERNEL_WORKERD_NETWORK"),
+        (name = "MANAGED", fromEnvironment = "UNKERNEL_WORKERD_MANAGED"),
+        (name = "ENROLL", service = "enroll"),
+        (name = "CONTROL", service = "control"),
         (name = "ALPINE", data = embed "alpine.erofs"),
         (name = "REGISTRY", durableObjectNamespace = (className = "Registry")),
         (name = "SANDBOX", durableObjectNamespace = (className = "Sandbox"))
@@ -21,6 +26,8 @@ const config :Workerd.Config = (
       ],
       durableObjectStorage = (localDisk = "state")
     )),
+    (name = "enroll", external = (address = "unix:enroll.sock", http = ())),
+    (name = "control", network = (allow = ["private","public"], tlsOptions = (trustBrowserCas = true))),
     (name = "state", disk = (path = "state", writable = true))
   ],
   sockets = [(name = "api", address = "127.0.0.1:7781", http = (), service = "api")]
