@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { restoreMachine } from "./cold-import.js";
 export { Sandbox } from "./sandbox.js";
 
 const failure = (status, error) => Response.json({ error }, { status });
@@ -28,6 +29,10 @@ export class Registry {
 		this.sql.exec("INSERT OR IGNORE INTO node VALUES (1, ?)", randomId());
 		this.sql.exec("CREATE TABLE IF NOT EXISTS machines (owner TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)");
 		const columns = this.sql.exec("PRAGMA table_info(machines)").toArray();
+		if (!columns.some(col => col.name === "import_hash")) {
+			this.sql.exec("ALTER TABLE machines ADD COLUMN import_hash TEXT");
+			this.sql.exec("ALTER TABLE machines ADD COLUMN name TEXT");
+		}
 		if (!columns.some(col => col.name === "guest"))
 			this.sql.exec("ALTER TABLE machines ADD COLUMN guest TEXT NOT NULL DEFAULT 'alpine'");
 		if (!columns.some(col => col.name === "instance")) {
@@ -50,6 +55,8 @@ export class Registry {
 		const [{ id: node }] = this.sql.exec("SELECT id FROM node WHERE slot = 1");
 		const expected = request.headers.get("x-unkernel-node");
 		if (expected && expected !== node) return failure(409, "worker identity changed");
+		const cold = /^\/v1\/cold-import\/([a-f0-9]{64})\/([a-f0-9]{64})$/.exec(path);
+		if (method === "POST" && cold) return restoreMachine(this, cold[1], cold[2]);
 		const pinned = request.headers.get("x-unkernel-instance");
 		const usage = /^\/v1\/ssh-machines\/([a-f0-9]{64})$/.exec(path);
 		if (path === "/v1/ssh-node/resources" && method === "GET") {
@@ -70,7 +77,7 @@ export class Registry {
 			if (!Number.isInteger(spec.daily_seconds) || spec.daily_seconds < 1 || spec.daily_seconds > 86400)
 				return failure(422, "invalid daily running time");
 			const existing = usage && this.sql.exec("SELECT * FROM machines WHERE owner = ?", usage[1]).toArray()[0];
-			if (!existing && this.full())
+			if (!existing && (this.full() || (await this.env.IMPORTS.fetch("http://imports/pause-admission", { method: "HEAD" })).ok))
 				return failure(429, "worker capacity reached");
 			if (!usage) return Response.json(node);
 			if (pinned && (!existing?.parent || existing.instance !== pinned)) return failure(409, "branch changed");
@@ -92,7 +99,7 @@ export class Registry {
 			if (!machine || machine.pending) return failure(404, "unknown owner");
 			if (!machine.instance) return Response.json({ id: null, state: null });
 			const status = await this.sandbox(machine.id).fetch("http://sandbox/status");
-			return Response.json({ id: machine.instance, parent_id: machine.parent, name: machine.guest + "-" + machine.id.slice(0, 16),
+			return Response.json({ id: machine.instance, parent_id: machine.parent, name: machine.name ?? (machine.guest + "-" + machine.id.slice(0, 16)),
 				cpus: this.cpus, memory_mib: this.memoryMiB, ...await status.json() });
 		}
 		const fork = /^\/v1\/ssh-machines\/([a-f0-9]{64})\/instances\/([a-f0-9]{64})\/branches\/([a-f0-9]{64})$/.exec(path);

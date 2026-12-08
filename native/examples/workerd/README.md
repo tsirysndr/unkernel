@@ -119,3 +119,15 @@ export UNKERNEL_WORKERD_CPUS=2
 ```
 
 Match the gateway CPU count to the worker and supply a Linux bundle with its SMP kernel. With the patched binary on your PATH, run `UNKERNEL_WORKERD_CPUS=4 python3 test/workerd/ssh.py` to check that Alpine reaches a shell with four online vCPUs. The secondary CPU binding is experimental.
+
+### Cold disk transfers
+
+A staged transfer preserves the SSH owner, public instance ID and sandbox name across runtimes. Stop the native guest and acquire its relocation export before reading its raw disk. Keep the source fenced until the destination has passed its shell and private network checks.
+
+Run `runtime/cold_disk.py pack --template BASE RAW DIRECTORY` for Linux. Use the compressed data disk template embedded in the destination kernel for `BASE`. For a writable BSD root, omit `--template` and supply the destination's immutable root image. The tool writes only the blocks that differ from the base.
+
+Stage the resulting directory under `$UNKERNEL_WORKERD_DIR/imports/OWNER/INSTANCE/`. Place a `machine.json` beside `disk.json` with the native owner, instance, guest, name, CPU count (`cpus`), RAM in MiB (`memory`), network flag, daily allowance (`seconds`), UTC day number (`day`), seconds already used (`used`), immutable guest image SHA-256 (`image`) and the SHA-256 of `disk.json` (`manifest`). Send an authenticated `POST /v1/cold-import/OWNER/INSTANCE` until the worker returns `{"ready":true}`. Retries resume from the last committed chunk. The imported instance starts on an explicit start or claim.
+
+During staging, an empty `imports/pause-admission` file defers new SSH placements. Existing allocated owners and the authenticated importer can still use the worker.
+
+For rollback, use `runtime/cold_disk.py export [--template] BASE SQLITE NEW_RAW` with a consistent SQLite snapshot of the stopped object's disk, including its WAL. For a cluster-backed object, verify recovery from object storage into a fresh local cache before relying on a rollback copy. Verify the exported filesystem and boot the restored disk under Wasmtime before changing a production route.
