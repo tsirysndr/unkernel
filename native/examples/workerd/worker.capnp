@@ -16,7 +16,12 @@ const config :Workerd.Config = (
         (name = "MANAGED", fromEnvironment = "UNKERNEL_WORKERD_MANAGED"),
         (name = "ENROLL", service = "enroll"),
         (name = "CONTROL", service = "control"),
-        (name = "ALPINE", data = embed "alpine.erofs"),
+        (name = "IMAGES", service = "images"),
+        (name = "CATALOG", json = embed "images.json"),
+        (name = "MONITOR", text = embed "monitor.sh"),
+        (name = "HERDER_SETUP", text = embed "herder-setup.sh"),
+        (name = "HERDER_HELPER", data = embed "herder-control"),
+        (name = "CAPACITY", service = "capacity"),
         (name = "REGISTRY", durableObjectNamespace = (className = "Registry")),
         (name = "SANDBOX", durableObjectNamespace = (className = "Sandbox"))
       ],
@@ -26,8 +31,10 @@ const config :Workerd.Config = (
       ],
       durableObjectStorage = (localDisk = "state")
     )),
+    (name = "capacity", external = (address = "unix:capacity.sock", http = ())),
     (name = "enroll", external = (address = "unix:enroll.sock", http = ())),
     (name = "control", network = (allow = ["private","public"], tlsOptions = (trustBrowserCas = true))),
+    (name = "images", disk = (path = "images")),
     (name = "state", disk = (path = "state", writable = true))
   ],
   sockets = [(name = "api", address = "127.0.0.1:7781", http = (), service = "api")]
