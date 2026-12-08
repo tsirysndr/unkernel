@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+import { availableParallelism } from "node:os";
+import { createReadStream } from "node:fs";
+import { rm, statfs, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { join, dirname } from "node:path";
+
+const exec = promisify(execFile);
+async function indexImages(directory, destination, system) {
+	async function image(path) {
+		const hash = createHash("sha256");
+		for await (const part of createReadStream(join(directory, path))) hash.update(part);
+		return {path, digest: hash.digest("hex")};
+	}
+	const catalog = {};
+	if (system === "linux") {
+		for (const guest of "alpine debian nixos ubuntu fedora alma rocky arch gentoo opensuse slackware codex claude opencode kiro hermes openclaw".split(" ")) {
+			for (const path of [guest + ".erofs", "profiles/" + guest + ".erofs"]) {
+				if (await Bun.file(join(directory, path)).exists()) {
+					catalog[guest] = {...await image(path), system};
+					break;
+				}
+			}
+		}
+	} else {
+		const root = {xnu: "root-apfs.img", zircon: "debian.zbi"}[system] ?? system + ".img";
+		catalog[system] = {...await image(root), system};
+		if (system === "xnu") {
+			const uuid = (await Bun.file(join(directory, root + ".uuid")).text()).trim().toUpperCase();
+			if (!/^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(uuid)) throw Error("invalid XNU UUID");
+			Object.assign(catalog.xnu, {uuid, kexts: await image("kexts.kwkc")});
+		}
+	}
+	if (!Object.keys(catalog).length) throw Error("No installed guest images in " + directory);
+	await writeFile(destination, JSON.stringify(catalog));
+}
+
+async function resources(dir) {
+	let memory;
+	if (process.platform === "darwin") {
+		const {stdout} = await exec("/usr/bin/vm_stat", {timeout:3000});
+		const page = Number(stdout.match(/page size of (\d+) bytes/)[1]);
+		memory = page * [...stdout.matchAll(/^Pages (?:free|inactive|speculative):\s+(\d+)/gm)].reduce((n, m) => n + Number(m[1]), 0);
+	} else {
+		memory = Number((await Bun.file("/proc/meminfo").text()).match(/^MemAvailable:\s+(\d+)/m)[1]) * 1024;
+	}
+	const disk = await statfs(dir);
+	return {cpus: availableParallelism(), memory_bytes: memory, disk_bytes: disk.bavail * disk.bsize};
+}
+
+const [mode, ...args] = process.argv.slice(2);
+if (mode === "images") await indexImages(...args);
+else if (mode === "resources" || mode === "enroll") {
+	const [unix, directory, parent] = args;
+	const server = Bun.serve({unix, async fetch(req) {
+		const path = new URL(req.url).pathname;
+		try {
+			if (req.method === "GET" && mode === "resources" && path === "/resources") return Response.json(await resources(directory));
+			const ids = /^\/([a-f0-9]{64})\/([a-f0-9]{64})$/.exec(path);
+			if (req.method === "GET" && mode === "enroll" && ids) {
+				const {stdout} = await exec("ssh", ["-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","--",process.env.UNKERNEL_WORKERD_ENROLL_SSH,"enroll",ids[1],ids[2]], {timeout:20000});
+				return Response.json(JSON.parse(stdout));
+			}
+			return new Response(null, {status:404});
+		} catch { return new Response(null, {status:503}); }
+	}});
+	const finish = async () => {
+		await server.stop(true);
+		await rm(unix, {force:true});
+		if (mode === "resources") await import("node:fs/promises").then(fs => fs.rmdir(dirname(unix))).catch(() => {});
+		process.exit(0);
+	};
+	process.once("SIGTERM", finish);
+	setInterval(() => { if (process.ppid !== Number(parent)) void finish(); }, 1000);
+} else throw Error("Unknown worker helper mode");
