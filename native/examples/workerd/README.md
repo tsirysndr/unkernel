@@ -69,3 +69,17 @@ npm exec --yes --package=workerd@1.20261207.1 -- python3 test/workerd/ssh.py
 ```
 
 The SSH check creates temporary keys, registers a worker with a local coordinator, writes and syncs a file through SSH, checks a second key's filesystem, kills workerd, and reads the saved file through SSH after restarting the process.
+
+## Build the custom workerd for SMP
+
+The workerd source changes live in [the runtime patch](runtime/patches/0001-host-secondary-sandbox-cpus.patch). It adds the secondary CPU binding to workerd. The preparation script checks the exact upstream revision, applies the patch, and bundles the secondary CPU JavaScript from this Unkernel checkout into a generated C++ include. Use Bun, Python 3 and the upstream workerd build prerequisites.
+
+```sh
+git clone --branch v1.20261207.1 --depth 1 https://github.com/cloudflare/workerd ../workerd-smp
+python3 native/examples/workerd/runtime/prepare.py ../workerd-smp
+(cd ../workerd-smp && bazelisk build -c opt //src/workerd/server:workerd)
+export PATH="$(cd ../workerd-smp/bazel-bin/src/workerd/server && pwd):$PATH"
+export UNKERNEL_WORKERD_CPUS=2
+```
+
+Match the gateway CPU count to the worker and supply a Linux bundle with its SMP kernel. The secondary CPU binding is experimental.
