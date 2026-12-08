@@ -82,8 +82,8 @@ overlayfs, behaves as it does on a server, because it runs the same code.
   on WebCodecs, and [serial ports](#serial-ports), [Bluetooth](#bluetooth)
   and [USB devices](#usb-devices) from Web Serial, Web Bluetooth and WebUSB.
 - **aarch64 user space**: ARMv8.0-A with FP and AdvSIMD plus the AES,
-  PMULL, SHA1, SHA2, SHA512, SHA3, JSCVT, CRC32 and LSE atomics extensions, so
-  distribution binaries and
+  PMULL, SHA1, SHA2, SHA512, SHA3, JSCVT, CRC32, LSE atomics and dot
+  product (SDOT/UDOT) extensions, so distribution binaries and
   OpenSSL's hardware AES, GHASH and SHA paths run unchanged. aarch64 is a
   first-class port of
   every distribution, so their full, current package archives are
@@ -985,6 +985,8 @@ if (!support.ok) throw new Error(support.problems.join("\n"));
 
 const vm = await createKernel({
   kernel: "./my-kernel.wasm",                    // a URL, bytes, a Response or a WebAssembly.Module
+  kernelFetch: { cache: "no-cache" },            // fetch options for the kernel URL (only cache so far): revalidated on every load,
+                                                 // the default here ("default" for the bundled kernel, or a URL that names its content)
   initrd: "./initramfs.cpio.gz",                 // null: none
   cmdline: "console=hvc0 rdinit=/init",
   memoryMiB: 1024,

@@ -24,6 +24,7 @@ import type { BtDown, BtUp } from "./bluetooth.ts";
 import type { UsbFromWorker, UsbToWorker } from "./usb.ts";
 import type { GpuInit, GpuReply, GpuRequest } from "./gl-gpu.ts";
 import type { ExitKind } from "./kernel.ts";
+import type { FetchInit } from "./load.ts";
 import type { BootProgress, InstanceStats } from "./instance.ts";
 import type { KernelSnapshot } from "./snapshot.ts";
 import type { ProfileOptions, ProfileReport } from "./profile.ts";
@@ -39,12 +40,17 @@ export type WorkerSource = string | Uint8Array;
 /** Everything the worker needs to boot. It loads and compiles the kernel itself. */
 export interface WorkerBootSpec {
 	kernel: WorkerSource | WebAssembly.Module;
+	/** A kernel URL's fetch options, resolved by the owner (CreateKernelOptions.kernelFetch: the worker's `kernel` is always given). */
+	kernelFetch?: FetchInit;
 	/** undefined = the module's bundled initramfs (if any), null = none. */
 	initrd: WorkerSource | null | undefined;
 	cmdline?: string;
 	memoryMiB: number;
 	memoryFallbackMiB?: number[];
 	memory64?: boolean;
+	/** CreateKernelOptions.zram and zswap. */
+	zram?: boolean | number;
+	zswap?: boolean | number;
 	jit?: boolean;
 	/** CreateKernelOptions.aslr: `kw.aslr=1` on the command line. */
 	aslr?: boolean;
