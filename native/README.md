@@ -614,6 +614,8 @@ previously active definitions as `interrupted`.
 
 ## Architecture
 
+For deployment topology, see the [sandbox cluster architecture diagram](examples/workerd/ARCHITECTURE.md).
+
 The Cargo workspace builds one executable, `unkernel`. The CLI resolves boot
 presets and owns the session lifetime. Its libraries are shared by all guest
 ports.
