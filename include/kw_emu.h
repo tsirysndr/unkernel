@@ -195,7 +195,7 @@ uint32_t kw_abi_version(void);
 
 /*
  * Optional ISA features beyond ARMv8.0-A with FP and AdvSIMD, one bit each
- * (they map to the AT_HWCAP bits the kernel reports). Bits 8..63 are
+ * (they map to the AT_HWCAP bits the kernel reports). Bits 9..63 are
  * reserved. An instruction of a feature that is not implemented, or not
  * enabled, raises KW_EV_ILLEGAL like any other unknown encoding.
  * kw_isa_supported() says which ones this build implements.
@@ -217,6 +217,7 @@ uint32_t kw_abi_version(void);
 #define KW_ISA_TBI	(1ULL << 10)	/* Top Byte Ignore: data addresses' bits 63..56
 					   are not translated (TCR_EL1.TBI0); a fault
 					   reports the address without them */
+#define KW_ISA_JSCVT	(1ULL << 11)	/* FJCVTZS (HWCAP_JSCVT) */
 
 /* The KW_ISA_* features this kwemu build implements. */
 uint64_t kw_isa_supported(void);

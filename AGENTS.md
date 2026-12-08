@@ -2,7 +2,7 @@
 
 unkernel runs Linux 7.3, compiled to a single wasm module (`arch/wasm` with an
 MMU), in Node 24 or a browser with JSPI. User space is unmodified aarch64
-Linux ELF (ARMv8.0-A with FP, AdvSIMD and the crypto, CRC32 and LSE
+Linux ELF (ARMv8.0-A with FP, AdvSIMD and the crypto, CRC32, LSE and JSCVT
 extensions; a64/isa.md), run by kwemu, a software CPU in Zig linked
 into the kernel: the AArch64 front end (src/a64: a reference interpreter, a
 decoded-op tier and a wasm JIT) on an ISA-neutral MMU, block cache and JIT
