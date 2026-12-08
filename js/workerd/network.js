@@ -113,7 +113,7 @@ export async function guestNetwork(box, spec) {
 					tunnel.onPacket = packet => stack.tunnelInput(packet);
 					box.tunnel = tunnel;
 					tunnel.start();
-					tunnel.attachGuest((script, signal) => execSubprocess(box.host, "sh", ["-c", script], { signal, user: "root" }));
+					if (box.system === "linux") tunnel.attachGuest((script, signal) => execSubprocess(box.host, "sh", ["-c", script], { signal, user: "root" }));
 					return;
 				} catch { if (!ac.signal.aborted) console.error("sandbox tailnet enrollment unavailable"); }
 			}
