@@ -48,6 +48,7 @@ fn worker_error(e: ureq::Error) -> anyhow::Error {
 #[derive(Clone)]
 struct Backend {
     branch_target: Option<(String, String)>,
+    worker_cpus: config::WorkerCpus,
     worker_memory_mib: config::WorkerMemory,
     guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
     guest_scope: Option<String>,
@@ -133,6 +134,7 @@ pub async fn serve(o: Options) -> Result<()> {
     };
     let backend = Arc::new(Backend {
         branch_target: None,
+        worker_cpus: o.worker_cpus,
         worker_memory_mib: o.worker_memory_mib,
         guest_workers: o.guest_workers,
         guest_scope: None,
