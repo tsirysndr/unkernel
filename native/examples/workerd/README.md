@@ -4,11 +4,11 @@
 
 The existing Unkernel SSH gateway authenticates the user's key. The coordinator assigns its owner ID to a worker. On this backend, a Durable Object runs the selected WebAssembly kernel in V8 and opens guest terminals over WebSockets. A second Durable Object stores the worker identity and owner-to-machine mapping. Reconnecting with the same SSH key returns to the same sandbox.
 
-New BYOC enrollments use the released workerd runtime with local SQLite storage. Run `curl -fsSL https://ssh.tsiry-sandratraina.com/agent.py | sh` on the private worker. The agent prepares Bun, OpenSSH, the runtime and guest assets. Workerd loads the kernel bundle directly. Existing Wasmtime registrations retain their runtime and disks. To enroll a new native worker explicitly, pass `sh -s -- --runtime wasmtime` to the installer pipeline.
+New BYOC enrollments use the released workerd runtime with local SQLite storage. Run `curl -fsSL https://ssh.tsiry-sandratraina.com/agent.sh | sh` on the private worker. The shell installer verifies and launches the Rust worker agent. The agent enrolls the worker, prepares its tools and guest assets, and supervises the API and SSH tunnel. Workerd uses Bun for host helpers. Workerd loads the kernel bundle directly. Existing Wasmtime registrations retain their runtime and disks. To enroll a new native worker explicitly, pass `sh -s -- --runtime wasmtime` to the installer pipeline.
 
 ## Start a local worker and gateway
 
-From the repository root, prepare the Linux kernel bundle at `vendor/build/bundle/unkernel.wasm` and the Alpine EROFS image at `vendor/build/distro/alpine.erofs`. The bundle must include its initramfs and sparse data disk template. The launcher indexes installed profiles and reads immutable guest images from a read-only disk binding. It requires Bun, Python 3 and workerd. The integration test used workerd 1.20261207.1.
+From the repository root, prepare the Linux kernel bundle at `vendor/build/bundle/unkernel.wasm` and the Alpine EROFS image at `vendor/build/distro/alpine.erofs`. The bundle must include its initramfs and sparse data disk template. The launcher indexes installed profiles and reads immutable guest images from a read-only disk binding. It requires Bun and workerd. The integration test used workerd 1.20261207.1.
 
 ```sh
 cargo build --release -p unkernel-ssh --bin unkernel-gateway

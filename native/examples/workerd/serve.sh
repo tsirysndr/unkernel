@@ -50,7 +50,7 @@ else
 fi
 images=$(cd "${UNKERNEL_WORKERD_IMAGES:-$image_dir}" && pwd)
 ln -sfn "$images" "$runtime/images"
-python3 "$repo/native/examples/workerd/runtime/images.py" "$images" "$runtime/images.json" "$os"
+bun "$repo/native/examples/workerd/runtime/host.js" images "$images" "$runtime/images.json" "$os"
 ln -sf "$repo/native/crates/api/src/monitor.sh" "$runtime/monitor.sh"
 ln -sf "$repo/native/crates/api/guest/herder-setup.sh" "$runtime/herder-setup.sh"
 ln -sf "$repo/native/crates/api/guest/herder-control" "$runtime/herder-control"
@@ -64,7 +64,7 @@ else
 fi
 cd "$runtime"
 capacity=$(mktemp -d /tmp/unkernel-capacity.XXXXXXXX)
-python3 "$repo/native/examples/workerd/runtime/resources.py" "$capacity/api.sock" "$runtime/state" "$$" &
+bun "$repo/native/examples/workerd/runtime/host.js" resources "$capacity/api.sock" "$runtime/state" "$$" &
 set -- --external-addr="capacity=unix:$capacity/api.sock" "$@"
 if [ "$UNKERNEL_WORKERD_MANAGED" = 0 ]; then exec workerd serve worker.capnp "$@"; fi
 if [ -n "${UNKERNEL_WORKERD_ENROLL_SOCKET:-}" ]; then
@@ -73,7 +73,7 @@ fi
 umask 077
 ipc=$(mktemp -d /tmp/unkernel-enroll.XXXXXXXX)
 export UNKERNEL_WORKERD_ENROLL_SOCKET="$ipc/enroll.sock"
-python3 "$repo/native/examples/workerd/enroll.py" &
+bun "$repo/native/examples/workerd/runtime/host.js" enroll "$ipc/enroll.sock" "$runtime/state" "$$" &
 helper=$!
 trap 'kill "$helper" 2>/dev/null || :; wait "$helper" 2>/dev/null || :; rm -f "$ipc/enroll.sock"; rmdir "$ipc"' EXIT
 workerd serve worker.capnp --external-addr="enroll=unix:$UNKERNEL_WORKERD_ENROLL_SOCKET" "$@" &
