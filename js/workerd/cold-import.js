@@ -30,12 +30,23 @@ export async function restoreMachine(registry, owner, instance) {
 			owner, id, instance, m.guest, transfer, m.name);
 		[row] = registry.sql.exec("SELECT * FROM machines WHERE owner=?", owner);
 	}
-	if (row.owner !== owner || row.instance !== instance || row.import_hash !== transfer || row.guest !== m.guest) return bad("machine identity collision");
+	if (row.owner !== owner || row.instance !== instance || row.guest !== m.guest) return bad("machine identity collision");
+	if (row.import_hash !== transfer) {
+		// A newly fenced source may have changed since a failed migration. Never mix its blocks with a previous import.
+		if (!row.pending || row.parent || !hashPattern.test(m.replaces) || row.import_hash !== m.replaces)
+			return bad("machine identity collision");
+		const id = crypto.randomUUID().replaceAll("-", "");
+		registry.sql.exec("UPDATE machines SET id=?,import_hash=?,name=? WHERE id=? AND pending=1 AND import_hash=?",
+			id, transfer, m.name, row.id, m.replaces);
+		[row] = registry.sql.exec("SELECT * FROM machines WHERE owner=?", owner);
+		if (row.id !== id) return bad("staged import changed");
+	}
 	if (!row.pending) return Response.json({ ready: true });
 	const reply = await registry.sandbox(row.id).fetch("http://sandbox/cold-import", { method: "POST", body: JSON.stringify(m) });
 	if (!reply.ok) return reply;
 	const progress = await reply.json();
-	if (progress.ready) registry.sql.exec("UPDATE machines SET pending=0 WHERE id=?", row.id);
+	if (progress.ready && !registry.sql.exec("UPDATE machines SET pending=0 WHERE id=? AND import_hash=?", row.id, transfer).rowsWritten)
+		return bad("staged import changed");
 	return Response.json(progress);
 }
 
