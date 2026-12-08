@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { restoreMachine } from "./cold-import.js";
+import { checkpoint } from "./shares.js";
 export { Sandbox } from "./sandbox.js";
 
 const failure = (status, error) => Response.json({ error }, { status });
@@ -18,6 +19,8 @@ export class Registry {
 	constructor(ctx, env) {
 		this.sql = ctx.storage.sql;
 		this.env = env;
+		this.checkpointOperations = new Set();
+		this.sql.exec("CREATE TABLE IF NOT EXISTS checkpoints (id TEXT PRIMARY KEY, disk TEXT NOT NULL, guest TEXT NOT NULL, ready INTEGER NOT NULL)");
 		this.memoryMiB = Number(env.MEMORY_MIB);
 		this.slots = Number(env.SLOTS);
 		this.cpus = Number(env.CPUS);
@@ -44,7 +47,7 @@ export class Registry {
 		}
 	}
 	full() {
-		return this.sql.exec("SELECT count(*) AS n FROM machines WHERE instance IS NOT NULL").one().n >= this.slots;
+		return this.sql.exec("SELECT (SELECT count(*) FROM machines WHERE instance IS NOT NULL) + (SELECT count(*) FROM checkpoints) AS n").one().n >= this.slots;
 	}
 	sandbox(id) {
 		return this.env.SANDBOX.get(this.env.SANDBOX.idFromName(id));
@@ -55,6 +58,14 @@ export class Registry {
 		const [{ id: node }] = this.sql.exec("SELECT id FROM node WHERE slot = 1");
 		const expected = request.headers.get("x-unkernel-node");
 		if (expected && expected !== node) return failure(409, "worker identity changed");
+		const share = /^\/v1\/disk-checkpoints\/([a-f0-9]{64})(?:\/(capture|fork))?$/.exec(path);
+		if (share && (share[2] ? method === "POST" : method === "DELETE")) {
+			const [, id, op = "delete"] = share;
+			if (this.checkpointOperations.has(id)) return failure(409, "checkpoint operation in progress");
+			this.checkpointOperations.add(id);
+			try { return await checkpoint(this, request, id, op); }
+			finally { this.checkpointOperations.delete(id); }
+		}
 		const cold = /^\/v1\/cold-import\/([a-f0-9]{64})\/([a-f0-9]{64})$/.exec(path);
 		if (method === "POST" && cold) return restoreMachine(this, cold[1], cold[2]);
 		const pinned = request.headers.get("x-unkernel-instance");
@@ -63,7 +74,7 @@ export class Registry {
 			const reply = await this.env.CAPACITY.fetch("http://capacity/resources");
 			if (!reply.ok) return failure(503, "worker capacity unavailable");
 			const host = await reply.json();
-			const available = Math.max(0, this.slots - this.sql.exec("SELECT count(*) AS n FROM machines WHERE instance IS NOT NULL").one().n);
+			const available = Math.max(0, this.slots - this.sql.exec("SELECT (SELECT count(*) FROM machines WHERE instance IS NOT NULL) + (SELECT count(*) FROM checkpoints) AS n").one().n);
 			return Response.json({ cpus: Math.min(host.cpus, available * this.cpus), cpu_overcommit: false,
 				memory_bytes: Math.min(host.memory_bytes, available * this.memoryMiB * 1048576), disk_bytes: host.disk_bytes });
 		}

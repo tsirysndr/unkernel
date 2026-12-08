@@ -8,7 +8,7 @@ import { openSqliteDisk } from "./disk.ts";
 
 import { VsockHost } from "../core/vsock.ts";
 import { watchDefaultUser } from "../core/tty.ts";
-import { forkSandbox, importCheckpoint, readCheckpoint } from "./branch.js";
+import { copyStoppedDisk, forkSandbox, importCheckpoint, readCheckpoint } from "./branch.js";
 import { spawnCpu, workerdClock } from "./cpu.js";
 import { guestNetwork } from "./network.js";
 import { rexSocket } from "./rex.js";
@@ -166,6 +166,28 @@ export class Sandbox {
 				return new Response(null, { status: 201 });
 			} catch (error) { return new Response(String(error), { status: 409 }); }
 		}
+		const diskCopy = /^\/(capture-disk|fork-disk)\/([a-f0-9]{32})$/.exec(url.pathname);
+		if (diskCopy && request.method === "POST") {
+			const [, operation, target] = diskCopy;
+			const action = (this.action ?? Promise.resolve()).then(async () => {
+				// Await teardown when a stop response races with another request.
+				if (this.kernel && !this.error) return new Response("stop the sandbox first", { status: 409 });
+				if (this.finished) await this.finished;
+				const source = await storage.get("spec");
+				const capture = operation === "capture-disk";
+				if (!source || (capture ? source.checkpoint : !source.checkpoint) ||
+					this.env.CATALOG[source.guest]?.system === "zircon")
+					return new Response("disk checkpoint unavailable", { status: 409 });
+				const identity = await request.json();
+				const child = this.env.SANDBOX.get(this.env.SANDBOX.idFromName(target));
+				const spec = capture ? { guest: source.guest, checkpoint: true } :
+					{ guest: source.guest, ...identity };
+				await copyStoppedDisk(storage, child, spec);
+				return new Response(null, { status: 201 });
+			});
+			this.action = action.then(() => {}, () => {});
+			return action;
+		}
 		if (url.pathname === "/purge") {
 			await storage.deleteAlarm();
 			await storage.deleteAll();
@@ -197,7 +219,8 @@ export class Sandbox {
 				? Math.max(0, Math.ceil((lease.deadline - Date.now()) / 1000)) : (lease?.seconds ?? (await storage.get("spec"))?.seconds);
 			const net = this.tunnel?.status();
 			return Response.json({ network: net?.addresses?.length ? { hostname: net.name, ip: net.addresses[0].split("/")[0] } : null,
-				state: this.kernel && !this.error ? "running" : "exited", can_branch: this.system !== "zircon" && !!this.kernel?.exports?.kw_resume && !this.error, disk_bytes: this.diskBytes ?? await storage.get("diskBytes"), remaining_seconds: remaining });
+				state: this.kernel && !this.error ? "running" : "exited",
+				can_share: (!this.kernel || !!this.error) && storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='disk_meta'").toArray().length > 0, can_branch: this.system !== "zircon" && !!this.kernel?.exports?.kw_resume && !this.error, disk_bytes: this.diskBytes ?? await storage.get("diskBytes"), remaining_seconds: remaining });
 		}
 		if (!this.kernel || this.error) return new Response(this.error || "kernel stopped", { status: 503 });
 		if (url.pathname === "/monitor") return monitor(this);
