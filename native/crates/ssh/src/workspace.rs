@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 mod private_workers;
+mod shares;
 use super::Backend;
 use axum::{
     Json, Router,
@@ -258,7 +259,7 @@ async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
             let usage = usage?;
             Some(json!({
                 "ssh_login": aliases.get(&key), "key": key, "instance": usage["id"], "os": os, "state": usage["state"].as_str()?,
-                "can_branch": usage["can_branch"].as_bool().unwrap_or(false), "parent_id": usage["parent_id"], "name": usage["name"],
+                "can_share": usage["can_share"].as_bool().unwrap_or(false), "can_branch": usage["can_branch"].as_bool().unwrap_or(false), "parent_id": usage["parent_id"], "name": usage["name"],
                 "cpus": usage["cpus"].as_u64(), "memory_mib": usage["memory_mib"].as_u64(),
                 "disk_bytes": usage["disk_bytes"].as_u64(), "network": usage["network"]
             }))
@@ -787,6 +788,7 @@ pub(super) fn routes(b: App) -> Router {
         .route("/v1/workspaces/{id}/session/challenge", post(challenge))
         .route("/v1/workspaces/{id}/session/renew", post(renew))
         .merge(private_workers::routes())
+        .merge(shares::routes())
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))
         .route("/v1/workspaces/{id}/usage", get(activity))

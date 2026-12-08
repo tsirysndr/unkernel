@@ -28,15 +28,23 @@ impl State {
     // Gateways sharing this database must serialize automatic claims with a
     // dashboard delete, including the worker's separate stop and delete calls.
     pub(super) async fn sandbox_lock(&self, owner: &str) -> Result<std::fs::File> {
+        self.sharded_lock("claim-locks", owner).await
+    }
+
+    pub(super) async fn checkpoint_lock(&self, id: &str) -> Result<std::fs::File> {
+        self.sharded_lock("checkpoint-locks", id).await
+    }
+
+    async fn sharded_lock(&self, namespace: &str, id: &str) -> Result<std::fs::File> {
         let directory = self
             .db()?
             .connect_options()
             .get_filename()
-            .with_extension("claim-locks");
-        let shard = owner
+            .with_extension(namespace);
+        let shard = id
             .get(..2)
             .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .context("invalid sandbox owner")?
+            .context("invalid lock identity")?
             .to_owned();
         tokio::task::spawn_blocking(move || {
             std::fs::DirBuilder::new()
@@ -100,6 +108,11 @@ impl State {
                 workspace TEXT PRIMARY KEY REFERENCES ssh_workspaces(id) ON DELETE CASCADE,
                 public_key BLOB NOT NULL, valid_until INTEGER NOT NULL, challenge TEXT, challenge_until INTEGER);
             CREATE INDEX IF NOT EXISTS ssh_workspace_expiry ON ssh_workspaces(expires);
+            CREATE TABLE IF NOT EXISTS ssh_disk_shares(
+                token TEXT PRIMARY KEY, publisher TEXT NOT NULL, source TEXT NOT NULL,
+                instance TEXT NOT NULL UNIQUE, slot TEXT NOT NULL, guest TEXT NOT NULL,
+                ready INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS ssh_disk_shares_publisher ON ssh_disk_shares(publisher);
             CREATE TABLE IF NOT EXISTS ssh_branch_logins(owner TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS ssh_guest_owners(owner TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,guest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_registration_policy (
