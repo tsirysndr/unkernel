@@ -581,13 +581,17 @@ async fn real(b: &Boot) -> Result<&Ids> {
                     .as_array()
                     .context("missing guest sessions")?;
                 let prior = sessions.iter().find(|s| s["label"] == label);
+                let mut block = json!({"flavor":"com.superlogical.terminal.shell"});
+                if b.name == "xnu" {
+                    block["options"] = json!({"shell":"none","command":["/bin/sh","-i"]});
+                }
+                let layout = json!({"block":block});
                 let session = if let Some(prior) = prior {
                     prior["session_id"]
                         .as_str()
                         .context("missing session")?
                         .to_owned()
                 } else {
-                    let layout = json!({"block":{"flavor":"com.superlogical.terminal.shell"}});
                     let created = call(
                         &mut ws,
                         "session.create",
@@ -601,12 +605,8 @@ async fn real(b: &Boot) -> Result<&Ids> {
                 };
                 let mut reply = call(&mut ws, "session.attach", json!({"session_id":session})).await?;
                 if reply["view"]["windows"].as_array().is_none_or(Vec::is_empty) {
-                    let mut block = json!({"flavor":"com.superlogical.terminal.shell"});
-                    if b.name == "xnu" {
-                        block["options"] = json!({"shell":"none","command":["/bin/sh","-i"]});
-                    }
                     call(&mut ws, "session.new_window", json!({"session_id":session,
-                        "window_label":label,"layout":{"block":block}})).await?;
+                        "window_label":label,"layout":layout})).await?;
                     reply = call(&mut ws, "session.attach", json!({"session_id":session})).await?;
                 }
                 let window = &reply["view"]["windows"][0];
