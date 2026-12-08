@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { CheckpointShares, incomingForkLink, rememberWorkspace } from "./CheckpointShares";
 import { atom, useAtom } from "jotai";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   IconTerminal2,
   IconLoader2,
   IconGitBranch,
+  IconLink,
   IconDotsVertical,
   IconSettings,
   IconChartBar,
@@ -53,6 +55,7 @@ type Guest = {
   ssh_login?: string;
   network?: { hostname: string; ip: string };
   can_branch?: boolean;
+  can_share?: boolean;
   name?: string;
   key: string;
   os: string;
@@ -238,6 +241,8 @@ export function Workspace() {
     setPanelSize(Math.min(80, Math.max(20, Math.round(percent))));
   }
   const [live, setLive] = useState(false);
+  const [incomingLink, setIncomingLink] = useState(incomingForkLink);
+  const [sharing, setSharing] = useState<Guest | "import" | null>(incomingLink ? "import" : null);
   const [stopping, setStopping] = useState<Guest | null>(null);
   const [confirm, setConfirm] = useState<"restart" | null>(null);
   const guests = useQuery<Guest[]>({
@@ -248,6 +253,11 @@ export function Workspace() {
     },
   });
   const ready = guests.isSuccess;
+  useEffect(() => {
+    if (!ready) return;
+    rememberWorkspace();
+    if (incomingLink) history.replaceState(history.state, "", location.pathname);
+  }, [ready, incomingLink]);
   useEffect(() => {
     if (!ready) return;
     const check = () => {
@@ -543,6 +553,12 @@ export function Workspace() {
             aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)}><IconLayoutBottombar /></button>
         </div>
       </header>
+      {sharing && ready && <CheckpointShares request={request} initialLink={incomingLink}
+        close={() => { setSharing(null); setIncomingLink(undefined); }}
+        source={sharing === "import" ? undefined : {
+          name: sharing.name ?? sharing.os, path: `/guests/${sharing.key}/instances/${sharing.instance}/share`,
+        }}
+        imported={() => { void client.invalidateQueries({ queryKey: listKey }); }} />}
       {stopping && items.some(g => g.key === stopping.key && g.instance === stopping.instance) &&
         <SandboxConfirmation operation="Stop" guest={stopping} pending={action.isPending} error={action.error?.message}
           cancel={() => { setStopping(null); action.reset(); }} confirm={() => action.mutate({ key: stopping.key, op: "stop" })} />}
@@ -621,6 +637,7 @@ export function Workspace() {
               {guests.isPending ? <Skeleton layout="inline" label="Loading sandbox count" /> : <span>
                 {visible.length} {visible.length === 1 ? "sandbox" : "sandboxes"}
               </span>}
+              <button onClick={() => setSharing("import")}><IconLink size={16} /> Share &amp; fork</button>
               {runningCounter}
             </div>
           )}
@@ -769,6 +786,9 @@ export function Workspace() {
                             onClick={() => branch.mutate(g)}>
                             {branch.isPending && branch.variables?.key === g.key ? <IconLoader2 className="ws-shell-spinner" /> : <IconGitBranch />}Live branch
                           </button>
+                          {g.can_share && g.instance && <button onClick={() => setSharing(g)}>
+                            <IconLink />Publish checkpoint
+                          </button>}
                           <button aria-label={"Monitor " + g.os} title={"Monitor " + g.os}
                             onFocus={() => warmMonitor(g.instance || g.key, api + "/guests/" + g.key + "/monitor")}
                             onPointerEnter={() => { if (g.state === "running") warmMonitor(g.instance || g.key, api + "/guests/" + g.key + "/monitor"); }}

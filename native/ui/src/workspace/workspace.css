@@ -701,3 +701,24 @@
 .ws-worker-scroll tbody th { font-weight: 500; }
 .ws-worker-scroll td:last-child { text-align: right; }
 .ws-placement-only { grid-template-columns: 1fr; }
+
+.ws-share-page {
+  display: block;
+  min-height: 100dvh;
+  max-width: 48rem;
+  margin: auto;
+  padding: 2rem 1rem;
+}
+.ws-share-page .ws-brand { margin-bottom: 2rem; }
+.ws-share-dialog { max-height: 85dvh; overflow: auto; overflow-wrap: anywhere; }
+.ws-share-review { display: flex; align-items: baseline; gap: .6rem; }
+.ws-share-link {
+  display: block;
+  width: 100%;
+  margin: .5rem 0;
+  padding: .5rem;
+  border: 1px solid currentColor;
+  background: transparent;
+}
+.ws-share-dialog li { margin: .7rem 0; }
+.ws-share-dialog .ws-actions { margin-top: .6rem; flex-wrap: wrap; }
