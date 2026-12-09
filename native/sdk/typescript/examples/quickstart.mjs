@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { Client } from "../dist/index.js";
+import { Client } from "@tsiry/sandbox";
 
 const client = new Client({ baseUrl: process.env.UNKERNEL_BASE_URL });
 const sandbox = await client.create("sdk-demo");
