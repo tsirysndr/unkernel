@@ -237,7 +237,7 @@ chmod 755 "$stage/usr/lib/kw/xwayland-satellite"
 # starts at boot (the system bus is the package dbus).
 # libxcb-cursor0, libfontconfig1: xwayland-satellite's libraries (with
 # fontconfig's DejaVu fonts, about 7 MiB installed).
-DEBIAN_PACKAGES="curl wget ca-certificates unzip procps less vim-tiny xz-utils zstd iproute2 htop tmux sudo libatomic1 sysv-rc dbus-daemon libxcb-cursor0 libfontconfig1 docker.io docker-cli crun git tig perl"
+DEBIAN_PACKAGES="curl wget ca-certificates unzip procps less vim-tiny xz-utils zstd iproute2 htop tmux sudo libatomic1 sysv-rc dbus-daemon libxcb-cursor0 libfontconfig1 docker.io docker-cli crun git tig perl file"
 # Both are made by the image's own programs: the tree as it is at that
 # point becomes a first image (erofs, uncompressed), which boots on the
 # distroless bundle (guest/tools/vm-run.ts); files come out over exec's
@@ -406,7 +406,8 @@ KW_WARM_FILES='usr/lib/apt/methods/http usr/bin/dpkg-deb usr/bin/dpkg-split'
 "$guest/tools/install-console-tools.sh" "$stage" debian /root /home/user /etc/skel
 "$guest/tools/install-dev-tools.sh" "$stage" linux
 "$guest/tools/install-rex.sh" "$stage" linux-arm64
-distro_images debian "$stage" "$DEBIAN_TARBALL" "debian-$DEBIAN_VERSION" "${mktree_opts[@]}" "${user_owner[@]}"
+"$guest/tools/install-homebrew.sh" "$stage"
+distro_images debian "$stage" "$DEBIAN_TARBALL" "debian-$DEBIAN_VERSION" "${mktree_opts[@]}" "${user_owner[@]}" --owner home/linuxbrew=1000:1000
 # apt in each final image takes the cache as it is: a new one would have
 # been written to the upper layer, with a new mtime.
 if [ -f "$stage/var/cache/apt/srcpkgcache.bin" ]; then
