@@ -85,6 +85,17 @@ if [[ $platform == linux || $platform == linux-musl ]]; then
     mkdir -p "$hc_docs"
     tar -xzf "$archive" -C "$hc_docs" LICENSE THIRD-PARTY-NOTICES
     ln -sfn herdr-core "$bin/hc"
+
+    herdr_version=v0.9.5
+    release_file herdrdev/herdr "$herdr_version" herdr-linux-aarch64 \
+        17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c \
+        "$herdr_version-herdr-linux-aarch64"
+    install -m 755 "$archive" "$bin/herdr"
+    herdr_license=$vendor/downloads/$herdr_version-herdr-tui-LICENSE
+    fetch_verified "https://raw.githubusercontent.com/herdrdev/herdr/$herdr_version/LICENSE" "$herdr_license" \
+        c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+    mkdir -p "$dest/usr/local/share/doc/herdr"
+    install -m 644 "$herdr_license" "$dest/usr/local/share/doc/herdr/LICENSE"
 fi
 if [[ $platform != darwin ]]; then
     herder_dir=herder-0.27.3-aarch64-unknown-linux-musl
