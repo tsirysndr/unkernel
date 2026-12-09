@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import kernelModule from "kernel.wasm";
 import { herdrSocket } from "./herdr.js";
+import { startHerdrTui } from "./herdr-tui.js";
 import { sdkOperation } from "./sdk.js";
 import { Kernel, bundledBoot } from "../core/kernel.ts";
 import { BaseDisk, HttpBase, SparseBase } from "../core/block.ts";
@@ -117,6 +118,9 @@ export class Sandbox {
 				this.serial.clear();
 			});
 		this.ctx.waitUntil(this.finished);
+		if (this.system === "linux" && !restore) {
+			this.ctx.waitUntil(startHerdrTui(this.host).catch(error => console.warn("Herdr TUI startup:", error.message)));
+		}
 	}
 	// Persist the deadline so a worker process restart cannot renew today's allowance.
 	async claim(seconds) {

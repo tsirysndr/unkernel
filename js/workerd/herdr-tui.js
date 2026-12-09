@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tsiry Sandratraina
+import { execSubprocess } from "../core/tty.ts";
+import { herdrTuiArchive } from "./herdr-archive.js";
+
+const launch = [
+	'[ ! -x /usr/local/libexec/start-herdr ] || exit 0',
+	'p=/usr/local/bin/herdr',
+	'[ -x "$p" ] || p=$HOME/.local/bin/herdr',
+	'[ -x "$p" ] || exit 10',
+	'cd "$HOME" || exit 1',
+	'logs=$HOME/.local/state/herdr',
+	'mkdir -p "$logs" || exit 1',
+	'/run/kw-lower/bin/busybox setsid "$p" server </dev/null >>"$logs/boot.log" 2>&1 &',
+].join("\n");
+const install = [
+	'set -e',
+	'bin=$HOME/.local/bin',
+	'mkdir -p "$bin"',
+	'tmp=$(mktemp -d "$bin/.herdr-tui.XXXXXXXX")',
+	"trap 'rm -f -- \"$tmp/herdr\" \"$tmp/LICENSE\"; rmdir -- \"$tmp\"' EXIT",
+	'tar -xz -C "$tmp" herdr LICENSE',
+	'chmod 755 "$tmp/herdr"',
+	'mv "$tmp/LICENSE" "$bin/herdr.LICENSE"',
+	'if [ ! -e "$bin/herdr" ]; then mv -n "$tmp/herdr" "$bin/herdr"; fi',
+].join("\n");
+
+export async function startHerdrTui(host) {
+	// Images containing the guest init hook manage their own daemon.
+	if (!herdrTuiArchive) return;
+	const options = { timeout: 120000, signal: AbortSignal.timeout(180000), maxBuffer: 65536 };
+	const run = (script, input) => execSubprocess(host, "/bin/sh", ["-c", script], { ...options, input });
+	let result = await run(launch);
+	if (result.exitCode === 10) {
+		result = await run(install, Uint8Array.fromBase64(herdrTuiArchive));
+		if (result.exitCode !== 0) throw new Error("Herdr TUI could not be installed");
+		result = await run(launch);
+	}
+	if (result.exitCode !== 0) throw new Error("Herdr TUI boot command failed");
+}
