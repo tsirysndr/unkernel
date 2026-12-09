@@ -140,21 +140,23 @@ export class Registry {
 			const [m] = this.sql.exec("SELECT id FROM machines WHERE instance=? AND pending=0", monitorId);
 			return m ? this.sandbox(m.id).fetch("http://sandbox/monitor") : failure(404, "unknown instance");
 		}
-		const target = /^\/v1\/machines\/([a-f0-9]{32}|[a-f0-9]{64})(?:\/(herder|tcp\/\d{1,5}|terminals|logs|start|stop|restart|rex\/(?:status|dial)))?$/.exec(path);
+		const target = /^\/v1\/machines\/([a-f0-9]{32}|[a-f0-9]{64})(?:\/(herder|tcp\/\d{1,5}|terminals|logs|start|stop|restart|purge|exec|files|rex\/(?:status|dial)))?$/.exec(path);
 		if (target) {
 			const [, key, op] = target;
 			const [m] = this.sql.exec("SELECT * FROM machines WHERE (instance=? OR (id=? AND instance=id||id)) AND pending=0", key, key);
 			if (!m) return failure(404, "unknown instance");
 			const box = this.sandbox(m.id);
-			if (method === "DELETE" && !op) {
+			if (method === "DELETE" && (!op || op === "purge")) {
 				const stopped = await box.fetch("http://sandbox/stop");
 				if (!stopped.ok) return stopped;
-				if (m.parent) {
-					await box.fetch("http://sandbox/purge");
+				if (m.parent || op === "purge") {
+					const purged = await box.fetch("http://sandbox/purge");
+					if (!purged.ok) return purged;
 					this.sql.exec("DELETE FROM machines WHERE instance=?", m.instance);
 				} else this.sql.exec("UPDATE machines SET instance=NULL WHERE instance=?", m.instance);
 				return new Response(null, { status: 204 });
 			}
+			if ((op === "exec" && method === "POST") || (op === "files" && ["GET", "PUT"].includes(method))) return box.fetch(request);
 			if (method === "POST" && op === "herder") return box.fetch("http://sandbox/herder", { method });
 			if (method === "POST" && ["stop","start","restart"].includes(op)) return box.fetch("http://sandbox/" + op);
 			if (method === "GET" && !op) return box.fetch("http://sandbox/status");

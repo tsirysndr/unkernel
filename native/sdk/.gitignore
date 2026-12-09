@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+/gleam/build/
+/elixir/_build/
+/elixir/deps/
+/erlang/_build/
+/erlang/deps/
+/typescript/dist/
+/python/.venv/
+/python/build/
+__pycache__/
+*.egg-info/

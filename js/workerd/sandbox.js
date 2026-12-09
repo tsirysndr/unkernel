@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import kernelModule from "kernel.wasm";
+import { sdkOperation } from "./sdk.js";
 import { Kernel, bundledBoot } from "../core/kernel.ts";
 import { BaseDisk, HttpBase, SparseBase } from "../core/block.ts";
 import { readKwsparse } from "../core/kwsparse.ts";
@@ -223,6 +224,7 @@ export class Sandbox {
 				can_share: (!this.kernel || !!this.error) && storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='disk_meta'").toArray().length > 0, can_branch: this.system !== "zircon" && !!this.kernel?.exports?.kw_resume && !this.error, disk_bytes: this.diskBytes ?? await storage.get("diskBytes"), remaining_seconds: remaining });
 		}
 		if (!this.kernel || this.error) return new Response(this.error || "kernel stopped", { status: 503 });
+		if (/\/(exec|files)$/.test(url.pathname)) return sdkOperation(this, request, url);
 		if (url.pathname === "/monitor") return monitor(this);
 		if (url.pathname === "/herder") return this.system === "linux" ? setupHerder(this) : new Response("Herder requires Linux", { status: 400 });
 		if (url.pathname.endsWith("/logs")) {

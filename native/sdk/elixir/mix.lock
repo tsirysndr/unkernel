@@ -1,0 +1,4 @@
+%{
+  "cowlib": {:hex, :cowlib, "2.23.0", "92d004b11375f6c0963b69005c1ae5a12a1513681d0c37a8067e9a72646af536", [:make, :rebar3], [], "hexpm", "3faf937a79b7786daac055ac16a281b3136ee5cb890406815d20f7a75302450d"},
+  "gun": {:hex, :gun, "2.9.0", "0523ad4d35e6e95ceadfac28241f0b428f9bab16582e706ef843a7406011d211", [:make, :rebar3], [{:cowlib, ">= 2.23.0 and < 3.0.0", [hex: :cowlib, repo: "hexpm", optional: false]}], "hexpm", "1c4243c292ee16d68ed77018aeddd2cb48349d81a09dc290faeb21e26b7391f0"},
+}

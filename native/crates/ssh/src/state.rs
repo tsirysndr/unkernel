@@ -123,6 +123,13 @@ impl State {
             CREATE INDEX IF NOT EXISTS ssh_registrations_time ON ssh_registrations(admitted_at);
             CREATE INDEX IF NOT EXISTS ssh_placements_slot ON ssh_placements(slot);
             CREATE TABLE IF NOT EXISTS ssh_rex_names (number INTEGER PRIMARY KEY, machine TEXT NOT NULL UNIQUE);
+            CREATE TABLE IF NOT EXISTS ssh_sdk_keys (
+                id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, name TEXT NOT NULL,
+                digest BLOB NOT NULL UNIQUE, created_at INTEGER NOT NULL DEFAULT (unixepoch()));
+            CREATE INDEX IF NOT EXISTS ssh_sdk_keys_owner ON ssh_sdk_keys(fingerprint);
+            CREATE TABLE IF NOT EXISTS ssh_sdk_sandboxes (
+                owner TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, name TEXT NOT NULL,
+                guest TEXT NOT NULL, UNIQUE(fingerprint,name));
             CREATE TABLE IF NOT EXISTS ssh_stopped_sandboxes (owner TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS ssh_rex_hosts (owner TEXT PRIMARY KEY, host TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_events (

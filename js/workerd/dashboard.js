@@ -20,6 +20,7 @@ export function guestSocket(box, url, port, rex) {
 	const size = (value, fallback) => Math.min(1000, Math.max(1, Number(value) || fallback));
 	// Wait for the guest service while the upgrade itself completes immediately.
 	const raw = port || rex;
+	const sdk = !raw && url.searchParams.get("mode") === "sdk";
 	const opening = (async () => {
 		const opts = { timeout: raw ? 10000 : 120000, signal: abort.signal };
 		const dimensions = { ...opts, cols: size(url.searchParams.get("cols"), 80), rows: size(url.searchParams.get("rows"), 24) };
@@ -31,7 +32,7 @@ export function guestSocket(box, url, port, rex) {
 		if (raw) {
 			writer = session.writable.getWriter();
 			socket.send("ready");
-		}
+		} else if (sdk) socket.send(JSON.stringify({ type: "ready" }));
 	})();
 	socket.addEventListener("message", ({ data }) => {
 		const bytes = typeof data === "string" ? data.length * 2 : data.byteLength;
@@ -62,7 +63,13 @@ export function guestSocket(box, url, port, rex) {
 			await output.pipeTo(new WritableStream({ write: bytes => { received = true; socket.send(bytes); } }));
 			if (rex) { socket.send(rex === "dial" || received ? "exit:0" : "exit:1"); socket.close(1000); }
 			else if (port) socket.send("eof");
-			else socket.close(1000);
+			else {
+				if (sdk) {
+					const end = await session.ended;
+					socket.send(JSON.stringify(end));
+				}
+				socket.close(1000);
+			}
 		} catch (error) {
 			if (!abort.signal.aborted) {
 				// Older BSD helpers tell the SSH gateway to retry Rex through a login PTY.
