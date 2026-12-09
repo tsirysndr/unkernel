@@ -129,7 +129,9 @@ The WSL systemd boot and `nixos-rebuild switch` are outside this profile.
 Use `kernel/build.sh distro NAME` with `ubuntu`, `fedora`, `alma`, `rocky`,
 `arch`, `gentoo`, `opensuse`, or `slackware`. Set `KW_DISTRO_FORMATS=erofs` to build
 only the compressed image. The console logs in as `user` with Bash.
-The images include zoxide, Atuin, Neofetch and Rex Server.
+The images include zoxide, Atuin, Neofetch and Rex Server. Debian and Ubuntu
+also include Homebrew in its standard Linux prefix. The default `user` account
+can run `brew` without sudo.
 
 ## Adding a distro
 

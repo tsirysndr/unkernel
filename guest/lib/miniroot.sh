@@ -48,6 +48,11 @@ fi
 "$guest/tools/install-console-tools.sh" "$stage" linux /root /home/user /etc/skel
 "$guest/tools/install-dev-tools.sh" "$stage" linux
 "$guest/tools/install-rex.sh" "$stage" linux-arm64
+if [[ $KW_DISTRO == ubuntu ]]; then
+    "$guest/tools/install-ubuntu-brew-deps.sh" "$stage"
+    "$guest/tools/install-homebrew.sh" "$stage"
+    user_owner+=(--owner home/linuxbrew=1000:1000)
+fi
 distro_images "$KW_DISTRO" "$stage" "$archive" "$KW_DISTRO-${ROOT_SHA256:0:12}" --omit-special "${user_owner[@]}"
 # These rolling-distribution root trees can be several GiB each.
 rm -rf "$stage" "$distro_out/$KW_DISTRO.tar"
