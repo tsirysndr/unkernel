@@ -8,8 +8,13 @@ bsdkrun/libkrun for `alpine-vm`, `debian-vm`, `ubuntu-vm`, `claude-vm`,
 `codex-vm`, `arch-vm`, `nixos-vm`, `fedora-vm`, `opensuse-vm`, `gentoo-vm`,
 `slackware-vm`, `freebsd-vm`, and `netbsd-vm`. The Ubuntu XPS is the intended host. Use a dedicated state
 directory, an account with access to `/dev/kvm`, host `mkfs.ext4`, libkrun with virtio-net
-support, and a bsdkrun build with the external-network hook from the sibling
-checkout. `UNKERNEL_BSDKRUN` can point to the bsdkrun executable.
+support, and a bsdkrun build with the external-network and writable-root
+overlay hooks from the sibling checkout. `UNKERNEL_BSDKRUN` can point to the
+bsdkrun executable.
+
+For Linux guests, apply `patches/libkrun-virtiofs-unknown-ioctl.patch` to
+libkrun before building it. The fix lets OverlayFS copy files up from the
+virtio-fs lower layer when it asks for unsupported file attributes.
 
 On the XPS, build the amd64 tool images and point the worker at their rootfs
 directories. The Claude and Codex images extend the Debian tool image. The
@@ -48,8 +53,12 @@ unkernel serve --bsdkrun --database /path/to/private/bsdkrun-worker.sqlite3 --li
 
 The worker keeps the bsdkrun state next to its SQLite database under
 `<database>.workers/bsdkrun`. Each gateway owner scope has a persistent VM
-and volume. The prepared images use a sparse ext4 disk for persistent Docker
-data. Start, stop, restart, logs, quota accounting and WebSocket
+and volume. Linux guests write to a sparse ext4 layer over their existing
+virtio-fs root, so ownership changes stay inside the guest. At boot, bsdkrun
+bind-mounts Atuin's data directory directly from that ext4 disk and copies any
+existing data on first use. The prepared images use a separate sparse ext4 disk
+for persistent Docker data. Start,
+stop, restart, logs, quota accounting and WebSocket
 terminals use the same routes as the Wasmtime worker. The gateway can also
 forward an SSH TCP connection to a service on the guest's loopback interface.
 
