@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import kernelModule from "kernel.wasm";
+import { herdrSocket } from "./herdr.js";
 import { sdkOperation } from "./sdk.js";
 import { Kernel, bundledBoot } from "../core/kernel.ts";
 import { BaseDisk, HttpBase, SparseBase } from "../core/block.ts";
@@ -239,6 +240,7 @@ export class Sandbox {
 			});
 		}
 		if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+		if (url.pathname.endsWith("/herdr")) return herdrSocket(this, url);
 		if (url.pathname.includes("/rex/")) {
 			const op = url.pathname.split("/").pop();
 			if (this.system === "linux") return rexSocket(this.ctx, this.host, op);

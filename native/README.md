@@ -324,6 +324,22 @@ guest reuses its allocation. Running time includes boot and time spent
 disconnected or paused. At the daily limit the API stops the guest. The next
 UTC day brings a new allowance.
 
+### Herdr mobile
+
+Linux workerd sandboxes include `herdr-core` (`hc`). In the Herdr Android app,
+add the gateway hostname with the Linux profile as the SSH username and use
+the key for your sandbox. For Alpine, use `alpine@ssh.tsiry-sandratraina.com`.
+The gateway sends the Herdr protocol to that sandbox, including when an explicit
+connection wakes a stopped sandbox.
+
+To check the bridge from a terminal, send an API request over a noninteractive
+SSH session.
+
+```sh
+printf '%s\n' '{"id":1,"method":"server.status","params":{}}' |
+    ssh -T alpine@ssh.tsiry-sandratraina.com hc connect
+```
+
 ### Gateway tracing and rate limits
 
 The gateway emits structured events on stderr and records connection, authentication,

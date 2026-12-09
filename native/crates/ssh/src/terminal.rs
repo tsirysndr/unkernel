@@ -108,10 +108,6 @@ impl Backend {
         }
     }
 
-    pub(super) async fn automatic(self: &Arc<Self>, owner: &str, claim: bool) -> Result<String> {
-        self.automatic_with_wake(owner, claim, false).await
-    }
-
     pub(super) async fn automatic_with_wake(
         self: &Arc<Self>, owner: &str, claim: bool, wake: bool,
     ) -> Result<String> {
@@ -349,12 +345,13 @@ impl Transport<'_> {
         }
     }
 }
-async fn claim_guest(
+pub(super) async fn claim_guest(
     backend: Arc<Backend>,
     key: &str,
     public_key: &str,
     trace: &super::Connection,
     mut ch: Option<&mut Transport<'_>>,
+    wake: bool,
 ) -> Result<(Arc<Backend>, String, String)> {
     let owner = backend.owner_key(key);
     let automatic = ch.is_none();
@@ -372,13 +369,13 @@ async fn claim_guest(
         .execute(backend.state.db()?)
         .await?;
     }
-    async fn claim(backend: Arc<Backend>, owner: String, automatic: bool) -> Result<String> {
+    async fn claim(backend: Arc<Backend>, owner: String, automatic: bool, wake: bool) -> Result<String> {
         if automatic {
-            return backend.automatic(&owner, true).await;
+            return backend.automatic_with_wake(&owner, true, wake).await;
         }
         tokio::task::spawn_blocking(move || backend.claim(&owner)).await?
     }
-    let id = match claim(backend.clone(), owner.clone(), automatic).await {
+    let id = match claim(backend.clone(), owner.clone(), automatic, wake).await {
         Ok(id) => id,
         Err(e)
             if backend.branch_target.is_none() && backend.node_id.is_some()
@@ -403,7 +400,7 @@ async fn claim_guest(
                     _=tokio::time::sleep(Duration::from_secs(30)), if ch.is_some()=>ch.as_deref_mut().unwrap().data_bytes(b"unkernel: moving your stopped guest; waiting for its private disk\r\n".to_vec()).await?,
                 }
             };
-            claim(backend.clone(), owner.clone(), automatic).await?
+            claim(backend.clone(), owner.clone(), automatic, wake).await?
         }
         Err(e)
             if matches!(
@@ -432,7 +429,7 @@ pub(super) async fn forward(
     public_key: &str,
     trace: &super::Connection,
 ) -> Result<()> {
-    let (backend, _, id) = claim_guest(backend, key, public_key, trace, None).await?;
+    let (backend, _, id) = claim_guest(backend, key, public_key, trace, None, false).await?;
     let mut url = backend.api.join(&format!("/v1/machines/{id}/tcp/{port}"))?;
     url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
         .unwrap();
@@ -498,6 +495,7 @@ pub(super) async fn run(
         } else {
             None
         },
+        false,
     )
     .await?;
     if let Transport::Rex(_, machine) = &ch {

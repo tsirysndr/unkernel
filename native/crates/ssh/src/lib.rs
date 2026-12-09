@@ -5,6 +5,7 @@ mod admin_resources;
 mod cluster;
 mod relocation;
 mod rex_boot;
+mod herdr;
 mod workspace;
 pub use cluster::Join;
 mod config;
@@ -416,6 +417,11 @@ impl Drop for Client {
         }
     }
 }
+enum ExecOperation {
+    Rex(&'static str),
+    Herdr(herdr::Operation),
+}
+
 impl Client {
     fn channel_available(&mut self) -> bool {
         // When we close first, russh can consume the peer's close acknowledgement
@@ -428,7 +434,7 @@ impl Client {
         &mut self,
         id: ChannelId,
         s: &mut Session,
-        operation: Option<&'static str>,
+        operation: Option<ExecOperation>,
     ) -> Result<()> {
         let Some(pending) = self.pending.remove(&id) else {
             s.channel_failure(id)?;
@@ -441,7 +447,7 @@ impl Client {
     fn start_channel(
         &mut self,
         pending: PendingChannel,
-        operation: Option<&'static str>,
+        operation: Option<ExecOperation>,
     ) -> Result<()> {
         let (key, public_key) = self.key.clone().context("missing authenticated key")?;
         let backend = self.backend.clone();
@@ -457,6 +463,7 @@ impl Client {
         self.tasks.insert(
             id,
             tokio::spawn(async move {
+                let exec = operation.is_some();
                 let result = async {
                     let admit = || async {
                         ensure!(
@@ -480,16 +487,15 @@ impl Client {
                         ch.data_bytes(format!("\r\nOpen your private guest dashboard in a browser. This link expires in 10 minutes.\r\n\r\n{link}\r\n\r\n").into_bytes()).await?;
                         return Ok(0);
                     }
-                    if let Some(op) = operation {
-                        return rex_boot::serve(
-                            &mut ch,
-                            backend.clone(),
-                            &key,
-                            &public_key,
-                            trace.clone(),
-                            op,
-                        )
-                        .await;
+                    if let Some(operation) = operation {
+                        return match operation {
+                            ExecOperation::Rex(op) => rex_boot::serve(
+                                &mut ch, backend.clone(), &key, &public_key, trace.clone(), op,
+                            ).await,
+                            ExecOperation::Herdr(op) => herdr::serve(
+                                &mut ch, backend.clone(), &key, &public_key, &trace, op,
+                            ).await,
+                        };
                     }
                     terminal::run(
                         terminal::Transport::Ssh(&mut ch),
@@ -499,7 +505,7 @@ impl Client {
                         size,
                         color_terminal,
                         &trace,
-                        operation,
+                        None,
                     )
                     .await
                 }
@@ -563,7 +569,7 @@ impl Client {
                             None => message,
                         };
                         let message = format!("unkernel: {display}\r\n").into_bytes();
-                        if operation.is_some() {
+                        if exec {
                             let _ = ch.extended_data_bytes(1, message).await;
                         } else {
                             let _ = ch.data_bytes(message).await;
@@ -674,6 +680,11 @@ impl server::Handler for Client {
         Ok(())
     }
     async fn exec_request(&mut self, id: ChannelId, command: &[u8], s: &mut Session) -> Result<()> {
+        if !self.workspace_login && herdr::supported(&self.backend)
+            && let Some(operation) = herdr::Operation::parse(command)
+        {
+            return self.begin_session(id, s, Some(ExecOperation::Herdr(operation)));
+        }
         // Rex 1.x probes POSIX over SSH, with a direct status command as fallback.
         let operation = match command {
             br#"sh -c 'case "${REX_AUTOSTART-}" in ""|1|t|T|true|TRUE|True) GODEBUG= rex server start --json;; *) GODEBUG= rex server status --json;; esac'"# |
@@ -689,7 +700,7 @@ impl server::Handler for Client {
                     && path.iter().all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(c))) => "dial",
             _ => { s.channel_failure(id)?; return Ok(()); }
         };
-        self.begin_session(id, s, Some(operation))
+        self.begin_session(id, s, Some(ExecOperation::Rex(operation)))
     }
 
     async fn channel_open_direct_tcpip(
@@ -754,7 +765,7 @@ impl server::Handler for Client {
             && (path.ends_with("/rex/server.sock") || path.ends_with("/rex/run/server.sock"))
         {
             reply.accept().await;
-            self.start_channel(PendingChannel::new(ch), Some("dial"))?;
+            self.start_channel(PendingChannel::new(ch), Some(ExecOperation::Rex("dial")))?;
         }
         Ok(())
     }

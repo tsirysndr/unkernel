@@ -10,7 +10,6 @@ import {
   IconGitBranch,
   IconLink,
   IconDotsVertical,
-  IconSettings,
   IconChartBar,
   IconServer,
   IconTrash,
@@ -45,7 +44,6 @@ import { ShellProbe } from "./ShellProbe";
 import { PrivateWorkers } from "./PrivateWorkers";
 import { ApiKeys } from "./ApiKeys";
 import { Usage } from "./Usage";
-import { HerderSetup } from "./HerderSetup";
 import { GuestLogo } from "./GuestLogo";
 import { ShellConsole } from "../console/ShellConsole";
 import { api, authenticate, refreshSession, workspace, workspaceFetch } from "./session";
@@ -76,7 +74,6 @@ function capacity(bytes: number | null | undefined) {
 }
 type Operation = "start" | "stop" | "restart";
 const selectedAtom = atom<string | null>(null);
-const herderSystems = new Set(["alpine", "debian", "fedora", "alma", "rocky", "arch", "gentoo", "slackware", "ubuntu", "opensuse", "nixos", "codex", "claude", "opencode", "kiro", "hermes", "openclaw"]);
 const pageSize = 12;
 const listKey = ["workspace-guests", workspace];
 
@@ -211,7 +208,6 @@ export function Workspace() {
   const client = useQueryClient();
   const [selected, select] = useAtom(selectedAtom);
   const [tabs, setTabs] = useState<{ id: number; key: string; name: string }[]>([]);
-  const [herderGuest, setHerderGuest] = useState<Guest | null>(null);
   const [monitorKey, setMonitorKey] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<number | null>(null);
   const nextTab = useRef(1);
@@ -567,7 +563,6 @@ export function Workspace() {
           cancel={() => { setStopping(null); action.reset(); }} confirm={() => action.mutate({ key: stopping.key, op: "stop" })} />}
       {deleting && <SandboxConfirmation operation="Delete" guest={deleting} pending={removal.isPending} error={removal.error?.message}
         cancel={() => setDeleting(null)} confirm={() => removal.mutate(deleting)} />}
-      {herderGuest && <HerderSetup os={herderGuest.os} endpoint={api + "/guests/" + herderGuest.key + "/herder"} close={() => setHerderGuest(null)} />}
       {monitored?.state === "running" && (
         <MachineMonitor machine={{ id: monitored.instance || monitored.key, name: monitored.os, metadata: { os: monitored.os, cpus: monitored.cpus } }}
           endpoint={api + "/guests/" + monitored.key + "/monitor"} close={() => setMonitorKey(null)} />
@@ -765,10 +760,6 @@ export function Workspace() {
                               Start
                             </button>
                           )}
-                          <button disabled={g.state !== "running" || !herderSystems.has(g.os)}
-                            onClick={() => setHerderGuest(g)}
-                            title={herderSystems.has(g.os) ? "Set up Herder for " + g.os : "Herder is unavailable for " + g.os}
-                            aria-label={"Set up Herder for " + g.os}><IconSettings />Herder</button>
                           {g.state === "running" && (
                             <>
                               <button
