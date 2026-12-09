@@ -1,0 +1,85 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (C) 2026 Tsiry Sandratraina -->
+
+# bsdkrun worker pilot
+
+`unkernel serve --bsdkrun` exposes the authenticated worker API using
+bsdkrun/libkrun for `alpine-vm`, `debian-vm`, `ubuntu-vm`, `claude-vm`,
+`codex-vm`, `arch-vm`, `nixos-vm`, `fedora-vm`, `opensuse-vm`, `gentoo-vm`,
+`slackware-vm`, `freebsd-vm`, and `netbsd-vm`. The Ubuntu XPS is the intended host. Use a dedicated state
+directory, an account with access to `/dev/kvm`, host `mkfs.ext4`, libkrun with virtio-net
+support, and a bsdkrun build with the external-network hook from the sibling
+checkout. `UNKERNEL_BSDKRUN` can point to the bsdkrun executable.
+
+On the XPS, build the amd64 tool images and point the worker at their rootfs
+directories. The Claude and Codex images extend the Debian tool image. The
+builder accepts individual profile names after the output directory.
+
+```sh
+native/examples/bsdkrun/images/build.sh "$HOME/.local/share/unkernel-bsdkrun/roots"
+export UNKERNEL_BSDKRUN_ROOTS="$HOME/.local/share/unkernel-bsdkrun/roots"
+native/examples/bsdkrun/images/build.sh "$UNKERNEL_BSDKRUN_ROOTS" \
+  arch-vm fedora-vm opensuse-vm gentoo-vm slackware-vm
+native/examples/bsdkrun/images/build-nixos.sh "$UNKERNEL_BSDKRUN_ROOTS" ./nixos.wsl
+```
+
+Use the amd64 `nixos.wsl` archive from the NixOS-WSL 2605.7.2 release and
+a host with Nix installed. The NixOS VM boots through the bsdkrun init
+and uses the archive's Nix store and system profile.
+
+The Slackware builder fetches the pinned amd64 Linux Containers archive.
+Set `SLACKWARE_VM_ROOTFS` to reuse a local copy of that archive.
+
+For FreeBSD and NetBSD on Linux amd64, set `UNKERNEL_BSDKRUN_PVH_LIBS` to
+the directory holding the PVH build of libkrun. Use the bsdkrun amd64
+agent-enabled base images. Run `images/install-bsd.sh` as root inside a
+disposable guest for each OS, shut it down cleanly, then copy its disk to
+`$UNKERNEL_BSDKRUN_ROOTS/freebsd-vm.img` or
+`$UNKERNEL_BSDKRUN_ROOTS/netbsd-vm.img`. FreeBSD includes Rex. NetBSD
+supports SSH and the dashboard terminal.
+
+Run the pilot on loopback first. Set `UNKERNEL_API_TOKEN` through the service's
+private environment file.
+
+```sh
+bsdkrun probe
+unkernel serve --bsdkrun --database /path/to/private/bsdkrun-worker.sqlite3 --listen 127.0.0.1:7782
+```
+
+The worker keeps the bsdkrun state next to its SQLite database under
+`<database>.workers/bsdkrun`. Each gateway owner scope has a persistent VM
+and volume. The prepared images use a sparse ext4 disk for persistent Docker
+data. Start, stop, restart, logs, quota accounting and WebSocket
+terminals use the same routes as the Wasmtime worker. The gateway can also
+forward an SSH TCP connection to a service on the guest's loopback interface.
+
+After validating enrollment and cross-key isolation, register the worker API on
+the coordinator's private network. Add a `guest-worker` pin for each published
+VM username and enable `guest-username` on the public SSH listener. Use the
+same XPS worker ID for every VM profile. Get that ID through the authenticated
+`GET /v1/ssh-node` endpoint. The existing usernames still use their normal
+placement rules.
+
+```sh
+ssh alpine-vm@ssh.tsiry-sandratraina.com
+```
+
+The VM's virtio-net device sends Ethernet frames directly to Unkernel's
+in-process network stack. For private DNS and cross-worker access, configure
+`UNKERNEL_SSH_TAILNET_BROKER` with the same sandbox enrollment broker used by
+the other workers. Enrollment credentials stay on the host. A local test
+without the broker can use public egress, with host and private IP access
+filtered.
+
+The worker checks for the bsdkrun external-network hook at startup. To build
+bsdkrun from the sibling checkout on Linux, run `cargo build --release -p
+bsdkrun` there. On macOS use `make release` so the binary has the hypervisor
+entitlement.
+
+The dashboard Monitor reads CPU, memory, process, and network usage from the
+guest, plus Docker disk usage on Linux and root disk usage on BSD. Stop a VM
+before selecting **Branch disks**. Start the resulting branch to cold-boot an
+independent copy of the VM's disks. Each branch consumes additional space on
+filesystems without reflinks.
+
+Relocation and dashboard Herder setup require backend-specific integration.
