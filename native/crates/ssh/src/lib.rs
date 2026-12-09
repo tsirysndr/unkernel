@@ -165,9 +165,6 @@ pub async fn serve(o: Options) -> Result<()> {
             .build()
             .new_agent(),
     });
-    if let Some(addr) = o.admin_listen {
-        admin::listen(addr, backend.clone()).await?;
-    }
     // Both entry points use the same owner scope, quota and worker pin.
     let mut profiles = std::collections::HashMap::new();
     for guest in config::Guest::value_variants() {
@@ -182,6 +179,9 @@ pub async fn serve(o: Options) -> Result<()> {
         }
         profile.quota["memory_mib"] = serde_json::json!(memory(name));
         profiles.insert(name.to_owned(), Arc::new(profile));
+    }
+    if let Some(addr) = o.admin_listen {
+        admin::listen(addr, backend.clone(), Arc::new(profiles.clone())).await?;
     }
     if let Some(addr) = o.coordinator_listen {
         coordinator::listen(

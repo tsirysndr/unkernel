@@ -26,6 +26,7 @@ import {
   IconX,
   IconCube,
   IconKey,
+  IconCode,
   IconLayoutSidebar,
   IconLayoutBottombar,
   IconSearch,
@@ -42,6 +43,7 @@ import { cancelWarmMonitor, forgetMonitor, warmMonitor } from "../machines/monit
 import { MachineMonitor } from "../machines/monitor/MachineMonitor";
 import { ShellProbe } from "./ShellProbe";
 import { PrivateWorkers } from "./PrivateWorkers";
+import { ApiKeys } from "./ApiKeys";
 import { Usage } from "./Usage";
 import { HerderSetup } from "./HerderSetup";
 import { GuestLogo } from "./GuestLogo";
@@ -52,6 +54,7 @@ import "./workspace.css";
 type Guest = {
   instance?: string;
   parent_id?: string;
+  sdk_name?: string;
   ssh_login?: string;
   network?: { hostname: string; ip: string };
   can_branch?: boolean;
@@ -102,7 +105,7 @@ function GuestPicker({ items, loading, jump, close }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
-  const matches = items.filter(g => (g.os + " " + g.key).toLowerCase().includes(query.trim().toLowerCase()));
+  const matches = items.filter(g => [g.sdk_name, g.ssh_login, g.os, g.key].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   const active = Math.min(index, matches.length - 1);
   useEffect(() => {
     const element = dialog.current!;
@@ -137,7 +140,7 @@ function GuestPicker({ items, loading, jump, close }: {
           {matches.map((g, i) => (
             <div role="option" id={"ws-match-" + i} key={g.key} aria-selected={active === i}
               onClick={() => jump(g)}>
-              <GuestLogo os={g.os} /><strong>{g.os}</strong><small>{g.key.slice(0, 12)}</small>
+              <GuestLogo os={g.os} /><strong>{g.sdk_name ?? g.ssh_login ?? g.os}</strong><small>{g.key.slice(0, 12)}</small>
               <span>{g.state}</span>
             </div>
           ))}
@@ -196,8 +199,8 @@ function SandboxConfirmation({ operation, guest, pending, error, cancel, confirm
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="ws-picker ws-delete" aria-labelledby="confirmation-title"
     aria-describedby="confirmation-description" onCancel={event => { event.preventDefault(); if (!pending) cancel(); }}>
-    <h2 id="confirmation-title">{operation} {guest.ssh_login ?? guest.os} {guest.parent_id ? "branch" : "sandbox"}?</h2>
-    <p id="confirmation-description">{operation === "Stop" ? "Active sessions will disconnect. You can start this sandbox again from the dashboard." : guest.parent_id ? "Deleting this branch ends its sessions and permanently deletes its saved disk changes and checkpoint. Its parent and other branches keep their files." : <>This removes sandbox <code>{guest.instance?.slice(0, 12)}</code> from your workspace and ends any active sessions.
+    <h2 id="confirmation-title">{operation} {guest.ssh_login ?? guest.sdk_name ?? guest.os} {guest.parent_id ? "branch" : "sandbox"}?</h2>
+    <p id="confirmation-description">{operation === "Stop" ? "Active sessions will disconnect. You can start this sandbox again from the dashboard." : guest.sdk_name ? "Deleting this sandbox ends its sessions and permanently deletes its private disk." : guest.parent_id ? "Deleting this branch ends its sessions and permanently deletes its saved disk changes and checkpoint. Its parent and other branches keep their files." : <>This removes sandbox <code>{guest.instance?.slice(0, 12)}</code> from your workspace and ends any active sessions.
       Your private disk is kept. An interactive SSH login with the same key creates a new sandbox using that disk. Automatic Rex reconnects keep it deleted.</>}</p>
     {error && <p role="alert" className="ws-error">{error}</p>}
     <div className="ws-actions"><button autoFocus disabled={pending} onClick={cancel}>Cancel</button>
@@ -207,7 +210,7 @@ function SandboxConfirmation({ operation, guest, pending, error, cancel, confirm
 export function Workspace() {
   const client = useQueryClient();
   const [selected, select] = useAtom(selectedAtom);
-  const [tabs, setTabs] = useState<{ id: number; key: string; os: string }[]>([]);
+  const [tabs, setTabs] = useState<{ id: number; key: string; name: string }[]>([]);
   const [herderGuest, setHerderGuest] = useState<Guest | null>(null);
   const [monitorKey, setMonitorKey] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<number | null>(null);
@@ -351,7 +354,7 @@ export function Workspace() {
       await client.invalidateQueries({ queryKey: listKey });
     },
   });
-  const [view, setView] = useState<"list" | "access" | "key" | "usage" | "workers">("list");
+  const [view, setView] = useState<"list" | "access" | "key" | "usage" | "workers" | "api-keys">("list");
   const identity = useQuery<{ fingerprint: string }>({
     queryKey: ["workspace-identity", workspace],
     enabled: view === "key",
@@ -401,7 +404,7 @@ export function Workspace() {
   const visible = items.filter(
     (g) =>
       (filter === "all" || g.state === filter) &&
-      (g.os + " " + g.key).toLowerCase().includes(search.toLowerCase()),
+      [g.sdk_name, g.ssh_login, g.os, g.key].join(" ").toLowerCase().includes(search.toLowerCase()),
   );
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
   const currentPage = Math.min(page, pages);
@@ -447,7 +450,7 @@ export function Workspace() {
     select(g.key);
     let tab = (!newTab || g.os === "zircon") && tabs.find(t => t.key === g.key);
     if (!tab) {
-      tab = { id: nextTab.current++, key: g.key, os: g.os };
+      tab = { id: nextTab.current++, key: g.key, name: g.sdk_name ?? g.ssh_login ?? g.os };
       const created = tab;
       setTabs(existing => [...existing, created]);
     }
@@ -593,6 +596,9 @@ export function Workspace() {
           <IconKey />
           SSH access
         </button>
+        <button aria-current={view === "api-keys" ? "page" : undefined} onClick={() => setView("api-keys")}>
+          <IconCode /> API keys
+        </button>
         <button aria-current={view === "key" ? "page" : undefined} onClick={() => setView("key")}>
           <IconFingerprint />
           SSH fingerprint
@@ -605,7 +611,7 @@ export function Workspace() {
       <div className="ws-content" ref={content}>
       <main className="ws-main">
         <div className="ws-heading">
-          <h1>{view === "workers" ? "Private workers" : view === "usage" ? "Usage" : view === "key" ? "SSH fingerprint" : view === "access" ? "SSH access" : "Sandboxes"}</h1>
+          <h1>{view === "workers" ? "Private workers" : view === "usage" ? "Usage" : view === "key" ? "SSH fingerprint" : view === "access" ? "SSH access" : view === "api-keys" ? "API keys" : "Sandboxes"}</h1>
           {view === "access" && runningCounter}
         </div>
           {view === "list" && (
@@ -641,13 +647,14 @@ export function Workspace() {
               {runningCounter}
             </div>
           )}
-        {view !== "usage" && guests.error && (
+        {view === "list" && guests.error && (
           <p className="ws-error" role="alert">
             {guests.error.message}
           </p>
         )}
         {view === "workers" && <PrivateWorkers request={request} command={command} />}
         {view === "usage" && <Usage request={request} />}
+        {view === "api-keys" && <ApiKeys request={request} />}
         {view === "key" && (
           <section className="ws-guide ws-identity">
             <div>
@@ -695,7 +702,8 @@ export function Workspace() {
                     <tr key={g.key} id={"guest-" + g.key} tabIndex={-1} className={jumped === g.key ? "ws-jumped" : undefined}>
                       <td>
                         <GuestLogo os={g.os} />
-                        {g.os}
+                        {g.sdk_name ?? g.os}
+                        {g.sdk_name && <span title="Operating system">{g.os}</span>}
                         {g.network && <details className="ws-branch-access">
                           <summary aria-label={`Private network for ${g.os}`}><IconChevronRight size={14} />{g.network.hostname.split(".")[0]}</summary>
                           {command(`ping ${g.network.hostname}`)}
@@ -728,7 +736,7 @@ export function Workspace() {
                       <td>{capacity(g.memory_mib == null ? null : g.memory_mib * 1024 ** 2)}</td>
                       <td>{capacity(g.disk_bytes)}</td>
                       <td>
-                        <SandboxActions name={g.ssh_login ?? g.os}>
+                        <SandboxActions name={g.sdk_name ?? g.ssh_login ?? g.os}>
                           {shells[g.key] && (shells[g.key] !== "retry" || g.state === "running") ? (
                             shells[g.key] === "retry" ?
                               <button onClick={() => shellStatus(g.key, "checking")}>
@@ -886,9 +894,9 @@ export function Workspace() {
             {tabs.map(t => (
               <div key={t.id} className="ws-shell-tab">
                 <button aria-pressed={t.id === activeId} onClick={() => setActiveId(t.id)}>
-                  <IconTerminal2 />{t.os} {t.id}
+                  <IconTerminal2 />{t.name} {t.id}
                 </button>
-                <button aria-label={`Close ${t.os} terminal ${t.id}`} title="Close tab"
+                <button aria-label={`Close ${t.name} terminal ${t.id}`} title="Close tab"
                   onClick={() => closeTab(t.id)}><IconX /></button>
               </div>
             ))}
@@ -918,7 +926,7 @@ export function Workspace() {
         <span>
           <IconTerminal2 />
           workspace /{" "}
-          {view === "usage" ? "usage" : view === "key" ? "fingerprint" : view === "access" ? "ssh" : "sandboxes"}
+          {view === "usage" ? "usage" : view === "key" ? "fingerprint" : view === "access" ? "ssh" : view === "api-keys" ? "api keys" : "sandboxes"}
         </span>
         <span>
           <i className={live ? "on" : ""} />

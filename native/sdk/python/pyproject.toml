@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unkernel-sandbox"
+version = "0.1.0"
+description = "Python client for Unkernel Sandbox"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-2.0-or-later"
+dependencies = ["websockets>=15,<17"]

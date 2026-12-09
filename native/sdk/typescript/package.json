@@ -1,0 +1,12 @@
+{
+  "name": "@unkernel/sandbox",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+  "files": ["dist"],
+  "scripts": { "build": "tsc" },
+  "engines": { "node": ">=22" },
+  "dependencies": { "ws": "^8.18.0" },
+  "devDependencies": { "@types/node": "^22", "@types/ws": "^8", "typescript": "^5.9" }
+}
