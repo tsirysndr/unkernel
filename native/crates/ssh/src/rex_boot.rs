@@ -43,17 +43,14 @@ struct Guest {
     trace: Arc<Connection>,
 }
 impl Guest {
-    async fn check_sandbox(&self) -> Result<()> {
+    async fn sandbox(&self, wake: bool) -> Result<()> {
         let owner = self.backend.owner_key(&self.key);
-        if self.backend.branch_target.is_some() {
-            self.backend.automatic(&owner, false).await?;
-            return Ok(());
-        }
-        self.backend
-            .place(&owner, &self.key)
-            .await?
-            .automatic(&owner, false)
-            .await?;
+        let worker = if self.backend.branch_target.is_some() {
+            self.backend.clone()
+        } else {
+            self.backend.place(&owner, &self.key).await?
+        };
+        worker.automatic_with_wake(&owner, wake, wake).await?;
         Ok(())
     }
 
@@ -126,11 +123,10 @@ impl Guest {
                 }
                 Ok::<_, anyhow::Error>(())
             };
-            if matches!(
-                tokio::time::timeout(Duration::from_secs(90), probe).await,
-                Ok(Ok(()))
-            ) {
-                break;
+            match tokio::time::timeout(Duration::from_secs(90), probe).await {
+                Ok(Ok(())) => break,
+                Ok(Err(error)) if error.to_string() == terminal::SANDBOX_STOPPED => return Err(error),
+                _ => {}
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -252,12 +248,12 @@ struct Boot {
     cold: AtomicBool,
     real: OnceCell<Ids>,
     opened: watch::Sender<bool>,
-    tickets: Mutex<HashMap<[u8; 16], Instant>>,
+    tickets: Arc<Mutex<HashMap<[u8; 16], Instant>>>,
     clients: Mutex<HashMap<String, (String, Instant)>>,
 }
 type Entries = HashMap<(String, String, String), (Arc<Boot>, Instant)>;
 static BOOTS: OnceLock<Mutex<Entries>> = OnceLock::new();
-fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
+fn boot(guest: Guest, probe: bool, stopped: bool) -> Result<Arc<Boot>> {
     let name = guest.backend.quota["guest"]
         .as_str()
         .unwrap_or("alpine")
@@ -269,21 +265,19 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
         identity_key.clone(),
     );
     let mut entries = BOOTS.get_or_init(Default::default).lock().unwrap();
-    entries.retain(|_, (b, t)| Arc::strong_count(b) > 1 || t.elapsed() < Duration::from_secs(60));
+    entries.retain(|_, (b, t)| {
+        Arc::strong_count(b) > 1 || t.elapsed() < Duration::from_secs(60) || b.has_terminal_tickets()
+    });
     if let Some((b, t)) = entries.get_mut(&key) {
         // A fresh SSH status probe may follow a worker or guest restart.
         // Keep pending boot tickets on their original handoff.
-        if !probe
+        if stopped == b.stopped() && (!probe
             || b.created.elapsed() < Duration::from_secs(30)
             || (b.cold.load(Ordering::Acquire) && b.real.get().is_none())
-            || b.tickets
-                .lock()
-                .unwrap()
-                .values()
-                .any(|t| t.elapsed() < Duration::from_secs(60))
+            || b.has_terminal_tickets())
         {
             *t = Instant::now();
-            if probe {
+            if probe && !stopped {
                 b.retry();
             }
             return Ok(b.clone());
@@ -293,7 +287,10 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
         entries.contains_key(&key) || entries.len() < 512,
         "too many active Rex guests"
     );
-    let (tx, _) = watch::channel(None);
+    // A data connection may arrive over a separate SSH channel after the
+    // boot object was refreshed. Carry tickets for the same authenticated guest.
+    let tickets = entries.get(&key).map(|(boot, _)| boot.tickets.clone()).unwrap_or_default();
+    let (tx, _) = watch::channel(stopped.then(|| Err(terminal::SANDBOX_STOPPED.into())));
     let b = Arc::new(Boot {
         ids: Ids::for_owner(&name, identity_key),
         guest,
@@ -305,10 +302,12 @@ fn boot(guest: Guest, probe: bool) -> Result<Arc<Boot>> {
         cold: AtomicBool::new(false),
         real: OnceCell::new(),
         opened: watch::channel(false).0,
-        tickets: Default::default(),
+        tickets,
         clients: Default::default(),
     });
-    b.discover();
+    if !stopped {
+        b.discover();
+    }
     entries.insert(key, (b.clone(), Instant::now()));
     Ok(b)
 }
@@ -340,8 +339,12 @@ pub(super) async fn serve(
         public: public.into(),
         trace,
     };
-    guest.check_sandbox().await?;
-    let b = boot(guest, op == "status")?;
+    let stopped = match guest.sandbox(false).await {
+        Ok(()) => false,
+        Err(error) if error.to_string() == terminal::SANDBOX_STOPPED => true,
+        Err(error) => return Err(error),
+    };
+    let b = boot(guest, op == "status", stopped)?;
     if !b.cold.load(Ordering::Acquire) {
         match tokio::time::timeout(Duration::from_millis(750), status(&b)).await {
             Ok(Ok(mut v)) if !b.cold.load(Ordering::Acquire) => {
@@ -690,7 +693,8 @@ impl Boot {
                         Ok(result) => result.map_err(|e| e.to_string()),
                         Err(_) => Err("Rex did not answer within ten minutes".to_owned()),
                     };
-                let retry = result.is_err() && status.receiver_count() > 0;
+                let retry = matches!(&result, Err(error) if error != terminal::SANDBOX_STOPPED)
+                    && status.receiver_count() > 0;
                 status.send_replace(Some(result));
                 if !retry {
                     break;
@@ -722,6 +726,16 @@ impl Boot {
             self.discover();
         }
     }
+    fn stopped(&self) -> bool {
+        matches!(&*self.status.borrow(), Some(Err(error)) if error == terminal::SANDBOX_STOPPED)
+    }
+
+    async fn wake(&self) -> Result<()> {
+        self.guest.sandbox(true).await?;
+        self.retry();
+        Ok(())
+    }
+
     fn guest_label(&self) -> String {
         match self.guest.machine.get() {
             Some(machine) => format!("{} {}", self.name, machine.name),
@@ -731,10 +745,15 @@ impl Boot {
     fn label(&self) -> String {
         match &*self.status.borrow() {
             Some(Ok(_)) => self.guest_label(),
+            Some(Err(e)) if e == terminal::SANDBOX_STOPPED => format!("{} stopped · open a new terminal or press Enter to start", self.name),
             Some(Err(e)) => format!("{}: {} — press Enter to retry", self.name, e),
             None => format!("Starting {}…", self.name),
         }
     }
+    fn has_terminal_tickets(&self) -> bool {
+        self.tickets.lock().unwrap().values().any(|time| time.elapsed() < Duration::from_secs(60))
+    }
+
     fn ticket(&self) -> Result<String> {
         let mut tickets = self.tickets.lock().unwrap();
         tickets.retain(|_, t| t.elapsed() < Duration::from_secs(60));
@@ -751,14 +770,17 @@ impl Boot {
         let label = self.label();
         let i = &self.ids;
         let session = json!({"session_id":i.session,"label":self.guest_label()});
-        ensure!(
-            args["session_id"].is_null() || args["session_id"] == i.session,
-            "guest session is not ready"
-        );
-        ensure!(
-            args["block_id"].is_null() || args["block_id"] == i.block,
-            "guest block is not ready"
-        );
+        let stopped_terminal = self.stopped() && method == "data.connect";
+        if !stopped_terminal {
+            ensure!(
+                args["session_id"].is_null() || args["session_id"] == i.session,
+                "guest session is not ready"
+            );
+            ensure!(
+                args["block_id"].is_null() || args["block_id"] == i.block,
+                "guest block is not ready"
+            );
+        }
         let view = self.view(&label);
         if matches!(
             method,
@@ -802,7 +824,7 @@ impl Boot {
             "session.bootstrap" => {
                 let mut result = json!({"client_id":client,"server_status":discovery(self),"attach_all":{"sessions":[session]},"selected_session":{"session":session,"view":view}});
                 let selected = json!({"session":session,"view":view});
-                let show = if let Some(ids) = args["attach_session_ids"].as_array() {
+                let show = if let Some(ids) = args["attach_session_ids"].as_array().filter(|_| !self.stopped()) {
                     result["selected_session"] = V::Null;
                     let attach = ids.iter().any(|id| *id == i.session);
                     result["attached_sessions"] =
@@ -826,8 +848,7 @@ impl Boot {
             "session.own_block" => json!({"blocks":[{"block_id":i.block,"owner":client}]}),
             "data.connect" => {
                 ensure!(
-                    args["session_id"] == i.session
-                        && args["block_id"] == i.block
+                    (stopped_terminal || (args["session_id"] == i.session && args["block_id"] == i.block))
                         && args["data_ref_id"] == "terminal"
                         && (args["subprotocol"].is_null() || args["subprotocol"] == DATA),
                     "invalid terminal"
@@ -863,6 +884,27 @@ impl Boot {
         })
     }
 }
+fn wake_request(method: &str, payload: &V) -> bool {
+    match method {
+        "session.create" | "session.new_window" => true,
+        "client.key" | "client.key.forward" => {
+            payload["key"] == "enter" || payload["key"]["key"] == "enter"
+        }
+        "block.event" => payload["event"]["type"] == "key"
+            && payload["event"]["payload"]["key"] == "enter",
+        "block.method" if payload["method"] == "input" => payload["args"]["parts"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["key"] == "enter")),
+        "com.superlogical.terminal.write" => enter(payload),
+        "block.method" if payload["method"] == "write" => enter(payload),
+        _ => false,
+    }
+}
+
+fn enter(payload: &V) -> bool {
+    matches!(payload["args"]["data"].as_str(), Some("\r" | "\n" | "\r\n"))
+}
+
 async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
     let mut h = recv(&mut ws).await?;
     ensure!(
@@ -873,9 +915,11 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
     let prior = h["reconnect_token"]
         .as_str()
         .and_then(|token| b.clients.lock().unwrap().remove(token).map(|(id, _)| id));
-    if prior.is_some() {
-        h.as_object_mut().unwrap().remove("reconnect_token");
-    }
+    // Control and data use separate guest dials. Resuming a guest-side
+    // client can restore its old data secret even though the desktop opened
+    // a new data connection. Keep the gateway token local and attach the
+    // saved sessions under a fresh guest control client.
+    h.as_object_mut().unwrap().remove("reconnect_token");
     // A new control connection after handoff starts directly on the guest.
     let ready_without_tab = matches!(&*b.status.borrow(), Some(Ok(_))) && !*b.opened.borrow();
     if alias_only || ready_without_tab || b.real.get().is_some() {
@@ -890,6 +934,13 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
         {
             if welcome["type"] == "welcome" {
                 send(&mut ws, &welcome).await?;
+                // A previous discovery may refer to an empty or restarted
+                // Rex server. Verify the sessions on this actual connection.
+                let sessions = call(&mut guest, "session.list", json!({})).await?;
+                if sessions["sessions"].as_array().is_some_and(Vec::is_empty) {
+                    b.opened.send_replace(true);
+                    real(b).await?;
+                }
                 return controls(&mut ws, &mut guest, b, None).await;
             }
         }
@@ -938,16 +989,31 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
                 let v=v?;ensure!(v["type"]=="request","expected Rex request");let method=v["method"].as_str().unwrap_or("");let a=&v["payload"];
                 // A client may reconnect with a real session ID, or resolve a
                 // target before attaching any window. Both need the guest.
+                let mut resp=json!({"type":"response","id":v["id"]});
+                if b.stopped() && wake_request(method, a) {
+                    if let Err(error) = b.wake().await {
+                        resp["error"]=json!({"code":"unavailable","status":503,"message":error.to_string()});
+                        send(&mut ws,&resp).await?;
+                        continue;
+                    }
+                    if !matches!(method, "session.create" | "session.new_window") {
+                        resp["payload"]=json!({});
+                        send(&mut ws,&resp).await?;
+                        continue;
+                    }
+                }
                 let ready = matches!(&*b.status.borrow(), Some(Ok(_)));
-                if b.ids.needs_guest(method, a) || (ready && matches!(method, "session.attach_all" | "session.bootstrap")) {
+                if !b.stopped() && (b.ids.needs_guest(method, a) || method == "session.new_window" || (ready && matches!(method, "session.attach_all" | "session.bootstrap"))) {
                     b.opened.send_replace(true);
                     deferred = Some(v);
                     break connect.await?;
                 }
-                if matches!(method, "session.create" | "session.bootstrap" | "session.attach_all") {
-                    b.guest.check_sandbox().await?;
+                if matches!(method, "session.create" | "session.bootstrap" | "session.attach_all")
+                    && let Err(error) = b.guest.sandbox(false).await
+                    && error.to_string() != terminal::SANDBOX_STOPPED
+                {
+                    return Err(error);
                 }
-                let mut resp=json!({"type":"response","id":v["id"]});
                 match b.reply(&client,method,a){ Ok(payload)=>{
                     attached|=matches!(method,"session.bootstrap"|"session.attach");
                     own|=method=="session.own_block";
@@ -1112,7 +1178,8 @@ async fn data_stream(b: &Boot, mut ws: Ws) -> Result<()> {
             }
         }
     } else {
-        status(b).await?;
+        // A guest ticket already proves control discovery succeeded. The
+        // separate SSH data channel must use it before its short expiry.
         guest = b.guest.websocket("data", DATA).await?;
         guest.send(first).await?;
     }
@@ -1167,6 +1234,17 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn reconnect_does_not_count_as_an_explicit_wake() {
+        for method in ["session.attach", "session.bootstrap", "session.list", "data.connect"] {
+            assert!(!wake_request(method, &json!({})));
+        }
+        assert!(wake_request("session.new_window", &json!({})));
+        assert!(wake_request("client.key", &json!({"key":{"key":"enter"}})));
+        assert!(wake_request("block.method", &json!({"method":"write","args":{"data":"\r"}})));
+        assert!(!wake_request("block.method", &json!({"method":"resize","args":{}})));
     }
 
     #[test]

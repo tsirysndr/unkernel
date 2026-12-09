@@ -25,8 +25,8 @@ pub struct Connection {
 }
 
 impl State {
-    // Gateways sharing this database must serialize automatic claims with a
-    // dashboard delete, including the worker's separate stop and delete calls.
+    // Gateways sharing this database must serialize automatic claims with
+    // dashboard lifecycle actions.
     pub(super) async fn sandbox_lock(&self, owner: &str) -> Result<std::fs::File> {
         self.sharded_lock("claim-locks", owner).await
     }
@@ -123,6 +123,7 @@ impl State {
             CREATE INDEX IF NOT EXISTS ssh_registrations_time ON ssh_registrations(admitted_at);
             CREATE INDEX IF NOT EXISTS ssh_placements_slot ON ssh_placements(slot);
             CREATE TABLE IF NOT EXISTS ssh_rex_names (number INTEGER PRIMARY KEY, machine TEXT NOT NULL UNIQUE);
+            CREATE TABLE IF NOT EXISTS ssh_stopped_sandboxes (owner TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS ssh_rex_hosts (owner TEXT PRIMARY KEY, host TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_events (
             id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL DEFAULT (unixepoch()), connection TEXT NOT NULL,
@@ -141,6 +142,25 @@ impl State {
             Self::Local(db) => Ok(db),
             Self::Remote(_) => anyhow::bail!("local coordinator database required"),
         }
+    }
+
+    pub(super) async fn sandbox_stopped(&self, owner: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM ssh_stopped_sandboxes WHERE owner=?)",
+        )
+        .bind(owner)
+        .fetch_one(self.db()?)
+        .await?)
+    }
+
+    pub(super) async fn set_sandbox_stopped(&self, owner: &str, stopped: bool) -> Result<()> {
+        let sql = if stopped {
+            "INSERT OR IGNORE INTO ssh_stopped_sandboxes(owner) VALUES(?)"
+        } else {
+            "DELETE FROM ssh_stopped_sandboxes WHERE owner=?"
+        };
+        sqlx::query(sql).bind(owner).execute(self.db()?).await?;
+        Ok(())
     }
 
     pub(super) async fn branch_login(&self, fingerprint: &str, login: &str) -> Result<Option<(String,String)>> {
@@ -333,6 +353,22 @@ mod rex_name_tests {
         assert_eq!(first, reopened.rex_name("12345678-one").await?);
         reopened.db()?.close().await;
         std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn explicit_stop_survives_reopen_and_only_affects_its_owner() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("coordinator.db");
+        let state = State::open(&path).await?;
+        assert!(!state.sandbox_stopped("first").await?);
+        state.set_sandbox_stopped("first", true).await?;
+        state.db()?.close().await;
+        let state = State::open(&path).await?;
+        assert!(state.sandbox_stopped("first").await?);
+        assert!(!state.sandbox_stopped("second").await?);
+        state.set_sandbox_stopped("first", false).await?;
+        assert!(!state.sandbox_stopped("first").await?);
         Ok(())
     }
 

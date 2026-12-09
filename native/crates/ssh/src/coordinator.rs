@@ -203,6 +203,9 @@ struct Automatic {
     owner: String,
     node: Option<String>,
     claim: bool,
+    #[serde(default)]
+    wake: bool,
+    instance: Option<String>,
 }
 
 async fn automatic(
@@ -221,9 +224,20 @@ async fn automatic(
     if worker.node_id != a.node {
         return Err(StatusCode::CONFLICT);
     }
+    let worker = match a.instance {
+        Some(instance) => {
+            if instance.len() != 64 || !instance.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let mut branch = (*worker).clone();
+            branch.branch_target = Some((a.owner.clone(), instance));
+            Arc::new(branch)
+        }
+        None => worker,
+    };
     Ok(Json(
         worker
-            .automatic(&a.owner, a.claim)
+            .automatic_with_wake(&a.owner, a.claim, a.wake)
             .await
             .map_err(|e| e.to_string()),
     ))

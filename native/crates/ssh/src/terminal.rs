@@ -11,6 +11,8 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
+pub(super) const SANDBOX_STOPPED: &str = "sandbox stopped; start it from the dashboard or an interactive SSH login";
+
 pub fn size(w: u32, h: u32) -> (u16, u16) {
     let rows = if h == 0 { 24 } else { h.min(65535) as u16 };
     let cols = if w == 0 { 80 } else { w.min(65535) as u16 };
@@ -73,7 +75,7 @@ impl Backend {
 
     // A deleted sandbox retains its SSH account and private disk, with a NULL
     // machine state. A missing account is a legitimate first Rex connection.
-    fn check_automatic_claim(&self, owner: &str) -> Result<()> {
+    fn check_automatic_claim(&self, owner: &str, stopped: bool) -> Result<Option<String>> {
         let url = self.api.join(&format!("/v1/ssh-machines/{owner}"))?;
         let mut response = self
             .http
@@ -81,7 +83,9 @@ impl Backend {
             .header("Authorization", format!("Bearer {}", self.token))
             .call()?;
         if response.status() == 404 {
-            return Ok(());
+            ensure!(self.branch_target.is_none(), "sandbox deleted");
+            ensure!(!stopped, "{SANDBOX_STOPPED}");
+            return Ok(None);
         }
         ensure!(response.status().is_success(), "machine status unavailable");
         let usage: serde_json::Value = response.body_mut().read_json()?;
@@ -89,36 +93,54 @@ impl Backend {
             Some(serde_json::Value::Null) => {
                 bail!("sandbox deleted; open an interactive SSH login to create it again")
             }
-            Some(state) if state.is_string() => Ok(()),
+            Some(state) if state.is_string() => {
+                if let Some((_, instance)) = &self.branch_target {
+                    ensure!(usage["id"].as_str() == Some(instance), "sandbox branch changed");
+                }
+                ensure!(!stopped || state == "running", "{SANDBOX_STOPPED}");
+                Ok(if state == "running" && usage["remaining_seconds"].as_u64().is_some_and(|n| n > 0) {
+                    usage["id"].as_str().map(str::to_owned)
+                } else {
+                    None
+                })
+            }
             _ => bail!("machine status unavailable"),
         }
     }
 
     pub(super) async fn automatic(self: &Arc<Self>, owner: &str, claim: bool) -> Result<String> {
-        if self.branch_target.is_some() {
-            let worker = self.clone();
-            let key = owner.to_owned();
-            return tokio::task::spawn_blocking(move || if claim { worker.claim(&key) } else { worker.check_automatic_claim(&key).map(|_| String::new()) }).await?;
-        }
+        self.automatic_with_wake(owner, claim, false).await
+    }
+
+    pub(super) async fn automatic_with_wake(
+        self: &Arc<Self>, owner: &str, claim: bool, wake: bool,
+    ) -> Result<String> {
         if let super::State::Remote(remote) = &self.state {
             let result: Result<String, String> = remote.call("automatic", serde_json::json!({
-                "guest": self.quota["guest"], "owner": owner, "node": self.node_id, "claim": claim
+                "guest": self.quota["guest"], "owner": owner, "node": self.node_id, "claim": claim, "wake": wake,
+                "instance": self.branch_target.as_ref().map(|(_, instance)| instance)
             })).await?;
             return result.map_err(anyhow::Error::msg);
         }
         let guard = self.state.sandbox_lock(owner).await?;
+        let stopped = self.state.sandbox_stopped(owner).await?;
         let worker = self.clone();
-        let owner = owner.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            worker.check_automatic_claim(&owner)?;
-            if claim {
-                worker.claim(&owner)
-            } else {
-                Ok(String::new())
-            }
+        let owned = owner.to_owned();
+        let (guard, id) = tokio::task::spawn_blocking(move || {
+            let running = worker.check_automatic_claim(&owned, stopped && !wake)?;
+            let id = match (claim, running) {
+                (true, Some(id)) => id,
+                (true, None) => worker.claim(&owned)?,
+                (false, _) => String::new(),
+            };
+            Ok::<_, anyhow::Error>((guard, id))
         })
-        .await?
+        .await??;
+        if claim && wake && stopped {
+            self.state.set_sandbox_stopped(owner, false).await?;
+        }
+        drop(guard);
+        Ok(id)
     }
 
     async fn check_state(self: &Arc<Self>, key: &str) -> Result<()> {

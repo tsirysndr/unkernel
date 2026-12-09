@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import struct
 import sqlite3
 import subprocess
 import tempfile
@@ -46,7 +48,7 @@ class DisposableMachine(BaseHTTPRequestHandler):
             self.reply(404)  # This fixture does not implement a terminal.
             return
         assert self.path.startswith("/v1/ssh-machines/")
-        self.reply(200, {"id": self.instance, "state": self.state, "remaining_seconds": 0})
+        self.reply(200, {"id": self.instance, "state": self.state, "remaining_seconds": 3600})
 
     def do_PUT(self):
         assert self.path.startswith("/v1/ssh-machines/")
@@ -65,6 +67,56 @@ class DisposableMachine(BaseHTTPRequestHandler):
         self.operations.append("delete")
         type(self).state = None
         self.reply(204)
+
+
+def rex_control(client, requests):
+    with subprocess.Popen([*client, "rex __internal dial-stdio"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as tunnel:
+        try:
+            key = base64.b64encode(os.urandom(16)).decode()
+            tunnel.stdin.write(
+                f"GET /api/control HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\n"
+                f"Upgrade: websocket\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                "Sec-WebSocket-Protocol: rex.control.v1\r\n\r\n".encode()
+            )
+            tunnel.stdin.flush()
+            assert select.select([tunnel.stdout], [], [], 10)[0], "Rex handshake timed out"
+            assert b" 101 " in tunnel.stdout.readline()
+            while tunnel.stdout.readline().strip():
+                pass
+
+            def send(value):
+                body = json.dumps(value).encode()
+                length = bytes([128 + len(body)]) if len(body) < 126 else b"\xfe" + struct.pack(">H", len(body))
+                mask = os.urandom(4)
+                tunnel.stdin.write(b"\x81" + length + mask
+                                   + bytes(v ^ mask[i % 4] for i, v in enumerate(body)))
+                tunnel.stdin.flush()
+
+            def read():
+                head = tunnel.stdout.read(2)
+                assert len(head) == 2, tunnel.stderr.read()
+                length = head[1] & 127
+                if length in (126, 127):
+                    length = int.from_bytes(tunnel.stdout.read(2 if length == 126 else 8), "big")
+                return json.loads(tunnel.stdout.read(length))
+
+            send({"type": "hello", "protocol_version": 1, "api_revision": 31,
+                  "client": {"kind": "app", "name": "workspace-test"}})
+            assert read()["type"] == "welcome"
+            replies = []
+            for index, (method, payload) in enumerate(requests):
+                send({"type": "request", "id": str(index), "method": method, "payload": payload})
+                while True:
+                    response = read()
+                    if response.get("type") == "response" and response.get("id") == str(index):
+                        assert "error" not in response, response
+                        replies.append(response["payload"])
+                        break
+            return replies
+        finally:
+            tunnel.terminate()
+            tunnel.wait(timeout=10)
 
 
 def check(directory):
@@ -151,6 +203,30 @@ def check(directory):
             assert request(bob + "/events", Cookie=cookie_a)[0] == 401
             assert request(bob + f"/guests/{owner}/stop", "POST", Origin=ORIGIN, Cookie=cookie_b)[0] == 404
             assert request(alice + f"/guests/{owner}/stop", "POST", Origin="https://other.test", Cookie=cookie_a)[0] == 403
+            client = ["ssh", "-F", "/dev/null", "-T", "-i", root / "alice", "-o", "BatchMode=yes",
+                      "-o", "IdentitiesOnly=yes", "-o", f"UserKnownHostsFile={root}/known_hosts",
+                      "-p", port, "alpine@127.0.0.1"]
+            action = alice + f"/guests/{owner}"
+            assert request(action + "/stop", "POST", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
+            for _ in range(2):
+                status = subprocess.check_output([*client, "rex __internal autostart-status"], timeout=10)
+                assert json.loads(status)["config"]["hash"] == "unkernel-boot"
+            saved_session = "session:11111111-1111-4111-8111-111111111111"
+            saved_block = "block:22222222-2222-4222-8222-222222222222"
+            boot, terminal = rex_control(client, [
+                ("session.bootstrap", {"event_scope": "session", "attach_session_ids": [saved_session]}),
+                ("data.connect", {"session_id": saved_session, "block_id": saved_block,
+                                  "data_ref_id": "terminal", "subprotocol": "rex.data.terminal.v1"}),
+            ])
+            assert boot.get("selected_session") and terminal.get("ticket")
+            assert DisposableMachine.state == "exited" and DisposableMachine.operations == ["stop"]
+            rex_control(client, [("session.bootstrap", {"event_scope": "session"}),
+                                 ("client.key", {"key": {"key": "enter"}})])
+            assert DisposableMachine.state == "running" and DisposableMachine.operations == ["stop", "claim"]
+            assert request(action + "/stop", "POST", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
+            assert request(action + "/start", "POST", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
+            assert DisposableMachine.state == "running" and DisposableMachine.operations == ["stop", "claim"] * 2
+            DisposableMachine.operations.clear()
             target = f"/guests/{owner}/instances/{DisposableMachine.instance}"
             assert request(bob + target, "DELETE", Origin=ORIGIN, Cookie=cookie_b)[0] == 404
             assert request(alice + target, "DELETE", Origin="https://other.test", Cookie=cookie_a)[0] == 403
@@ -159,9 +235,6 @@ def check(directory):
             assert request(alice + target, "DELETE", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
             assert DisposableMachine.operations == ["stop", "delete"]
             assert json.loads(request(alice + "/guests", Cookie=cookie_a)[2]) == []
-            client = ["ssh", "-F", "/dev/null", "-T", "-i", root / "alice", "-o", "BatchMode=yes",
-                      "-o", "IdentitiesOnly=yes", "-o", f"UserKnownHostsFile={root}/known_hosts",
-                      "-p", port, "alpine@127.0.0.1"]
             for op in ("autostart-status", "dial-stdio", "autostart-status"):
                 result = subprocess.run([*client, "rex __internal " + op], capture_output=True, timeout=10)
                 assert result.returncode and b"sandbox deleted" in result.stderr, result.stderr
