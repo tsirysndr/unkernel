@@ -48,6 +48,7 @@ fn prepared_root(guest: &str) -> Option<PathBuf> {
 }
 const RESERVATION: u64 = 1 << 30;
 const DOCKER_DISK_BYTES: u64 = 2 << 30;
+const ROOT_OVERLAY_BYTES: u64 = 8 << 30;
 
 fn volume(state: &Path, owner: &str) -> PathBuf {
     state.join("volumes").join(format!("uk-{owner}"))
@@ -69,18 +70,12 @@ pub(crate) async fn copy_branch_disks(state: &Path, owner: &str, child: &str) ->
         .tempdir_in(state)?;
     let staged_volume = stage.path().join("volume");
     let staged_disk = stage.path().join("docker.img");
-    tokio::fs::create_dir(&staged_volume).await?;
     let source_volume = volume(state, owner);
-    let bsd_disk = source_volume.join("root.img");
-    let is_bsd = bsd_disk.is_file();
-    let source = if is_bsd {
-        vec![(bsd_disk, staged_volume.join("root.img"))]
-    } else {
-        vec![
-            (source_volume.join("rootfs"), staged_volume.join("rootfs")),
-            (data_disk(state, owner), staged_disk.clone()),
-        ]
-    };
+    let is_bsd = source_volume.join("root.img").is_file();
+    let mut source = vec![(source_volume, staged_volume.clone())];
+    if !is_bsd {
+        source.push((data_disk(state, owner), staged_disk.clone()));
+    }
     for (from, to) in source {
         let mut copy = Command::new("cp");
         if cfg!(target_os = "linux") {
@@ -101,24 +96,14 @@ pub(crate) async fn copy_branch_disks(state: &Path, owner: &str, child: &str) ->
     let disk = data_disk(state, child);
     let destination = volume(state, child);
     tokio::fs::create_dir(&destination).await?;
-    if is_bsd {
-        if let Err(error) =
-            tokio::fs::rename(staged_volume.join("root.img"), destination.join("root.img")).await
-        {
-            let _ = tokio::fs::remove_dir(destination).await;
-            return Err(error.into());
-        }
-        tokio::fs::write(destination.join(".unkernel-booted"), b"").await?;
-        return Ok(());
-    }
-    if let Err(error) = tokio::fs::hard_link(staged_disk, &disk).await {
+    if !is_bsd && let Err(error) = tokio::fs::hard_link(staged_disk, &disk).await {
         let _ = tokio::fs::remove_dir(&destination).await;
         return Err(error.into());
     }
-    if let Err(error) =
-        tokio::fs::rename(staged_volume.join("rootfs"), destination.join("rootfs")).await
-    {
-        let _ = tokio::fs::remove_file(disk).await;
+    if let Err(error) = tokio::fs::rename(staged_volume, &destination).await {
+        if !is_bsd {
+            let _ = tokio::fs::remove_file(disk).await;
+        }
         let _ = tokio::fs::remove_dir(destination).await;
         return Err(error.into());
     }
@@ -161,22 +146,29 @@ pub(crate) async fn remove_branch_disks(state: &Path, owner: &str) -> Result<()>
 }
 
 async fn docker_disk(state: &Path, name: &str) -> Result<PathBuf> {
-    let dir = state.join("docker-disks");
-    tokio::fs::create_dir_all(&dir).await?;
-    let path = dir.join(format!("{name}.img"));
+    sparse_ext4(
+        state.join("docker-disks").join(format!("{name}.img")),
+        DOCKER_DISK_BYTES,
+    )
+    .await
+}
+
+async fn sparse_ext4(path: PathBuf, bytes: u64) -> Result<PathBuf> {
     if path.is_file() {
         return Ok(path);
     }
+    let dir = path.parent().context("missing bsdkrun disk directory")?;
+    tokio::fs::create_dir_all(dir).await?;
     let image = tempfile::NamedTempFile::new_in(dir)?;
-    image.as_file().set_len(DOCKER_DISK_BYTES)?;
+    image.as_file().set_len(bytes)?;
     let status = Command::new("mkfs.ext4")
         .args(["-q", "-F", "-m", "0"])
         .arg(image.path())
         .kill_on_drop(true)
         .status()
         .await
-        .context("format bsdkrun Docker disk with mkfs.ext4")?;
-    ensure!(status.success(), "format bsdkrun Docker disk failed");
+        .context("format bsdkrun disk with mkfs.ext4")?;
+    ensure!(status.success(), "format bsdkrun disk failed");
     image.persist_noclobber(&path)?;
     Ok(path)
 }
@@ -299,14 +291,14 @@ fn command() -> Command {
 pub(crate) async fn probe() -> Result<()> {
     let result = command()
         .arg("probe")
-        .env("BSDKRUN_PROBE_EXTERNAL_NET", "1")
+        .env("BSDKRUN_PROBE_ROOT_OVERLAY", "1")
         .stderr(Stdio::inherit())
         .output()
         .await
         .context("launch bsdkrun")?;
     ensure!(
-        result.status.success() && result.stdout == b"bsdkrun-external-net-v1\n",
-        "bsdkrun must provide the external virtio networking hook"
+        result.status.success() && result.stdout == b"bsdkrun-root-overlay-v1\n",
+        "bsdkrun must provide external virtio networking and writable root overlays"
     );
     Ok(())
 }
@@ -317,6 +309,7 @@ struct Runtime {
     socket: PathBuf,
     agent_port: u16,
     root: Option<PathBuf>,
+    root_overlay: Option<PathBuf>,
     docker_disk: Option<PathBuf>,
     bsd_disk: Option<PathBuf>,
     pvh_libs: Option<std::ffi::OsString>,
@@ -338,11 +331,15 @@ impl Runtime {
             .env_remove("BSDKRUN_NET_CONTROL");
         cmd.env_remove("BSDKRUN_EXTERNAL_ROOTFS");
         cmd.env_remove("BSDKRUN_EXTERNAL_BSD_DISK");
+        cmd.env_remove("BSDKRUN_EXTERNAL_ROOT_OVERLAY");
         if let Some(root) = &self.root {
             cmd.env("BSDKRUN_EXTERNAL_ROOTFS", root);
         }
         if let Some(disk) = &self.bsd_disk {
             cmd.env("BSDKRUN_EXTERNAL_BSD_DISK", disk);
+        }
+        if let Some(disk) = &self.root_overlay {
+            cmd.env("BSDKRUN_EXTERNAL_ROOT_OVERLAY", disk);
         }
         if let Some(libs) = &self.pvh_libs {
             cmd.env("LD_LIBRARY_PATH", libs);
@@ -466,12 +463,19 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
     } else {
         None
     };
+    let root_overlay = if is_bsd {
+        None
+    } else {
+        let disk = state.join("volumes").join(&name).join("root-overlay.img");
+        Some(sparse_ext4(disk, ROOT_OVERLAY_BYTES).await?)
+    };
     let runtime = Runtime {
         state,
         name,
         socket,
         agent_port,
         root,
+        root_overlay,
         docker_disk,
         bsd_disk,
         pvh_libs,

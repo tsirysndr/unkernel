@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+#
+# Linux OverlayFS treats ENOTTY as absent file-attribute support. Returning
+# EOPNOTSUPP for unimplemented file-attribute ioctls aborts copy-up from virtio-fs.
+diff --git a/src/devices/src/virtio/fs/linux/passthrough.rs b/src/devices/src/virtio/fs/linux/passthrough.rs
+--- a/src/devices/src/virtio/fs/linux/passthrough.rs
++++ b/src/devices/src/virtio/fs/linux/passthrough.rs
+@@ -2189,7 +2189,7 @@
+                 ret.extend_from_slice(&handle.to_ne_bytes());
+                 Ok(ret)
+             }
+-            _ => Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP)),
++            _ => Err(io::Error::from_raw_os_error(libc::ENOTTY)),
+         }
+     }
+ }

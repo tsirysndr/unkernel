@@ -9,8 +9,8 @@ if [ -L /nix/var/nix/profiles/system ]; then
     export PATH=/usr/local/bin:/run/current-system/sw/bin:$PATH
 fi
 mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || :
-# virtio-fs supplies the persistent root. Run Docker with VFS and no bridge,
-# matching the Unkernel guest's storage and user-network constraints.
+# Keep Docker on its dedicated disk with VFS and no bridge, matching the
+# Unkernel guest's storage and user-network constraints.
 dockerd --storage-driver=vfs --iptables=false --ip6tables=false --bridge=none     --ip-forward=false --ip-masq=false >/var/log/dockerd.log 2>&1 &
 if [ ! -e /root/.config/herder/daemon.toml ]; then
     printf '%s\n' 'listen = "127.0.0.1:7447"' > /root/.config/herder/daemon.toml
