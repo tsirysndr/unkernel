@@ -1,0 +1,112 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+set -eu
+export PATH=/usr/local/bin:/usr/local/sbin:/usr/pkg/bin:/usr/pkg/sbin:/usr/bin:/bin:/usr/sbin:/sbin
+export LC_ALL=C
+os=$(uname -s)
+tools='bash sudo curl wget unzip zstd zoxide eza ripgrep fzf gh tig tmux htop btop atuin'
+case "$os" in
+    FreeBSD)
+        export ASSUME_ALWAYS_YES=yes COMPRESSION_LEVEL=3
+        pkg bootstrap -y
+        pkg update -r FreeBSD-ports
+        available=$(pkg rquery -r FreeBSD-ports '%n')
+        tools="$tools git perl5"
+        install_packages() { pkg install -y -U -r FreeBSD-ports "$@"; }
+        clean_packages() { pkg clean -ay; }
+        ;;
+    NetBSD)
+        certctl rehash
+        release=$(uname -r | awk -F. '{print $1 "." ($2 == 99 ? 0 : $2)}')
+        repo=${NETBSD_PKG_REPO:-https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/$release/All}
+        if ! command -v pkgin >/dev/null 2>&1; then
+            summary=$(mktemp)
+            ftp -o "$summary" "$repo/pkg_summary.gz"
+            bootstrap=$(gzip -dc "$summary" | awk -F= '$1 == "PKGNAME" && $2 ~ /^pkgin-[0-9]/ {print $2; exit}')
+            rm -f "$summary"
+            test -n "$bootstrap"
+            PKG_PATH="$repo" pkg_add "$repo/$bootstrap.tgz"
+        fi
+        mkdir -p /usr/pkg/etc/pkgin
+        printf '%s\n' "$repo" >/usr/pkg/etc/pkgin/repositories.conf
+        pkgin -y update
+        available=$(pkgin avail | awk '{n=$1; sub(/-[0-9][^-]*$/, "", n); print n}')
+        tools="$tools git-base perl"
+        install_packages() { pkgin -y install "$@"; }
+        clean_packages() { pkgin -y clean; }
+        ;;
+    *) echo "Unsupported BSD guest: $os" >&2; exit 2 ;;
+esac
+
+uv=$(printf '%s\n' "$available" | grep -E '^py[0-9]+-uv$' | sort | tail -1)
+set --
+for tool in $tools $uv; do
+    if printf '%s\n' "$available" | grep -Fxq "$tool"; then
+        set -- "$@" "$tool"
+    else
+        echo "No $tool package for $os"
+    fi
+done
+install_packages "$@"
+clean_packages
+command -v bash
+command -v curl
+command -v tmux
+command -v perl
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fetch() {
+    curl -fLsS --retry 3 --connect-timeout 15 --max-time 120 "$1" -o "$tmp/$2"
+    if [ "$(sha256 -q "$tmp/$2")" != "$3" ]; then
+        echo "Checksum mismatch for $2" >&2
+        return 1
+    fi
+}
+install -d /usr/local/bin /usr/local/share/oh-my-tmux
+if [ "$os" = NetBSD ] && [ -n "$uv" ]; then
+    python=${uv#py3}
+    python=3.${python%-uv}
+    for tool in uv uvx; do
+        executable=$(command -v "$tool-$python")
+        ln -sf "$executable" "/usr/local/bin/$tool"
+    done
+fi
+fetch https://raw.githubusercontent.com/dylanaraps/neofetch/7.1.0/neofetch neofetch \
+    3dc33493e54029fb1528251552093a9f9a2894fcf94f9c3a6f809136a42348c7
+install -m 755 "$tmp/neofetch" /usr/local/bin/neofetch
+rev=58a3dcc0d718ec0fa1c0d5a2fddd640a1ad7a5b7
+fetch "https://codeload.github.com/gpakosz/.tmux/tar.gz/$rev" tmux.tar.gz \
+    5189baec2b8ba2cea62008faf959b1ea20fd394b09a277e0c78d61a8d092390c
+for file in .tmux.conf .tmux.conf.local LICENSE.MIT; do
+    tar -xzOf "$tmp/tmux.tar.gz" ".tmux-$rev/$file" > "/usr/local/share/oh-my-tmux/$file"
+done
+for file in .tmux.conf .tmux.conf.local; do
+    [ -e "/root/$file" ] || ln -s "/usr/local/share/oh-my-tmux/$file" "/root/$file"
+done
+if [ "$os" = FreeBSD ]; then
+    rev=fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
+    fetch "https://blob.superlogical.com/download/rex/stable/$rev/rex-freebsd-amd64.tar.gz" rex.tar.gz \
+        98a9d9982f3f9e25862bfe8572db25f315d4acaa4d167c3d7909953d19acdcd5
+    tar -xzOf "$tmp/rex.tar.gz" rex > /usr/local/bin/rex
+    chmod 755 /usr/local/bin/rex
+    pw usermod root -s "$(command -v bash)"
+else
+    usermod -s "$(command -v bash)" root
+fi
+
+cat >/root/.bash_profile <<'SH'
+[ ! -r "$HOME/.profile" ] || . "$HOME/.profile"
+export PATH=/usr/local/bin:/usr/local/sbin:/usr/pkg/bin:/usr/pkg/sbin:$PATH
+case $- in
+    *i*)
+        command -v zoxide >/dev/null && eval "$(zoxide init bash)"
+        command -v atuin >/dev/null && eval "$(atuin init bash)"
+        command -v eza >/dev/null && alias ls='eza -l'
+        [ ! -t 1 ] || neofetch --disable packages
+        ;;
+esac
+SH
+mkdir -p /etc/profile.d
+touch /etc/profile.d/unkernel-neofetch.sh
