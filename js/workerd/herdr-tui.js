@@ -8,6 +8,7 @@ const launch = [
 	'p=/usr/local/bin/herdr',
 	'[ -x "$p" ] || p=$HOME/.local/bin/herdr',
 	'[ -x "$p" ] || exit 10',
+	'if [ -f "$p.LICENSE" ] && [ "$(wc -c <"$p")" -ne 27900752 ]; then exit 10; fi',
 	'cd "$HOME" || exit 1',
 	'logs=$HOME/.local/state/herdr',
 	'mkdir -p "$logs" || exit 1',
@@ -20,9 +21,13 @@ const install = [
 	'tmp=$(mktemp -d "$bin/.herdr-tui.XXXXXXXX")',
 	"trap 'rm -f -- \"$tmp/herdr\" \"$tmp/LICENSE\"; rmdir -- \"$tmp\"' EXIT",
 	'tar -xz -C "$tmp" herdr LICENSE',
+	'printf "%s  %s\\n" 17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c "$tmp/herdr" | sha256sum -c - >/dev/null',
 	'chmod 755 "$tmp/herdr"',
-	'mv "$tmp/LICENSE" "$bin/herdr.LICENSE"',
-	'if [ ! -e "$bin/herdr" ]; then mv -n "$tmp/herdr" "$bin/herdr"; fi',
+	'if { [ ! -e "$bin/herdr" ] && [ ! -L "$bin/herdr" ]; } || [ -f "$bin/herdr.LICENSE" ]; then',
+	'    mv "$tmp/LICENSE" "$bin/herdr.LICENSE"',
+	'    mv -f "$tmp/herdr" "$bin/herdr"',
+	'    sync',
+	'fi',
 ].join("\n");
 
 export async function startHerdrTui(host) {
