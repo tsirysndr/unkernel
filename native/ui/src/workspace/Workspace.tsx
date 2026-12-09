@@ -780,10 +780,14 @@ export function Workspace() {
                               </button>
                             </>
                           )}
-                          <button aria-label={"Live branch " + g.os} title={g.can_branch ? "Capture RAM and disk. Start the branch to resume it." : "Live branching unavailable for this sandbox"}
+                          <button aria-label={(g.os.endsWith("-vm") ? "Branch disks " : "Live branch ") + g.os}
+                            title={g.os.endsWith("-vm")
+                              ? (g.can_branch ? "Copy the saved disks. Start the branch to boot a fresh VM." : "Stop the VM to branch its disks.")
+                              : (g.can_branch ? "Capture RAM and disk. Start the branch to resume it." : "Live branching unavailable for this sandbox")}
                             disabled={!g.can_branch || !g.instance || branch.isPending}
                             onClick={() => branch.mutate(g)}>
-                            {branch.isPending && branch.variables?.key === g.key ? <IconLoader2 className="ws-shell-spinner" /> : <IconGitBranch />}Live branch
+                            {branch.isPending && branch.variables?.key === g.key ? <IconLoader2 className="ws-shell-spinner" /> : <IconGitBranch />}
+                            {g.os.endsWith("-vm") ? "Branch disks" : "Live branch"}
                           </button>
                           {g.can_share && g.instance && <button onClick={() => setSharing(g)}>
                             <IconLink />Publish checkpoint

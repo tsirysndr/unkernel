@@ -68,7 +68,7 @@ fn parse_session(session: &str) -> Option<Operation> {
 pub(super) fn supported(backend: &Backend) -> bool {
     backend.quota["guest"]
         .as_str()
-        .is_some_and(|os| !matches!(os, "freebsd" | "netbsd" | "openbsd" | "xnu" | "zircon"))
+        .is_some_and(|os| !matches!(os, "freebsd" | "freebsd-vm" | "netbsd" | "netbsd-vm" | "openbsd" | "xnu" | "zircon"))
 }
 
 pub(super) async fn serve(

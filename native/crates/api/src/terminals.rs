@@ -46,8 +46,8 @@ pub(crate) fn authorized(request: &Request, key: &[u8; 32]) -> bool {
 
 #[derive(Deserialize)]
 pub(crate) struct Size {
-    rows: u16,
-    cols: u16,
+    pub(crate) rows: u16,
+    pub(crate) cols: u16,
 }
 
 pub(crate) async fn open(
@@ -75,6 +75,10 @@ pub(crate) async fn tcp(
             .live
             .as_ref()
             .ok_or_else(|| Error::conflict("Machine is not running."))?;
+        if store.bsdkrun {
+            let os = machine.status.metadata.as_ref().and_then(|meta| meta.os);
+            return bsdkrun_upgrade(live, ws, crate::bsdkrun::Session::Tcp(port), os).await;
+        }
         (live.sockets.path().join("tty.sock"), live.access.terminal())
     };
     Ok(ws
@@ -177,6 +181,13 @@ async fn upgrade(
         }
         let live = m.live.as_ref().ok_or_else(Error::missing)?;
         let lease = live.access.terminal();
+        if store.bsdkrun {
+            let session = match size {
+                Some(size) => crate::bsdkrun::Session::Shell(size),
+                None => crate::bsdkrun::Session::Rex(args.last().is_some_and(|arg| arg == "dial-stdio")),
+            };
+            return bsdkrun_upgrade(live, ws, session, os).await;
+        }
         if size.is_some() && m.status.metadata.as_ref().and_then(|meta| meta.os) == Some("Zircon") {
             let control = live.control.clone();
             let log = m.log.clone();
@@ -378,4 +389,33 @@ async fn relay(
         }
     };
     tokio::select! { result=to_guest=>result, result=from_guest=>result }
+}
+
+async fn bsdkrun_upgrade(
+    live: &crate::store::Live,
+    ws: WebSocketUpgrade,
+    session: crate::bsdkrun::Session,
+    os: Option<&'static str>,
+) -> Result<Response, Error> {
+    let port = std::fs::read_to_string(live.sockets.path().join("bsdkrun-agent"))
+        .ok().and_then(|port| port.parse::<u16>().ok())
+        .ok_or_else(|| Error::conflict("bsdkrun guest agent is starting"))?;
+    let stream = tokio::time::timeout(Duration::from_secs(1), tokio::net::TcpStream::connect(("127.0.0.1", port)))
+        .await.ok().and_then(Result::ok)
+        .ok_or_else(|| Error::conflict("bsdkrun guest agent is unavailable"))?;
+    let control = live.control.clone();
+    let lease = live.access.terminal();
+    Ok(ws.protocols(["kwtty"]).max_message_size(65536).on_upgrade(
+        move |mut web| async move {
+            let _lease = lease;
+            let result = tokio::select! {
+                () = control.closed() => Ok(()),
+                result = crate::bsdkrun::relay(&mut web, stream, session, os) => result,
+            };
+            if let Err(error) = result {
+                let _ = web.send(Message::Text(error.to_string().into())).await;
+            }
+            let _ = web.send(Message::Close(None)).await;
+        },
+    ))
 }

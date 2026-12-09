@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
-use crate::{store::Live, terminals::frame};
-use anyhow::{Result, bail, ensure};
+use crate::{bsdkrun, store::Live, terminals::frame};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{
     path::Path,
@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::{
     io::AsyncWriteExt,
-    net::UnixStream,
+    net::{TcpStream, UnixStream},
     sync::watch,
     time::{sleep, timeout},
 };
@@ -19,7 +19,11 @@ use unkernel_vsock::tty;
 type Sample = Option<(Instant, Arc<String>)>;
 pub(crate) type Feed = watch::Sender<Sample>;
 
-pub(crate) fn subscribe(live: &mut Live, os: Option<&'static str>) -> watch::Receiver<Sample> {
+pub(crate) fn subscribe(
+    live: &mut Live,
+    os: Option<&'static str>,
+    bsdkrun: bool,
+) -> watch::Receiver<Sample> {
     if let Some(feed) = &live.monitor
         && feed.receiver_count() > 0
     {
@@ -32,15 +36,16 @@ pub(crate) fn subscribe(live: &mut Live, os: Option<&'static str>) -> watch::Rec
         .filter(|(at, _)| at.elapsed() < Duration::from_secs(15));
     let (tx, rx) = watch::channel(recent);
     live.monitor = Some(tx.clone());
-    let path = live.sockets.path().join("tty.sock");
+    let sockets = live.sockets.path().to_owned();
     let lease = live.access.terminal();
+    let control = live.control.clone();
     tokio::spawn(async move {
         let _lease = lease;
         let work = async {
             let mut delay = Duration::from_millis(250);
             loop {
-                if let Err(error) = collect(&path, os, &tx).await {
-                    if !path.parent().is_some_and(Path::is_dir) {
+                if let Err(error) = collect(&sockets, os, bsdkrun, &tx).await {
+                    if !sockets.is_dir() {
                         break;
                     }
                     tx.send_replace(Some((
@@ -52,23 +57,36 @@ pub(crate) fn subscribe(live: &mut Live, os: Option<&'static str>) -> watch::Rec
                 delay = (delay * 2).min(Duration::from_secs(2));
             }
         };
-        tokio::select! { _ = tx.closed() => (), _ = work => () }
+        tokio::select! { _ = tx.closed() => (), _ = control.closed() => (), _ = work => () }
     });
     rx
 }
 
+enum Transport {
+    Console(UnixStream),
+    Vm(TcpStream),
+}
+
 struct Shell {
-    socket: UnixStream,
+    transport: Transport,
     buffer: Vec<u8>,
 }
 impl Shell {
     async fn read(&mut self) -> Result<()> {
-        let (kind, data) = frame(&mut self.socket).await?;
-        match kind {
-            2 | 8 => self.buffer.extend(data.into_iter().filter(|&c| c != b'\r')),
-            4 | 5 => bail!("Guest monitor shell closed"),
-            _ => (),
-        }
+        let output = match &mut self.transport {
+            Transport::Console(socket) => match frame(socket).await? {
+                (2 | 8, data) => data,
+                (4 | 5, _) => bail!("Guest monitor shell closed"),
+                _ => return Ok(()),
+            },
+            Transport::Vm(socket) => match bsdkrun::read_frame(socket).await? {
+                (1, data) => data,
+                (3, _) => bail!("VM monitor shell closed"),
+                _ => return Ok(()),
+            },
+        };
+        self.buffer
+            .extend(output.into_iter().filter(|&c| c != b'\r'));
         ensure!(
             self.buffer.len() <= 1024 * 1024,
             "Guest monitor output too large"
@@ -76,10 +94,15 @@ impl Shell {
         Ok(())
     }
     async fn send(&mut self, text: &str) -> Result<()> {
-        let [lo, hi] = u16::try_from(text.len())?.to_le_bytes();
-        self.socket.write_all(&[2, 0, lo, hi]).await?;
-        self.socket.write_all(text.as_bytes()).await?;
-        Ok(())
+        match &mut self.transport {
+            Transport::Console(socket) => {
+                let [lo, hi] = u16::try_from(text.len())?.to_le_bytes();
+                socket.write_all(&[2, 0, lo, hi]).await?;
+                socket.write_all(text.as_bytes()).await?;
+                Ok(())
+            }
+            Transport::Vm(socket) => bsdkrun::write_frame(socket, 0, text.as_bytes()).await,
+        }
     }
     async fn line(&mut self) -> Result<String> {
         loop {
@@ -95,6 +118,18 @@ impl Shell {
         Ok(())
     }
     async fn setup(&mut self, os: Option<&str>) -> Result<()> {
+        let socket = match &mut self.transport {
+            Transport::Vm(socket) => {
+                bsdkrun::start_process(
+                    socket,
+                    false,
+                    &["/bin/sh", "-c", include_str!("monitor.sh"), "monitor", "vm"],
+                )
+                .await?;
+                return self.wait("UKMON_READY").await;
+            }
+            Transport::Console(socket) => socket,
+        };
         let request = if os == Some("Linux") {
             tty::process(
                 &[
@@ -111,8 +146,8 @@ impl Shell {
         } else {
             tty::process(&[], "", None, Some(30 << 16 | 240), None, None)?
         };
-        self.socket.write_all(&request).await?;
-        let (kind, data) = frame(&mut self.socket)
+        socket.write_all(&request).await?;
+        let (kind, data) = frame(socket)
             .await
             .map_err(|_| anyhow::anyhow!("Waiting for the guest console service to start…"))?;
         tty::opened(kind, &data)?;
@@ -175,9 +210,24 @@ impl Shell {
         }
     }
 }
-async fn collect(path: &Path, os: Option<&str>, tx: &Feed) -> Result<()> {
+async fn collect(sockets: &Path, os: Option<&str>, vm: bool, tx: &Feed) -> Result<()> {
+    let transport = if vm {
+        let port = tokio::fs::read_to_string(sockets.join("bsdkrun-agent"))
+            .await
+            .context("Waiting for the VM console service to start…")?
+            .parse::<u16>()?;
+        Transport::Vm(
+            timeout(
+                Duration::from_secs(2),
+                TcpStream::connect(("127.0.0.1", port)),
+            )
+            .await??,
+        )
+    } else {
+        Transport::Console(UnixStream::connect(sockets.join("tty.sock")).await?)
+    };
     let mut shell = Shell {
-        socket: UnixStream::connect(path).await?,
+        transport,
         buffer: Vec::new(),
     };
     let limit = Duration::from_secs(60);

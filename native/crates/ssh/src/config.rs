@@ -24,6 +24,32 @@ pub struct Options {
 #[serde(rename_all = "lowercase")]
 pub(super) enum Guest {
     Alpine,
+    #[serde(rename = "alpine-vm")]
+    AlpineVm,
+    #[serde(rename = "debian-vm")]
+    DebianVm,
+    #[serde(rename = "ubuntu-vm")]
+    UbuntuVm,
+    #[serde(rename = "claude-vm")]
+    ClaudeVm,
+    #[serde(rename = "codex-vm")]
+    CodexVm,
+    #[serde(rename = "arch-vm")]
+    ArchVm,
+    #[serde(rename = "nixos-vm")]
+    NixosVm,
+    #[serde(rename = "fedora-vm")]
+    FedoraVm,
+    #[serde(rename = "opensuse-vm")]
+    OpensuseVm,
+    #[serde(rename = "gentoo-vm")]
+    GentooVm,
+    #[serde(rename = "slackware-vm")]
+    SlackwareVm,
+    #[serde(rename = "freebsd-vm")]
+    FreebsdVm,
+    #[serde(rename = "netbsd-vm")]
+    NetbsdVm,
     Debian,
     Nixos,
     Ubuntu,
@@ -321,6 +347,19 @@ impl Options {
                 Guest::from_str(guest, false).map_err(anyhow::Error::msg)?;
             }
         }
+        let guest = cli.guest.or(file.guest).unwrap_or(Guest::Alpine);
+        let mut vm_worker = None;
+        for (name, pins) in guest_workers.iter().filter(|(name, _)| name.ends_with("-vm")) {
+            ensure!(pins.len() == 1, "{name} requires exactly one pinned worker");
+            let worker = pins.iter().next().unwrap();
+            ensure!(vm_worker.is_none_or(|id| id == worker), "VM profiles must share one worker");
+            vm_worker = Some(worker);
+        }
+        ensure!(
+            !guest.to_possible_value().unwrap().get_name().ends_with("-vm")
+                && !guest_listen.iter().any(|(guest, _)| guest.ends_with("-vm")),
+            "VM profiles require their explicit SSH username"
+        );
         Ok(Gateway {
             worker_cpus: file.worker_cpus,
             worker_memory_mib: file.worker_memory_mib,
@@ -373,14 +412,7 @@ impl Options {
                 .as_deref()
                 .unwrap_or("info")
                 .parse()?,
-            guest: cli
-                .guest
-                .or(file.guest)
-                .unwrap_or(Guest::Alpine)
-                .to_possible_value()
-                .unwrap()
-                .get_name()
-                .to_owned(),
+            guest: guest.to_possible_value().unwrap().get_name().to_owned(),
             cpus: cli.cpus.or(file.cpus).unwrap_or(1),
             memory_mib: cli.memory_mib.or(file.memory_mib),
             daily_seconds: cli.daily_seconds.or(file.daily_seconds).unwrap_or(3600),
