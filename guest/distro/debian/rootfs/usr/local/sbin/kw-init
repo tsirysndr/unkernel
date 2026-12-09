@@ -38,6 +38,7 @@ if [ -e $d/register ]; then
 fi
 /usr/lib/kw/welcome
 /usr/lib/kw/net background
+[ ! -x /usr/local/libexec/start-herdr ] || /usr/local/libexec/start-herdr
 
 # Runs sysv-rc's rc for a runlevel change from $1 to $2, only when that
 # level's directory has a script to run (a boot without services starts no
