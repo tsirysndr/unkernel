@@ -230,7 +230,7 @@ async fn policy(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn listen(addr: SocketAddr, b: Arc<Backend>) -> Result<()> {
+pub(super) async fn listen(addr: SocketAddr, b: Arc<Backend>, profiles: super::Profiles) -> Result<()> {
     let supplied = std::env::var("UNKERNEL_ADMIN_TOKEN").ok();
     let token = supplied.clone().unwrap_or_else(|| {
         format!(
@@ -256,7 +256,7 @@ pub(super) async fn listen(addr: SocketAddr, b: Arc<Backend>) -> Result<()> {
         .layer(axum::extract::DefaultBodyLimit::max(1024))
         .layer(middleware::from_fn_with_state(hash, auth))
         .with_state(b.clone())
-        .merge(super::workspace::routes(b))
+        .merge(super::workspace::routes(b, profiles))
         .merge(unkernel_ui::routes("/cluster"))
         .route("/", get(|| async { Redirect::temporary("/cluster") }));
     let listener = tokio::net::TcpListener::bind(addr).await?;

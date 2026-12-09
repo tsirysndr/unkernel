@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+name = "unkernel_sdk_core"
+version = "0.1.0"
+target = "erlang"
+
+[dependencies]
+gun = ">= 2.2.0 and < 3.0.0"

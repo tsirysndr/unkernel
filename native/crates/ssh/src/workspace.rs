@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 mod private_workers;
 mod shares;
+mod sdk;
 use super::Backend;
 use axum::{
     Json, Router,
@@ -18,7 +19,7 @@ use futures_util::{SinkExt, StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{convert::Infallible, future::Future, sync::Arc, time::Duration};
 use tokio_tungstenite::tungstenite::{Message as Frame, client::IntoClientRequest};
 
 type App = Arc<Backend>;
@@ -242,6 +243,9 @@ async fn worker_for(b: &App, key: &str, os: &str) -> Api<App> {
         .ok_or(Code::NOT_FOUND)
 }
 async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
+    let names: std::collections::HashMap<String,String> = sqlx::query_as("SELECT owner,name FROM ssh_sdk_sandboxes WHERE fingerprint=?")
+        .bind(fp).fetch_all(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.into_iter().collect();
+    let names = &names;
     let aliases: std::collections::HashMap<String,String> = sqlx::query_as("SELECT l.owner,l.login FROM ssh_branch_logins l JOIN ssh_guest_owners g USING(owner) WHERE g.fingerprint=?")
         .bind(fp).fetch_all(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.into_iter().collect();
     let aliases = &aliases;
@@ -257,17 +261,22 @@ async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
                 _ => Some(json!({"state":"unavailable"})),
             };
             let usage = usage?;
-            Some(json!({
-                "ssh_login": aliases.get(&key), "key": key, "instance": usage["id"], "os": os, "state": usage["state"].as_str()?,
-                "can_share": usage["can_share"].as_bool().unwrap_or(false), "can_branch": usage["can_branch"].as_bool().unwrap_or(false), "parent_id": usage["parent_id"], "name": usage["name"],
-                "cpus": usage["cpus"].as_u64(), "memory_mib": usage["memory_mib"].as_u64(),
-                "disk_bytes": usage["disk_bytes"].as_u64(), "network": usage["network"]
-            }))
+            usage["state"].as_str()?;
+            Some(sandbox_summary(&key, &os, &usage, names.get(&key).map(String::as_str), aliases.get(&key).map(String::as_str)))
         })
         .buffered(6)
         .filter_map(|v| async move { v })
         .collect()
         .await)
+}
+fn sandbox_summary(key: &str, os: &str, usage: &Value, name: Option<&str>, login: Option<&str>) -> Value {
+    json!({
+        "ssh_login": login, "key": key, "instance": usage["id"], "os": os, "state": usage["state"],
+        "can_share": usage["can_share"].as_bool().unwrap_or(false), "can_branch": usage["can_branch"].as_bool().unwrap_or(false),
+        "parent_id": usage["parent_id"], "name": name.map_or_else(|| usage["name"].clone(), |name| json!(name)), "sdk_name": name,
+        "cpus": usage["cpus"].as_u64(), "memory_mib": usage["memory_mib"].as_u64(),
+        "disk_bytes": usage["disk_bytes"].as_u64(), "network": usage["network"]
+    })
 }
 #[derive(Deserialize)]
 struct UsageInterval {
@@ -505,6 +514,17 @@ async fn remove_sandbox(
 ) -> Api<Code> {
     same_origin(&h)?;
     let (fp, _) = owner(&b, &id, &h).await?;
+    delete_guest(b, &fp, key, instance).await
+}
+
+async fn delete_guest(b: App, fp: &str, key: String, instance: String) -> Api<Code> {
+    let fp = fp.to_owned();
+    tokio::spawn(async move { delete_guest_inner(b, &fp, key, instance).await })
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+}
+
+async fn delete_guest_inner(b: App, fp: &str, key: String, instance: String) -> Api<Code> {
     if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Code::NOT_FOUND);
     }
@@ -513,7 +533,7 @@ async fn remove_sandbox(
         .sandbox_lock(&key)
         .await
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let (worker, current) = machine(&b, &fp, &key).await?;
+    let (worker, current) = machine(&b, fp, &key).await?;
     // Pin confirmation to this instance. A later SSH login can recreate the
     // sandbox under the same owner key while a dashboard tab is still open.
     if instance.len() != 64
@@ -527,10 +547,12 @@ async fn remove_sandbox(
         .join(&format!("/v1/machines/{instance}"))
         .map_err(|_| Code::BAD_GATEWAY)?;
     let branch = current["parent_id"].is_string();
-    tokio::task::spawn_blocking(move || {
-        let _guard = guard;
+    let sdk = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM ssh_sdk_sandboxes WHERE owner=? AND fingerprint=?)")
+        .bind(&key).bind(fp).fetch_one(db(&b)?).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let delete_url = if sdk { format!("{url}/purge") } else { url.to_string() };
+    let _guard = tokio::task::spawn_blocking(move || {
         let auth = format!("Bearer {}", worker.token);
-        if matches!(current["state"].as_str(), Some("running" | "paused")) {
+        if !sdk && matches!(current["state"].as_str(), Some("running" | "paused")) {
             let r = worker
                 .http
                 .post(format!("{url}/stop"))
@@ -545,12 +567,12 @@ async fn remove_sandbox(
         loop {
             let r = worker
                 .http
-                .delete(url.as_str())
+                .delete(&delete_url)
                 .header("Authorization", &auth)
                 .call()
                 .map_err(|_| Code::BAD_GATEWAY)?;
             if r.status().is_success() {
-                return Ok(Code::NO_CONTENT);
+                return Ok(guard);
             }
             if r.status().as_u16() != 409 || std::time::Instant::now() >= deadline {
                 return Err(Code::from_u16(r.status().as_u16()).unwrap_or(Code::BAD_GATEWAY));
@@ -573,8 +595,10 @@ async fn remove_sandbox(
     })
     .await
     .map_err(|_| Code::BAD_GATEWAY)??;
-    if branch {
+    if branch || sdk {
         let mut tx = db(&b)?.begin().await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        sqlx::query("DELETE FROM ssh_sdk_sandboxes WHERE owner=? AND fingerprint=?").bind(&key).bind(fp).execute(&mut *tx).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        sqlx::query("DELETE FROM ssh_stopped_sandboxes WHERE owner=?").bind(&key).execute(&mut *tx).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
         sqlx::query("DELETE FROM ssh_placements WHERE fingerprint=?").bind(&key).execute(&mut *tx).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
         sqlx::query("DELETE FROM ssh_branch_logins WHERE owner=?").bind(&key).execute(&mut *tx).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
         sqlx::query("DELETE FROM ssh_guest_owners WHERE owner=? AND fingerprint=?").bind(&key).bind(fp).execute(&mut *tx).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
@@ -589,11 +613,18 @@ async fn action(
 ) -> Api<Code> {
     same_origin(&h)?;
     let (fp, _) = owner(&b, &id, &h).await?;
+    guest_action(b, &fp, key, op).await
+}
+
+async fn guest_action(b: App, fp: &str, key: String, op: String) -> Api<Code> {
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Code::NOT_FOUND);
+    }
     if !matches!(op.as_str(), "start" | "stop" | "restart") {
         return Err(Code::NOT_FOUND);
     }
     let guard = b.state.sandbox_lock(&key).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let (worker, current) = machine(&b, &fp, &key).await?;
+    let (worker, current) = machine(&b, fp, &key).await?;
     if op != "stop" && current["remaining_seconds"].as_i64().unwrap_or(0) <= 0 {
         return Err(Code::FORBIDDEN);
     }
@@ -736,7 +767,15 @@ async fn terminal(
 ) -> Api<Response> {
     same_origin(&h)?;
     let (fp, ttl) = owner(&b, &id, &h).await?;
-    let (worker, current) = machine(&b, &fp, &key).await?;
+    relay_terminal(b, &fp, &key, size, ws, None, tokio::time::sleep(Duration::from_secs(ttl))).await
+}
+
+async fn relay_terminal(
+    b: App, fp: &str, key: &str, size: Size, ws: WebSocketUpgrade,
+    mode: Option<&str>,
+    expiry: impl Future<Output = ()> + Send + 'static,
+) -> Api<Response> {
+    let (worker, current) = machine(&b, fp, key).await?;
     if current["state"] != "running" {
         return Err(Code::CONFLICT);
     }
@@ -744,11 +783,14 @@ async fn terminal(
         .api
         .join(&format!(
             "/v1/machines/{}/terminals?rows={}&cols={}",
-            machine_id(&worker, &key, &current).await?,
+            machine_id(&worker, key, &current).await?,
             size.rows.clamp(1, 500),
             size.cols.clamp(1, 1000)
         ))
         .map_err(|_| Code::BAD_GATEWAY)?;
+    if let Some(mode) = mode {
+        url.query_pairs_mut().append_pair("mode", mode);
+    }
     url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
         .map_err(|_| Code::BAD_GATEWAY)?;
     let mut req = url
@@ -774,20 +816,38 @@ async fn terminal(
                 msg=browser.next()=>match msg{
                     Some(Ok(Message::Binary(v)))=>upstream.send(Frame::Binary(v)).await.ok()?,
                     Some(Ok(Message::Text(v)))=>upstream.send(Frame::Text(v.to_string().into())).await.ok()?,
+                    Some(Ok(Message::Close(frame))) => {
+                        upstream.send(Frame::Close(frame.map(|frame| tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                            code: frame.code.into(), reason: frame.reason.to_string().into(),
+                        }))).await.ok()?;
+                        break;
+                    }
                     Some(Ok(Message::Ping(_) | Message::Pong(_)))=>continue,_=>break,
                 },
                 msg=upstream.next()=>match msg{
                     Some(Ok(Frame::Binary(v)))=>browser.send(Message::Binary(v)).await.ok()?,
                     Some(Ok(Frame::Text(v)))=>browser.send(Message::Text(v.to_string().into())).await.ok()?,
+                    Some(Ok(Frame::Close(frame))) => {
+                        browser.send(Message::Close(frame.map(|frame| axum::extract::ws::CloseFrame {
+                            code: frame.code.into(), reason: frame.reason.to_string().into(),
+                        }))).await.ok()?;
+                        break;
+                    }
                     Some(Ok(Frame::Ping(_) | Frame::Pong(_)))=>continue,_=>break,
                 }
             }}
             Some(())
         };
-        let _=tokio::time::timeout(Duration::from_secs(ttl),relay).await;
+        let expired = tokio::select! { _ = expiry => true, _ = relay => false };
+        if expired {
+            let _ = browser.send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "Terminal authorization expired".into(),
+            }))).await;
+        }
     }))
 }
-pub(super) fn routes(b: App) -> Router {
+pub(super) fn routes(b: App, profiles: super::Profiles) -> Router {
     Router::new()
         .route(
             "/v1/workspaces/{id}/session",
@@ -797,6 +857,7 @@ pub(super) fn routes(b: App) -> Router {
         .route("/v1/workspaces/{id}/session/renew", post(renew))
         .merge(private_workers::routes())
         .merge(shares::routes())
+        .merge(sdk::routes(profiles))
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))
         .route("/v1/workspaces/{id}/usage", get(activity))

@@ -722,3 +722,6 @@
 }
 .ws-share-dialog li { margin: .7rem 0; }
 .ws-share-dialog .ws-actions { margin-top: .6rem; flex-wrap: wrap; }
+
+.ws-sdk-key-form .ws-actions { display: flex; flex-wrap: wrap; margin-top: 8px; }
+.ws-sdk-key-form input { border: 1px solid var(--ws-line); padding: 6px 9px; min-width: 0; }
