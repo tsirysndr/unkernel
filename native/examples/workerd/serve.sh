@@ -54,14 +54,8 @@ bun "$repo/native/examples/workerd/runtime/host.js" images "$images" "$runtime/i
 ln -sf "$repo/native/crates/api/src/monitor.sh" "$runtime/monitor.sh"
 ln -sf "$repo/native/crates/api/guest/herder-setup.sh" "$runtime/herder-setup.sh"
 ln -sf "$repo/native/crates/api/guest/herder-control" "$runtime/herder-control"
-if [ "$UNKERNEL_WORKERD_CPUS" -gt 1 ] || [ -n "$cluster_addr" ]; then set -- --experimental "$@"; fi
-if [ "$UNKERNEL_WORKERD_CPUS" -gt 1 ]; then
-    sed '/name = "TOKEN"/a\
-        (name = "CPU", unsafeEval = void),
-' "$repo/native/examples/workerd/worker.capnp" > "$runtime/worker.capnp"
-else
-    cp "$repo/native/examples/workerd/worker.capnp" "$runtime/"
-fi
+set -- --experimental "$@"
+cp "$repo/native/examples/workerd/worker.capnp" "$runtime/"
 cd "$runtime"
 capacity=$(mktemp -d /tmp/unkernel-capacity.XXXXXXXX)
 bun "$repo/native/examples/workerd/runtime/host.js" resources "$capacity/api.sock" "$runtime/state" "$$" &

@@ -98,7 +98,7 @@ export class Sandbox {
 			net: this.net, module: kernelModule, restore, vsock: true,
 			onVsockPacket: packet => this.host.receive(packet), onVsockInit: (cid, max) => this.host.deviceReady(cid, max), cpus, spawnCpu: this.env.CPU && (init => spawnCpu(this.env.CPU, init, clock)), memoryMiB: Number(this.env.MEMORY_MIB),
 			onStage: stage => { if (stage === "start" && restore) this.ctx.storage.sql.exec("DROP TABLE IF EXISTS checkpoint"); },
-			disks, jit: false, write: bytes => {
+			disks, jit: true, jitCompileModule: bytes => this.env.CPU.newWasmModule(bytes), write: bytes => {
 				this.offset += bytes.length;
 				const tail = bytes.subarray(-32768);
 				const previous = this.output.subarray(Math.max(0, this.output.length + tail.length - 32768));
@@ -226,6 +226,7 @@ export class Sandbox {
 			const net = this.tunnel?.status();
 			return Response.json({ network: net?.addresses?.length ? { hostname: net.name, ip: net.addresses[0].split("/")[0] } : null,
 				state: this.kernel && !this.error ? "running" : "exited",
+				jit: this.kernel?.jitStatsPerCpu(),
 				can_share: (!this.kernel || !!this.error) && storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='disk_meta'").toArray().length > 0, can_branch: this.system !== "zircon" && !!this.kernel?.exports?.kw_resume && !this.error, disk_bytes: this.diskBytes ?? await storage.get("diskBytes"), remaining_seconds: remaining });
 		}
 		if (!this.kernel || this.error) return new Response(this.error || "kernel stopped", { status: 503 });

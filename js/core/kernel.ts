@@ -244,6 +244,7 @@ export interface KernelConfig {
 	 * kernel built without the tier ignores it.
 	 */
 	jit?: boolean;
+	jitCompileModule?: (bytes: Uint8Array<ArrayBuffer>) => WebAssembly.Module;
 	/**
 	 * Resume this snapshot (snapshot()) instead of booting: same kernel
 	 * build, memory size and type, and as many CPUs (`cpus`, which an SMP
@@ -550,7 +551,7 @@ export class Kernel {
 		// Memory and its type are read at call time: boot() may retry with
 		// the other memory type. Another CPU's host has a JitHost of its own
 		// (cpu.ts), which mirrors its counters (jitMirrors).
-		this.jit = new JitHost({ enabled: opts.jit, memory: () => this.memory, memory64: () => this.memory64, log: this.log });
+		this.jit = new JitHost({ enabled: opts.jit, compileModule: opts.jitCompileModule, memory: () => this.memory, memory64: () => this.memory64, log: this.log });
 		this.netRx = [];
 		this.display = new DisplayHost({ enabled: opts.display, memory: () => this.memory, onChange: opts.onDisplay, log: this.log });
 		this.evdev = new InputHost({ enabled: !!opts.display, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_INPUT), onChange: opts.onInput });

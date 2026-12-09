@@ -8,6 +8,7 @@ const config :Workerd.Config = (
       modules = [(name = "worker.js", esModule = embed "worker.js"),
                  (name = "kernel.wasm", wasm = embed "kernel.wasm")],
       bindings = [
+        (name = "CPU", unsafeEval = void),
         (name = "TOKEN", fromEnvironment = "UNKERNEL_API_TOKEN"),
         (name = "MEMORY_MIB", fromEnvironment = "UNKERNEL_WORKERD_MEMORY_MIB"),
         (name = "CPUS", fromEnvironment = "UNKERNEL_WORKERD_CPUS"),
