@@ -332,6 +332,9 @@ the key for your sandbox. For Alpine, use `alpine@ssh.tsiry-sandratraina.com`.
 The gateway sends the Herdr protocol to that sandbox, including when an explicit
 connection wakes a stopped sandbox.
 
+Linux images also include the Herdr TUI. Run `herdr` from an interactive SSH
+shell to manage terminal sessions inside the sandbox.
+
 To check the bridge from a terminal, send an API request over a noninteractive
 SSH session.
 
