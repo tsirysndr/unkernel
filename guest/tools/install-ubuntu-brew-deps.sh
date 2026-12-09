@@ -9,7 +9,7 @@ stage=${1:?Ubuntu root required}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 erofs=$("$guest/tools/erofs-utils.sh")
-"$erofs/mkfs.erofs" --quiet -zlz4 "$work/ubuntu.erofs" "$stage"
+"$erofs/mkfs.erofs" --quiet -L kwroot -zlz4 "$work/ubuntu.erofs" "$stage"
 node "$guest/tools/vm-run.ts" "$base_bundle" "$work/ubuntu.erofs" --net --mem 768 --timeout 600     --get "/tmp/ubuntu-brew-deps.tar=$work/deps.tar" '
         set -eu
         export DEBIAN_FRONTEND=noninteractive
