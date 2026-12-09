@@ -73,6 +73,19 @@ with zipfile.ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[2]) as src, 
 PY
 chmod 755 "$bin"/{rg,fzf,bun}
 ln -sfn bun "$bin/bunx"
+if [[ $platform == linux || $platform == linux-musl ]]; then
+    hc_version=0.1.23
+    hc_archive=herdr-core-linux-aarch64.tar.gz
+    archive=$vendor/downloads/herdr-core-$hc_version-linux-aarch64.tar.gz
+    fetch_verified "https://releases.herdr.dev/core/$hc_version/$hc_archive" "$archive" \
+        7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d
+    tar -xzOf "$archive" herdr-core > "$bin/herdr-core"
+    chmod 755 "$bin/herdr-core"
+    hc_docs=$dest/usr/local/share/doc/herdr-core
+    mkdir -p "$hc_docs"
+    tar -xzf "$archive" -C "$hc_docs" LICENSE THIRD-PARTY-NOTICES
+    ln -sfn herdr-core "$bin/hc"
+fi
 if [[ $platform != darwin ]]; then
     herder_dir=herder-0.27.3-aarch64-unknown-linux-musl
     release_file herder-sh/herder v0.27.3 "$herder_dir.tar.gz" 5bba540a6e8c68129804765f884a44b70150db74d65a5ee111feda26e6062e55
