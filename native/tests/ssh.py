@@ -57,12 +57,12 @@ def gateway(server, root, template, *options, cluster_token=None, admin_token=No
                 reader.join()
 
 
-def ssh(root, port, key, command="", user="guest", options=()):
+def ssh(root, port, key, command="", user="guest", options=(), remote_command=()):
     return subprocess.run(["ssh", "-F", "/dev/null", "-T", "-p", port,
                            "-i", root / key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
                            "-o", "StrictHostKeyChecking=accept-new",
                            "-o", "HostKeyAlias=unkernel-test", "-o", f"UserKnownHostsFile={root}/known",
-                           *options, user + "@127.0.0.1"], input=command, text=True,
+                           *options, user + "@127.0.0.1", *remote_command], input=command, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=190)
 
 
@@ -216,6 +216,12 @@ def check_gateway(root, template):
         for name in ("alice", "bob"):
             (isolated / name).symlink_to(root / name)
         with gateway(server, isolated, template, *limits) as port:
+            probe = ssh(isolated, port, "alice", remote_command=("exit",))
+            assert probe.returncode == 0, probe.stdout
+            refused = ssh(isolated, port, "alice", remote_command=("exit 0",))
+            assert refused.returncode == 255 and "exec request failed" in refused.stdout
+            with sqlite3.connect(isolated / "gateway.sqlite") as db:
+                assert db.execute("SELECT COUNT(*) FROM ssh_placements").fetchone() == (0,)
             with ThreadPoolExecutor(2) as pool:
                 attempts = list(pool.map(lambda _: ssh(isolated, port, "alice", "echo PRIVATE_'OUTPUT'; exit\n"), range(2)))
             assert sorted(r.returncode for r in attempts) == [0, 1]
