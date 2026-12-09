@@ -3,3 +3,4 @@
 
 // Cluster bundles may supply the verified release archive for older images.
 export const herdrArchive = "";
+export const herdrTuiArchive = "";
