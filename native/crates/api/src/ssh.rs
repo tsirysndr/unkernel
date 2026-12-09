@@ -20,6 +20,7 @@ pub(crate) struct Quota {
     daily_seconds: u32,
     #[serde(default)]
     network: bool,
+    #[serde(default)]
     template: PathBuf,
 }
 
@@ -92,7 +93,7 @@ pub(crate) async fn inventory(State(app): State<App>) -> Result<Json<serde_json:
         .await
         .map_err(anyhow::Error::from)?;
     Ok(Json(
-        serde_json::json!({"id":node_id(&store).await?, "keys":keys,"relocation":1}),
+        serde_json::json!({"id":node_id(&store).await?, "keys":keys,"relocation":u8::from(!store.bsdkrun)}),
     ))
 }
 
@@ -102,10 +103,15 @@ pub(crate) async fn admission(
 ) -> Result<Json<String>, Error> {
     let store = app.lock().await;
     store.available()?;
-    let (_, bytes) = q.disk()?;
+    let cpus = store.ssh_guest_cpus.unwrap_or(q.cpus);
+    let bytes = if store.bsdkrun {
+        super::bsdkrun::reservation(&q.guest, q.network, cpus)?
+    } else {
+        q.disk()?.1
+    };
     capacity(
         &store,
-        store.ssh_guest_cpus.unwrap_or(q.cpus),
+        cpus,
         q.memory_mib,
         bytes,
     )
@@ -190,7 +196,7 @@ pub(crate) async fn usage(
         "SELECT daily_seconds - CASE WHEN day=unixepoch()/86400 THEN used ELSE 0 END, state, machine_id, disk_bytes
          FROM ssh_accounts LEFT JOIN machines ON id=machine_id WHERE fingerprint=?",
     )
-    .bind(key)
+    .bind(&key)
     .fetch_optional(&store.db)
     .await
     .map_err(anyhow::Error::from)?
@@ -198,7 +204,11 @@ pub(crate) async fn usage(
     let machine = row.and_then(|id| store.machines.get(&id));
     let profile = machine.and_then(|m| m.status.metadata.as_ref());
     Ok(Json(serde_json::json!({
-        "can_branch": machine.is_some_and(|m| matches!(m.branch_source(), Some(super::store::BranchSource::Live(_)))),
+        "can_branch": machine.is_some_and(|m| if store.bsdkrun {
+            m.live.is_none() && super::bsdkrun::has_branch_disks(&store.locks.join("bsdkrun"), &key)
+        } else {
+            matches!(m.branch_source(), Some(super::store::BranchSource::Live(_)))
+        }),
         "parent_id": machine.and_then(|m| m.status.parent_id.as_deref()),
         "name": machine.map(|m| &m.status.name),
         "network": machine.and_then(|m| m.live.as_ref()).and_then(|live| {
@@ -226,6 +236,9 @@ pub(crate) async fn branch(
         || owner == child
     {
         return Err(Error::bad("invalid branch identifier"));
+    }
+    if app.lock().await.bsdkrun {
+        return branch_vm(app, owner, instance, child).await;
     }
     let (id, guest, size, daily, mut spec, meta, socket, dir, target) = {
         let store = app.lock().await;
@@ -349,6 +362,65 @@ pub(crate) async fn branch(
     }
 }
 
+async fn branch_vm(
+    app: App,
+    owner: String,
+    instance: String,
+    child: String,
+) -> Result<(StatusCode, Json<Status>), Error> {
+    let (id, guest, size, daily, meta, state, _source_lock) = {
+        let store = app.lock().await;
+        store.available()?;
+        let (id, guest, size, daily) =
+            sqlx::query_as::<_, (i64, String, i64, u32)>(
+                "SELECT machine_id,guest,disk_bytes,daily_seconds FROM ssh_accounts
+                 WHERE fingerprint=? AND machine_id IS NOT NULL AND (day!=unixepoch()/86400 OR used<daily_seconds)",
+            )
+            .bind(&owner)
+            .fetch_optional(&store.db)
+            .await
+            .map_err(anyhow::Error::from)?
+            .ok_or_else(Error::missing)?;
+        let m = store.machines.get(&id).filter(|m| m.status.id == instance)
+            .ok_or_else(Error::missing)?;
+        let state = store.locks.join("bsdkrun");
+        if m.live.is_some() || !crate::bsdkrun::has_branch_disks(&state, &owner) {
+            return Err(Error::conflict("stop the VM before branching its disks"));
+        }
+        capacity(&store, 0, 0, size as u64).await?;
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .open(store.locks.join(id.to_string())).map_err(anyhow::Error::from)?;
+        lock.try_lock().map_err(|_| Error::conflict("sandbox disk is busy"))?;
+        let meta = m.status.metadata.clone().context("missing machine profile")?;
+        (id, guest, size as u64, daily, meta, state, lock)
+    };
+
+    crate::bsdkrun::copy_branch_disks(&state, &owner, &child).await?;
+    let result = async {
+        let mut store = app.lock().await;
+        let m = store.machines.get(&id).filter(|m| m.status.id == instance)
+            .ok_or_else(Error::missing)?;
+        if m.live.is_some() {
+            return Err(Error::conflict("source sandbox started during capture"));
+        }
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ssh_accounts WHERE fingerprint=?)")
+            .bind(&child).fetch_one(&store.db).await.map_err(anyhow::Error::from)?;
+        if exists {
+            return Err(Error::conflict("branch already exists"));
+        }
+        let spec = crate::bsdkrun::spec(&guest, &child, meta.cpus, meta.memory_mib.context("missing memory size")?);
+        // The branch row records lineage. VM disks live under the child's owner
+        // key and there is no RAM checkpoint to restore.
+        let marker = state.join(format!(".vm-branch-{child}"));
+        store.create(spec, Some((instance, id, marker.to_str().context("invalid branch path")?)),
+            Some((&child, &guest, size, daily))).await
+    }.await;
+    if result.is_err() {
+        let _ = crate::bsdkrun::remove_branch_disks(&state, &child).await;
+    }
+    Ok((StatusCode::CREATED, Json(result?)))
+}
+
 fn disk_size(template: &std::path::Path) -> Result<u64> {
     let mut header = [0; 16];
     let mut file = fs::File::open(template).context("open SSH data disk template")?;
@@ -430,6 +502,12 @@ async fn available_resources(store: &Store) -> Result<(i128, u64, i128), Error> 
     .await
     .map_err(anyhow::Error::from)?
     {
+        // bsdkrun reserves room to create a private root and sparse data disk.
+        // Once installed, their occupied blocks are already included in free
+        // space, so keep the estimate only for VMs still awaiting their copy.
+        if store.bsdkrun && super::bsdkrun::has_branch_disks(&store.locks.join("bsdkrun"), &key) {
+            continue;
+        }
         let path = imported.map(PathBuf::from).unwrap_or_else(||private_disk(&store.locks,&key,&guest));
         let allocated = match fs::metadata(path) {
             // A copied BSD or XNU root may share physical extents with the base.
@@ -512,6 +590,16 @@ pub(crate) async fn connect(
         )
         .await?;
         id
+    } else if store.bsdkrun {
+        let cpus = store.ssh_guest_cpus.unwrap_or(q.cpus);
+        let size = super::bsdkrun::reservation(&q.guest, q.network, cpus)?;
+        if account.as_ref().is_some_and(|(_, _, guest)| guest != &q.guest) {
+            return Err(Error::conflict("guest profile differs from the key's existing disk"));
+        }
+        capacity(&store, cpus, q.memory_mib, if account.is_some() { 0 } else { size }).await?;
+        let spec = super::bsdkrun::spec(&q.guest, &key, cpus, q.memory_mib);
+        let status = store.create(spec, None, Some((&key, &q.guest, size, q.daily_seconds))).await?;
+        store.resolve(&status.id)?
     } else {
         let imported:Option<String>=sqlx::query_scalar("SELECT path FROM ssh_relocations WHERE owner=? AND phase='installed' AND manifest!='null' ORDER BY rowid DESC LIMIT 1").bind(&key).fetch_optional(&store.db).await.map_err(anyhow::Error::from)?;
         let target = imported

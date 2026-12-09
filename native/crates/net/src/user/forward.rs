@@ -189,6 +189,8 @@ async fn relay(
         {
             connected = true;
             socket.set_timeout(Some(super::IDLE.into()));
+            // A quiet console or command still has a healthy TCP peer.
+            socket.set_keep_alive(Some((super::IDLE / 2).into()));
         }
         if socket.state() == tcp::State::Closed {
             if !guest_fin {

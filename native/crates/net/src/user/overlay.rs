@@ -216,35 +216,12 @@ impl Overlay {
         let Ok(ip) = Ipv4Packet::new_checked(&frame[14..]) else {
             return Ok(false);
         };
-        if let Some(host) = &self.local_addresses {
-            let dst = ip.dst_addr();
-            let dhcp = (dst.is_broadcast() || dst == lan::GATEWAY)
-                && ip.next_header() == IpProtocol::Udp
-                && UdpPacket::new_checked(ip.payload())
-                    .is_ok_and(|p| (p.src_port(), p.dst_port()) == (68, 67));
-            let dns = dst == lan::DNS
-                && match ip.next_header() {
-                    IpProtocol::Udp => {
-                        UdpPacket::new_checked(ip.payload()).is_ok_and(|p| p.dst_port() == 53)
-                    }
-                    IpProtocol::Tcp => {
-                        TcpPacket::new_checked(ip.payload()).is_ok_and(|p| p.dst_port() == 53)
-                    }
-                    _ => false,
-                };
-            if !dhcp
-                && (ip.src_addr() != lan::GUEST
-                    || ip.version() != 4
-                    || (!dns
-                        && (dst.is_private()
-                            || dst.is_loopback()
-                            || dst.is_link_local()
-                            || dst.octets()[0] == 0
-                            || dst.octets()[0] >= 224
-                            || host.contains(&IpAddr::V4(dst)))))
-            {
-                return Ok(true);
-            }
+        if self
+            .local_addresses
+            .as_ref()
+            .is_some_and(|addresses| sandbox_blocked(&ip, addresses))
+        {
+            return Ok(true);
         }
         if ip.version() != 4 || ip.src_addr() != lan::GUEST || !self.claims(ip.dst_addr()) {
             return Ok(false);
@@ -386,6 +363,35 @@ impl Overlay {
         }
         anyhow::bail!("exit DNS timed out")
     }
+}
+
+pub(super) fn sandbox_blocked(ip: &Ipv4Packet<&[u8]>, host: &[IpAddr]) -> bool {
+    let dst = ip.dst_addr();
+    let dhcp = (dst.is_broadcast() || dst == lan::GATEWAY)
+        && ip.next_header() == IpProtocol::Udp
+        && UdpPacket::new_checked(ip.payload())
+            .is_ok_and(|p| (p.src_port(), p.dst_port()) == (68, 67));
+    let dns = dst == lan::DNS
+        && match ip.next_header() {
+            IpProtocol::Udp => {
+                UdpPacket::new_checked(ip.payload()).is_ok_and(|p| p.dst_port() == 53)
+            }
+            IpProtocol::Tcp => {
+                TcpPacket::new_checked(ip.payload()).is_ok_and(|p| p.dst_port() == 53)
+            }
+            _ => false,
+        };
+
+    !dhcp
+        && (ip.src_addr() != lan::GUEST
+            || ip.version() != 4
+            || (!dns
+                && (dst.is_private()
+                    || dst.is_loopback()
+                    || dst.is_link_local()
+                    || dst.octets()[0] == 0
+                    || dst.octets()[0] >= 224
+                    || host.contains(&IpAddr::V4(dst)))))
 }
 
 fn translate(bytes: &mut [u8], src: Option<Ipv4Addr>, dst: Option<Ipv4Addr>) -> Option<()> {

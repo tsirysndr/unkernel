@@ -37,13 +37,31 @@ pub async fn start(
     forwards: &[forward::Forward],
     overlay: Option<overlay::Overlay>,
 ) -> Result<(tokio::task::JoinHandle<()>, UnixStream)> {
+    start_with_listeners(wisp, mtu, forward::bind(forwards).await?, overlay, None)
+}
+
+pub(super) fn start_with_listeners(
+    wisp: &[String],
+    mtu: u16,
+    listeners: Vec<(tokio::net::TcpListener, u16)>,
+    overlay: Option<overlay::Overlay>,
+    local_addresses: Option<Vec<IpAddr>>,
+) -> Result<(tokio::task::JoinHandle<()>, UnixStream)> {
     let (guest, host) = UnixStream::pair()?;
     host.set_nonblocking(true)?;
     let host = tokio::net::UnixStream::from_std(host)?;
-    let listeners = forward::bind(forwards).await?;
     let endpoint = (!wisp.is_empty()).then(|| Arc::new(wisp::Client::new(wisp.to_vec())));
     let task = tokio::spawn(async move {
-        if let Err(e) = run(host, endpoint, mtu, listeners, overlay.map(Arc::new)).await {
+        if let Err(e) = run(
+            host,
+            endpoint,
+            mtu,
+            listeners,
+            overlay.map(Arc::new),
+            local_addresses,
+        )
+        .await
+        {
             eprintln!("user networking: {e:#}");
         }
     });
@@ -79,6 +97,7 @@ async fn run(
     mtu: u16,
     listeners: Vec<(tokio::net::TcpListener, u16)>,
     overlay: Option<Arc<overlay::Overlay>>,
+    local_addresses: Option<Vec<IpAddr>>,
 ) -> Result<()> {
     let codec = LengthDelimitedCodec::builder()
         .max_frame_length(65535 + 14)
@@ -113,12 +132,25 @@ async fn run(
         while let Some(frame) = frames_in.next().await {
             let frame = frame?;
             while probes.try_join_next().is_some() {}
+            let action = lan::input(&frame, mtu, forwarding);
+            if let Some(lan::Action::Forward(port, ip)) = action {
+                let _ = forward_tx.try_send((port, ip.to_vec()));
+                continue;
+            }
+            if let Some(addresses) = &local_addresses
+                && frame.get(12..14) == Some(&[8, 0])
+                && let Ok(ip) = smoltcp::wire::Ipv4Packet::new_checked(&frame[14..])
+                && (overlay::sandbox_blocked(&ip, addresses)
+                    || ip.dst_addr().octets()[0] == 100 && ip.dst_addr().octets()[1] & 0xc0 == 64)
+            {
+                continue;
+            }
             if let Some(client) = &tunnel
                 && client.outbound(&frame).await.unwrap_or(true)
             {
                 continue;
             }
-            match lan::input(&frame, mtu, forwarding) {
+            match action {
                 Some(lan::Action::Echo(addr, reply)) if direct && probes.len() < 8 => {
                     let tx = lan_tx.clone();
                     probes.spawn(async move {
@@ -135,9 +167,7 @@ async fn run(
                         break;
                     }
                 }
-                Some(lan::Action::Forward(port, ip)) => {
-                    let _ = forward_tx.try_send((port, ip.to_vec()));
-                }
+                Some(lan::Action::Forward(..)) => unreachable!(),
                 Some(lan::Action::Route(ip)) => ip_out.send(ip.to_vec()).await?,
                 None => (),
             }
