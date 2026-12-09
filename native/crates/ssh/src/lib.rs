@@ -680,6 +680,17 @@ impl server::Handler for Client {
         Ok(())
     }
     async fn exec_request(&mut self, id: ChannelId, command: &[u8], s: &mut Session) -> Result<()> {
+        // Herdr Core opens an SSH control connection with `exit` before dialing the guest.
+        if command == b"exit" && !self.workspace_login && herdr::supported(&self.backend) {
+            if self.pending.remove(&id).is_some() {
+                s.channel_success(id)?;
+                s.exit_status_request(id, 0)?;
+                s.close(id)?;
+            } else {
+                s.channel_failure(id)?;
+            }
+            return Ok(());
+        }
         if !self.workspace_login && herdr::supported(&self.backend)
             && let Some(operation) = herdr::Operation::parse(command)
         {
