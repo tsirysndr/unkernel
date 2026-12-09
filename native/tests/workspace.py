@@ -213,19 +213,30 @@ def check(directory):
                 assert json.loads(status)["config"]["hash"] == "unkernel-boot"
             saved_session = "session:11111111-1111-4111-8111-111111111111"
             saved_block = "block:22222222-2222-4222-8222-222222222222"
-            boot, terminal = rex_control(client, [
+            saved_window = "window:33333333-3333-4333-8333-333333333333"
+            boot, focused_block, terminal = rex_control(client, [
                 ("session.bootstrap", {"event_scope": "session", "attach_session_ids": [saved_session]}),
+                ("session.focus_block", {"session_id": saved_session, "block_id": saved_block}),
                 ("data.connect", {"session_id": saved_session, "block_id": saved_block,
                                   "data_ref_id": "terminal", "subprotocol": "rex.data.terminal.v1"}),
             ])
             assert boot.get("selected_session") and terminal.get("ticket")
+            revision = boot["selected_session"]["view"]["revision"]
+            assert focused_block == {"revision": revision}
             assert DisposableMachine.state == "exited" and DisposableMachine.operations == ["stop"]
-            rex_control(client, [("session.bootstrap", {"event_scope": "session"}),
-                                 ("client.key", {"key": {"key": "enter"}})])
+            _, focused_window = rex_control(client, [
+                ("session.bootstrap", {"event_scope": "session", "attach_session_ids": [saved_session]}),
+                ("session.focus_window", {"session_id": saved_session, "window_id": saved_window}),
+            ])
+            assert focused_window == {"revision": revision}
             assert DisposableMachine.state == "running" and DisposableMachine.operations == ["stop", "claim"]
             assert request(action + "/stop", "POST", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
-            assert request(action + "/start", "POST", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
+            rex_control(client, [("session.bootstrap", {"event_scope": "session"}),
+                                 ("client.key", {"key": {"key": "enter"}})])
             assert DisposableMachine.state == "running" and DisposableMachine.operations == ["stop", "claim"] * 2
+            assert request(action + "/stop", "POST", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
+            assert request(action + "/start", "POST", Origin=ORIGIN, Cookie=cookie_a)[0] == 204
+            assert DisposableMachine.state == "running" and DisposableMachine.operations == ["stop", "claim"] * 3
             DisposableMachine.operations.clear()
             target = f"/guests/{owner}/instances/{DisposableMachine.instance}"
             assert request(bob + target, "DELETE", Origin=ORIGIN, Cookie=cookie_b)[0] == 404
