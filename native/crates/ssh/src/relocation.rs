@@ -163,7 +163,15 @@ pub(super) struct Retry {
 }
 
 impl Backend {
+    pub(super) fn is_bsdkrun_profile(&self) -> bool {
+        self.quota["guest"].as_str().is_some_and(|guest| guest.ends_with("-vm"))
+    }
+
     pub(super) async fn overflow(self: &Arc<Self>, key: &str, source: &str) -> Result<Arc<Self>> {
+        ensure!(
+            !self.is_bsdkrun_profile(),
+            "The only configured worker has insufficient capacity for this guest. Please try again later."
+        );
         if let State::Remote(remote) = &self.state {
             let route: super::coordinator::Route = remote
                 .call(
