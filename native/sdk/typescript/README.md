@@ -10,7 +10,7 @@ Run this SDK in Node.js 22+ or Bun. The package exports TypeScript declarations 
 Generate a key in **Dashboard → API keys**, then set `UNKERNEL_API_KEY` in your shell. Run `node examples/quickstart.mjs` to create a sandbox, write and read a guest file, run a command, and resize a guest PTY. Set `UNKERNEL_BASE_URL` to point the example at a development gateway.
 
 ```ts
-import { Client } from "@unkernel/sandbox";
+import { Client } from "@tsiry/sandbox";
 
 const client = new Client();
 const sandbox = await client.create("build-box", { os: "debian" });
