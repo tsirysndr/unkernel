@@ -40,6 +40,10 @@ if [[ $KW_DISTRO == arch ]]; then
 	rm -rf "$stage/home/alarm"
 fi
 install_user "$stage" /bin/bash
+# The package-install boot should finish before guest services are installed.
+if [[ $KW_DISTRO == ubuntu ]]; then
+    "$guest/tools/install-ubuntu-brew-deps.sh" "$stage"
+fi
 install_common "$stage"
 chmod 755 "$stage"/etc/profile.d/kw-{neofetch,zz-shell-tools}.sh
 if [[ $KW_DISTRO == fedora || $KW_DISTRO == ubuntu ]]; then
@@ -49,7 +53,6 @@ fi
 "$guest/tools/install-dev-tools.sh" "$stage" linux
 "$guest/tools/install-rex.sh" "$stage" linux-arm64
 if [[ $KW_DISTRO == ubuntu ]]; then
-    "$guest/tools/install-ubuntu-brew-deps.sh" "$stage"
     "$guest/tools/install-homebrew.sh" "$stage"
     user_owner+=(--owner home/linuxbrew=1000:1000)
 fi
