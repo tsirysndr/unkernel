@@ -766,10 +766,15 @@ impl Boot {
         let i = &self.ids;
         json!({"revision":1,"session_id":i.session,"label":self.guest_label(),"active_window_id":i.window,"windows":[{"window_id":i.window,"label":label,"focused_block_id":i.block,"layers":[{"layer_id":i.layer,"kind":"tiled","bounds":[0,0,1,1],"layout":{"rect":[0,0,1,1],"block_id":i.block},"blocks":[{"block_id":i.block,"label":self.guest_label(),"creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell","host_id":self.host.get()}]}]}]})
     }
-    fn reply(&self, client: &str, method: &str, args: &V) -> Result<V> {
+    fn reply(&self, client: &str, method: &str, args: &V, focus_placeholder: bool) -> Result<V> {
         let label = self.label();
         let i = &self.ids;
         let session = json!({"session_id":i.session,"label":self.guest_label()});
+        if focus_placeholder {
+            // The placeholder has one tab and one pane. A saved window or
+            // block ID can still be present while the new view is being applied.
+            return Ok(json!({"revision":self.view(&label)["revision"]}));
+        }
         let stopped_terminal = self.stopped() && method == "data.connect";
         if !stopped_terminal {
             ensure!(
@@ -807,20 +812,6 @@ impl Boot {
             "session.list" | "session.attach_all" => json!({"sessions":[session]}),
             "session.attach" => json!({"client_id":client,"view":view}),
             "session.view" => view,
-            // The boot session has one window and one focused block. Selecting
-            // either again leaves the advertised view and its revision intact.
-            "session.focus_window" | "session.focus_block" => {
-                let target_matches = if method == "session.focus_window" {
-                    args["window_id"] == i.window
-                } else {
-                    args["block_id"] == i.block
-                };
-                ensure!(
-                    args["session_id"] == i.session && target_matches,
-                    "unknown boot focus target"
-                );
-                json!({"revision":view["revision"]})
-            }
             "session.bootstrap" => {
                 let mut result = json!({"client_id":client,"server_status":discovery(self),"attach_all":{"sessions":[session]},"selected_session":{"session":session,"view":view}});
                 let selected = json!({"session":session,"view":view});
@@ -990,20 +981,28 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
                 // A client may reconnect with a real session ID, or resolve a
                 // target before attaching any window. Both need the guest.
                 let mut resp=json!({"type":"response","id":v["id"]});
-                if b.stopped() && wake_request(method, a) {
+                let stopped = b.stopped();
+                let focus_placeholder = matches!(method, "session.focus_window" | "session.focus_block")
+                    && (a["session_id"] == b.ids.session || (attached && stopped));
+                let activate_saved_tab = attached && focus_placeholder && method == "session.focus_window";
+                if stopped && (activate_saved_tab || wake_request(method, a)) {
                     if let Err(error) = b.wake().await {
                         resp["error"]=json!({"code":"unavailable","status":503,"message":error.to_string()});
                         send(&mut ws,&resp).await?;
                         continue;
                     }
                     if !matches!(method, "session.create" | "session.new_window") {
-                        resp["payload"]=json!({});
+                        resp["payload"] = if activate_saved_tab {
+                            b.reply(&client, method, a, true)?
+                        } else {
+                            json!({})
+                        };
                         send(&mut ws,&resp).await?;
                         continue;
                     }
                 }
                 let ready = matches!(&*b.status.borrow(), Some(Ok(_)));
-                if !b.stopped() && (b.ids.needs_guest(method, a) || method == "session.new_window" || (ready && matches!(method, "session.attach_all" | "session.bootstrap"))) {
+                if !focus_placeholder && !b.stopped() && (b.ids.needs_guest(method, a) || method == "session.new_window" || (ready && matches!(method, "session.attach_all" | "session.bootstrap"))) {
                     b.opened.send_replace(true);
                     deferred = Some(v);
                     break connect.await?;
@@ -1014,7 +1013,7 @@ async fn control(b: &Boot, mut ws: Ws, alias_only: bool) -> Result<()> {
                 {
                     return Err(error);
                 }
-                match b.reply(&client,method,a){ Ok(payload)=>{
+                match b.reply(&client,method,a,focus_placeholder){ Ok(payload)=>{
                     attached|=matches!(method,"session.bootstrap"|"session.attach");
                     own|=method=="session.own_block";
                     if matches!(method,"session.bootstrap"|"session.attach_all"){scope=Some(a["event_scope"].as_str().unwrap_or("session").to_owned());}
