@@ -7,7 +7,7 @@ use russh::{Channel, ChannelMsg, server::Msg};
 use std::{sync::Arc, time::Duration};
 use tokio_tungstenite::{
     connect_async,
-    tungstenite::{Message, client::IntoClientRequest},
+    tungstenite::{Error, Message, client::IntoClientRequest},
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -68,7 +68,7 @@ fn parse_session(session: &str) -> Option<Operation> {
 pub(super) fn supported(backend: &Backend) -> bool {
     backend.quota["guest"]
         .as_str()
-        .is_some_and(|os| !matches!(os, "freebsd" | "freebsd-vm" | "netbsd" | "netbsd-vm" | "openbsd" | "xnu" | "zircon"))
+        .is_some_and(|os| !matches!(os, "freebsd" | "netbsd" | "openbsd" | "xnu" | "zircon"))
 }
 
 pub(super) async fn serve(
@@ -104,14 +104,27 @@ pub(super) async fn serve(
             }
         }
     }
-    let mut request = url.as_str().into_client_request()?;
-    request
-        .headers_mut()
-        .insert("Authorization", format!("Bearer {}", worker.token).parse()?);
-    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(15), connect_async(request))
+    let authorization: tokio_tungstenite::tungstenite::http::HeaderValue =
+        format!("Bearer {}", worker.token).parse()?;
+    let dial = async {
+        loop {
+            let mut request = url.as_str().into_client_request()?;
+            request.headers_mut().insert("Authorization", authorization.clone());
+            match tokio::time::timeout(Duration::from_secs(15), connect_async(request))
+                .await
+                .context("Herdr worker connection timed out")?
+            {
+                Ok((socket, _)) => return Ok::<_, anyhow::Error>(socket),
+                Err(Error::Http(response)) if response.status().as_u16() == 409 => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(error) => return Err(error).context("Herdr is unavailable on this worker"),
+            }
+        }
+    };
+    let mut socket = tokio::time::timeout(Duration::from_secs(120), dial)
         .await
-        .context("Herdr worker connection timed out")?
-        .context("Herdr is unavailable on this worker")?;
+        .context("Guest did not become ready for Herdr within 120 seconds")??;
     let mut sent_eof = false;
     loop {
         tokio::select! {

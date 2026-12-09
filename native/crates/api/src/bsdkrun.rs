@@ -670,6 +670,7 @@ pub(crate) enum Session {
     Shell(crate::terminals::Size),
     Tcp(u16),
     Rex(bool),
+    Herdr(Vec<String>),
 }
 
 pub(crate) async fn relay(
@@ -680,6 +681,7 @@ pub(crate) async fn relay(
 ) -> Result<()> {
     let raw = !matches!(session, Session::Shell(_));
     let rex = matches!(session, Session::Rex(_));
+    let herdr = matches!(session, Session::Herdr(_));
     match session {
         Session::Shell(size) => {
             let setup = if matches!(os, Some("FreeBSD" | "NetBSD")) {
@@ -724,8 +726,12 @@ pub(crate) async fn relay(
             ]);
             start_process(&mut stream, false, &args).await?;
         }
+        Session::Herdr(args) => {
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            start_process(&mut stream, false, &args).await?;
+        }
     }
-    if raw {
+    if raw && !herdr {
         web.send(Message::Text("ready".into())).await?;
     }
     let (mut read, mut write) = stream.into_split();
@@ -751,6 +757,12 @@ pub(crate) async fn relay(
     let downstream = async {
         loop {
             match read_frame(&mut read).await? {
+                (channel @ (1 | 2), data) if herdr => {
+                    let mut frame = Vec::with_capacity(data.len() + 1);
+                    frame.push(channel - 1);
+                    frame.extend(data);
+                    output.send(Message::Binary(frame.into())).await?;
+                }
                 (2, data) if rex => {
                     output
                         .send(Message::Text(
@@ -761,7 +773,7 @@ pub(crate) async fn relay(
                 (2, _) if raw => {}
                 (1 | 2, data) => output.send(Message::Binary(data.into())).await?,
                 (3, status) => {
-                    if rex {
+                    if rex || herdr {
                         let code = u32::from_le_bytes(
                             status
                                 .try_into()

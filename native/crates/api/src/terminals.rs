@@ -157,6 +157,76 @@ pub(crate) async fn rex(
     upgrade(state, selector, ws, None, &args).await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum HerdrOperation {
+    Connect,
+    Version,
+    Locate,
+    Platform,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct HerdrQuery {
+    op: HerdrOperation,
+    session: Option<String>,
+}
+
+impl HerdrQuery {
+    fn arguments(self) -> Result<Vec<String>, Error> {
+        use HerdrOperation::*;
+        if let Some(session) = &self.session {
+            let valid = session.len() <= 32
+                && session
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && session
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b));
+            if !matches!(self.op, Connect) || !valid {
+                return Err(Error::bad("Invalid Herdr session."));
+            }
+        }
+        let fixed: &[&str] = match self.op {
+            Connect => &["/usr/local/bin/herdr-core", "connect"],
+            Version => &["/usr/local/bin/herdr-core", "--version"],
+            Locate => &[
+                "/bin/sh",
+                "-c",
+                "p=/usr/local/bin/herdr-core; test -x \"$p\" || exit 127; printf '%s\\n' \"$p\"",
+            ],
+            Platform => &["/bin/sh", "-c", "exec uname -sm"],
+        };
+        let mut args: Vec<_> = fixed.iter().map(|arg| (*arg).to_owned()).collect();
+        if let Some(session) = self.session {
+            args.extend(["--session".to_owned(), session]);
+        }
+        Ok(args)
+    }
+}
+
+pub(crate) async fn herdr(
+    State(state): State<App>,
+    Path(selector): Path<String>,
+    Query(query): Query<HerdrQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, Error> {
+    let args = query.arguments()?;
+    let store = state.lock().await;
+    let id = store.resolve(&selector)?;
+    let machine = store.machines.get(&id).ok_or_else(Error::missing)?;
+    let os = machine.status.metadata.as_ref().and_then(|meta| meta.os);
+    if !store.bsdkrun || !matches!(os, Some("Linux" | "FreeBSD" | "NetBSD")) {
+        return Err(Error::missing());
+    }
+    let live = machine
+        .live
+        .as_ref()
+        .ok_or_else(|| Error::conflict("Machine is not running."))?;
+    bsdkrun_upgrade(live, ws, crate::bsdkrun::Session::Herdr(args), os).await
+}
+
 async fn upgrade(
     state: App,
     selector: String,
@@ -405,6 +475,7 @@ async fn bsdkrun_upgrade(
         .ok_or_else(|| Error::conflict("bsdkrun guest agent is unavailable"))?;
     let control = live.control.clone();
     let lease = live.access.terminal();
+    let herdr = matches!(session, crate::bsdkrun::Session::Herdr(_));
     Ok(ws.protocols(["kwtty"]).max_message_size(65536).on_upgrade(
         move |mut web| async move {
             let _lease = lease;
@@ -413,7 +484,13 @@ async fn bsdkrun_upgrade(
                 result = crate::bsdkrun::relay(&mut web, stream, session, os) => result,
             };
             if let Err(error) = result {
-                let _ = web.send(Message::Text(error.to_string().into())).await;
+                if herdr {
+                    let frame = format!("\x01{error}\n").into_bytes();
+                    let _ = web.send(Message::Binary(frame.into())).await;
+                    let _ = web.send(Message::Text("exit:1".into())).await;
+                } else {
+                    let _ = web.send(Message::Text(error.to_string().into())).await;
+                }
             }
             let _ = web.send(Message::Close(None)).await;
         },

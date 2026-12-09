@@ -680,6 +680,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             get(inspect).put(replace).delete(remove),
         )
         .route("/v1/machines/{id}/herder", post(herder::setup))
+        .route("/v1/machines/{id}/herdr", get(terminals::herdr))
         .route("/v1/machines/{id}/terminals", get(terminals::open))
         .route("/v1/machines/{id}/tcp/{port}", get(terminals::tcp))
         .route("/v1/machines/{id}/rex/{operation}", get(terminals::rex))
