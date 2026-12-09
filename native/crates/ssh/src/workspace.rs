@@ -592,6 +592,7 @@ async fn action(
     if !matches!(op.as_str(), "start" | "stop" | "restart") {
         return Err(Code::NOT_FOUND);
     }
+    let guard = b.state.sandbox_lock(&key).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let (worker, current) = machine(&b, &fp, &key).await?;
     if op != "stop" && current["remaining_seconds"].as_i64().unwrap_or(0) <= 0 {
         return Err(Code::FORBIDDEN);
@@ -599,30 +600,37 @@ async fn action(
     if current["state"].is_null() {
         return Err(Code::NOT_FOUND);
     }
-    if op == "start" || (op == "restart" && current["state"] == "exited") {
-        // SSH account connect applies the worker's capacity and relocation checks.
-        claimed_id(worker, key).await?;
-        return Ok(Code::NO_CONTENT);
-    }
-    let url = worker
-        .api
-        .join(&format!(
-            "/v1/machines/{}/{op}",
-            machine_id(&worker, &key, &current).await?
-        ))
-        .map_err(|_| Code::BAD_GATEWAY)?;
-    tokio::task::spawn_blocking(move || {
-        let r = worker
-            .http
-            .post(url.as_str())
-            .header("Authorization", format!("Bearer {}", worker.token))
-            .send_empty()
-            .map_err(|_| Code::BAD_GATEWAY)?;
-        if r.status().is_success() {
-            Ok(Code::NO_CONTENT)
+    tokio::spawn(async move {
+        let _guard = guard;
+        if op == "start" || (op == "restart" && current["state"] == "exited") {
+            // SSH account connect applies the worker's capacity and relocation checks.
+            claimed_id(worker, key.clone()).await?;
         } else {
-            Err(Code::from_u16(r.status().as_u16()).unwrap_or(Code::BAD_GATEWAY))
+            let url = worker
+                .api
+                .join(&format!(
+                    "/v1/machines/{}/{op}",
+                    machine_id(&worker, &key, &current).await?
+                ))
+                .map_err(|_| Code::BAD_GATEWAY)?;
+            tokio::task::spawn_blocking(move || {
+                let r = worker
+                    .http
+                    .post(url.as_str())
+                    .header("Authorization", format!("Bearer {}", worker.token))
+                    .send_empty()
+                    .map_err(|_| Code::BAD_GATEWAY)?;
+                if r.status().is_success() {
+                    Ok(())
+                } else {
+                    Err(Code::from_u16(r.status().as_u16()).unwrap_or(Code::BAD_GATEWAY))
+                }
+            })
+            .await
+            .map_err(|_| Code::BAD_GATEWAY)??;
         }
+        b.state.set_sandbox_stopped(&key, op == "stop").await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        Ok(Code::NO_CONTENT)
     })
     .await
     .map_err(|_| Code::BAD_GATEWAY)?
