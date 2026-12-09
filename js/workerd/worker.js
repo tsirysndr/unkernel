@@ -140,7 +140,7 @@ export class Registry {
 			const [m] = this.sql.exec("SELECT id FROM machines WHERE instance=? AND pending=0", monitorId);
 			return m ? this.sandbox(m.id).fetch("http://sandbox/monitor") : failure(404, "unknown instance");
 		}
-		const target = /^\/v1\/machines\/([a-f0-9]{32}|[a-f0-9]{64})(?:\/(herder|tcp\/\d{1,5}|terminals|logs|start|stop|restart|purge|exec|files|rex\/(?:status|dial)))?$/.exec(path);
+		const target = /^\/v1\/machines\/([a-f0-9]{32}|[a-f0-9]{64})(?:\/(herder|herdr|tcp\/\d{1,5}|terminals|logs|start|stop|restart|purge|exec|files|rex\/(?:status|dial)))?$/.exec(path);
 		if (target) {
 			const [, key, op] = target;
 			const [m] = this.sql.exec("SELECT * FROM machines WHERE (instance=? OR (id=? AND instance=id||id)) AND pending=0", key, key);
@@ -160,7 +160,7 @@ export class Registry {
 			if (method === "POST" && op === "herder") return box.fetch("http://sandbox/herder", { method });
 			if (method === "POST" && ["stop","start","restart"].includes(op)) return box.fetch("http://sandbox/" + op);
 			if (method === "GET" && !op) return box.fetch("http://sandbox/status");
-			if (method === "GET" && (op === "terminals" || op === "logs" || op?.startsWith("tcp/") || op?.startsWith("rex/"))) return box.fetch(request);
+			if (method === "GET" && (op === "terminals" || op === "herdr" || op === "logs" || op?.startsWith("tcp/") || op?.startsWith("rex/"))) return box.fetch(request);
 		}
 		return failure(404, "unknown worker endpoint");
 	}
