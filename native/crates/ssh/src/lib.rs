@@ -171,9 +171,21 @@ pub async fn serve(o: Options) -> Result<()> {
     for guest in config::Guest::value_variants() {
         let value = guest.to_possible_value().expect("guest has a CLI name");
         let name = value.get_name();
+        if name.ends_with("-vm") && !backend.guest_workers.contains_key(name) {
+            continue;
+        }
         let mut profile = (*backend).clone();
         profile.guest_scope = (name != o.guest).then(|| name.to_owned());
         profile.quota["guest"] = serde_json::json!(name);
+        if name.ends_with("-vm") {
+            profile.quota["network"] = serde_json::json!(true);
+            let welcome = match name {
+                "freebsd-vm" => "Welcome to Unkernel Sandbox. This is a FreeBSD microVM with Superlogical Rex preinstalled.",
+                "netbsd-vm" => "Welcome to Unkernel Sandbox. This is a NetBSD microVM.",
+                _ => "Welcome to Unkernel Sandbox. This sandbox runs in a Linux microVM with Superlogical Rex preinstalled.",
+            };
+            profile.welcome_message = Some(welcome.into());
+        }
         if name == "zircon" {
             // The serial Starnix console boots fastest with the UP kernel.
             profile.quota["cpus"] = serde_json::json!(1);
@@ -592,6 +604,10 @@ impl server::Handler for Client {
         username: &str,
         key: server::VerifiedPublicKey<'_>,
     ) -> Result<server::Auth> {
+        if username.ends_with("-vm") && self.backend.quota["guest"] != username
+            && !self.username_profiles.as_ref().is_some_and(|profiles| profiles.contains_key(username)) {
+            return Ok(server::Auth::reject());
+        }
         if let Some(profile) = self
             .username_profiles
             .as_ref()

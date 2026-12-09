@@ -5400,6 +5400,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "unkernel-client",
+ "unkernel-net",
  "unkernel-ui",
  "unkernel-vsock",
  "url",

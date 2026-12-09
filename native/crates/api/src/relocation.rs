@@ -247,6 +247,7 @@ pub(super) async fn handle(
     }
     let mut store = app.lock().await;
     store.available()?;
+    if store.bsdkrun { return Err(Error::bad("relocation is unavailable on bsdkrun")); }
     if ssh::node_id(&store).await? != req.node {
         return Err(Error::conflict("worker database identity mismatch"));
     }

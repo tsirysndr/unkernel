@@ -327,7 +327,7 @@ pub(super) async fn serve(
     trace: Arc<Connection>,
     op: &'static str,
 ) -> Result<u32> {
-    if let Some(name @ ("openbsd" | "netbsd")) = backend.quota["guest"].as_str() {
+    if let Some(name @ ("openbsd" | "netbsd" | "netbsd-vm")) = backend.quota["guest"].as_str() {
         bail!("{name} is SSH-only. Open an interactive SSH connection to this guest.");
     }
     // Refuse deleted accounts before returning a synthetic boot session, even

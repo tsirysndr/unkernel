@@ -556,6 +556,13 @@ pub(super) async fn run(
                     legacy_login = true;
                     continue;
                 }
+                Err(tokio_tungstenite::tungstenite::Error::Http(ref response))
+                    if backend.quota["guest"].as_str().is_some_and(|guest| guest.ends_with("-vm"))
+                        && response.status().as_u16() == 409 => {
+                    backend.check_state(&owner).await?;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
                 Err(e) => {
                     backend.check_state(&owner).await?;
                     return Err(e.into());

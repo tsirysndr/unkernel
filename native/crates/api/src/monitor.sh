@@ -3,11 +3,18 @@
 # Run in a dedicated guest shell. Each input line requests one sample.
 export LC_ALL=C
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+storage=root
+if [ "${1-}" = vm ]; then
+  export PATH="/usr/local/bin:$PATH"
+fi
 stty -echo 2>/dev/null
 os=$(uname -s)
+if [ "${1-}" = vm ] && [ "$os" = Linux ]; then
+  storage=vm
+fi
 system=$(uname -sr)
 host=$(uname -n)
-page=$(getconf PAGESIZE 2>/dev/null || sysctl -n hw.pagesize 2>/dev/null)
+page=$(getconf PAGESIZE 2>/dev/null || sysctl -n hw.pagesize 2>/dev/null || echo 4096)
 hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
 linux_processes() {
   for file in /proc/[0-9]*/stat; do
@@ -26,7 +33,11 @@ linux_processes() {
 sample() {
   printf 'SYS\t%s\t%s\n' "$system" "$host"
   uptime | sed 's/^/UP /'
-  df -kP | awk 'NR>1 && ($NF=="/" || $NF=="/data"){print "DISK",$NF,$2*1024.0,$3*1024.0}'
+  df -kP | awk -v storage="$storage" '
+    NR>1 && ((storage=="vm" && $NF=="/var/lib/docker") ||
+      (storage=="root" && ($NF=="/" || $NF=="/data"))) {
+      printf "DISK %s %.0f %.0f\n", $NF, $2*1024.0, $3*1024.0
+    }'
   if [ "$os" = Linux ]; then
     awk '/^cpu /{print "CPU",$2+$3,$4,$7+$8,$5+$6,$9;exit}' /proc/stat
     awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}/^MemFree:/{f=$2}END{if(t)print "MEM",t*1024,(t-(a?a:f))*1024}' /proc/meminfo

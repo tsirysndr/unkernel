@@ -113,7 +113,13 @@ pub async fn connect_with_options(
     }
     if tailnet.enabled() || !wisp.is_empty() || backend == Backend::User {
         let overlay = if let Ok(account) = std::env::var("UNKERNEL_SANDBOX_ACCOUNT") {
-            anyhow::ensure!(backend == Backend::User && external.is_none() && !tailnet.enabled() && wisp.is_empty(), "managed sandbox requires native user networking");
+            anyhow::ensure!(
+                backend == Backend::User
+                    && external.is_none()
+                    && !tailnet.enabled()
+                    && wisp.is_empty(),
+                "managed sandbox requires native user networking"
+            );
             Some(tailnet::sandbox(&account).await?)
         } else if tailnet.enabled() {
             Some(tailnet.native().await?)
@@ -171,6 +177,31 @@ pub async fn connect_with_options(
             Err(e) => return Err(e).context("connect to network helper"),
         }
     }
+}
+
+/// Attach a sandbox VM to the same user-mode network as a Wasmtime guest.
+pub async fn vm_network() -> Result<(Network, UnixStream, u16)> {
+    let overlay = if let Ok(account) = std::env::var("UNKERNEL_SANDBOX_ACCOUNT") {
+        Some(tailnet::sandbox(&account).await?)
+    } else {
+        None
+    };
+    let addresses = if overlay.is_none() {
+        Some(
+            if_addrs::get_if_addrs()?
+                .into_iter()
+                .map(|iface| iface.ip())
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    let mtu = if overlay.is_some() { 1280 } else { 1500 };
+    let (task, stream) =
+        user::start_with_listeners(&[], mtu, vec![(listener, 1024)], overlay, addresses)?;
+    Ok((Network::User(task), stream, port))
 }
 
 pub fn supervise(backend: Backend) -> Result<()> {

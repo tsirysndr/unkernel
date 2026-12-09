@@ -19,7 +19,8 @@ subtle = "2"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 serde_json = "1"
 tempfile.workspace = true
-tokio = { workspace = true, features = ["process", "io-util", "io-std", "net"] }
+tokio = { workspace = true, features = ["process", "io-util", "io-std", "net", "fs"] }
+unkernel-net.workspace = true
 unkernel-client = { path = "../client" }
 unkernel-vsock = { path = "../vsock" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }

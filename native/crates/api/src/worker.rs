@@ -18,6 +18,8 @@ pub(crate) const MAX_INPUT: usize = 65536;
 pub struct Worker {
     #[arg(long)]
     lock: PathBuf,
+    #[arg(long)]
+    bsdkrun_state: Option<PathBuf>,
     #[arg(last = true, required = true)]
     argv: Vec<String>,
 }
@@ -38,6 +40,9 @@ impl Worker {
             .write(true)
             .open(&self.lock)?;
         lock.try_lock().context("machine already has a worker")?;
+        if let Some(state) = self.bsdkrun_state {
+            return crate::bsdkrun::run(state, self.argv).await;
+        }
         let ready = tempfile::tempdir()?;
         let marker = ready.path().join("checkpoint");
         let mut guest = Command::new(std::env::current_exe()?)

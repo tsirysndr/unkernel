@@ -172,6 +172,7 @@ impl Machine {
         status.can_open_shell = status.state == "running"
             && self.live.as_ref().is_some_and(|l| {
                 l.sockets.path().join("tty.sock").exists()
+                    || l.sockets.path().join("bsdkrun-agent").is_file()
                     || status.metadata.as_ref().and_then(|m| m.os) == Some("Zircon")
             });
         status
@@ -194,11 +195,11 @@ impl Machine {
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir()?;
         let mut worker = Command::new(std::env::current_exe()?);
-        worker
-            .arg("api-worker")
-            .arg("--lock")
-            .arg(locks.join(self.row_id.to_string()))
-            .arg("--")
+        worker.arg("api-worker").arg("--lock").arg(locks.join(self.row_id.to_string()));
+        if self.spec.args.first().is_some_and(|arg| arg.starts_with("bsdkrun:")) {
+            worker.arg("--bsdkrun-state").arg(locks.join("bsdkrun"));
+        }
+        worker.arg("--")
             .args(self.spec.argv())
             .current_dir(self.spec.cwd.as_deref().unwrap_or(Path::new(".")))
             .process_group(0)
@@ -270,6 +271,11 @@ impl Machine {
         if self.live.is_some() {
             return Err(Error::conflict("machine is already active"));
         }
+        if self.spec.args.first().is_some_and(|arg| arg.starts_with("bsdkrun:")) {
+            let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+                .open(locks.join(self.row_id.to_string())).map_err(anyhow::Error::from)?;
+            lock.try_lock().map_err(|_| Error::conflict("sandbox disk is busy"))?;
+        }
         if self.ssh_account {
             crate::relocation::editable(db, self.row_id).await?;
             crate::ssh::charge(db, self.row_id, 1).await?;
@@ -278,7 +284,7 @@ impl Machine {
         }
         let network_owner: Option<String> = if self.ssh_account
             && std::env::var_os("UNKERNEL_SSH_TAILNET_BROKER").is_some()
-            && self.spec.args.iter().any(|arg| arg == "--net=user")
+            && self.spec.args.iter().any(|arg| arg == "--net=user" || arg.starts_with("bsdkrun:"))
         {
             Some(sqlx::query_scalar("SELECT fingerprint FROM ssh_accounts WHERE machine_id=?")
                 .bind(self.row_id).fetch_one(db).await.map_err(anyhow::Error::from)?)
@@ -336,6 +342,7 @@ pub(crate) struct Store {
     pub validate: Validator,
     pub describe: crate::Describe,
     pub closing: bool,
+    pub bsdkrun: bool,
     pub ssh_cpu_overcommit: bool,
     pub ssh_guest_cpus: Option<u32>,
     _owner: File,
@@ -389,6 +396,7 @@ impl Store {
         describe: crate::Describe,
         ssh_cpu_overcommit: bool,
         ssh_guest_cpus: Option<u32>,
+        bsdkrun: bool,
     ) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::DirBuilder::new()
@@ -455,13 +463,17 @@ impl Store {
             assign_public_id(&mut tx, id).await?;
         }
         tx.commit().await?;
-        sqlx::query("UPDATE machines SET state='interrupted',exit_code=NULL WHERE state IN ('running','paused','stopping')").execute(&db).await?;
+
         let mut machines = BTreeMap::new();
         for row in sqlx::query("SELECT EXISTS(SELECT 1 FROM ssh_accounts WHERE machine_id=machines.id) AS ssh_account,id,name,spec,state,exit_code,m.public_id,p.public_id AS parent_public_id,checkpoint FROM machines JOIN machine_ids m ON m.row_id=id LEFT JOIN branches ON machine_id=id LEFT JOIN machine_ids p ON p.row_id=parent_id")
             .fetch_all(&db)
             .await?
         {
             let spec: Spec = serde_json::from_str(row.try_get("spec")?)?;
+            ensure!(
+                spec.args.first().is_some_and(|arg| arg.starts_with("bsdkrun:")) == bsdkrun,
+                "bsdkrun requires a database separate from Wasmtime"
+            );
             let id = row.try_get("id")?;
             machines.insert(
                 id,
@@ -489,6 +501,14 @@ impl Store {
                 },
             );
         }
+        sqlx::query("UPDATE machines SET state='interrupted',exit_code=NULL WHERE state IN ('running','paused','stopping')")
+            .execute(&db).await?;
+        for machine in machines.values_mut() {
+            if matches!(machine.status.state.as_str(), "running" | "paused" | "stopping") {
+                machine.status.state = "interrupted".into();
+                machine.status.exit_code = None;
+            }
+        }
         Ok(Self {
             db,
             locks,
@@ -498,6 +518,7 @@ impl Store {
             closing: false,
             ssh_cpu_overcommit,
             ssh_guest_cpus,
+            bsdkrun,
             _owner: owner,
         })
     }

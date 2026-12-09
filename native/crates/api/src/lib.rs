@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+mod bsdkrun;
 mod events;
 mod herder;
 mod monitor;
@@ -64,6 +65,9 @@ use tokio::sync::Mutex;
 
 #[derive(clap::Args)]
 pub struct Options {
+    /// Serve gateway sandboxes through bsdkrun using a dedicated database.
+    #[arg(long, requires = "database")]
+    bsdkrun: bool,
     /// Coordinator dashboard URL to show in the machine dashboard sidebar.
     #[arg(long)]
     cluster_dashboard: Option<url::Url>,
@@ -265,9 +269,11 @@ async fn create(
     State(state): State<App>,
     Json(spec): Json<Spec>,
 ) -> Result<impl IntoResponse, Error> {
+    let mut store = state.lock().await;
+    if store.bsdkrun { return Err(Error::bad("use the SSH sandbox API on this worker")); }
     Ok((
         StatusCode::CREATED,
-        Json(state.lock().await.create(spec, None, None).await?),
+        Json(store.create(spec, None, None).await?),
     ))
 }
 async fn branch(
@@ -365,6 +371,7 @@ async fn replace(
     let id = state.resolve(&selector)?;
     state.available()?;
     relocation::editable(&state.db, id).await?;
+    if state.bsdkrun { return Err(Error::bad("bsdkrun sandbox profiles cannot be replaced")); }
     let spec = spec.resolve(state.validate)?;
     let Store {
         db,
@@ -415,19 +422,29 @@ async fn remove(
             .fetch_optional(&state.db)
             .await
             .map_err(anyhow::Error::from)?;
-    let branch_disk = if checkpoint.is_some() && m.ssh_account {
+    let _vm_lock = if state.bsdkrun && m.ssh_account {
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .open(state.locks.join(id.to_string())).map_err(anyhow::Error::from)?;
+        file.try_lock().map_err(|_| Error::conflict("sandbox disk is busy"))?;
+        Some(file)
+    } else { None };
+    let branch_account = if checkpoint.is_some() && m.ssh_account {
         let (owner, guest): (String, String) = sqlx::query_as(
             "SELECT fingerprint,guest FROM ssh_accounts WHERE machine_id=?",
         ).bind(id).fetch_one(&state.db).await.map_err(anyhow::Error::from)?;
-        Some(ssh::private_disk(&state.locks, &owner, &guest))
+        Some((owner, guest))
     } else { None };
     let mut tx = state.db.begin().await.map_err(anyhow::Error::from)?;
-    if let Some(disk) = &branch_disk {
+    if let Some((owner, guest)) = &branch_account {
         // Keep the account discoverable for a retry if storage cleanup fails.
-        let checkpoint = std::path::Path::new(checkpoint.as_ref().unwrap());
-        unlink_branch_file(&checkpoint.with_extension("disk"))?;
-        unlink_branch_file(checkpoint)?;
-        unlink_branch_file(disk)?;
+        if state.bsdkrun {
+            bsdkrun::remove_branch_disks(&state.locks.join("bsdkrun"), owner).await?;
+        } else {
+            let checkpoint = std::path::Path::new(checkpoint.as_ref().unwrap());
+            unlink_branch_file(&checkpoint.with_extension("disk"))?;
+            unlink_branch_file(checkpoint)?;
+            unlink_branch_file(&ssh::private_disk(&state.locks, owner, guest))?;
+        }
         sqlx::query("DELETE FROM ssh_accounts WHERE machine_id=?").bind(id).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
     }
     sqlx::query("DELETE FROM machines WHERE id=?")
@@ -611,6 +628,10 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             .context("set --database or XDG_STATE_HOME")?
             .join("unkernel/machines.sqlite3"),
     };
+    let (validate, describe) = if options.bsdkrun {
+        bsdkrun::probe().await?;
+        (bsdkrun::validate as Validator, bsdkrun::describe as Describe)
+    } else { (validate, describe) };
     let state = Arc::new(Mutex::new(
         Store::open(
             &db,
@@ -618,6 +639,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             describe,
             options.ssh_cpu_overcommit,
             options.ssh_guest_cpus,
+            options.bsdkrun,
         )
         .await?,
     ));

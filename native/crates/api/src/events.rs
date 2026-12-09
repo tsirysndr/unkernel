@@ -102,13 +102,14 @@ pub(crate) async fn open(
             topics.offset,
         ));
     }
+    let bsdkrun = store.bsdkrun;
     if let Some(m) = topics
         .monitor
         .and_then(|s| store.resolve(&s).ok())
         .and_then(|id| store.machines.get_mut(&id))
         && let Some(live) = m.live.as_mut()
     {
-        let rx = monitor::subscribe(live, m.status.metadata.as_ref().and_then(|v| v.os));
+        let rx = monitor::subscribe(live, m.status.metadata.as_ref().and_then(|v| v.os), bsdkrun);
         streams.push(watch_events(rx, |s| {
             s.as_ref()
                 .map(|(_, v)| Event::default().event("monitor").data(v.as_str()))
