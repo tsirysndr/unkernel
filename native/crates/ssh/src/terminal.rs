@@ -224,14 +224,25 @@ where
         "dial" => "dial-stdio",
         _ => bail!("unknown Rex operation"),
     };
+    let command = format!(
+        "exec /bin/sh -c 'stty raw -echo || exit 1; printf \"\\036REX\\037\"; exec /usr/local/bin/rex __internal {subcommand} 2>/dev/null'\r"
+    );
+    login_command(ws, user, &command, b"\x1eREX\x1f").await
+}
+
+pub(super) async fn login_command<S>(
+    ws: &mut tokio_tungstenite::WebSocketStream<S>, user: &str, command: &str, mark: &[u8],
+) -> Result<Vec<u8>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let mut tail = Vec::new();
     let mut phase = 0;
-    const MARK: &[u8] = b"\x1eREX\x1f";
     loop {
         match ws.next().await.transpose()? {
             Some(Message::Binary(bytes)) => tail.extend_from_slice(&bytes),
             Some(Message::Text(error)) => bail!("guest login: {error}"),
-            Some(Message::Close(_)) | None => bail!("guest login closed before Rex started"),
+            Some(Message::Close(_)) | None => bail!("guest login closed before the command started"),
             _ => continue,
         }
         match phase {
@@ -241,21 +252,18 @@ where
                 tail.clear();
                 phase = 1;
             }
-            1 if [b"$ ".as_slice(), b"% "]
+            0 | 1 if [b"$ ".as_slice(), b"% ", "⇒ ".as_bytes(), "❯ ".as_bytes(), b"\x1b[?2004h"]
                 .iter()
                 .any(|p| tail.windows(p.len()).any(|w| w == *p)) =>
             {
-                let command = format!(
-                    "exec /bin/sh -c 'stty raw -echo || exit 1; printf \"\\036REX\\037\"; exec /usr/local/bin/rex __internal {subcommand} 2>/dev/null'\r"
-                );
-                ws.send(Message::Binary(command.into_bytes().into()))
+                ws.send(Message::Binary(command.as_bytes().to_vec().into()))
                     .await?;
                 tail.clear();
                 phase = 2;
             }
             2 => {
-                if let Some(i) = tail.windows(MARK.len()).position(|w| w == MARK) {
-                    return Ok(tail.split_off(i + MARK.len()));
+                if let Some(i) = tail.windows(mark.len()).position(|w| w == mark) {
+                    return Ok(tail.split_off(i + mark.len()));
                 }
             }
             _ => {}
