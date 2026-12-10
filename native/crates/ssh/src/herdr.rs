@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
+mod bsd;
+
 use super::{Backend, Connection, terminal};
 use anyhow::{Context, Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};
@@ -68,7 +70,7 @@ fn parse_session(session: &str) -> Option<Operation> {
 pub(super) fn supported(backend: &Backend) -> bool {
     backend.quota["guest"]
         .as_str()
-        .is_some_and(|os| !matches!(os, "freebsd" | "netbsd" | "openbsd" | "xnu" | "zircon"))
+        .is_some_and(|os| !matches!(os, "xnu" | "zircon"))
 }
 
 pub(super) async fn serve(
@@ -79,8 +81,10 @@ pub(super) async fn serve(
     trace: &Connection,
     operation: Operation,
 ) -> Result<u32> {
+    let bsd = matches!(backend.quota["guest"].as_str(), Some("freebsd" | "netbsd" | "openbsd"));
     let (worker, _, id) =
         terminal::claim_guest(backend, key, public_key, trace, None, true).await?;
+    if bsd { return bsd::serve(channel, &worker, &id, operation).await; }
     let mut url = worker.api.join(&format!("/v1/machines/{id}/herdr"))?;
     url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
         .map_err(|_| anyhow!("invalid worker address"))?;
