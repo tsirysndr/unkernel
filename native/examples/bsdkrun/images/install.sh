@@ -3,6 +3,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 set -eu
 distro=$1
+/src/guest/tools/install-agent-tools.sh / x86_64
 
 bin=/usr/local/bin
 mkdir -p "$bin" /etc/profile.d /usr/local/libexec /usr/local/share

@@ -56,9 +56,11 @@ done
 
 # Keep the distro's Nix toolchain, and reuse the AMD64 terminal tools from the
 # prepared images. Rex and Bun use the same musl interpreter as Alpine.
-for tool in uv uvx gh bun bunx atuin zoxide eza rex neofetch mise herder herdr herdr-core hc; do
+for tool in uv uvx gh bun bunx atuin zoxide eza rex neofetch mise herder herdr herdr-core hc fx crush; do
     cp -P "$output/alpine-vm/usr/local/bin/$tool" "$stage/usr/local/bin/$tool"
 done
+mkdir -p "$stage/usr/local/share/doc"
+cp -a "$output/alpine-vm/usr/local/share/doc/"{fx,crush} "$stage/usr/local/share/doc/"
 # Do not follow host-absolute paths when staging guest files.
 if [[ ! -d "$stage/lib" || -L "$stage/lib" ]]; then
     rm -f "$stage/lib"

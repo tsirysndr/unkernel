@@ -74,6 +74,7 @@ PY
 chmod 755 "$bin"/{rg,fzf,bun}
 ln -sfn bun "$bin/bunx"
 if [[ $platform == linux || $platform == linux-musl ]]; then
+    "$(dirname "$0")/install-agent-tools.sh" "$dest" aarch64 "$vendor/downloads"
     hc_version=0.1.23
     hc_archive=herdr-core-linux-aarch64.tar.gz
     archive=$vendor/downloads/herdr-core-$hc_version-linux-aarch64.tar.gz
