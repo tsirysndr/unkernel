@@ -4,6 +4,8 @@
 set -eu
 export PATH=/usr/local/bin:/usr/local/sbin:/usr/pkg/bin:/usr/pkg/sbin:/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL=C
+crush_installer=${1:-$(dirname "$0")/../../../../guest/bsd/install-crush.sh}
+test -r "$crush_installer"
 os=$(uname -s)
 tools='bash sudo curl wget unzip zstd zoxide eza ripgrep fzf gh tig tmux htop btop atuin'
 case "$os" in
@@ -50,6 +52,8 @@ for tool in $tools $uv; do
 done
 install_packages "$@"
 clean_packages
+/bin/sh "$crush_installer"
+/usr/local/bin/crush --version
 command -v bash
 command -v curl
 command -v tmux
