@@ -13,6 +13,19 @@ printf '%s\n' sandbox > /etc/hostname
 if ! grep -Eq '(^|[[:space:]])sandbox([[:space:]]|$)' /etc/hosts; then
     printf '%s\n' '127.0.1.1 sandbox' >> /etc/hosts
 fi
+prompt=/etc/profile.d/zz-unkernel-prompt.sh
+mkdir -p /etc/profile.d
+cat > "$prompt" <<'PROMPT'
+if [ -n "${BASH_VERSION:-}" ]; then
+    case $- in
+        *i*) PS1='\[\e[35m\]\u@\h\[\e[0m\]:\w\$ ' ;;
+    esac
+fi
+PROMPT
+prompt_hook='. /etc/profile.d/zz-unkernel-prompt.sh'
+if ! grep -Fqx "$prompt_hook" /root/.bashrc 2>/dev/null; then
+    printf '\n%s\n' "$prompt_hook" >> /root/.bashrc
+fi
 mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || :
 # Keep Docker on its dedicated disk with VFS and no bridge, matching the
 # Unkernel guest's storage and user-network constraints.
