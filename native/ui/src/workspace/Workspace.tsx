@@ -75,6 +75,11 @@ function capacity(bytes: number | null | undefined) {
 type Operation = "start" | "stop" | "restart";
 const selectedAtom = atom<string | null>(null);
 const pageSize = 12;
+// Keep confirmed state during a refetch or SSE reconnect while workers answer.
+function mergeChecking(rows: Guest[], previous?: Guest[]): Guest[] {
+  const known = new Map(previous?.map(row => [row.key, row]));
+  return rows.map(row => row.state === "checking" ? known.get(row.key) ?? row : row);
+}
 const listKey = ["workspace-guests", workspace];
 
 async function request(path: string, init?: RequestInit) {
@@ -248,7 +253,8 @@ export function Workspace() {
     queryKey: listKey,
     queryFn: async () => {
       await authenticate();
-      return (await request("/guests")).json();
+      const rows: Guest[] = await (await request("/guests?preview=true")).json();
+      return mergeChecking(rows, client.getQueryData<Guest[]>(listKey));
     },
   });
   const ready = guests.isSuccess;
@@ -272,7 +278,7 @@ export function Workspace() {
     function connect() {
       events = new EventSource(api + "/events");
       events.addEventListener("guests", (event: MessageEvent<string>) => {
-        client.setQueryData(listKey, JSON.parse(event.data));
+        client.setQueryData<Guest[]>(listKey, previous => mergeChecking(JSON.parse(event.data), previous));
         setLive(true);
       });
       events.onerror = () => {
@@ -752,7 +758,7 @@ export function Workspace() {
                             <button
                               disabled={
                                 action.isPending ||
-                                ["stopping", "unavailable"].includes(g.state)
+                                ["checking", "stopping", "unavailable"].includes(g.state)
                               }
                               onClick={() => change(g, "start")}
                             >
