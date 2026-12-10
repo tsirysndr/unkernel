@@ -4,6 +4,9 @@
 set -eu
 PATH=/usr/pkg/sbin:/usr/local/sbin:/usr/sbin:/usr/pkg/bin:/usr/local/bin:/usr/bin:/bin
 export PATH
+for tool in hc herdr herder; do
+    "/usr/local/bin/$tool" --version
+done
 shell=$(command -v zsh)
 case $(uname -s) in
 FreeBSD)

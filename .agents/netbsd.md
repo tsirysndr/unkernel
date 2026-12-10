@@ -10,7 +10,7 @@ NetBSD's `sys/arch/usermode` (the kernel as a hosted process) with its
 three host mechanisms replaced.
 
 State (2026-11-28): `kernel/netbsd.sh boot` boots the GENERIC kernel
-(the lowered 32-bit module) on the SDK host multi-user from a 1 GiB
+(the lowered 32-bit module) on the SDK host multi-user from a 1280 MiB
 FFSv2 disk of NetBSD 11.1's evbarm64 base and etc sets: `/etc/rc` runs
 (syslogd, securelevel 1), getty prints `login:` on the console, root
 logs in without a password (and sees neofetch, from root's `.profile`),
