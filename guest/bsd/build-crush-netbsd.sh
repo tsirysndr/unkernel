@@ -28,7 +28,11 @@ source = path.read_text()
 allocation = "\tnodes := make([]sysctlNode, olen/sz)"
 if source.count(allocation) != 1:
     raise SystemExit("unexpected x/sys CPU detection source")
-path.write_text(source.replace(allocation, "\tif olen < sz {\n\t\treturn nil, nil\n\t}\n" + allocation))
+source = source.replace(allocation, "\tif olen < sz {\n\t\treturn nil, syscall.ENOENT\n\t}\n" + allocation)
+cpuid = "\tout := aarch64SysctlCPUID{}"
+if source.count(cpuid) != 1:
+    raise SystemExit("unexpected x/sys CPU ID source")
+path.write_text(source.replace(cpuid, "\tif len(mib) == 0 {\n\t\treturn nil, syscall.ENOENT\n\t}\n" + cpuid))
 PY
 go mod edit -replace "golang.org/x/sys=$work/x-sys"
 GOOS=netbsd GOARCH=arm64 CGO_ENABLED=0 go build -trimpath \
