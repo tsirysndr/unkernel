@@ -108,9 +108,19 @@ case $- in
         command -v zoxide >/dev/null && eval "$(zoxide init bash)"
         command -v atuin >/dev/null && eval "$(atuin init bash)"
         command -v eza >/dev/null && alias ls='eza -l'
+        . /usr/local/share/unkernel-bsd-prompt.sh
         [ ! -t 1 ] || neofetch --disable packages
         ;;
 esac
 SH
+cat >/usr/local/share/unkernel-bsd-prompt.sh <<'PROMPT'
+case $- in
+    *i*) PS1='\[\e[38;2;123;110;248m\]\u@sandbox\[\e[0m\]:\w\$ ' ;;
+esac
+PROMPT
+hook='. /usr/local/share/unkernel-bsd-prompt.sh'
+if ! grep -Fqx "$hook" /root/.bashrc 2>/dev/null; then
+    printf '\n%s\n' "$hook" >> /root/.bashrc
+fi
 mkdir -p /etc/profile.d
 touch /etc/profile.d/unkernel-neofetch.sh

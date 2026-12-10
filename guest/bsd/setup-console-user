@@ -57,6 +57,7 @@ fi
 if (( $+commands[zoxide] )); then
     eval "$(zoxide init zsh)"
 fi
+PROMPT='%F{#7B6EF8}%n@sandbox%f:%~ ⇒ '
 ZSHRC
 # Validate the complete policy before replacing the installed file.
 tmp=$(mktemp "${sudoers}.XXXXXXXX")
