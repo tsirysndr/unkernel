@@ -14,7 +14,7 @@ RUN if [ "$DISTRO" = gentoo ]; then emerge-webrsync; fi
 COPY native/examples/bsdkrun/images/install-packages.sh /tmp/install-packages.sh
 RUN /bin/sh /tmp/install-packages.sh "$DISTRO" && rm /tmp/install-packages.sh /tmp/build-ca-bundle.crt
 COPY kernel/tools/env.sh /src/kernel/tools/env.sh
-COPY guest/tools/install-console-tools.sh /src/guest/tools/install-console-tools.sh
+COPY guest/tools/install-console-tools.sh guest/tools/install-agent-tools.sh /src/guest/tools/
 COPY guest/lib/console-neofetch.sh guest/lib/console-shell-tools.sh guest/lib/eza-alias.sh /src/guest/lib/
 COPY --from=trust /bin/busybox.static /src/busybox
 COPY --from=trust /usr/bin/make /lib/ld-musl-x86_64.so.1 /src/
