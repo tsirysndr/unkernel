@@ -38,7 +38,9 @@ Set `SLACKWARE_VM_ROOTFS` to reuse a local copy of that archive.
 For FreeBSD and NetBSD on Linux amd64, set `UNKERNEL_BSDKRUN_PVH_LIBS` to
 the directory holding the PVH build of libkrun. Use the bsdkrun amd64
 agent-enabled base images. Run `images/install-bsd.sh` as root inside a
-disposable guest for each OS, shut it down cleanly, then copy its disk to
+disposable guest for each OS. If you copy the provisioner out of the
+checkout, pass the path of the copied `guest/bsd/install-crush.sh` as its
+first argument. Shut the guest down cleanly, then copy its disk to
 `$UNKERNEL_BSDKRUN_ROOTS/freebsd-vm.img` or
 `$UNKERNEL_BSDKRUN_ROOTS/netbsd-vm.img`. FreeBSD includes Rex. NetBSD
 supports SSH and the dashboard terminal.
