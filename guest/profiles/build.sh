@@ -50,11 +50,7 @@ opencode)
     get opencode-2.4.4.tgz https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.4.4.tgz 442f7da51e81ce8e56a3006452e5a1dd6d9cfdf0057e094023bbc0c978c04d45
     tar -xzOf "$archive" package/bin/opencode > "$bin/opencode"
     ;;
-kiro)
-    cmd=kiro-cli
-    get kiro-3.8.2.tgz https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-aarch64-linux.tar.gz 9c7845697cb20c2024dcba38e73f330336a6d9aaad44b955da0495f7aff0c7b7
-    tar -xzOf "$archive" kirocli/bin/kiro-cli > "$bin/kiro-cli"
-    ;;
+kiro) cmd=kiro-cli ;;
 openclaw)
     get node-24.23.0.tar.xz https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-arm64.tar.xz 2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b
     mkdir "$work/node"
