@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { bsdBase } from "./bsd-base.js";
 import kernelModule from "kernel.wasm";
 import { readKwsparse } from "../core/kwsparse.ts";
 import { bundledBoot } from "../core/kernel.ts";
@@ -16,12 +17,16 @@ export async function restoreMachine(registry, owner, instance) {
 	const metadata = await res.arrayBuffer();
 	const transfer = await sha256(metadata);
 	const m = JSON.parse(new TextDecoder().decode(metadata));
-	const image = Object.hasOwn(registry.env.CATALOG, m.guest) && registry.env.CATALOG[m.guest];
+	if (m.image && (typeof m.image !== "string" || !hashPattern.test(m.image))) return bad("invalid image digest");
+	const current = Object.hasOwn(registry.env.CATALOG, m.guest) && registry.env.CATALOG[m.guest];
+	const image = bsdBase(current, m.image);
 	if (!image || m.owner !== owner || m.instance !== instance || m.cpus !== registry.cpus ||
 		m.memory !== registry.memoryMiB || typeof m.name !== "string" || !m.name.length ||
 		typeof m.network !== "boolean" || (m.network && registry.env.NETWORK !== "1") || !hashPattern.test(m.manifest) ||
 		!Number.isInteger(m.seconds) || m.seconds < 1 || m.seconds > 86400 ||
 		(m.image && m.image !== image.digest)) return bad("incompatible machine manifest");
+	if (image !== current && !(await registry.env.IMAGES.fetch("http://images/" + image.path, { method: "HEAD" })).ok)
+		return bad("required BSD base image unavailable");
 	let [row] = registry.sql.exec("SELECT * FROM machines WHERE owner=? OR instance=?", owner, instance);
 	if (!row) {
 		if (registry.full()) return bad("worker capacity reached");
@@ -59,7 +64,8 @@ export async function importDisk(box, machine) {
 	const bytes = await response.arrayBuffer();
 	if (await sha256(bytes) !== machine.manifest) return bad("disk manifest changed");
 	const disk = JSON.parse(new TextDecoder().decode(bytes));
-	const image = box.env.CATALOG[machine.guest];
+	const image = bsdBase(box.env.CATALOG[machine.guest], disk.base);
+	if (machine.image && image.digest !== machine.image) return bad("disk base differs from machine manifest");
 	if (!Number.isSafeInteger(disk.size) || disk.size < 1 || !Array.isArray(disk.chunks))
 		return bad("invalid disk geometry");
 	sql.exec("CREATE TABLE IF NOT EXISTS cold_progress (slot INTEGER PRIMARY KEY, cursor INTEGER NOT NULL)");

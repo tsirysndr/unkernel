@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { savedBsdBase } from "./bsd-base.js";
 import kernelModule from "kernel.wasm";
 import { herdrSocket } from "./herdr.js";
 import { startHerdrTui } from "./herdr-tui.js";
@@ -29,7 +30,7 @@ export class Sandbox {
 	}
 	async start() {
 		const spec = await this.ctx.storage.get("spec");
-		const image = this.env.CATALOG[spec.guest ?? "alpine"];
+		const image = savedBsdBase(this.env.CATALOG[spec.guest ?? "alpine"], this.ctx.storage.sql);
 		if (!image) throw new Error("guest root image is unavailable");
 		this.system = image.system;
 		const restore = readCheckpoint(this.ctx.storage.sql);
