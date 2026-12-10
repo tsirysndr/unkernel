@@ -211,6 +211,9 @@ async fn accounts(b: &Backend, fp: &str) -> Api<Vec<(String, String)>> {
         .bind(b.quota["guest"].as_str().unwrap_or("alpine")).bind(fp).fetch_all(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)
 }
 pub(super) async fn usage(b: App, key: String) -> Api<Value> {
+    read_usage(b, key, Duration::from_secs(60)).await
+}
+async fn read_usage(b: App, key: String, timeout: Duration) -> Api<Value> {
     tokio::task::spawn_blocking(move || {
         let url = b
             .api
@@ -219,6 +222,7 @@ pub(super) async fn usage(b: App, key: String) -> Api<Value> {
         let mut r = b
             .http
             .get(url.as_str())
+            .config().timeout_global(Some(timeout)).build()
             .header("Authorization", format!("Bearer {}", b.token))
             .call()
             .map_err(|_| Code::BAD_GATEWAY)?;
@@ -242,32 +246,46 @@ async fn worker_for(b: &App, key: &str, os: &str) -> Api<App> {
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?
         .ok_or(Code::NOT_FOUND)
 }
+struct Placement {
+    key: String,
+    os: String,
+    name: Option<String>,
+    login: Option<String>,
+}
+
+impl Placement {
+    fn summary(&self, usage: &Value) -> Value {
+        sandbox_summary(&self.key, &self.os, usage, self.name.as_deref(), self.login.as_deref())
+    }
+
+    async fn resolve(&self, b: &App) -> Option<Value> {
+        let usage = match worker_for(b, &self.key, &self.os).await {
+            Ok(worker) => read_usage(worker, self.key.clone(), Duration::from_secs(5)).await,
+            Err(error) => Err(error),
+        };
+        match usage {
+            Ok(v) if v["state"].is_string() => Some(self.summary(&v)),
+            Ok(_) | Err(Code::NOT_FOUND) => None,
+            Err(_) => Some(self.summary(&json!({"state":"unavailable"}))),
+        }
+    }
+}
+
+async fn placements(b: &App, fp: &str) -> Api<Vec<Placement>> {
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT p.fingerprint,coalesce(g.guest,?),s.name,l.login FROM ssh_placements p
+         LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint
+         LEFT JOIN ssh_sdk_sandboxes s ON s.owner=p.fingerprint AND s.fingerprint=?
+         LEFT JOIN ssh_branch_logins l ON l.owner=g.owner
+         WHERE coalesce(g.fingerprint,p.fingerprint)=? ORDER BY 2,p.fingerprint")
+        .bind(b.quota["guest"].as_str().unwrap_or("alpine")).bind(fp).bind(fp)
+        .fetch_all(db(b)?).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    Ok(rows.into_iter().map(|(key, os, name, login)| Placement { key, os, name, login }).collect())
+}
 async fn inventory(b: &App, fp: &str) -> Api<Vec<Value>> {
-    let names: std::collections::HashMap<String,String> = sqlx::query_as("SELECT owner,name FROM ssh_sdk_sandboxes WHERE fingerprint=?")
-        .bind(fp).fetch_all(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.into_iter().collect();
-    let names = &names;
-    let aliases: std::collections::HashMap<String,String> = sqlx::query_as("SELECT l.owner,l.login FROM ssh_branch_logins l JOIN ssh_guest_owners g USING(owner) WHERE g.fingerprint=?")
-        .bind(fp).fetch_all(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.into_iter().collect();
-    let aliases = &aliases;
-    let entries = accounts(b, fp).await?;
-    Ok(stream::iter(entries)
-        .map(|(key, os)| async move {
-            let usage = match worker_for(b, &key, &os).await {
-                Ok(worker) => match usage(worker, key.clone()).await {
-                    Ok(v) => Some(v),
-                    Err(Code::NOT_FOUND) => None,
-                    Err(_) => Some(json!({"state":"unavailable"})),
-                },
-                _ => Some(json!({"state":"unavailable"})),
-            };
-            let usage = usage?;
-            usage["state"].as_str()?;
-            Some(sandbox_summary(&key, &os, &usage, names.get(&key).map(String::as_str), aliases.get(&key).map(String::as_str)))
-        })
-        .buffered(6)
-        .filter_map(|v| async move { v })
-        .collect()
-        .await)
+    let entries = placements(b, fp).await?;
+    Ok(stream::iter(entries).map(|entry| async move { entry.resolve(b).await }).buffered(12)
+        .filter_map(|row| async move {row}).collect().await)
 }
 fn sandbox_summary(key: &str, os: &str, usage: &Value, name: Option<&str>, login: Option<&str>) -> Value {
     json!({
@@ -303,37 +321,63 @@ async fn activity(
     Ok(([("cache-control", "no-store")], Json(rows)).into_response())
 }
 
-async fn list(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api<Response> {
-    let (fp, _) = owner(&b, &id, &h).await?;
-    Ok((
-        [("cache-control", "no-store")],
-        Json(inventory(&b, &fp).await?),
-    )
-        .into_response())
+#[derive(Default, Deserialize)]
+struct ListOptions {
+    #[serde(default)]
+    preview: bool,
 }
+async fn list(State(b): State<App>, Path(id): Path<String>, h: HeaderMap, Query(options): Query<ListOptions>) -> Api<Response> {
+    let (fp, _) = owner(&b, &id, &h).await?;
+    let rows = if options.preview {
+        placements(&b, &fp).await?.iter().map(|p| p.summary(&json!({"state":"checking"}))).collect()
+    } else {
+        inventory(&b, &fp).await?
+    };
+    Ok(( [("cache-control", "no-store")], Json(rows)).into_response())
+}
+
 async fn events(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api<Response> {
     let (fp, ttl) = owner(&b, &id, &h).await?;
-    let until = tokio::time::Instant::now() + Duration::from_secs(ttl);
-    let output = stream::unfold((b, fp, None), move |(b, fp, previous)| async move {
-        let mut previous: Option<Vec<Value>> = previous;
-        loop {
-            if previous.is_some() {
+    let (updates, rx) = tokio::sync::watch::channel(None);
+    tokio::spawn(async move {
+        let poll = async {
+            let mut previous = std::collections::HashMap::<String, Option<Value>>::new();
+            loop {
+                let Ok(entries) = placements(&b, &fp).await else { return };
+                let mut rows: Vec<Option<Value>> = entries.iter().map(|entry| {
+                    previous.remove(&entry.key).unwrap_or_else(|| Some(entry.summary(&json!({"state":"checking"}))))
+                }).collect();
+                let publish = |rows: &[Option<Value>]| {
+                    let next = Some(rows.iter().flatten().cloned().collect::<Vec<_>>());
+                    updates.send_if_modified(|last| {
+                        if *last == next { return false; }
+                        *last = next;
+                        true
+                    });
+                };
+                publish(&rows);
+                let keys: Vec<_> = entries.iter().map(|entry| entry.key.clone()).collect();
+                {
+                    let mut completed = stream::iter(entries.into_iter().enumerate())
+                        .map(|(index, entry)| { let b = &b; async move { (index, entry.resolve(b).await) } })
+                        .buffer_unordered(24).ready_chunks(24);
+                    while let Some(batch) = completed.next().await {
+                        for (index, row) in batch { rows[index] = row; }
+                        publish(&rows);
+                    }
+                }
+                previous = keys.into_iter().zip(rows).collect();
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
-            let next = tokio::time::timeout_at(until, inventory(&b, &fp))
-                .await
-                .ok()?
-                .ok()?;
-            if previous.as_ref() != Some(&next) {
-                let event = Event::default().event("guests").json_data(&next).ok()?;
-                previous = Some(next);
-                return Some((Ok::<_, Infallible>(event), (b, fp, previous)));
-            }
-        }
+        };
+        tokio::select! { _ = updates.closed() => {}, _ = tokio::time::timeout(Duration::from_secs(ttl), poll) => {} }
     });
-    Ok(Sse::new(output)
-        .keep_alive(KeepAlive::default())
-        .into_response())
+    let output = stream::unfold(rx, |mut rx| async move {
+        rx.changed().await.ok()?;
+        let event = Event::default().event("guests").json_data(rx.borrow_and_update().as_ref()?).ok()?;
+        Some((Ok::<_, Infallible>(event), rx))
+    });
+    Ok(Sse::new(output).keep_alive(KeepAlive::default()).into_response())
 }
 async fn machine(b: &App, fp: &str, key: &str) -> Api<(App, Value)> {
     let (_, os) = accounts(b, fp)
