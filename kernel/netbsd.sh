@@ -284,6 +284,7 @@ CONF
 	mkdir -p "$stage/usr/pkg/etc/pkgin"
 	echo "$PKGIN_URL" > "$stage/usr/pkg/etc/pkgin/repositories.conf"
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
+	"$root/guest/bsd/install-herder.sh" "$stage" netbsd
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	cat >> "$stage/root/.profile" <<'PROFILE'
@@ -321,7 +322,7 @@ make_disk() {
 	# density: an inode per 8 KiB (makefs otherwise makes just enough inodes
 	# for the staged files, and pkgin's installs then fail with "no inodes
 	# free").
-	"$tools/bin/nbmakefs" -t ffs -B le -o version=2,density=8192 -s 1g -N "$stage/etc" \
+	"$tools/bin/nbmakefs" -t ffs -B le -o version=2,density=8192 -s 1280m -N "$stage/etc" \
 		-F "$out/image.spec" "$out/netbsd.img" "$stage"
 	ls -l "$out/netbsd.img"
 }

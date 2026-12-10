@@ -284,6 +284,7 @@ RC
 		    > "$stage/usr/local/share/licenses/uv/$license"
 	done
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
+	"$root/guest/bsd/install-herder.sh" "$stage" openbsd
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	cat >> "$stage/root/.profile" <<'PROFILE'
