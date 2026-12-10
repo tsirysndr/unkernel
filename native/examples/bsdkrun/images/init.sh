@@ -8,6 +8,11 @@ if [ -L /nix/var/nix/profiles/system ]; then
     ln -s /nix/var/nix/profiles/system /run/current-system
     export PATH=/usr/local/bin:/run/current-system/sw/bin:$PATH
 fi
+hostname sandbox
+printf '%s\n' sandbox > /etc/hostname
+if ! grep -Eq '(^|[[:space:]])sandbox([[:space:]]|$)' /etc/hosts; then
+    printf '%s\n' '127.0.1.1 sandbox' >> /etc/hosts
+fi
 mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || :
 # Keep Docker on its dedicated disk with VFS and no bridge, matching the
 # Unkernel guest's storage and user-network constraints.
