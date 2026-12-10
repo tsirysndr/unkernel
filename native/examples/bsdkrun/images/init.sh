@@ -18,7 +18,7 @@ mkdir -p /etc/profile.d
 cat > "$prompt" <<'PROMPT'
 if [ -n "${BASH_VERSION:-}" ]; then
     case $- in
-        *i*) PS1='\[\e[35m\]\u@\h\[\e[0m\]:\w\$ ' ;;
+        *i*) PS1='\[\e[38;2;123;110;248m\]\u@\h\[\e[0m\]:\w\$ ' ;;
     esac
 fi
 PROMPT
