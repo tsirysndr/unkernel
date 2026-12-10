@@ -133,7 +133,8 @@ export class Sandbox {
 			await this.ctx.storage.put("lease", lease);
 		}
 		if (lease.deadline <= now) return Response.json({ error: "daily running time exhausted" }, { status: 429 });
-		await this.ctx.storage.setAlarm(Math.min(lease.deadline, (day + 1) * 86400000));
+		const expires = Math.min(lease.deadline, (day + 1) * 86400000);
+		await this.scheduleAlarm(expires);
 		if (this.error) {
 			this.starting = undefined;
 			this.error = undefined;
@@ -142,13 +143,26 @@ export class Sandbox {
 			this.run = now;
 		}
 		await (this.starting ??= this.start().catch(error => { this.error = String(error); throw error; }));
+		if (this.system === "freebsd") await this.scheduleAlarm(Math.min(expires, now + 30000));
 		return Response.json({ started: true });
+	}
+	async scheduleAlarm(deadline) {
+		const pending = await this.ctx.storage.getAlarm();
+		if (pending === null || pending > deadline) await this.ctx.storage.setAlarm(deadline);
 	}
 	async alarm() {
 		const lease = await this.ctx.storage.get("lease");
 		if (!lease || !this.kernel || this.error) return;
 		if (Math.floor(Date.now() / 86400000) > lease.day) {
 			await this.claim(lease.seconds);
+			return;
+		}
+		const now = Date.now();
+		if (now < lease.deadline) {
+			const expires = Math.min(lease.deadline, (lease.day + 1) * 86400000);
+			const writeback = this.system === "freebsd";
+			await this.ctx.storage.setAlarm(writeback ? Math.min(expires, now + 30000) : expires);
+			if (writeback) await this.rootDisk.flush();
 			return;
 		}
 		await syncGuest(this).catch(() => false);
