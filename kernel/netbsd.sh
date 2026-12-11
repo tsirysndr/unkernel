@@ -287,6 +287,7 @@ CONF
 	"$root/guest/bsd/install-herder.sh" "$stage" netbsd
 	"$root/guest/bsd/install-crush.sh" "$stage" netbsd arm64
 	"$root/guest/bsd/build-crush-netbsd.sh" "$stage/usr/local/bin/crush"
+	"$root/guest/bsd/install-pi.sh" "$stage" netbsd
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	cat >> "$stage/root/.profile" <<'PROFILE'
@@ -302,6 +303,8 @@ df -hi /
 pkg_add pkgin
 pkgin -y update
 pkgin -y install "$@"
+pkgin -y clean
+/usr/local/bin/pi --version
 /usr/local/bin/uv --version
 /usr/local/bin/uvx --version
 /bin/sh /usr/libexec/setup-console-user
@@ -323,8 +326,8 @@ make_disk() {
 	rm -f "$out/netbsd.img"
 	# density: an inode per 8 KiB (makefs otherwise makes just enough inodes
 	# for the staged files, and pkgin's installs then fail with "no inodes
-	# free").
-	"$tools/bin/nbmakefs" -t ffs -B le -o version=2,density=8192 -s 1280m -N "$stage/etc" \
+	# free"). Allow room for Pi, Node.js and the package downloads.
+	"$tools/bin/nbmakefs" -t ffs -B le -o version=2,density=8192 -s 1536m -N "$stage/etc" \
 		-F "$out/image.spec" "$out/netbsd.img" "$stage"
 	ls -l "$out/netbsd.img"
 }
@@ -337,7 +340,7 @@ IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
 	local limit=$1 status=0
 	shift
-	local packages="sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux $IMAGE_PKGS"
+	local packages="sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux nodejs $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing pkgin with pkg_add, then $packages with pkgin, in a boot of netbsd.img ($log)"
 	(cd "$root" && python3 kernel/tools/bsd-pkg-watch.py "$log" 300 "$limit" \

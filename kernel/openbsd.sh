@@ -291,6 +291,7 @@ RC
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
 	"$root/guest/bsd/install-herder.sh" "$stage" openbsd
 	"$root/guest/bsd/install-crush.sh" "$stage" openbsd arm64
+	"$root/guest/bsd/install-pi.sh" "$stage" openbsd
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	python3 -I "$root/kernel/tools/openbsd-spec.py" "$stage" \
@@ -303,14 +304,14 @@ RC
 # Install the unflavored sudo package and optional IMAGE_PKGS in the guest.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="sudo-- atuin eza ripgrep fzf zsh git github-cli tig $IMAGE_PKGS"
+	local packages="sudo-- atuin eza ripgrep fzf zsh git github-cli tig node $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing $packages with pkg_add in a boot of openbsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \
 		$(kernel_args) --initrd none --disk "$out/openbsd.img" \
 		--distro none --mem "$MEM" \
 		--timeout 1500 --input "root
-PKG_PATH=https://cdn.openbsd.org/pub/OpenBSD/8.0/packages/aarch64 pkg_add -I $packages && /usr/local/bin/uv --version && /usr/local/bin/uvx --help >/dev/null && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; halt -p
+PKG_PATH=https://cdn.openbsd.org/pub/OpenBSD/8.0/packages/aarch64 pkg_add -I $packages && /usr/local/bin/pi --version && /usr/local/bin/uv --version && /usr/local/bin/uvx --help >/dev/null && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; halt -p
 " --input-delay 120 < /dev/null > "$log" 2>&1) || true
 	# The marker is quoted in the typed (echoed) command, whole in the output.
 	grep -q '^KW-PKGS-OK' "$log" || { echo "image: configuring the default console user or installing $packages failed (see $log)" >&2; exit 1; }

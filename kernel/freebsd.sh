@@ -211,6 +211,7 @@ FSTAB
 	printf '%s\n' "alias neofetch=/usr/libexec/kw-neofetch" >> "$stage/root/.profile"
 	"$root/guest/bsd/install-herder.sh" "$stage" freebsd
 	"$root/guest/bsd/install-crush.sh" "$stage" freebsd arm64
+	"$root/guest/bsd/install-pi.sh" "$stage" freebsd
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	# (sed -i differs between BSD and GNU sed: a new file instead.)
@@ -264,10 +265,11 @@ IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
 	local limit=$1 status=0
 	shift
-	local packages="sudo atuin eza ripgrep fzf zoxide zsh git gh tig tmux perl5 uv $IMAGE_PKGS"
+	local packages="sudo atuin eza ripgrep fzf zoxide zsh git gh tig tmux perl5 uv node24 $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	# The default tools all live in ports. Custom package lists may also
 	# select modules from the separate kmods repository.
+	# Use fast compression when pkg rebuilds its file index in the guest.
 	local repo=
 	case "$IMAGE_PKGS" in neofetch|"") repo="-r FreeBSD-ports" ;; esac
 	echo "image: installing $packages with pkg in a boot of freebsd.img ($log)"
@@ -276,7 +278,7 @@ install_pkgs() {
 		$(kernel_args) --initrd none --disk "$out/freebsd.img" \
 		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" --distro none --mem 1024 \
 		--timeout "$limit" --input "root
-{10}df -hi /; pkg install -y $repo $packages && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
+{10}df -hi /; env COMPRESSION_LEVEL=3 pkg install -y $repo $packages && /usr/local/bin/pi --version && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
 " --input-delay 120) || status=$?
 	case "$status" in 0|1) ;; *) return "$status" ;; esac
 	# The marker is quoted in the typed (echoed) command, whole in the output.
