@@ -1,0 +1,15 @@
+{
+  "name": "unkernel-cloudflare-sandbox",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "deploy": "for env in basic standard-1 standard-2; do wrangler deploy --env $env || exit 1; done"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  },
+  "dependencies": {
+    "@cloudflare/sandbox": "1.0.3"
+  }
+}
