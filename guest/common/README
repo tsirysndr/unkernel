@@ -19,7 +19,7 @@ Things to try
   htop              Or just type the command: if it is missing, the
                     package that provides it is installed for you
                     (@AUTO@=0 turns that off).
-  amp, agy, opencode, codex, claude, devin, fx, uv
+  amp, agy, opencode, codex, claude, devin, pi, fx, uv
                     Preinstalled command-line tools.
   node              Installed into ~/.local/bin the first time you run it.
 @if debian
