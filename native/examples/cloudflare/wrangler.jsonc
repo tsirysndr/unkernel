@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tsiry Sandratraina
+// One Worker per Cloudflare instance type, named after it: deploy each with
+// --env basic, --env standard-1 or --env standard-2 (README.md). All three
+// run the image built from image/Dockerfile, pinned by digest.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "unkernel-sandbox",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-11",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": true,
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "Registry",
+        "Sandbox"
+      ]
+    }
+  ],
+  "env": {
+    "basic": {
+      "name": "unkernel-sandbox-basic",
+      "vars": {
+        "INSTANCE": "basic",
+        "SLOTS": "20"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "REGISTRY",
+            "class_name": "Registry"
+          },
+          {
+            "name": "SANDBOX",
+            "class_name": "Sandbox"
+          }
+        ]
+      },
+      "containers": [
+        {
+          "class_name": "Sandbox",
+          "scheduling_policy": "durable_object",
+          "images": {
+            "sandbox": {
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-basic-sandbox-sandbox@sha256:a6ed3a88a6f579ca913a290247da9b9e3678b056c4e055cb3673c40e86a0fb9a"
+            }
+          }
+        }
+      ],
+      "observability": {
+        "enabled": true
+      },
+      "r2_buckets": [
+        {
+          "binding": "BACKUPS",
+          "bucket_name": "unkernel-sandbox-homes"
+        }
+      ]
+    },
+    "standard-1": {
+      "name": "unkernel-sandbox-standard-1",
+      "vars": {
+        "INSTANCE": "standard-1",
+        "SLOTS": "10"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "REGISTRY",
+            "class_name": "Registry"
+          },
+          {
+            "name": "SANDBOX",
+            "class_name": "Sandbox"
+          }
+        ]
+      },
+      "containers": [
+        {
+          "class_name": "Sandbox",
+          "scheduling_policy": "durable_object",
+          "images": {
+            "sandbox": {
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-basic-sandbox-sandbox@sha256:a6ed3a88a6f579ca913a290247da9b9e3678b056c4e055cb3673c40e86a0fb9a"
+            }
+          }
+        }
+      ],
+      "observability": {
+        "enabled": true
+      },
+      "r2_buckets": [
+        {
+          "binding": "BACKUPS",
+          "bucket_name": "unkernel-sandbox-homes"
+        }
+      ]
+    },
+    "standard-2": {
+      "name": "unkernel-sandbox-standard-2",
+      "vars": {
+        "INSTANCE": "standard-2",
+        "SLOTS": "10"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "REGISTRY",
+            "class_name": "Registry"
+          },
+          {
+            "name": "SANDBOX",
+            "class_name": "Sandbox"
+          }
+        ]
+      },
+      "containers": [
+        {
+          "class_name": "Sandbox",
+          "scheduling_policy": "durable_object",
+          "images": {
+            "sandbox": {
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-basic-sandbox-sandbox@sha256:a6ed3a88a6f579ca913a290247da9b9e3678b056c4e055cb3673c40e86a0fb9a"
+            }
+          }
+        }
+      ],
+      "observability": {
+        "enabled": true
+      },
+      "r2_buckets": [
+        {
+          "binding": "BACKUPS",
+          "bucket_name": "unkernel-sandbox-homes"
+        }
+      ]
+    }
+  }
+}
