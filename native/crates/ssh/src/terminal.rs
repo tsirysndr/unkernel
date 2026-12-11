@@ -387,7 +387,7 @@ pub(super) async fn claim_guest(
         Ok(id) => id,
         Err(e)
             if backend.branch_target.is_none() && backend.node_id.is_some()
-                && !router.is_bsdkrun_profile()
+                && !router.is_pinned_profile()
                 && matches!(
                     e.to_string().as_str(),
                     "resource limit reached: vCPUs"

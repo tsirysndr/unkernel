@@ -171,7 +171,7 @@ pub async fn serve(o: Options) -> Result<()> {
     for guest in config::Guest::value_variants() {
         let value = guest.to_possible_value().expect("guest has a CLI name");
         let name = value.get_name();
-        if name.ends_with("-vm") && !backend.guest_workers.contains_key(name) {
+        if config::pinned_profile(name) && !backend.guest_workers.contains_key(name) {
             continue;
         }
         let mut profile = (*backend).clone();
@@ -191,6 +191,14 @@ pub async fn serve(o: Options) -> Result<()> {
             profile.quota["cpus"] = serde_json::json!(1);
         }
         profile.quota["memory_mib"] = serde_json::json!(memory(name));
+        if let Some((_, mib)) = config::CONTAINER_PROFILES.iter().find(|(profile, _)| *profile == name) {
+            // The instance type fixes the container's size.
+            profile.quota["network"] = serde_json::json!(true);
+            profile.quota["memory_mib"] = serde_json::json!(mib);
+            profile.welcome_message = Some(format!(
+                "Welcome to Unkernel Sandbox. This is a Debian trixie container on a Cloudflare {name} instance."
+            ));
+        }
         profiles.insert(name.to_owned(), Arc::new(profile));
     }
     if let Some(addr) = o.admin_listen {
@@ -604,7 +612,7 @@ impl server::Handler for Client {
         username: &str,
         key: server::VerifiedPublicKey<'_>,
     ) -> Result<server::Auth> {
-        if username.ends_with("-vm") && self.backend.quota["guest"] != username
+        if config::pinned_profile(username) && self.backend.quota["guest"] != username
             && !self.username_profiles.as_ref().is_some_and(|profiles| profiles.contains_key(username)) {
             return Ok(server::Auth::reject());
         }
