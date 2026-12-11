@@ -302,6 +302,9 @@ df -hi /
 /usr/local/bin/perl -Mstrict -MPOSIX -MTime::HiRes -e 'print "Perl runtime ready\n"'
 pkg_add pkgin
 pkgin -y update
+# Use synchronous writes during provisioning to avoid asynchronous pager
+# writeback under the load of extracting the package set.
+mount -u -o sync /
 pkgin -y install "$@"
 pkgin -y clean
 /usr/local/bin/pi --version
@@ -346,7 +349,7 @@ install_pkgs() {
 	(cd "$root" && python3 kernel/tools/bsd-pkg-watch.py "$log" 300 "$limit" \
 		node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts "$@" \
 		$(kernel_args) --initrd none --disk "$out/netbsd.img" \
-		--append "root=ld0a" --distro none --mem 512 \
+		--append "root=ld0a" --distro none --mem 1024 \
 		--timeout "$limit" --input "root
 /bin/sh /usr/libexec/provision-image $packages && echo KW-PKGS-\"OK\"; shutdown -p now
 " --input-delay 90) || status=$?
