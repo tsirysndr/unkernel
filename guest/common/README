@@ -19,10 +19,9 @@ Things to try
   htop              Or just type the command: if it is missing, the
                     package that provides it is installed for you
                     (@AUTO@=0 turns that off).
-  claude, opencode, fx, node, uv
-                    Installed into ~/.local/bin the first time you run
-                    one (claude and opencode are 250-360 MB, so they
-                    need the data disk or plenty of memory).
+  amp, agy, opencode, codex, claude, fx, uv
+                    Preinstalled command-line tools.
+  node              Installed into ~/.local/bin the first time you run it.
 @if debian
   docker run --rm -it alpine
                     Docker starts automatically at boot. Containers use the guest's network.

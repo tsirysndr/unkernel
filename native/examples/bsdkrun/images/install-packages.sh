@@ -6,7 +6,7 @@ distro=$1
 common='bash sudo ca-certificates curl wget unzip xz-utils zstd git tig perl tmux fzf ripgrep iproute2 net-tools less file btop htop'
 case "$distro" in
     alpine)
-        apk add --no-cache bash sudo ca-certificates curl wget unzip xz zstd git tig perl tmux fzf ripgrep iproute2 net-tools less file btop htop docker iptables iputils procps vim util-linux gcompat doas python3
+        apk add --no-cache bash sudo ca-certificates curl wget unzip xz zstd git tig perl tmux fzf ripgrep iproute2 net-tools less file btop htop docker iptables iputils procps vim util-linux gcompat doas python3 binutils libstdc++
         ;;
     arch)
         pacman -Syu --noconfirm --needed bash sudo ca-certificates curl wget unzip xz zstd \
