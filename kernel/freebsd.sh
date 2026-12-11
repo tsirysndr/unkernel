@@ -256,7 +256,7 @@ PY
 make_disk() {
 	rm -f "$out/freebsd.img"
 	"$MAKEFS" -t ffs -B le -o version=1,bsize=4096,fsize=4096,density=16384 \
-		-s 2g -F "$out/image.spec" "$out/freebsd.img" "$stage"
+		-s 2560m -F "$out/image.spec" "$out/freebsd.img" "$stage"
 	ls -l "$out/freebsd.img"
 }
 
@@ -278,7 +278,7 @@ install_pkgs() {
 		$(kernel_args) --initrd none --disk "$out/freebsd.img" \
 		--append "vfs.root.mountfrom=ufs:/dev/kwblk0" --distro none --mem 1024 \
 		--timeout "$limit" --input "root
-{10}df -hi /; env COMPRESSION_LEVEL=3 pkg install -y $repo $packages && /usr/local/bin/pi --version && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
+{10}df -hi /; env COMPRESSION_LEVEL=3 pkg install -y $repo $packages && pkg clean -ay && /usr/local/bin/pi --version && /bin/sh /usr/libexec/setup-console-user && rm /usr/libexec/setup-console-user && echo KW-PKGS-\"OK\"; shutdown -p now
 " --input-delay 120) || status=$?
 	case "$status" in 0|1) ;; *) return "$status" ;; esac
 	# The marker is quoted in the typed (echoed) command, whole in the output.
