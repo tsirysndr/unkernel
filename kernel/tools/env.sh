@@ -89,7 +89,7 @@ fetch_verified() {
 		return 0
 	fi
 	mkdir -p "$(dirname "$file")"
-	curl -fL --retry 3 -o "$file.part" "$url"
+	curl -fL --retry 3 --retry-all-errors -o "$file.part" "$url"
 	local got
 	got="$(sha256_of "$file.part")"
 	if [ "$got" != "$sum" ]; then
