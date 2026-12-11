@@ -14,6 +14,7 @@ agy_release=1.5.28-5974023193100288
 opencode_version=2.5.1
 codex_version=0.174.0
 claude_version=2.1.332
+devin_version=3000.17.16
 glibc_version=2.41-12+deb13u5
 libgcc_version=14.2.0-19
 
@@ -31,6 +32,7 @@ case "$arch" in
         codex_sum=0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f
         claude_sum=b76015ad1663566187a721e5641f6190722c0d2f95bfc35ff42ef4781fae0fa3
         claude_musl_sum=03aecafd85b1f8668bb50bbb18ca5745e68b83c7ba38064dd2acce5d6e0afa5f
+        devin_sum=1e79ca5f3ecb7d122c701d26d5dfd61fa43d1d5e831e83c6726c5e2a0f997cde
         glibc_sum=0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5
         libgcc_sum=1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851
         gcc_base_sum=34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594 ;;
@@ -47,6 +49,7 @@ case "$arch" in
         codex_sum=f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1
         claude_sum=e9f53728e093fb9bea7e9c75094b6cfd7e6a82ee3791efbbf22238d6695f6220
         claude_musl_sum=d8af975627cf41dea803f68aa04890949cb622d197a5306566489f72ee757553
+        devin_sum=5cba0c2d804949ef864fc6933efd61fddfd0b413fbc4d66e8c9a966895f6b9f1
         glibc_sum=b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf
         libgcc_sum=3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150
         gcc_base_sum=5b6825de4263824b78c4c51f6476414f3b4e89c2ab63e81dc8b9b5501e867cf6 ;;
@@ -144,3 +147,12 @@ get "claude-$claude_version-$upstream$suffix.zst" \
     "https://downloads.claude.ai/claude-code-releases/$claude_version/linux-$upstream$suffix/claude.zst" "$claude_sum"
 zstd -dcq "$archive" >"$temp/tool"
 put claude
+
+asset=devin-$devin_version-$arch-unknown-linux.tar.gz
+get "$asset" "https://static.devin.ai/cli/$devin_version/$asset" "$devin_sum"
+# Keep the upstream layout so the static executable can find its helper and docs.
+mkdir -p "$temp/devin" "$dest/usr/local/libexec" "$dest/usr/local/share/devin"
+tar -xzf "$archive" -C "$temp/devin" bin/devin libexec/devin-telemetry share/devin/
+install -m 755 "$temp/devin/bin/devin" "$bin/devin"
+install -m 755 "$temp/devin/libexec/devin-telemetry" "$dest/usr/local/libexec/devin-telemetry"
+cp -R "$temp/devin/share/devin/." "$dest/usr/local/share/devin/"
