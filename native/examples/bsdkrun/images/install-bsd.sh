@@ -5,7 +5,9 @@ set -eu
 export PATH=/usr/local/bin:/usr/local/sbin:/usr/pkg/bin:/usr/pkg/sbin:/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL=C
 crush_installer=${1:-$(dirname "$0")/../../../../guest/bsd/install-crush.sh}
+pi_installer=${2:-$(dirname "$crush_installer")/install-pi.sh}
 test -r "$crush_installer"
+test -r "$pi_installer"
 os=$(uname -s)
 tools='bash sudo curl wget unzip zstd zoxide eza ripgrep fzf gh tig tmux htop btop atuin'
 case "$os" in
@@ -15,6 +17,7 @@ case "$os" in
         pkg update -r FreeBSD-ports
         available=$(pkg rquery -r FreeBSD-ports '%n')
         tools="$tools git perl5"
+        pi_packages='node24 npm-node24'
         install_packages() { pkg install -y -U -r FreeBSD-ports "$@"; }
         clean_packages() { pkg clean -ay; }
         ;;
@@ -35,6 +38,7 @@ case "$os" in
         pkgin -y update
         available=$(pkgin avail | awk '{n=$1; sub(/-[0-9][^-]*$/, "", n); print n}')
         tools="$tools git-base perl"
+        pi_packages=nodejs
         install_packages() { pkgin -y install "$@"; }
         clean_packages() { pkgin -y clean; }
         ;;
@@ -50,10 +54,13 @@ for tool in $tools $uv; do
         echo "No $tool package for $os"
     fi
 done
-install_packages "$@"
+# Pi is part of the base image, so a missing runtime must fail the build.
+install_packages "$@" $pi_packages
 clean_packages
 /bin/sh "$crush_installer"
 /usr/local/bin/crush --version
+/bin/sh "$pi_installer"
+/usr/local/bin/pi --version
 command -v bash
 command -v curl
 command -v tmux
