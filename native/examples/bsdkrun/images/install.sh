@@ -4,6 +4,9 @@
 set -eu
 distro=$1
 /src/guest/tools/install-agent-tools.sh / x86_64
+agents_platform=glibc
+if [ "$distro" = alpine ]; then agents_platform=musl; fi
+/src/guest/tools/install-coding-agents.sh / x86_64 "$agents_platform" /var/cache/unkernel-coding-agents
 
 bin=/usr/local/bin
 mkdir -p "$bin" /etc/profile.d /usr/local/libexec /usr/local/share

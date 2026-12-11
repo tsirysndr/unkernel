@@ -16,21 +16,20 @@ cleanup() {
 trap cleanup EXIT
 (
     cd "$repo"
-    cp --parents kernel/tools/env.sh guest/tools/install-console-tools.sh guest/tools/install-agent-tools.sh \
+    cp --parents kernel/tools/env.sh guest/tools/install-console-tools.sh guest/tools/install-agent-tools.sh guest/tools/install-coding-agents.sh \
         guest/lib/{console-neofetch,console-shell-tools,eza-alias}.sh \
-        native/examples/bsdkrun/images/{Dockerfile,install.sh,install-packages.sh,install-assistant.sh,init.sh} "$context"
+        native/examples/bsdkrun/images/{Dockerfile,install.sh,install-packages.sh,init.sh} "$context"
 )
 for profile do
     case "$profile" in
-        alpine-vm) base=alpine:3.23; distro=alpine; assistant= ;;
-        debian-vm) base=debian:trixie-slim; distro=debian; assistant= ;;
-        ubuntu-vm) base=ubuntu:24.04; distro=ubuntu; assistant= ;;
-        arch-vm) base=archlinux:base; distro=arch; assistant= ;;
-        fedora-vm) base=fedora:44; distro=fedora; assistant= ;;
-        opensuse-vm) base=registry.opensuse.org/opensuse/tumbleweed:latest; distro=opensuse; assistant= ;;
-        gentoo-vm) base=gentoo/stage3:amd64-openrc; distro=gentoo; assistant= ;;
-        slackware-vm) base=slackware-rootfs; distro=slackware; assistant= ;;
-        claude-vm|codex-vm) base=debian:trixie-slim; distro=debian; assistant=${profile%-vm} ;;
+        alpine-vm) base=alpine:3.23; distro=alpine ;;
+        debian-vm|claude-vm|codex-vm) base=debian:trixie-slim; distro=debian ;;
+        ubuntu-vm) base=ubuntu:24.04; distro=ubuntu ;;
+        arch-vm) base=archlinux:base; distro=arch ;;
+        fedora-vm) base=fedora:44; distro=fedora ;;
+        opensuse-vm) base=registry.opensuse.org/opensuse/tumbleweed:latest; distro=opensuse ;;
+        gentoo-vm) base=gentoo/stage3:amd64-openrc; distro=gentoo ;;
+        slackware-vm) base=slackware-rootfs; distro=slackware ;;
         *) echo "Unknown VM profile $profile" >&2; exit 2 ;;
     esac
     exec {profile_lock}>"$output/.$profile.lock"
@@ -51,7 +50,7 @@ for profile do
         printf '%s  %s\n' 2dd48da1e740c0ffa479791beee37aaaa2b6c465edbb3ce44dcc24c92a9554ff "$archive" | sha256sum -c -
     fi
     docker build --platform linux/amd64 -t "unkernel-local-vm:$profile" \
-        --build-arg "BASE=$base" --build-arg "DISTRO=$distro" --build-arg "ASSISTANT=$assistant" \
+        --build-arg "BASE=$base" --build-arg "DISTRO=$distro" \
         -f "$context/native/examples/bsdkrun/images/Dockerfile" "$context"
     stage=$(mktemp -d "$output/.$profile.XXXXXXXX")
     container=$(docker create "unkernel-local-vm:$profile" /bin/true)

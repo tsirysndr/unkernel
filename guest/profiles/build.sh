@@ -37,19 +37,7 @@ get() {
 }
 cmd=$name
 case "$name" in
-codex)
-    get codex-0.174.0.tgz https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-aarch64-unknown-linux-musl.tar.gz 0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f
-    tar -xzOf "$archive" codex-aarch64-unknown-linux-musl > "$bin/codex"
-    ;;
-claude)
-    get claude-2.1.332.zst https://downloads.claude.ai/claude-code-releases/2.1.332/linux-arm64/claude.zst b76015ad1663566187a721e5641f6190722c0d2f95bfc35ff42ef4781fae0fa3
-    zstd -dc "$archive" > "$bin/claude"
-    echo "50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0  $bin/claude" | sha256sum -c -
-    ;;
-opencode)
-    get opencode-2.4.4.tgz https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.4.4.tgz 442f7da51e81ce8e56a3006452e5a1dd6d9cfdf0057e094023bbc0c978c04d45
-    tar -xzOf "$archive" package/bin/opencode > "$bin/opencode"
-    ;;
+opencode|codex|claude) ;; # Installed by the shared Linux tool installer above.
 kiro) cmd=kiro-cli ;;
 openclaw)
     get node-24.23.0.tar.xz https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-arm64.tar.xz 2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b
