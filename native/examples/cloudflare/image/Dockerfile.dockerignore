@@ -1,0 +1,17 @@
+*
+!guest/base/rootfs/etc/profile.d/kw-path.sh
+!guest/base/rootfs/etc/profile.d/kw-term.sh
+!guest/base/rootfs/usr/lib/kw/shrc
+!guest/distro/debian/rootfs/etc/sudoers.d/kw-user
+!guest/lib/console-neofetch.sh
+!guest/lib/console-shell-tools.sh
+!guest/lib/eza-alias.sh
+!guest/tools/homebrew-profile.sh
+!guest/tools/install-blesh.sh
+!guest/tools/install-agent-tools.sh
+!guest/tools/install-coding-agents.sh
+!kernel/tools/env.sh
+!native/examples/cloudflare/image/README
+!native/examples/cloudflare/image/install-tools.sh
+!native/examples/cloudflare/image/sandbox-prompt.sh
+!native/examples/cloudflare/image/setup-shell.sh
