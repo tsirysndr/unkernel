@@ -71,6 +71,24 @@ pub(super) enum Guest {
     Openbsd,
     Zircon,
     Xnu,
+    Basic,
+    #[serde(rename = "standard-1")]
+    #[value(name = "standard-1")]
+    Standard1,
+    #[serde(rename = "standard-2")]
+    #[value(name = "standard-2")]
+    Standard2,
+}
+
+/// Debian containers on Cloudflare, named after their instance types, with
+/// their memory in MiB.
+pub(super) const CONTAINER_PROFILES: &[(&str, u32)] =
+    &[("basic", 1024), ("standard-1", 4096), ("standard-2", 6144)];
+
+/// Profiles that exactly one pinned worker hosts and that only their SSH
+/// username selects: bsdkrun VMs and Cloudflare containers.
+pub(super) fn pinned_profile(name: &str) -> bool {
+    name.ends_with("-vm") || CONTAINER_PROFILES.iter().any(|(profile, _)| *profile == name)
 }
 
 #[derive(Args, Default, Deserialize)]
@@ -349,16 +367,18 @@ impl Options {
         }
         let guest = cli.guest.or(file.guest).unwrap_or(Guest::Alpine);
         let mut vm_worker = None;
-        for (name, pins) in guest_workers.iter().filter(|(name, _)| name.ends_with("-vm")) {
+        for (name, pins) in guest_workers.iter().filter(|(name, _)| pinned_profile(name)) {
             ensure!(pins.len() == 1, "{name} requires exactly one pinned worker");
             let worker = pins.iter().next().unwrap();
-            ensure!(vm_worker.is_none_or(|id| id == worker), "VM profiles must share one worker");
-            vm_worker = Some(worker);
+            if name.ends_with("-vm") {
+                ensure!(vm_worker.is_none_or(|id| id == worker), "VM profiles must share one worker");
+                vm_worker = Some(worker);
+            }
         }
         ensure!(
-            !guest.to_possible_value().unwrap().get_name().ends_with("-vm")
-                && !guest_listen.iter().any(|(guest, _)| guest.ends_with("-vm")),
-            "VM profiles require their explicit SSH username"
+            !pinned_profile(guest.to_possible_value().unwrap().get_name())
+                && !guest_listen.iter().any(|(guest, _)| pinned_profile(guest)),
+            "VM and container profiles require their explicit SSH username"
         );
         Ok(Gateway {
             worker_cpus: file.worker_cpus,
@@ -468,6 +488,23 @@ mod tests {
                 .unwrap()
                 .network
         );
+    }
+
+    #[test]
+    fn pinned_container_profiles() {
+        let resolve = |args: &[&str]| {
+            Cli::try_parse_from(["ssh-server"].into_iter().chain(args.iter().copied()))
+                .map_err(anyhow::Error::from)
+                .and_then(|cli| cli.opts.resolve())
+        };
+        let a = "0123456789abcdef0123456789abcdef";
+        let b = "fedcba9876543210fedcba9876543210";
+        let config = resolve(&["--guest-worker", &format!("standard-1={a}"),
+            "--guest-worker", &format!("standard-2={b}"), "--guest-worker", &format!("netbsd-vm={a}")]).unwrap();
+        assert_eq!(config.guest_workers["standard-1"].len(), 1);
+        assert!(resolve(&["--guest-worker", &format!("basic={a}"), "--guest-worker", &format!("basic={b}")]).is_err());
+        assert!(resolve(&["--guest", "basic"]).is_err());
+        assert!(resolve(&["--guest-listen", "standard-2=127.0.0.1:2224"]).is_err());
     }
 
     #[test]

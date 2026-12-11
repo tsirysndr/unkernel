@@ -163,13 +163,14 @@ pub(super) struct Retry {
 }
 
 impl Backend {
-    pub(super) fn is_bsdkrun_profile(&self) -> bool {
-        self.quota["guest"].as_str().is_some_and(|guest| guest.ends_with("-vm"))
+    /// Whether one pinned worker hosts this profile, so it cannot relocate.
+    pub(super) fn is_pinned_profile(&self) -> bool {
+        self.quota["guest"].as_str().is_some_and(super::config::pinned_profile)
     }
 
     pub(super) async fn overflow(self: &Arc<Self>, key: &str, source: &str) -> Result<Arc<Self>> {
         ensure!(
-            !self.is_bsdkrun_profile(),
+            !self.is_pinned_profile(),
             "The only configured worker has insufficient capacity for this guest. Please try again later."
         );
         if let State::Remote(remote) = &self.state {

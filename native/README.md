@@ -426,6 +426,9 @@ coordinator minimizes assigned guests divided by weight. Rejoining without
 ### Multiple workers and SSH gateways
 
 The [self-hosted workerd backend](examples/workerd/README.md) runs Alpine inside a Durable Object with a SQLite-backed disk.
+The [Cloudflare container Workers](examples/cloudflare/README.md) serve Debian trixie containers on Cloudflare's
+`basic`, `standard-1` and `standard-2` instance types. The SSH username of the same name selects each one,
+and each profile requires exactly one `guest-worker` pin.
 
 Each native worker runs `unkernel serve` with its own machine database, guest images
 and disks. The SSH coordinator owns the gateway SQLite database. It stores
