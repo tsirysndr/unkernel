@@ -39,7 +39,7 @@ function revealPrompt(el: HTMLElement): void {
 }
 
 /** The terminal: the boot's console, then the shell, spawned again when it exits. */
-function runTerminal(el: HTMLElement, cfg: TryConfig, setShellReady: (ready: boolean) => void): () => void {
+function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 	setTermFont(el, FONT_PX);
 	let shell: Pty | null = null, gone = false, booting = true;
 	/** The kernel, once boot.ts made it (its console takes what is typed while booting). */
@@ -92,7 +92,6 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, setShellReady: (ready: boo
 				write(r.value);
 				if (first) {
 					first = false;
-					setShellReady(true);
 					requestAnimationFrame(() => {
 						if (shell !== s || gone) return;
 						el.scrollTop = el.scrollHeight;
@@ -132,7 +131,6 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, setShellReady: (ready: boo
 			await pump(shell);
 			await shell.ended.catch(() => {});
 			shell = null;
-			if (!gone) setShellReady(false);
 			if (gone || exited) break;
 			write(`\r\n${DIM}[host] the shell exited; starting a new one${OFF}\r\n`);
 			await delay(400);
@@ -151,7 +149,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, setShellReady: (ready: boo
 const DOT: Record<TryPhase, string> = { off: "#555", registering: "#f5a524", connecting: "#f5a524", online: "#45d483", offline: "#ff6166", failed: "#ff6166", expired: "#ff6166" };
 const WORD: Record<TryPhase, string> = { off: "off", registering: "registering", connecting: "connecting", online: "online", offline: "offline", failed: "failed", expired: "expired" };
 
-export function TryBar({ bsd, diskImage, herdrReady = true, cfg, showPrompt }: { bsd?: string; diskImage?: CacheImage; herdrReady?: boolean; cfg: TryConfig; showPrompt?: () => void }) {
+export function TryBar({ bsd, diskImage, herdrReady = true, cfg }: { bsd?: string; diskImage?: CacheImage; herdrReady?: boolean; cfg: TryConfig }) {
 	const distro = cfg.distro;
 	const cacheImage = bsd ? diskImage : distro?.segmented ? { url: new URL(distro.url, location.href).href, size: distro.size } : undefined;
 	const v = useTry((s) => s);
@@ -199,19 +197,17 @@ export function TryBar({ bsd, diskImage, herdrReady = true, cfg, showPrompt }: {
 			{cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
 			{tailnet && <span id="try-tailnet" className="dim truncate sm" title="the sandbox tailnet">{tailnet}</span>}
 			{cfg.jit && <span id="try-jit" className="badge" title="kwemu's JIT tier is on">JIT</span>}
-			{showPrompt && <button type="button" className="right" title="Scroll the terminal to the shell prompt" onClick={showPrompt}>Shell prompt</button>}
-			<span className={`dim wide${showPrompt ? "" : " right"}`}>closing this tab ends the sandbox</span>
+			<span className="dim wide right">closing this tab ends the sandbox</span>
 		</div>
 	);
 }
 
 export function TryApp({ cfg }: { cfg: TryConfig }) {
 	const ref = useRef<HTMLDivElement>(null);
-	const [shellReady, setShellReady] = useState(false);
-	useLayoutEffect(() => runTerminal(ref.current!, cfg, setShellReady), [cfg]);
+	useLayoutEffect(() => runTerminal(ref.current!, cfg), [cfg]);
 	return (
 		<div id="try">
-			<TryBar cfg={cfg} showPrompt={shellReady ? () => revealPrompt(ref.current!) : undefined} />
+			<TryBar cfg={cfg} />
 			<div id="try-terminal-pane">
 				<div id="try-term" ref={ref} />
 			</div>
