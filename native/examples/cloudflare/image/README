@@ -1,16 +1,16 @@
 Welcome to Unkernel Sandbox
 ===========================
 
-This is Debian trixie in a Cloudflare container. You are "user", and
-this is your home directory. sudo works without a password: "sudo -i"
-gives a root shell, and "sudo apt install htop" installs packages.
+This is @NAME@ in a Cloudflare container. You are "user", and this
+is your home directory. sudo works without a password: "sudo -i" gives
+a root shell, and "@PKG@ htop" installs packages.
 
 Preinstalled
 ------------
 
   amp, agy, opencode, codex, claude, devin, pi, crush, kiro-cli, fx
                     Coding agents.
-  uv, bun, mise, brew, gh, git, tig, tmux, rg, fzf, eza, zoxide, atuin
+  uv, bun, mise, gh, git, tig, tmux, rg, fzf, eza, zoxide, atuin
                     Development and shell tools.
   rex, hc           Rex and the Herdr mobile app connect over SSH.
 
@@ -20,5 +20,5 @@ Your files
 Your home directory is saved when the sandbox stops: after 30 minutes
 without an SSH session, or when the daily running time runs out. The
 next connection restores it into the current image, so the tools stay
-up to date. Packages from "brew install" live in /home and persist;
-packages from "sudo apt install" and running programs do not.
+up to date. Packages installed under /home persist; packages from
+"@PKG@" and running programs do not.

@@ -1,0 +1,60 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+# The sandbox user and shell on the bsdkrun VM roots (distro.Dockerfile):
+# "user" with passwordless sudo, ble.sh loaded before the profile.d hooks of
+# atuin and zoxide, and the README. Runs as root at build time.
+# Usage: setup-user.sh NAME PKG, e.g. setup-user.sh Fedora "sudo dnf install"
+set -euo pipefail
+name=${1:?distribution name}
+pkg=${2:?package install command}
+here=$(cd "$(dirname "$0")" && pwd)
+
+# ble.sh at the pin of guest/tools/install-blesh.sh, without its host helpers.
+curl -fLsS --retry 3 -o "$here/ble.tar.xz" \
+    https://github.com/akinomyoga/ble.sh/releases/download/v0.4.0-devel3/ble-0.4.0-devel3-2.tar.xz
+echo "bdcdcfff216495403adf82a701fe41675f64b64644dc77caabd3e015871ebd61  $here/ble.tar.xz" | sha256sum -c --quiet
+mkdir -p /usr/local/share/blesh /etc/profile.d
+tar -xJf "$here/ble.tar.xz" --strip-components=1 -C /usr/local/share/blesh
+cat > /etc/profile.d/00-unkernel-blesh.sh <<'SH'
+# ble.sh line editing, attached at the end of ~/.bashrc.
+if [ -n "${BASH_VERSION-}" ]; then
+    case $- in *i*) [ ! -r /usr/local/share/blesh/ble.sh ] || . /usr/local/share/blesh/ble.sh --attach=none ;; esac
+fi
+SH
+install -m 644 "$here/sandbox-prompt.sh" /etc/profile.d/zz-unkernel-prompt.sh
+
+# The user, with the first free ID from 1000 (NixOS-WSL already has 1000).
+if ! grep -q '^user:' /etc/passwd; then
+    id=1000
+    while awk -F: -v id="$id" '$3 == id { found = 1 } END { exit !found }' /etc/passwd /etc/group; do
+        id=$((id + 1))
+    done
+    echo "user:x:$id:$id::/home/user:/bin/bash" >> /etc/passwd
+    echo "user:x:$id:" >> /etc/group
+    [ ! -f /etc/shadow ] || echo "user:*:20000:0:99999:7:::" >> /etc/shadow
+    [ ! -f /etc/gshadow ] || echo "user:!::" >> /etc/gshadow
+fi
+mkdir -p /home/user
+printf '%s\n' '[ ! -r ~/.bashrc ] || . ~/.bashrc' > /home/user/.bash_profile
+# Some distributions (Gentoo) set their prompt after profile.d: apply ours last.
+printf '%s\n' '[[ $- == *i* ]] || return' '. /etc/profile.d/zz-unkernel-prompt.sh' '[[ ! ${BLE_VERSION-} ]] || ble-attach' > /home/user/.bashrc
+for file in .tmux.conf .tmux.conf.local; do
+    [ ! -e "/usr/local/share/oh-my-tmux/$file" ] || ln -sfn "/usr/local/share/oh-my-tmux/$file" "/home/user/$file"
+done
+sed -e "s/@NAME@/$name/" -e "s/@PKG@/$pkg/" "$here/README" > /home/user/README
+chown -R user:user /home/user
+chmod 700 /home/user
+
+# sudo without a password. NixOS links /etc/sudoers into the store and its
+# sudo is not setuid outside the NixOS activation.
+mkdir -p /etc/sudoers.d
+echo 'user ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/kw-user
+chmod 440 /etc/sudoers.d/kw-user
+if [ -L /etc/sudoers ]; then cp --remove-destination "$(readlink -f /etc/sudoers)" /etc/sudoers; fi
+grep -Eq '^[@#]includedir /etc/sudoers.d' /etc/sudoers || echo '@includedir /etc/sudoers.d' >> /etc/sudoers
+chmod 440 /etc/sudoers
+sudo=$(readlink -f "$(command -v sudo)")
+chown root:root "$sudo"
+chmod 4755 "$sudo"
+su user -s /bin/bash -c 'sudo -n true' || { echo "sudo does not work for user" >&2; exit 1; }

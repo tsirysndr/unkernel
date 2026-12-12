@@ -35,8 +35,9 @@ COPY guest/lib/console-neofetch.sh /etc/profile.d/kw-neofetch.sh
 COPY guest/tools/homebrew-profile.sh /etc/profile.d/kw-homebrew.sh
 COPY guest/base/rootfs/usr/lib/kw/shrc /usr/lib/kw/shrc
 COPY --chmod=440 guest/distro/debian/rootfs/etc/sudoers.d/kw-user /etc/sudoers.d/kw-user
-COPY native/examples/cloudflare/image/README /etc/skel/README
-RUN printf '\n%s\n%s\n' '# unkernel: the kw profile files in interactive shells that are not login shells too' \
+COPY native/examples/cloudflare/image/README /tmp/README
+RUN sed -e 's/@NAME@/Debian trixie/' -e 's/@PKG@/sudo apt install/' /tmp/README > /etc/skel/README && rm /tmp/README \
+    && printf '\n%s\n%s\n' '# unkernel: the kw profile files in interactive shells that are not login shells too' \
         '[ -r /usr/lib/kw/shrc ] && . /usr/lib/kw/shrc' >> /etc/bash.bashrc \
     && sed -i 's/^\(    PS1=.*\)$/    :  # unkernel: the prompt is \/etc\/profile.d\/kw-prompt.sh'"'"'s/' /etc/skel/.bashrc \
     && printf '\n%s\n' '. /etc/profile.d/kw-eza.sh' >> /etc/skel/.bashrc \
@@ -58,8 +59,12 @@ RUN mkdir -p /home/linuxbrew/.linuxbrew/bin \
 # ble.sh line editing in interactive bash.
 COPY kernel/tools/env.sh /tmp/kw/kernel/tools/
 COPY guest/tools/install-blesh.sh /tmp/kw/guest/tools/
-COPY native/examples/cloudflare/image/setup-shell.sh /tmp/kw/setup/
-RUN /tmp/kw/setup/setup-shell.sh && rm -rf /tmp/kw
+COPY native/examples/cloudflare/image/setup-shell.sh native/examples/cloudflare/image/warm-blesh.sh /tmp/kw/setup/
+RUN /tmp/kw/setup/setup-shell.sh && /tmp/kw/setup/warm-blesh.sh && rm -rf /tmp/kw
+
+# Tailscale for the sandbox network.
+COPY native/examples/cloudflare/image/install-tailscale.sh /tmp/install-tailscale.sh
+RUN /tmp/install-tailscale.sh && rm /tmp/install-tailscale.sh
 
 # The helper that backs up and restores /home (src/index.js, DirectoryBackup).
 # Its tag matches the @cloudflare/sandbox version in package.json.

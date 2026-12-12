@@ -1,0 +1,6 @@
+*
+!native/examples/cloudflare/image/setup-user.sh
+!native/examples/cloudflare/image/sandbox-prompt.sh
+!native/examples/cloudflare/image/README
+!native/examples/cloudflare/image/warm-blesh.sh
+!native/examples/cloudflare/image/install-tailscale.sh
