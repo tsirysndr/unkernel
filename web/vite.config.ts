@@ -15,18 +15,11 @@
 // KW_DISTROS give the base bundle and the images; else a local build
 // (vendor/build) when there is one and it may be used (not where CI or
 // VERCEL is set, unless KW_LOCAL=1; KW_LOCAL=0 never); else the newest
-// (KW_DISTROS_URL=<url/>: the images stay on that CDN, listed from
-// KW_DISTROS/distros.json, nothing copied into the output); else the newest
 // GitHub release (KW_KERNEL_RELEASE=<tag>: that one), whose files the page
 // loads from the release mirror (KW_MIRROR); GITHUB_TOKEN for the API.
 // KW_WISP=<url>[,<url>...]: the page's default Wisp servers (__KW_WISP__,
 // src/net.ts) instead of the project's, which refuses other origins; a
 // relative URL (/wisp/) is on the page's own origin.
-// KW_BASE=/try/: the page under that path of its origin (Vite's base, Nitro's
-// baseURL, the images' URLs; scripts/kernel.ts pageBase()). KW_STATIC=1 also
-// prerenders index.html into .output/public/, a complete static site for
-// another server. KW_TRY_ORIGIN=<origin>: the SSH gateway of try mode
-// (?try=1, src/try/; __KW_TRY_ORIGIN__), default the page's own origin.
 //
 // The guest GL renderer (virgl.mjs and virgl.wasm, only with the page's GL
 // option) and the Vulkan translator (kwvk-naga.wasm, only with the Vulkan
@@ -63,7 +56,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 import { nitro } from "nitro/vite";
-import { pageBase, pageSource, servedName } from "./scripts/kernel.ts";
+import { pageSource, servedName } from "./scripts/kernel.ts";
 import { kernelPlugin } from "./scripts/kernel-plugin.ts";
 import { IMMUTABLE } from "./server/range.ts";
 
@@ -163,10 +156,6 @@ function wlandPkgPlugin(dir: string): Plugin {
 }
 
 export default defineConfig({
-	// KW_BASE=/try/: the page under a path of its origin (scripts/kernel.ts pageBase(): the images' URLs
-	// follow it; sw.ts, preview.ts and public/vm-sw.js read it from import.meta.env.BASE_URL and the
-	// worker's scope). Nitro takes it as its baseURL.
-	base: pageBase(),
 	// Every interface, so a phone on the LAN can open http://<this-machine>:8080/.
 	server: {
 		host: true,
@@ -201,10 +190,7 @@ export default defineConfig({
 			name: "unkernel:build-info",
 			async config(_, { command }) {
 				const wisp = (process.env.KW_WISP ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-				// KW_TRY_ORIGIN: the SSH gateway of try mode (src/try/registration.ts); "" is the page's own origin.
-				const tryOrigin = (process.env.KW_TRY_ORIGIN ?? "").trim().replace(/\/+$/, "");
-				if (tryOrigin && !/^https?:\/\/[^/]+$/.test(tryOrigin)) throw new Error(`KW_TRY_ORIGIN=${tryOrigin}: not an http(s) origin`);
-				return { define: { __KW_BUILD__: JSON.stringify(await buildInfo(command === "serve")), __KW_WISP__: JSON.stringify(wisp), __KW_TRY_ORIGIN__: JSON.stringify(tryOrigin) } };
+				return { define: { __KW_BUILD__: JSON.stringify(await buildInfo(command === "serve")), __KW_WISP__: JSON.stringify(wisp) } };
 			},
 		},
 		// src/sdk.ts's kernelUrl and kernelSmpUrl, glUrl and vkShaderUrl, and
@@ -278,12 +264,6 @@ export default defineConfig({
 			// An earlier dev server's links to the images (web/public/distros/,
 			// gitignored): never part of a build.
 			ignore: ["public/distros/**"],
-			// KW_STATIC=1: the page's HTML as .output/public/index.html too, so
-			// .output/public/ is a complete static site (a build served by another
-			// server, such as the SSH gateway at /try/; the Node server renders
-			// it otherwise). Its headers (COOP, COEP, CORP on the images) are then
-			// that server's to send.
-			...(process.env.KW_STATIC === "1" ? { prerender: { routes: ["/"] } } : {}),
 			handlers: [
 				// The guest preview (src/preview.ts): /vm/** reaches the server only when the
 				// service worker (public/vm-sw.js, served at /vm-sw.js) did not answer.
@@ -325,40 +305,14 @@ export default defineConfig({
 			// assets. The copy keeps the image's mtime. On Vercel, a route in the
 			// "hit" phase (a request a static file answers) marks them immutable.
 			name: "unkernel:distro-images",
-			async transformIndexHtml() {
-				if (pageBase() !== "/try/") return;
-				const source = await pageSource(false);
-				if (!source.distrosUrl) return;
-				return [{ tag: "link", attrs: { rel: "preconnect", href: new URL(source.distrosUrl).origin, crossorigin: "anonymous" }, injectTo: "head-prepend" }];
-			},
 			buildApp: {
 				order: "post",
 				async handler() {
 					const s = await pageSource(false);
 					if (!output) throw new Error("[kernel] Nitro gave no output directory for the images");
-					if (pageBase() === "/try/" && process.env.KW_STATIC === "1") {
-						const consoles = process.env.KW_TRY_BSD_MANIFEST;
-						const catalog: Record<string, { disk: string; size: number; segmented?: boolean; kernel?: string }> = {};
-						for (const image of s.distros) catalog[image.name] = { disk: image.url, size: image.size, segmented: image.segmented };
-						if (consoles) {
-							if (!s.distrosUrl) throw new Error("KW_TRY_BSD_MANIFEST requires KW_DISTROS_URL");
-							const listed = JSON.parse(await readFile(consoles, "utf8")) as Record<string, { disk: string; size: number; kernel: string; segmented?: boolean }>;
-							for (const [name, guest] of Object.entries(listed)) {
-								if (!["freebsd", "openbsd", "netbsd"].includes(name)
-									|| !new RegExp(`^distros/${name}-[a-f0-9]{16}\\.img$`).test(guest.disk)
-									|| !new RegExp(`^kernels/${name}-[a-f0-9]{16}\\.wasm$`).test(guest.kernel)
-									|| !Number.isSafeInteger(guest.size) || guest.size <= 0) {
-									throw new Error(`KW_TRY_BSD_MANIFEST: invalid console image for ${name}`);
-								}
-								catalog[name] = { disk: new URL(guest.disk, s.distrosUrl).href, kernel: new URL(guest.kernel, s.distrosUrl).href, size: guest.size, segmented: guest.segmented === true };
-							}
-						}
-						await writeFile(path.join(output.publicDir, "guests.json"), JSON.stringify(catalog));
-					}
 					const dir = path.join(output.publicDir, "distros");
 					await rm(dir, { recursive: true, force: true });
 					if (s.remote) return console.log(`[kernel] distro images: on the release mirror, none in the output`);
-					if (s.distrosUrl) return console.log(`[kernel] distro images: on ${s.distrosUrl} (KW_DISTROS_URL), none in the output`);
 					await mkdir(dir, { recursive: true });
 					for (const d of s.distros) {
 						const to = path.join(dir, servedName(d));
@@ -385,7 +339,7 @@ async function vercelImmutable(file: string): Promise<void> {
 	const routes = config.routes ??= [];
 	if (routes.some((r) => r.handle === "hit")) throw new Error(`[kernel] ${file} has a "hit" phase already; add the images' route to it`);
 	routes.push({ handle: "hit" }, {
-		src: `^${pageBase().replace(/\//g, "\\/")}distros/[a-z0-9]+-[0-9a-f]{16}\\.(?:erofs|ext4)$`, // a build's names only (scripts/kernel.ts servedName())
+		src: "^/distros/[a-z0-9]+-[0-9a-f]{16}\\.(?:erofs|ext4)$", // a build's names only (scripts/kernel.ts servedName())
 		headers: { "cache-control": IMMUTABLE },
 		continue: true,
 		important: true,

@@ -143,7 +143,10 @@ impl State {
             CREATE TABLE IF NOT EXISTS ssh_tabs (
             slot TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, instance TEXT NOT NULL,
             ticket TEXT, token TEXT NOT NULL, port INTEGER, created INTEGER NOT NULL, last_seen INTEGER NOT NULL,
-            state TEXT NOT NULL CHECK(state IN ('pending','live','closed')));")
+            state TEXT NOT NULL CHECK(state IN ('pending','live','closed')));
+            CREATE TABLE IF NOT EXISTS ssh_tab_links (
+            link_hash TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, instance TEXT NOT NULL,
+            created INTEGER NOT NULL, last_seen INTEGER NOT NULL);")
             .execute(&db).await?;
         Ok(Self::Local(db))
     }
