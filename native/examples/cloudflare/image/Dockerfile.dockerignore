@@ -15,3 +15,5 @@
 !native/examples/cloudflare/image/install-tools.sh
 !native/examples/cloudflare/image/sandbox-prompt.sh
 !native/examples/cloudflare/image/setup-shell.sh
+!native/examples/cloudflare/image/warm-blesh.sh
+!native/examples/cloudflare/image/install-tailscale.sh

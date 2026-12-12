@@ -2,4 +2,5 @@ SPDX-License-Identifier: GPL-2.0-or-later
 Copyright (C) 2026 Tsiry Sandratraina
 
 native/examples/cloudflare/image/README: the README in the user's home
-(/home/user/README) of the Cloudflare container sandboxes.
+(/home/user/README) of the Cloudflare container sandboxes, with @NAME@ and
+@PKG@ filled in per distribution (Dockerfile, setup-user.sh).
