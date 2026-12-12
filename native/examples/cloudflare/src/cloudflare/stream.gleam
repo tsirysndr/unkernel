@@ -41,6 +41,27 @@ pub fn to_bit_array(bytes: Bytes) -> BitArray
 @external(javascript, "./stream_ffi.mjs", "from_bit_array")
 pub fn from_bit_array(bits: BitArray) -> Bytes
 
+/// A readable stream the producer feeds: `enqueue` adds a chunk, `end`
+/// closes it, and `cancelled` says whether the consumer gave up.
+pub type Source
+
+@external(javascript, "./stream_ffi.mjs", "source")
+pub fn source() -> #(ReadableStream, Source)
+
+@external(javascript, "./stream_ffi.mjs", "enqueue")
+pub fn enqueue(source: Source, bytes: Bytes) -> Nil
+
+@external(javascript, "./stream_ffi.mjs", "end")
+pub fn end(source: Source) -> Nil
+
+@external(javascript, "./stream_ffi.mjs", "cancelled")
+pub fn cancelled(source: Source) -> Bool
+
+/// Text as UTF-8 bytes.
+pub fn encode_utf8(text: String) -> Bytes {
+  from_bit_array(<<text:utf8>>)
+}
+
 /// `new TextDecoder().decode(bytes)`.
 @external(javascript, "./stream_ffi.mjs", "decode_utf8")
 pub fn decode_utf8(bytes: Bytes) -> String
