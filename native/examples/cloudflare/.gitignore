@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tsiry Sandratraina
+# gleam build output
+build/

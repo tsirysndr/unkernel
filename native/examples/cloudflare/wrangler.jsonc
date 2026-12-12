@@ -6,7 +6,10 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "unkernel-sandbox",
-  "main": "src/index.js",
+  "main": "src/worker.mjs",
+  "build": {
+    "command": "gleam build --target javascript"
+  },
   "compatibility_date": "2026-12-11",
   "compatibility_flags": [
     "nodejs_compat"
