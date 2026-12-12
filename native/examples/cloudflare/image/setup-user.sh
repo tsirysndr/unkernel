@@ -19,11 +19,17 @@ curl -fLsS --retry 3 -o "$here/ble.tar.xz" \
 mkdir -p /usr/local/share/blesh /etc/profile.d
 tar -xJf "$here/ble.tar.xz" --strip-components=1 -C /usr/local/share/blesh
 cat > /etc/profile.d/00-unkernel-blesh.sh <<'SH'
-# ble.sh line editing, attached at the end of ~/.bashrc.
-if [ -n "${BASH_VERSION-}" ]; then
+# ble.sh line editing, attached at the end of ~/.bashrc. Loaded once: a
+# second load (Fedora's bashrc sources profile.d twice) breaks its keymaps.
+if [ -n "${BASH_VERSION-}" ] && [ -z "${BLE_VERSION-}" ]; then
     case $- in *i*) [ ! -r /usr/local/share/blesh/ble.sh ] || . /usr/local/share/blesh/ble.sh --attach=none ;; esac
 fi
 SH
+# The guest images' profile files, with their once-per-shell guards.
+if [ -d "$here/lib" ]; then
+    install -m 755 "$here/lib/console-neofetch.sh" /etc/profile.d/unkernel-neofetch.sh
+    install -m 755 "$here/lib/console-shell-tools.sh" /etc/profile.d/unkernel-shell-tools.sh
+fi
 install -m 755 "$here/sandbox-prompt.sh" /etc/profile.d/zz-unkernel-prompt.sh
 # Slackware's /etc/profile sources only executable profile.d scripts.
 chmod 755 /etc/profile.d/00-unkernel-blesh.sh

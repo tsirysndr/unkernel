@@ -5,3 +5,5 @@
 !native/examples/cloudflare/image/warm-blesh.sh
 !native/examples/cloudflare/image/install-tailscale.sh
 !native/examples/cloudflare/image/bashrc
+!guest/lib/console-neofetch.sh
+!guest/lib/console-shell-tools.sh

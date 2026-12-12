@@ -8,7 +8,9 @@
 # other tools' key bindings end up in its keymap.
 
 [[ $- == *i* ]] || return
-if ! shopt -q login_shell && [ -r /etc/profile ]; then
+# ble.sh is the first profile.d file: when it is loaded, the chain has run
+# (NixOS's system bashrc sources /etc/profile before this file).
+if ! shopt -q login_shell && [[ ! ${BLE_VERSION-} && -r /etc/profile ]]; then
     . /etc/profile
 fi
 . /etc/profile.d/zz-unkernel-prompt.sh
