@@ -54,16 +54,16 @@
               "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-basic-sandbox-sandbox@sha256:a4417a1489e39578e9666a771692a42dfc941faf7de77519deb7bed60b5c004f"
             },
             "fedora": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-fedora@sha256:e392775a26fa4c18ab0d559dfc283d8a1f1e39a36ba651f07b72c101ec760456"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-fedora@sha256:b901a95066b4f79a9b8e00e1f187dc28128d2311db2ddf11d33bb54f5462bc19"
             },
             "gentoo": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:b57242510f99c94645e78a7f1b914f335daeefeff31735c463cf67ff2ce75f84"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:5ffe384f1f647c19a371c92d1ef2de8b5d99ef243348cc48a2ed4e86ef05562f"
             },
             "slackware": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:a209ece7b123973a34ccc8d143213193ca2f68510d1e595a78a17dae500372d9"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:2a47822d5489b99bea2c2949f60d04fdbeb1b0a9082c1e75240fde9d693743ab"
             },
             "nixos": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-nixos@sha256:44ae24426297f66382e9780a540c61beeac41332e4c84eeaef0eba533399e614"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-nixos@sha256:a40f9de736c3761372b2e0308fb9761428b057c0e695ad9b6dc94efd355a4834"
             }
           }
         }
@@ -107,16 +107,16 @@
               "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-basic-sandbox-sandbox@sha256:a4417a1489e39578e9666a771692a42dfc941faf7de77519deb7bed60b5c004f"
             },
             "fedora": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-fedora@sha256:e392775a26fa4c18ab0d559dfc283d8a1f1e39a36ba651f07b72c101ec760456"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-fedora@sha256:b901a95066b4f79a9b8e00e1f187dc28128d2311db2ddf11d33bb54f5462bc19"
             },
             "gentoo": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:b57242510f99c94645e78a7f1b914f335daeefeff31735c463cf67ff2ce75f84"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:5ffe384f1f647c19a371c92d1ef2de8b5d99ef243348cc48a2ed4e86ef05562f"
             },
             "slackware": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:a209ece7b123973a34ccc8d143213193ca2f68510d1e595a78a17dae500372d9"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:2a47822d5489b99bea2c2949f60d04fdbeb1b0a9082c1e75240fde9d693743ab"
             },
             "nixos": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-nixos@sha256:44ae24426297f66382e9780a540c61beeac41332e4c84eeaef0eba533399e614"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-nixos@sha256:a40f9de736c3761372b2e0308fb9761428b057c0e695ad9b6dc94efd355a4834"
             }
           }
         }
@@ -160,16 +160,16 @@
               "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-basic-sandbox-sandbox@sha256:a4417a1489e39578e9666a771692a42dfc941faf7de77519deb7bed60b5c004f"
             },
             "fedora": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-fedora@sha256:e392775a26fa4c18ab0d559dfc283d8a1f1e39a36ba651f07b72c101ec760456"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-fedora@sha256:b901a95066b4f79a9b8e00e1f187dc28128d2311db2ddf11d33bb54f5462bc19"
             },
             "gentoo": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:b57242510f99c94645e78a7f1b914f335daeefeff31735c463cf67ff2ce75f84"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:5ffe384f1f647c19a371c92d1ef2de8b5d99ef243348cc48a2ed4e86ef05562f"
             },
             "slackware": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:a209ece7b123973a34ccc8d143213193ca2f68510d1e595a78a17dae500372d9"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:2a47822d5489b99bea2c2949f60d04fdbeb1b0a9082c1e75240fde9d693743ab"
             },
             "nixos": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-nixos@sha256:44ae24426297f66382e9780a540c61beeac41332e4c84eeaef0eba533399e614"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-nixos@sha256:a40f9de736c3761372b2e0308fb9761428b057c0e695ad9b6dc94efd355a4834"
             }
           }
         }
