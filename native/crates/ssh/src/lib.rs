@@ -191,12 +191,12 @@ pub async fn serve(o: Options) -> Result<()> {
             profile.quota["cpus"] = serde_json::json!(1);
         }
         profile.quota["memory_mib"] = serde_json::json!(memory(name));
-        if let Some((_, mib)) = config::CONTAINER_PROFILES.iter().find(|(profile, _)| *profile == name) {
+        if let Some((_, distro, instance, mib)) = config::CONTAINER_PROFILES.iter().find(|(profile, ..)| *profile == name) {
             // The instance type fixes the container's size.
             profile.quota["network"] = serde_json::json!(true);
             profile.quota["memory_mib"] = serde_json::json!(mib);
             profile.welcome_message = Some(format!(
-                "Welcome to Unkernel Sandbox. This is a Debian trixie container on a Cloudflare {name} instance."
+                "Welcome to Unkernel Sandbox. This is a {distro} container on a Cloudflare {instance} instance."
             ));
         }
         profiles.insert(name.to_owned(), Arc::new(profile));
