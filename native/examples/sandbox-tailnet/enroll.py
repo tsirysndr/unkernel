@@ -35,7 +35,9 @@ def worker_client(api, token, limit=None):
     http = build_opener(ProxyHandler({}), NoRedirect())
 
     def get(path):
-        headers = {"Authorization": "Bearer " + (token or os.environ["UNKERNEL_API_TOKEN"])}
+        # Cloudflare refuses Python's default User-Agent on workers.dev.
+        headers = {"Authorization": "Bearer " + (token or os.environ["UNKERNEL_API_TOKEN"]),
+                   "User-Agent": "unkernel-enroll/1"}
         with http.open(Request(api.rstrip("/") + path, headers=headers), timeout=5) as r:
             if limit is None:
                 return json.load(r)
