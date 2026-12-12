@@ -13,6 +13,11 @@ import { distros as DISTROS, kernelUrl, kernelSmpUrl, linux } from "virtual:try-
 
 export interface TryDistro { name: string; url: string; size: number; sha256: string; segmented?: boolean; imageId?: string }
 
+/** These images draw Neofetch on the serial login as well as on interactive PTYs. */
+export function bannerOnPty(distro: TryDistro): boolean {
+	return distro.name === "nixos" || distro.name === "fedora";
+}
+
 export interface TryConfig {
 	kernelUrl: URL;
 	kernelSmpUrl: URL | null;

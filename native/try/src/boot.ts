@@ -17,7 +17,7 @@ import { createKernelOn } from "../../../js/core/instance.ts";
 import { openDataDisk, openDistroDisk } from "../../../js/web/disk.ts";
 import { DEFAULT_MEMORY_FALLBACK_MIB } from "../../../js/web/memory.ts";
 import { webPlatform } from "../../../js/web/platform.ts";
-import type { TryConfig } from "./config.ts";
+import { bannerOnPty, type TryConfig } from "./config.ts";
 import { attachTry, log, onTryTailscaleEvent, termSize, tryDataDiskName, tryTailscaleSpec, writeTryBootOutput } from "./index.ts";
 
 const encoder = new TextEncoder();
@@ -60,10 +60,10 @@ async function loadKernel(url: URL): Promise<WebAssembly.Module> {
 
 const distroFetch = (cfg: TryConfig) => ({ segmentedSize: cfg.distro.segmented ? cfg.distro.size : undefined, cacheRanges: true, parallelRanges: 4, chunkSize: cfg.mobile ? undefined : 1024 * 1024 });
 
-/** NixOS starts a second login on hvc0. Its banner uses cursor motion,
+/** The guest starts a second login on hvc0. Its banner uses cursor motion,
  * so finish the serial boot log at the welcome line and let the visible
  * login PTY render its own Neofetch banner and prompt together. */
-function nixosBootConsole(): (bytes: Uint8Array) => void {
+function serialBootLog(): (bytes: Uint8Array) => void {
 	const encoder = new TextEncoder();
 	const decoder = new TextDecoder();
 	let partial = "", finished = false;
@@ -73,7 +73,7 @@ function nixosBootConsole(): (bytes: Uint8Array) => void {
 		const end = text.lastIndexOf("\n") + 1;
 		partial = text.slice(end);
 		const lines = text.slice(0, end);
-		const welcome = /^Welcome to NixOS [^\n]* on unkernel [^\n]*\n/m.exec(lines);
+		const welcome = /^Welcome to [^\n]* on unkernel [^\n]*\n/m.exec(lines);
 		finished = !!welcome;
 		if (lines) writeTryBootOutput(encoder.encode(welcome ? lines.slice(0, welcome.index + welcome[0].length) : lines));
 	};
@@ -100,7 +100,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 		kernel: module, ...(bundle.cmdline ? { cmdline: bundle.cmdline } : {}),
 		memoryMiB: cfg.memMiB, memoryFallbackMiB: [...DEFAULT_MEMORY_FALLBACK_MIB], jit: cfg.jit, cpus: cfg.cpus,
 		consoleSize: { cols: termSize.cols, rows: termSize.rows },
-		onOutput: cfg.distro.name === "nixos" ? nixosBootConsole() : writeTryBootOutput, log, onProgress,
+		onOutput: bannerOnPty(cfg.distro) ? serialBootLog() : writeTryBootOutput, log, onProgress,
 		vsock: true, // the terminals and the tab worker's API (kwtty sessions)
 		onTailscale: onTryTailscaleEvent,
 	};

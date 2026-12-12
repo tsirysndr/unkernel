@@ -16,7 +16,7 @@ import type { CacheImage } from "../../../js/web/image-cache.ts";
 import { WTerm } from "@wterm/dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KernelHandle, Pty } from "../../../js/core/index.ts";
-import type { TryConfig } from "./config.ts";
+import { bannerOnPty, type TryConfig } from "./config.ts";
 import { copy, onTryBootOutput, termSize, try$, tryGuestReady, useTry, type TryPhase } from "./index.ts";
 import { ctrlCInterrupts, setTermFont, TERM_OPTIONS, termPixels } from "./term.ts";
 
@@ -118,7 +118,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 		while (!gone && !exited) {
 			try {
 				const px = termPixels(el, term);
-				shell = await vm.spawn(undefined, [], { env: cfg.distro.name === "nixos" ? {} : { _kw_neofetch: "1" }, cols: term.cols, rows: term.rows, xpixel: px.x, ypixel: px.y, timeout: SPAWN_TIMEOUT_MS });
+				shell = await vm.spawn(undefined, [], { env: bannerOnPty(cfg.distro) ? {} : { _kw_neofetch: "1" }, cols: term.cols, rows: term.rows, xpixel: px.x, ypixel: px.y, timeout: SPAWN_TIMEOUT_MS });
 			} catch (e) {
 				if (gone || exited) break;
 				write(`\r\n${RED}[host] the shell could not start: ${(e as Error)?.message ?? e}${OFF}\r\n`);
