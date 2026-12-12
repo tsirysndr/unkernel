@@ -20,8 +20,12 @@ import unkernel_sandbox/protocol/session
 import unkernel_sandbox/ref
 import unkernel_sandbox/sandbox/state.{type Sandbox}
 
+/// Connect first, then mark the stream with RS. Only the Debian image has
+/// socat; the others relay with two cat processes (a background job's stdin
+/// is /dev/null, so the writer reads a copy of the real one) and end when
+/// the guest closes the connection, as socat does.
 const script =
-  "exec 3<>/dev/tcp/127.0.0.1/\"$1\" || exit 1; printf \"\\036\"; exec socat - FD:3"
+  "exec 3<>/dev/tcp/127.0.0.1/\"$1\" || exit 1; printf \"\\036\"; command -v socat >/dev/null && exec socat - FD:3; exec 4<&0; cat <&3 & r=$!; cat <&4 >&3 & w=$!; wait $r; kill $w 2>/dev/null"
 
 pub fn serve(sandbox: Sandbox, port: Int) -> Promise(Response) {
   let controller = abort.controller()
