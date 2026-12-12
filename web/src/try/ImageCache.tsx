@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tsiry Sandratraina
+import { useEffect, useRef, useState } from "react";
+import { cachedImageBytes, imageCacheName, olderImageCaches, saveImage, type CacheImage } from "../../../js/web/image-cache.ts";
+import "./image-cache.css";
+
+const gib = (n: number) => (n / 2 ** 30).toFixed(2) + " GiB";
+
+export function ImageCache({ image, distro }: { image: CacheImage; distro: string }) {
+	const dialog = useRef<HTMLDialogElement>(null);
+	const job = useRef<AbortController | null>(null);
+	const [bytes, setBytes] = useState(0);
+	const [busy, setBusy] = useState(false), [error, setError] = useState("");
+	const [available, setAvailable] = useState<number>();
+	const [older, setOlder] = useState<string[]>([]);
+	const key = imageCacheName(image);
+	async function refresh() {
+		setBytes(await cachedImageBytes(image));
+		setOlder(await olderImageCaches(image));
+		const quota = await navigator.storage?.estimate?.().catch(() => undefined);
+		if (quota?.quota !== undefined && quota.usage !== undefined) setAvailable(Math.max(0, quota.quota - quota.usage));
+	}
+	async function download() {
+		if (job.current) return;
+		const ctl = new AbortController();
+		job.current = ctl;
+		setBusy(true); setError("");
+		try {
+			localStorage.setItem(key, "download");
+			await navigator.locks.request(key, { signal: ctl.signal }, async () => {
+				if (localStorage.getItem(key) !== "download") return;
+				await saveImage(image, ctl.signal, setBytes);
+				localStorage.removeItem(key);
+			});
+		} catch (e) {
+			if (!ctl.signal.aborted) {
+				setError(e instanceof DOMException && e.name === "QuotaExceededError" ? "Browser storage is full. Free some space and resume." : String((e as Error).message ?? e));
+			}
+		} finally {
+			if (job.current === ctl) {
+				job.current = null; setBusy(false);
+				void refresh().catch(() => {});
+			}
+		}
+	}
+	function pause() {
+		localStorage.removeItem(key);
+		job.current?.abort();
+	}
+	async function remove(keys: string[]) {
+		if (keys.includes(key)) pause(); setError("");
+		try {
+			for (const target of keys) {
+				localStorage.removeItem(target);
+				await navigator.locks.request(target, async () => { await caches.delete(target); });
+			}
+			await refresh();
+		} catch (e) { setError(String(e)); }
+	}
+	useEffect(() => {
+		if (!globalThis.caches || !navigator.locks) { setError("This browser does not provide disk image caching."); return; }
+		let mounted = true;
+		void refresh().then(() => {
+			if (mounted && localStorage.getItem(key) === "download") void download();
+		}).catch(e => setError(String(e)));
+		const changed = (event: StorageEvent) => {
+			if (event.key === key && !event.newValue) { job.current?.abort(); void refresh().catch(() => {}); }
+		};
+		window.addEventListener("storage", changed);
+		return () => { mounted = false; window.removeEventListener("storage", changed); job.current?.abort(); };
+	}, [key]);
+	const complete = bytes === image.size;
+	const percent = Math.floor(bytes / image.size * 100);
+	return <>
+		<button type="button" className="image-cache-trigger" onClick={() => { dialog.current?.showModal(); void refresh().catch(e => setError(String(e))); }}>
+			{busy ? `Caching ${percent}%` : complete ? "Image cached" : "Cache this distro"}
+		</button>
+		<dialog className="image-cache-dialog" ref={dialog} aria-label={distro + " disk image cache"}>
+			<header><strong>{distro} disk image</strong><button type="button" autoFocus aria-label="Close" onClick={() => dialog.current?.close()}>×</button></header>
+			<p>{gib(image.size)} read-only image{available === undefined ? "" : " · " + gib(available) + " available"}</p>
+			<progress value={bytes} max={image.size} aria-label="Disk image cached" />
+			<p role="status">{complete ? "Cached in this browser" : `${gib(bytes)} of ${gib(image.size)} cached`}</p>
+			{error && <p role="alert">{error}</p>}
+			<footer>
+				{busy ? <button type="button" onClick={pause}>Pause</button> : !complete && <button type="button" disabled={!globalThis.caches || !navigator.locks} onClick={() => void download()}>{bytes ? "Resume download" : "Download image"}</button>}
+				{bytes > 0 && !busy && <button type="button" onClick={() => void remove([key])}>Remove cached image</button>}
+				{older.length > 0 && <button type="button" onClick={() => void remove(older)}>Remove older versions ({older.length})</button>}
+			</footer>
+		</dialog>
+	</>;
+}

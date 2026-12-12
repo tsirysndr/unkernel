@@ -40,6 +40,7 @@ async function consoleImage(name: BsdGuest, signal: AbortSignal): Promise<Consol
 export function BsdTryApp({ name }: { name: BsdGuest }) {
 	const terminal = useRef<HTMLDivElement>(null);
 	const guest = guests[name];
+	const [diskImage, setDiskImage] = useState<{ url: string; size: number }>();
 	const [herdrReady, setHerdrReady] = useState(false);
 	useLayoutEffect(() => {
 		const el = terminal.current!;
@@ -60,6 +61,7 @@ export function BsdTryApp({ name }: { name: BsdGuest }) {
 			if (!KW.config.coarse) term.focus();
 			const { kernel, disk, segmented, size } = await consoleImage(name, lifetime.signal);
 			if (lifetime.signal.aborted) return;
+			if (segmented) setDiskImage({ url: disk, size });
 			startTry(KW.config, { system: name, memoryMiB: guest.memoryMiB, diskBytes: size });
 			vm = await createKernel({
 				worker: KW.config.worker,
@@ -91,7 +93,7 @@ export function BsdTryApp({ name }: { name: BsdGuest }) {
 	}, [guest, name]);
 	return (
 		<div id="try">
-			<TryBar bsd={name} herdrReady={herdrReady} />
+			<TryBar bsd={name} diskImage={diskImage} herdrReady={herdrReady} />
 			<div id="try-terminal-pane"><div id="try-term" ref={terminal} /></div>
 		</div>
 	);

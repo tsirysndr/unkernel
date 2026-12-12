@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (C) 2026 Tsiry Sandratraina */
+.image-cache-trigger { flex: none; color: #fff; }
+.image-cache-dialog { position: fixed; inset: 0; margin: auto; width: min(28rem, 92vw); max-height: 85vh; overflow: auto; padding: 1rem; background: #101115; color: #f5f5f5; border: 1px solid #48494e; font: 14px/1.5 monospace; }
+.image-cache-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.image-cache-dialog header, .image-cache-dialog footer { display: flex; align-items: center; gap: .75rem; }
+.image-cache-dialog footer { flex-wrap: wrap; }
+.image-cache-dialog header { justify-content: space-between; }
+.image-cache-dialog p { margin: .7rem 0; }
+.image-cache-dialog progress { width: 100%; accent-color: #68d7bc; }
+.image-cache-dialog button, .image-cache-trigger { padding: .15rem .55rem; border: 1px solid #47494f; cursor: pointer; }
+.image-cache-dialog [role=alert] { color: #ffb4ae; }
+
+@media (max-width: 700px) {
+	#try-bar:has(.image-cache-trigger) { overflow-x: auto; white-space: nowrap; }
+}
