@@ -30,7 +30,7 @@
       "vars": {
         "INSTANCE": "basic",
         "SLOTS": "20",
-        "IMAGES": "sandbox,fedora,gentoo,slackware",
+        "IMAGES": "sandbox,fedora,gentoo,slackware,nixos",
         "ENROLL_URL": "https://ssh.tsiry-sandratraina.com/v1/sandbox-enroll/"
       },
       "durable_objects": {
@@ -61,6 +61,9 @@
             },
             "slackware": {
               "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:a209ece7b123973a34ccc8d143213193ca2f68510d1e595a78a17dae500372d9"
+            },
+            "nixos": {
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-nixos@sha256:44ae24426297f66382e9780a540c61beeac41332e4c84eeaef0eba533399e614"
             }
           }
         }
@@ -80,7 +83,7 @@
       "vars": {
         "INSTANCE": "standard-1",
         "SLOTS": "10",
-        "IMAGES": "sandbox,fedora,gentoo,slackware",
+        "IMAGES": "sandbox,fedora,gentoo,slackware,nixos",
         "ENROLL_URL": "https://ssh.tsiry-sandratraina.com/v1/sandbox-enroll/"
       },
       "durable_objects": {
@@ -111,6 +114,9 @@
             },
             "slackware": {
               "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:a209ece7b123973a34ccc8d143213193ca2f68510d1e595a78a17dae500372d9"
+            },
+            "nixos": {
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-nixos@sha256:44ae24426297f66382e9780a540c61beeac41332e4c84eeaef0eba533399e614"
             }
           }
         }
@@ -130,7 +136,7 @@
       "vars": {
         "INSTANCE": "standard-2",
         "SLOTS": "10",
-        "IMAGES": "sandbox,fedora,gentoo,slackware",
+        "IMAGES": "sandbox,fedora,gentoo,slackware,nixos",
         "ENROLL_URL": "https://ssh.tsiry-sandratraina.com/v1/sandbox-enroll/"
       },
       "durable_objects": {
@@ -161,6 +167,9 @@
             },
             "slackware": {
               "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:a209ece7b123973a34ccc8d143213193ca2f68510d1e595a78a17dae500372d9"
+            },
+            "nixos": {
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-nixos@sha256:44ae24426297f66382e9780a540c61beeac41332e4c84eeaef0eba533399e614"
             }
           }
         }
