@@ -168,7 +168,7 @@ export function TryBar({ bsd, diskImage, herdrReady = true, cfg }: { bsd?: strin
 			{copied?.id === id ? copied.word : label}
 		</button>
 	);
-	const tailnet = v.tailnet.state === "running" ? `${v.tailnet.hostname}${v.tailnet.ip ? ` ${v.tailnet.ip}` : ""}` : v.tailnet.state === "failed" ? "tailnet: not joined" : "";
+	const tailnet = v.tailnet.state === "running" ? v.tailnet.ip : v.tailnet.state === "failed" ? "tailnet: not joined" : "";
 	return (
 		<div id="try-bar">
 			<span className="group" title={`tunnel ${WORD[v.phase]}${v.error ? `: ${v.error}` : ""}`}>
@@ -195,7 +195,7 @@ export function TryBar({ bsd, diskImage, herdrReady = true, cfg }: { bsd?: strin
 				</span>
 			) : <span className="dim truncate">{v.phase === "failed" ? v.error ?? "Registration failed" : v.restoring ? "reopening the sandbox…" : "registering with the gateway…"}</span>}
 			{cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
-			{tailnet && <span id="try-tailnet" className="dim truncate sm" title="the sandbox tailnet">{tailnet}</span>}
+			{tailnet && <span id="try-tailnet" className="dim truncate sm" title={v.tailnet.state === "running" ? "Private IP address" : "Sandbox network status"}>{tailnet}</span>}
 			{cfg.jit && <span id="try-jit" className="badge" title="kwemu's JIT tier is on">JIT</span>}
 			<span className="dim wide right">closing this tab ends the sandbox</span>
 		</div>
