@@ -15,7 +15,7 @@ export interface TryDistro { name: string; url: string; size: number; sha256: st
 
 /** These images draw Neofetch on the serial login as well as on interactive PTYs. */
 export function bannerOnPty(distro: TryDistro): boolean {
-	return distro.name === "nixos" || distro.name === "fedora";
+	return ["debian", "fedora", "nixos"].includes(distro.name);
 }
 
 export interface TryConfig {
