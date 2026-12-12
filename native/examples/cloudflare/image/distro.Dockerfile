@@ -19,6 +19,7 @@ ARG NAME
 ARG PKG
 COPY --from=socat /socat-1.8.1.3/socat /usr/local/bin/socat
 COPY native/examples/cloudflare/image/setup-user.sh native/examples/cloudflare/image/sandbox-prompt.sh native/examples/cloudflare/image/bashrc native/examples/cloudflare/image/README native/examples/cloudflare/image/warm-blesh.sh /tmp/kw/
+COPY guest/lib/console-neofetch.sh guest/lib/console-shell-tools.sh /tmp/kw/lib/
 RUN /bin/bash /tmp/kw/setup-user.sh "$NAME" "$PKG" && /bin/bash /tmp/kw/warm-blesh.sh && rm -rf /tmp/kw
 # Tailscale for the sandbox network, as in Dockerfile.
 COPY native/examples/cloudflare/image/install-tailscale.sh /tmp/install-tailscale.sh
