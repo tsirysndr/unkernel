@@ -2750,6 +2750,11 @@ installs come from the data disk on later tours. `KW.showcase` has
   data disk, a Try tab starts with an in-memory filesystem overlay.
   Set `KW_WISP=/wisp/` when publishing behind the SSH gateway. Try mode
   reaches Debian's package archive through Wisp.
+  For a static `/try/` build with `KW_TRY_ORIGIN`, set
+  `KW_TRY_DEBIAN_SHA256` to the full hash of the Debian image you boot-tested
+  with the required tools, including `iputils-ping`. Publish the page and its
+  hashed assets from the same build in a release directory, then switch the
+  `/usr/local/share/unkernel-try-live` symlink after verifying the image.
 - On Vercel, Nitro detects the platform and writes `web/.vercel/output`.
   Elsewhere, `NITRO_PRESET=vercel pnpm build:web` produces the same for
   `vercel deploy --prebuilt`. Vercel's build sets `VERCEL`, so it takes

@@ -540,6 +540,14 @@ let once: Promise<PageSource> | undefined;
  */
 export function pageSource(dev: boolean): Promise<PageSource> {
 	return (once ??= choose().then(withGl).then(withVk).then((s) => {
+		if (!dev && pageBase() === "/try/" && process.env.KW_STATIC === "1" && process.env.KW_TRY_ORIGIN) {
+			const expected = process.env.KW_TRY_DEBIAN_SHA256;
+			if (!expected || !/^[a-f0-9]{64}$/.test(expected))
+				throw new Error("Set KW_TRY_DEBIAN_SHA256 to the full SHA-256 of the tested Debian image before building Try Sandbox");
+			const debian = s.distros.find((d) => d.name === "debian");
+			if (debian?.sha256 !== expected)
+				throw new Error(`Try Sandbox Debian image mismatch: expected ${expected}, selected ${debian?.sha256 ?? "no Debian image"}`);
+		}
 		// Under the base path (pageBase()): the dev server answers /distros/ at the root, a build is served under KW_BASE.
 		if (!s.remote) for (const d of s.distros) d.url = `${dev ? "/" : pageBase()}distros/${dev ? path.basename(d.file) : servedName(d)}`;
 		if (dev) log(`${describe(s)} (${s.why})`);
