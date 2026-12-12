@@ -60,6 +60,25 @@ async function loadKernel(url: URL): Promise<WebAssembly.Module> {
 
 const distroFetch = (cfg: TryConfig) => ({ segmentedSize: cfg.distro.segmented ? cfg.distro.size : undefined, cacheRanges: true, parallelRanges: 4, chunkSize: cfg.mobile ? undefined : 1024 * 1024 });
 
+/** NixOS starts a second login on hvc0. Its banner uses cursor motion,
+ * so finish the serial boot log at the welcome line and let the visible
+ * login PTY render its own Neofetch banner and prompt together. */
+function nixosBootConsole(): (bytes: Uint8Array) => void {
+	const encoder = new TextEncoder();
+	const decoder = new TextDecoder();
+	let partial = "", finished = false;
+	return (bytes) => {
+		if (finished) return;
+		const text = partial + decoder.decode(bytes, { stream: true });
+		const end = text.lastIndexOf("\n") + 1;
+		partial = text.slice(end);
+		const lines = text.slice(0, end);
+		const welcome = /^Welcome to NixOS [^\n]* on unkernel [^\n]*\n/m.exec(lines);
+		finished = !!welcome;
+		if (lines) writeTryBootOutput(encoder.encode(welcome ? lines.slice(0, welcome.index + welcome[0].length) : lines));
+	};
+}
+
 /** Boot the sandbox's machine; resolves with the kernel once it runs (user space comes later: TryApp.tsx waits for the shell). */
 export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 	if (cfg.distroWhy) host(cfg.distroWhy);
@@ -81,7 +100,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 		kernel: module, ...(bundle.cmdline ? { cmdline: bundle.cmdline } : {}),
 		memoryMiB: cfg.memMiB, memoryFallbackMiB: [...DEFAULT_MEMORY_FALLBACK_MIB], jit: cfg.jit, cpus: cfg.cpus,
 		consoleSize: { cols: termSize.cols, rows: termSize.rows },
-		onOutput: (bytes) => writeTryBootOutput(bytes), log, onProgress,
+		onOutput: cfg.distro.name === "nixos" ? nixosBootConsole() : writeTryBootOutput, log, onProgress,
 		vsock: true, // the terminals and the tab worker's API (kwtty sessions)
 		onTailscale: onTryTailscaleEvent,
 	};
