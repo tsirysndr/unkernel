@@ -132,7 +132,7 @@ function runTerminal(el: HTMLElement, setShellReady: (ready: boolean) => void): 
 		while (!gone && !exited) {
 			try {
 				const px = pixels();
-				shell = await vm.spawn(undefined, [], { cols: term.cols, rows: term.rows, xpixel: px.x, ypixel: px.y, timeout: SPAWN_TIMEOUT_MS });
+				shell = await vm.spawn(undefined, [], { env: { _kw_neofetch: "1" }, cols: term.cols, rows: term.rows, xpixel: px.x, ypixel: px.y, timeout: SPAWN_TIMEOUT_MS });
 			} catch (e) {
 				if (gone || exited) break;
 				write(`\r\n${RED}[host] the shell could not start: ${(e as Error)?.message ?? e}${OFF}\r\n`);
@@ -165,14 +165,23 @@ function runTerminal(el: HTMLElement, setShellReady: (ready: boolean) => void): 
 const DOT: Record<TryPhase, string> = { off: "#555", registering: "#f5a524", connecting: "#f5a524", online: "#45d483", offline: "#ff6166", failed: "#ff6166", expired: "#ff6166" };
 const WORD: Record<TryPhase, string> = { off: "off", registering: "registering", connecting: "connecting", online: "online", offline: "offline", failed: "failed", expired: "expired" };
 
-function TryBar({ showPrompt }: { showPrompt?: () => void }) {
+export function TryBar({ bsd, herdrReady = true, showPrompt }: { bsd?: string; herdrReady?: boolean; showPrompt?: () => void }) {
 	const v = useTry((s) => s);
-	const [copied, setCopied] = useState<"" | "Copied" | "Select and copy">("");
+	const [copied, setCopied] = useState<{ id: string; label: string } | null>(null);
 	useEffect(() => {
 		if (!copied) return;
-		const t = setTimeout(() => setCopied(""), 1500);
+		const t = setTimeout(() => setCopied(null), 1500);
 		return () => clearTimeout(t);
 	}, [copied]);
+	const target = v.ssh.replace(/^ssh\s+/, "");
+	const copyButton = (id: string, label: string, text: string, title: string) => (
+		<button id={id} type="button" title={title} aria-label={title}
+			className="flex-none rounded border border-white/15 px-1.5 leading-5 text-[#c9d1d9] hover:bg-white/10"
+			onMouseDown={(e) => e.preventDefault()}
+			onClick={() => { void copy(text).then((ok) => setCopied({ id, label: ok ? "Copied" : "Copy failed" })); }}>
+			{copied?.id === id ? copied.label : label}
+		</button>
+	);
 	const tailnet = v.tailnet.state === "running" ? `${v.tailnet.hostname}${v.tailnet.ip ? ` ${v.tailnet.ip}` : ""}` : v.tailnet.state === "failed" ? "tailnet: not joined" : "";
 	return (
 		<div id="try-bar" className="flex items-center gap-3 overflow-hidden border-b border-white/10 bg-[#0b0d12] px-3 font-mono text-[12px] leading-7 text-[#c9d1d9] select-none">
@@ -182,14 +191,15 @@ function TryBar({ showPrompt }: { showPrompt?: () => void }) {
 			</span>
 			{v.ssh ? (
 				<span className="flex min-w-0 items-center gap-1.5">
-					<code id="try-ssh" className="truncate text-[#e6edf3] select-all">{v.ssh}</code>
+					<code id="try-ssh" className="min-w-0 truncate text-[#e6edf3] select-all">{v.ssh}</code>
 					{v.phase === "expired" ? (
 						<button type="button" className="flex-none rounded border border-white/15 px-1.5 leading-5 text-[#c9d1d9] hover:bg-white/10"
 							title={v.error} onClick={() => location.reload()}>Reload</button>
-					) : <button id="try-copy" type="button" className="flex-none rounded border border-white/15 px-1.5 leading-5 text-[#c9d1d9] hover:bg-white/10"
-						onMouseDown={(e) => e.preventDefault()} onClick={() => { void copy(v.ssh).then((ok) => setCopied(ok ? "Copied" : "Select and copy")); }}>
-						{copied || "Copy"}
-					</button>}
+					) : <>
+						{copyButton("try-copy", "Copy SSH", v.ssh, "Copy the SSH command")}
+						{bsd === "netbsd" || bsd === "openbsd" ? <button type="button" disabled title="Rex Server is unavailable for this OS">Copy Rex</button> : copyButton("try-copy-rex", "Copy Rex", `ssh://${target}`, "Copy the Rex SSH address")}
+						{!herdrReady ? <button type="button" disabled title="Waiting for the guest login service">Copy Herdr</button> : copyButton("try-copy-herdr", "Copy Herdr", target, "Copy the Herdr SSH host")}
+					</>}
 				</span>
 			) : <span className="truncate text-[#8b949e]">{v.phase === "failed" ? v.error ?? "Registration failed" : "registering with the gateway…"}</span>}
 			{tailnet && <span id="try-tailnet" className="hidden truncate text-[#8b949e] sm:inline" title="the sandbox tailnet">{tailnet}</span>}

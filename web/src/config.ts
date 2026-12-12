@@ -238,7 +238,7 @@ export interface DistroEntry {
 	url: string;
 	size: number;
 	/** Its /usr/lib/kw-image where the list knows it (else boot.ts reads it from the guest). */
-	imageId?: string;
+	segmented?: boolean; imageId?: string;
 }
 
 /** The images offered, debian first. */
@@ -729,6 +729,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	const workerAsked = params.has("worker");
 	const workerDefault = !inlineOnce && typeof SharedArrayBuffer === "function" && crossOriginIsolated === true && typeof Worker === "function";
 	const workerParam = workerAsked ? params.get("worker") === "1" : workerDefault;
+	const tryMode = url.get("try") === "1" || (!url.has("try") && (import.meta.env.BASE_URL === "/try/" || saved.try === "1"));
 	// CPUs: as many as asked where the page can, never more than the host's
 	// threads; by default the suggestion, in worker mode where the page can
 	// boot the SMP kernel. The suggestion leaves half the threads to the host
@@ -736,7 +737,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	// deschedules stalls the others when they wait for it (.agents/status.md, SMP).
 	const hc = navigator.hardwareConcurrency || 1;
 	const cpuMax = Math.max(1, Math.min(MAX_CPUS, hc));
-	const cap = mobile ? SUGGESTED_CPUS.mobile : /Firefox\//.test(navigator.userAgent) ? SUGGESTED_CPUS.firefox : SUGGESTED_CPUS.desktop;
+	const cap = tryMode ? 2 : mobile ? SUGGESTED_CPUS.mobile : /Firefox\//.test(navigator.userAgent) ? SUGGESTED_CPUS.firefox : SUGGESTED_CPUS.desktop;
 	const half = Math.min(cap, Math.floor(hc / 2));
 	const cpuSuggested = half >= 2 ? Math.min(half, cpuMax) : 0;
 	const smpBlocked = smpBlocker();
@@ -753,7 +754,6 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	// Try mode (this load's URL, or saved): a tab worker of the SSH gateway, on Debian (try/index.ts), with one
 	// terminal and no desktop (try/TryApp.tsx): no display window (so no guest GL or Vulkan either), no
 	// auto-suspend, no question on leaving (closing the tab ends the sandbox).
-	const tryMode = url.get("try") === "1" || (!url.has("try") && saved.try === "1");
 	const routes = url.get("routes") === "0" ? null : { ...DEFAULT_ROUTES };
 	if (tryMode) {
 		params.set("display", "0");
@@ -762,12 +762,15 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		// The public Try gateway can reach Debian directly over Wisp.
 		if (routes) delete routes["deb.debian.org"];
 	}
-	const distroAsked = tryMode && DISTROS_OFFERED.some((d) => d.name === "debian") ? "debian" : params.get("distro");
+	// Try mode: this load's URL picks the image (never the saved setting, never the base shell); debian by default.
+	const distroAsked = tryMode ? url.get("distro") || "debian" : params.get("distro");
 	let distroParam = DEFAULT_DISTRO, distroWhy: string | null = null;
 	const names = DISTROS_OFFERED.map((d) => d.name);
-	if (distroAsked === "none") distroParam = "none";
+	if (distroAsked === "none" && !tryMode) distroParam = "none";
 	else if (distroAsked && names.includes(distroAsked)) distroParam = distroAsked;
-	else if (distroAsked) distroWhy = `distro ${distroAsked} is not an image of this page (${[...names, "none"].join(", ")}): booting ${DEFAULT_DISTRO}`;
+	else if (distroAsked) distroWhy = tryMode
+		? `Distro ${distroAsked} is unavailable. Choose an available image from the Try menu.`
+		: `distro ${distroAsked} is not an image of this page (${[...names, "none"].join(", ")}): booting ${DEFAULT_DISTRO}`;
 	const distro = DISTROS_OFFERED.find((d) => d.name === distroParam) ?? null;
 	const autosuspend = parseAutoSuspend(params.get("autosuspend"), mobile);
 	// Guest GL: on by default where the display is (the renderer loads on the guest's first GL use).

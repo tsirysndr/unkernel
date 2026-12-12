@@ -16,6 +16,8 @@
 // Every open must carry the bearer token (401), else a bad path is 400 or
 // 404. Guest input is queued in order and capped at 1 MiB.
 import type { GuestSocket, KernelHandle, Pty, Subprocess } from "../sdk.ts";
+import { spawnLoginPty, connectRex } from "../../../js/core/tty.ts";
+import { openBsdHerdr } from "./bsdHerdr.ts";
 import { authorized, failure, isMachine } from "./api.ts";
 import type { Machine } from "./machine.ts";
 import type { TunnelReply, TunnelSocket } from "./tunnel.ts";
@@ -54,6 +56,8 @@ export function handleOpen(box: Machine, sock: TunnelSocket): TunnelReply | null
 		if (!port || port > 65535) return failure(400, "invalid port");
 		return tcp(box, sock, port);
 	}
+	if (box.info.system === "freebsd") return tcp(box, sock, 0, m[4] === "dial");
+	if (box.info.system) return failure(404, "Rex Server is unavailable for this OS");
 	return rex(box, sock, m[4] === "dial");
 }
 
@@ -73,7 +77,8 @@ function terminal(box: Machine, sock: TunnelSocket, url: URL): null {
 	let session: Pty | undefined;
 	const opening = (async () => {
 		const vm = await readyOr(box, sock);
-		session = await vm.spawn(undefined, [], { cols, rows, timeout: 120000, signal: sock.signal });
+		const options = { cols, rows, timeout: 120000, signal: sock.signal };
+		session = box.info.system ? await spawnLoginPty(vm.vsock!, options) : await vm.spawn(undefined, [], options);
 		if (sock.signal.aborted) { await session.close().catch(() => {}); throw new Error("connection closed"); }
 		if (sdk) sock.send(JSON.stringify({ type: "ready" }));
 		return session;
@@ -104,11 +109,11 @@ function terminal(box: Machine, sock: TunnelSocket, url: URL): null {
 	return null;
 }
 
-function tcp(box: Machine, sock: TunnelSocket, port: number): null {
+function tcp(box: Machine, sock: TunnelSocket, port: number, rexDial?: boolean): null {
 	let conn: GuestSocket | undefined, writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
 	const opening = (async () => {
 		const vm = await readyOr(box, sock);
-		conn = await vm.connect(port, { timeout: 10000, signal: sock.signal });
+		conn = rexDial !== undefined ? await connectRex(vm.vsock!, rexDial, { timeout: 120000, signal: sock.signal }) : await vm.connect(port, { timeout: 10000, signal: sock.signal });
 		if (sock.signal.aborted) { await conn.close().catch(() => {}); throw new Error("connection closed"); }
 		writer = conn.writable.getWriter();
 		sock.send("ready");
@@ -124,8 +129,10 @@ function tcp(box: Machine, sock: TunnelSocket, port: number): null {
 	void (async () => {
 		try {
 			const c = await opening;
-			await pump(c.readable, (b) => sock.send(b));
-			sock.send("eof");
+			let received = false;
+			await pump(c.readable, (b) => { received ||= b.length > 0; sock.send(b); });
+			sock.send(rexDial === undefined ? "eof" : rexDial || received ? "exit:0" : "exit:1");
+			if (rexDial !== undefined) sock.close(1000);
 		} catch (e) {
 			if (sock.signal.aborted) return;
 			sock.send(errText(e));
@@ -194,6 +201,7 @@ function herdr(box: Machine, sock: TunnelSocket, url: URL): TunnelReply | null {
 		case "locate": args = []; break;
 		default: return { status: 400 };
 	}
+	if (box.info.system) return openBsdHerdr(sock, readyOr(box, sock), op!, session);
 	const frame = (stream: 0 | 1, bytes: Uint8Array) => {
 		const f = new Uint8Array(bytes.length + 1);
 		f[0] = stream;
