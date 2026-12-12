@@ -47,18 +47,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def do_POST(self):
+    def route(self):
+        """The (slot, tab, account, instance) a request addresses, or None after replying."""
         match = PATH.fullmatch(self.path)
         auth = self.headers.get("Authorization", "")
         if not match:
-            return self.reply(404, {"error": "not found"})
+            self.reply(404, {"error": "not found"})
+            return None
         token = auth[7:] if auth.startswith("Bearer ") else None
         slot = token and worker_slot(token)
         # A browser tab worker's token selects its ssh_tabs row instead.
         tab = None if slot or not token else enroll.tab_route(token)
         if not slot and not tab:
-            return self.reply(401, {"error": "worker authentication required"})
-        account, instance = match.groups()
+            self.reply(401, {"error": "worker authentication required"})
+            return None
+        return (slot, tab, *match.groups())
+
+    def do_POST(self):
+        route = self.route()
+        if route is None:
+            return
+        slot, tab, account, instance = route
         try:
             if tab:
                 owner, name = enroll.authorize_tab(tab, account, instance)
@@ -68,6 +77,23 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self.reply(403, {"error": "Enrollment refused (" + type(exc).__name__ + ")"})
         self.reply(200, {**keys, "server": PUBLIC})
+
+    def do_DELETE(self):
+        # Releases the instance's node, e.g. when the gateway reaps a closed tab.
+        route = self.route()
+        if route is None:
+            return
+        slot, tab, account, instance = route
+        try:
+            if tab:
+                owner = enroll.authorize_tab_release(tab, account, instance)
+                removed = enroll.unenroll(owner, instance, tab[4])
+            else:
+                owner = enroll.authorize_release(slot, account)
+                removed = enroll.unenroll(owner, instance)
+        except Exception as exc:
+            return self.reply(403, {"error": "Release refused (" + type(exc).__name__ + ")"})
+        self.reply(200, {"removed": removed})
 
     def log_message(self, fmt, *args):
         # Paths carry account fingerprints; log the status only.

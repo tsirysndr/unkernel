@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 // Set the default prompt before the first shell opens. Bash can reset
 // PS1 in a login profile or .bashrc after reading /etc/profile.d.
-import type { KernelHandle } from "../sdk.ts";
+import type { KernelHandle } from "../../../js/core/index.ts";
 
 export const PROMPT_FILE = "/etc/profile.d/zz-unkernel-prompt.sh";
 /** The prompt and the local history service for browser sandboxes. */

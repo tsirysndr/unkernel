@@ -3,9 +3,13 @@
 // Try mode's identity with the SSH gateway (native/examples/try/PROTOCOL.md,
 // Registration and Tailnet): the registration (POST /v1/workspaces/try: the
 // tab's slot, its name, the owner key, the tunnel ticket, the bearer token
-// the gateway sends back, the machine id, the ssh command and the tunnel
-// URL), kept in sessionStorage so a reload keeps the same tab identity
-// while the ticket is valid, and the tailnet enrollment (POST
+// the gateway sends back, the machine id, the ssh command, the tunnel URL
+// and the sandbox's link: 32 hex digits that name the sandbox for later.
+// Registering with `restore: <link>` gives the same name, owner, instance
+// and link back while the sandbox is known and not open (409 while it is);
+// an unknown link gets a fresh sandbox with a new link. The page keeps the
+// link in its URL (?id=), nothing in sessionStorage. Then the tailnet
+// enrollment (POST
 // /v1/sandbox-enroll/{owner}/{instance} with the token), retried with
 // backoff while the gateway does not yet see the machine running (403 and
 // 5xx). The gateway's origin is a build-time setting (KW_TRY_ORIGIN,
@@ -22,6 +26,8 @@ export interface Registration {
 	instance: string;
 	ssh: string;
 	tunnel: string;
+	/** The sandbox's link (32 hex): `restore` in a later registration, the page's ?id=, the data disk's name. */
+	link: string;
 	/** controlPublicKey is null when the gateway could not read Headscale's key (the node then fetches it). */
 	tailnet: { server: string; controlPublicKey: string | null };
 }
@@ -35,8 +41,11 @@ export interface Enrollment {
 	authKey: string;
 }
 
-/** sessionStorage: this tab's registration (and the disco key its node uses). */
-export const TRY_KEY = "kw.try";
+/** localStorage: the node's disco key per sandbox link, { "<link>": "privkey:<hex>" } (the newest DISCO_KEEP kept). */
+export const DISCO_KEY = "kw.try.disco";
+const DISCO_KEEP = 20;
+/** A sandbox link, as the gateway makes them. */
+export const LINK_RE = /^[0-9a-f]{32}$/;
 
 /** The gateway's origin (no trailing slash). */
 export const tryOrigin = (): string => (__KW_TRY_ORIGIN__ || location.origin).replace(/\/+$/, "");
@@ -50,28 +59,30 @@ export function validRegistration(x: unknown): x is Registration {
 	const r = x as Record<string, unknown>;
 	const t = r.tailnet as Record<string, unknown> | undefined;
 	return str(r.slot) && str(r.name) && str(r.owner) && HEX64.test(r.owner) && str(r.ticket) && str(r.token) && str(r.instance) && HEX64.test(r.instance)
-		&& str(r.ssh) && str(r.tunnel) && /^wss?:\/\//.test(r.tunnel) && !!t && typeof t === "object" && str(t.server) && (t.controlPublicKey === null || str(t.controlPublicKey));
+		&& str(r.ssh) && str(r.tunnel) && /^wss?:\/\//.test(r.tunnel) && str(r.link) && LINK_RE.test(r.link)
+		&& !!t && typeof t === "object" && str(t.server) && (t.controlPublicKey === null || str(t.controlPublicKey));
 }
 
-interface Saved { registration: Registration; discoKey?: string }
-
-/** The saved registration of this tab, or null. */
-export function loadSaved(): Saved | null {
+/** The disco key saved for `link`, or null. */
+export function discoKeyFor(link: string): string | null {
 	try {
-		const v: unknown = JSON.parse(sessionStorage.getItem(TRY_KEY) ?? "null");
-		const s = v as Partial<Saved> | null;
-		if (!s || !validRegistration(s.registration)) return null;
-		return { registration: s.registration, ...(typeof s.discoKey === "string" ? { discoKey: s.discoKey } : {}) };
+		const v = JSON.parse(localStorage.getItem(DISCO_KEY) ?? "{}") as Record<string, unknown>;
+		const k = v && typeof v === "object" ? v[link] : undefined;
+		return typeof k === "string" && /^privkey:[0-9a-f]{64}$/i.test(k) ? k : null;
 	} catch {
 		return null;
 	}
 }
 
-/** Keep (or with null forget) this tab's registration; false where sessionStorage refuses. */
-export function saveSaved(s: Saved | null): boolean {
+/** Keep the disco key of `link` (the newest DISCO_KEEP links stay); false where localStorage refuses. */
+export function saveDiscoKey(link: string, key: string): boolean {
 	try {
-		if (s) sessionStorage.setItem(TRY_KEY, JSON.stringify(s));
-		else sessionStorage.removeItem(TRY_KEY);
+		let v: Record<string, string> = {};
+		try { const j = JSON.parse(localStorage.getItem(DISCO_KEY) ?? "{}") as unknown; if (j && typeof j === "object") v = j as Record<string, string>; } catch {}
+		delete v[link];
+		const entries = Object.entries(v).slice(-(DISCO_KEEP - 1));
+		entries.push([link, key]);
+		localStorage.setItem(DISCO_KEY, JSON.stringify(Object.fromEntries(entries)));
 		return true;
 	} catch {
 		return false;
@@ -104,12 +115,21 @@ async function fail(res: Response, what: string): Promise<never> {
 		Number.isFinite(retryAfterMs) ? Math.max(0, retryAfterMs) : undefined);
 }
 
-/** Register this tab with the gateway: a fresh slot, name and ticket. */
-export async function register(signal?: AbortSignal): Promise<Registration> {
+/**
+ * Register this tab with the gateway: a fresh slot, name, ticket and link,
+ * or with `restore` the sandbox that link names (its name, owner, instance
+ * and link again; a GatewayError 409 while it is open elsewhere; a fresh
+ * sandbox when the link is unknown).
+ */
+export async function register({ restore, signal }: { restore?: string; signal?: AbortSignal } = {}): Promise<Registration> {
 	const url = `${tryOrigin()}/v1/workspaces/try`;
 	let res: Response;
 	try {
-		res = await fetch(url, { method: "POST", headers: { accept: "application/json" }, signal });
+		res = await fetch(url, {
+			method: "POST", signal,
+			headers: { accept: "application/json", ...(restore ? { "content-type": "application/json" } : {}) },
+			...(restore ? { body: JSON.stringify({ restore }) } : {}),
+		});
 	} catch (e) {
 		throw new GatewayError(0, `${url}: ${(e as Error)?.message ?? e}`);
 	}

@@ -32,7 +32,11 @@ const TICKET_SECONDS: i64 = 120;
 /// A tunnel that closed without a replacement.
 const GRACE_SECONDS: i64 = 60;
 const REAPER_INTERVAL: Duration = Duration::from_secs(10);
+/// A restore link nobody used for 90 days.
+const LINK_SECONDS: i64 = 90 * 86400;
 const DEFAULT_KEY_URL: &str = "http://127.0.0.1:28448/key";
+/// The enrollment service (native/examples/sandbox-tailnet/enroll-http.py).
+const DEFAULT_ENROLL_URL: &str = "http://127.0.0.1:28449";
 /// The Tailscale capability version the browser client speaks (js/core/tailscale/control.ts
 /// CAPABILITY_VERSION); Headscale refuses GET /key for versions it no longer supports.
 const CONTROL_CAPABILITY_VERSION: u32 = 130;
@@ -130,7 +134,94 @@ async fn control_public_key() -> Option<String> {
     .cloned()
 }
 
-async fn register(State(b): State<App>, h: HeaderMap) -> Api<Response> {
+fn valid_hex32(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The optional registration body: `{"restore": "<32 hex>"}` names an earlier
+/// sandbox to keep its name, owner and machine ID. An empty body is a fresh registration.
+fn parse_restore(body: &[u8]) -> Api<Option<String>> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let value: Value = serde_json::from_slice(body).map_err(|_| Code::BAD_REQUEST)?;
+    match &value["restore"] {
+        Value::Null => Ok(None),
+        Value::String(link) if valid_hex32(link) => Ok(Some(link.to_ascii_lowercase())),
+        _ => Err(Code::BAD_REQUEST),
+    }
+}
+
+/// The identity a registration gets: a restored sandbox or a fresh one.
+struct Identity {
+    name: String,
+    owner: String,
+    instance: String,
+    link: String,
+}
+
+async fn identity(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    restore: Option<String>,
+) -> Api<Result<Identity, Response>> {
+    if let Some(link) = restore {
+        let link_hash = hex::encode(hash(&link));
+        let row: Option<(String, String, String)> =
+            sqlx::query_as("SELECT name,owner,instance FROM ssh_tab_links WHERE link_hash=?")
+                .bind(&link_hash)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(unavailable)?;
+        if let Some((name, owner, instance)) = row {
+            // A pending registration holds the name too, until its ticket expires.
+            let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ssh_tabs WHERE name=?)")
+                .bind(&name)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(unavailable)?;
+            if open {
+                return Ok(Err((
+                    Code::CONFLICT,
+                    [("cache-control", "no-store")],
+                    Json(json!({ "error": "that sandbox is still open" })),
+                )
+                    .into_response()));
+            }
+            sqlx::query("UPDATE ssh_tab_links SET last_seen=unixepoch() WHERE link_hash=?")
+                .bind(&link_hash)
+                .execute(&mut **tx)
+                .await
+                .map_err(unavailable)?;
+            return Ok(Ok(Identity { name, owner, instance, link }));
+        }
+    }
+    let mut name = None;
+    for _ in 0..64 {
+        let candidate = random_name();
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM ssh_tabs WHERE name=?) OR EXISTS(SELECT 1 FROM ssh_tab_links WHERE name=?)",
+        )
+        .bind(&candidate)
+        .bind(&candidate)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(unavailable)?;
+        if !taken {
+            name = Some(candidate);
+            break;
+        }
+    }
+    let name = name.ok_or(Code::SERVICE_UNAVAILABLE)?;
+    let (owner, instance) = (secret(), secret());
+    let link = format!("{:032x}", rand::random::<u128>());
+    sqlx::query("INSERT INTO ssh_tab_links(link_hash,name,owner,instance,created,last_seen) VALUES(?,?,?,?,unixepoch(),unixepoch())")
+        .bind(hex::encode(hash(&link))).bind(&name).bind(&owner).bind(&instance)
+        .execute(&mut **tx).await.map_err(unavailable)?;
+    Ok(Ok(Identity { name, owner, instance, link }))
+}
+
+async fn register(State(b): State<App>, h: HeaderMap, body: axum::body::Bytes) -> Api<Response> {
+    let restore = parse_restore(&body)?;
     let origin = origin().ok_or(Code::SERVICE_UNAVAILABLE)?;
     let host = url::Url::parse(&origin)
         .ok()
@@ -162,7 +253,7 @@ async fn register(State(b): State<App>, h: HeaderMap) -> Api<Response> {
         ).into_response());
     }
     let slot = format!("tab-{:032x}", rand::random::<u128>());
-    let (owner, instance, ticket, token) = (secret(), secret(), secret(), secret());
+    let (ticket, token) = (secret(), secret());
     let mut tx = db(&b)?.begin_with("BEGIN IMMEDIATE").await.map_err(unavailable)?;
     let live: i64 = sqlx::query_scalar("SELECT count(*) FROM ssh_tabs")
         .fetch_one(&mut *tx)
@@ -171,31 +262,23 @@ async fn register(State(b): State<App>, h: HeaderMap) -> Api<Response> {
     if live >= MAX_TABS {
         return Err(Code::SERVICE_UNAVAILABLE);
     }
-    let mut name = None;
-    for _ in 0..64 {
-        let candidate = random_name();
-        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ssh_tabs WHERE name=?)")
-            .bind(&candidate)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(unavailable)?;
-        if !taken {
-            name = Some(candidate);
-            break;
-        }
-    }
-    let name = name.ok_or(Code::SERVICE_UNAVAILABLE)?;
+    let restored = restore.is_some();
+    let Identity { name, owner, instance, link } = match identity(&mut tx, restore).await? {
+        Ok(identity) => identity,
+        Err(conflict) => return Ok(conflict),
+    };
     sqlx::query("INSERT INTO ssh_tabs(slot,name,owner,instance,ticket,token,port,created,last_seen,state) VALUES(?,?,?,?,?,?,NULL,unixepoch(),unixepoch(),'pending')")
         .bind(&slot).bind(&name).bind(&owner).bind(&instance).bind(hex::encode(hash(&ticket))).bind(&token)
         .execute(&mut *tx).await.map_err(unavailable)?;
     tx.commit().await.map_err(unavailable)?;
-    tracing::info!(slot, name, "tab worker registered");
+    tracing::info!(slot, name, restored, "tab worker registered");
     let key = control_public_key().await;
     Ok((
         Code::CREATED,
         [("cache-control", "no-store")],
         Json(json!({
             "slot": slot, "name": name, "owner": owner, "ticket": ticket, "token": token, "instance": instance,
+            "link": link,
             "ssh": format!("ssh {name}@{host}"),
             "tunnel": format!("wss://{host}/v1/workspaces/try/{slot}/tunnel"),
             "tailnet": { "server": origin, "controlPublicKey": key },
@@ -295,8 +378,47 @@ async fn tunnel(
         }))
 }
 
+/// Asks the enrollment service to remove the tab's Headscale node. The tab's own
+/// token authorizes the request, so its `ssh_tabs` row must still exist.
+fn unenroll(owner: &str, instance: &str, token: &str) -> anyhow::Result<()> {
+    let base = std::env::var("UNKERNEL_ENROLL_URL").unwrap_or_else(|_| DEFAULT_ENROLL_URL.into());
+    let response = crate::cluster::client()
+        .delete(format!("{base}/v1/sandbox-enroll/{owner}/{instance}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .call()?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "enrollment service answered HTTP {}",
+        response.status()
+    );
+    Ok(())
+}
+
 async fn reap(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    // Release Headscale nodes while the rows still authorize the request. A
+    // failure is logged; the tailnet prune timer catches up later.
+    let dying: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT slot,owner,instance,token FROM ssh_tabs WHERE state='closed' AND port IS NOT NULL AND last_seen<=unixepoch()-?",
+    )
+    .bind(GRACE_SECONDS)
+    .fetch_all(pool)
+    .await?;
+    let mut releases = tokio::task::JoinSet::new();
+    for (slot, owner, instance, token) in dying {
+        releases.spawn_blocking(move || (slot, unenroll(&owner, &instance, &token)));
+    }
+    while let Some(result) = releases.join_next().await {
+        match result {
+            Ok((slot, Ok(()))) => tracing::info!(slot, "tab tailnet node released"),
+            Ok((slot, Err(error))) => tracing::warn!(slot, %error, "tab tailnet node not released"),
+            Err(error) => tracing::warn!(%error, "tab tailnet release task failed"),
+        }
+    }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("DELETE FROM ssh_tab_links WHERE last_seen<=unixepoch()-?")
+        .bind(LINK_SECONDS)
+        .execute(&mut *tx)
+        .await?;
     let mut dead: Vec<(String, String)> = sqlx::query_as(
         "DELETE FROM ssh_tabs WHERE state='pending' AND created<=unixepoch()-? RETURNING slot,owner",
     )
@@ -382,6 +504,56 @@ mod tests {
         assert!(!is_name("amber-amber-badger"));
         assert!(!is_name("Amber-otter-42"));
         assert!(!is_name("amber-otter-42-"));
+    }
+
+    #[test]
+    fn restore_bodies_are_optional_and_strict() {
+        assert_eq!(parse_restore(b"").unwrap(), None);
+        assert_eq!(parse_restore(b"  \n").unwrap(), None);
+        assert_eq!(parse_restore(b"{}").unwrap(), None);
+        assert_eq!(parse_restore(br#"{"restore":null}"#).unwrap(), None);
+        let link = format!("{:032X}", 0xabcu128);
+        assert_eq!(
+            parse_restore(format!(r#"{{"restore":"{link}"}}"#).as_bytes()).unwrap(),
+            Some(link.to_ascii_lowercase())
+        );
+        assert_eq!(parse_restore(br#"{"restore":"abc"}"#), Err(Code::BAD_REQUEST));
+        assert_eq!(parse_restore(br#"{"restore":12}"#), Err(Code::BAD_REQUEST));
+        assert_eq!(parse_restore(b"not json"), Err(Code::BAD_REQUEST));
+        assert!(valid_hex32(&format!("{:032x}", 1u128)));
+        assert!(!valid_hex32(&format!("{:064x}", 1u128)));
+    }
+
+    #[tokio::test]
+    async fn restored_registrations_keep_their_identity_and_refuse_open_tabs() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = crate::State::open(&dir.path().join("gateway.sqlite")).await?;
+        let pool = state.db()?;
+        let mut tx = pool.begin().await?;
+        let fresh = identity(&mut tx, None).await.unwrap().ok().unwrap();
+        // An unknown link is a fresh registration with a new link.
+        let other = identity(&mut tx, Some(format!("{:032x}", 5u128))).await.unwrap().ok().unwrap();
+        assert_ne!(fresh.name, other.name);
+        assert_ne!(fresh.link, other.link);
+        // A known link reuses name, owner and instance while its tab is closed.
+        let restored = identity(&mut tx, Some(fresh.link.clone())).await.unwrap().ok().unwrap();
+        assert_eq!(
+            (&restored.name, &restored.owner, &restored.instance, &restored.link),
+            (&fresh.name, &fresh.owner, &fresh.instance, &fresh.link)
+        );
+        sqlx::query("INSERT INTO ssh_tabs(slot,name,owner,instance,ticket,token,port,created,last_seen,state) VALUES('tab-x',?,?,?,NULL,'t',NULL,unixepoch(),unixepoch(),'live')")
+            .bind(&fresh.name).bind(&fresh.owner).bind(&fresh.instance).execute(&mut *tx).await?;
+        let conflict = identity(&mut tx, Some(fresh.link.clone())).await.unwrap().err().unwrap();
+        assert_eq!(conflict.status(), Code::CONFLICT);
+        // Fresh names never collide with a name a link holds.
+        let links: i64 = sqlx::query_scalar("SELECT count(*) FROM ssh_tab_links").fetch_one(&mut *tx).await?;
+        assert_eq!(links, 2);
+        for _ in 0..50 {
+            let next = identity(&mut tx, None).await.unwrap().ok().unwrap();
+            assert_ne!(next.name, fresh.name);
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     #[test]

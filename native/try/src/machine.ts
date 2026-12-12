@@ -7,7 +7,7 @@
 // offset and a run id (the /logs endpoint's x-log-run and x-log-offset, as
 // js/workerd/sandbox.js keeps them), the tailnet address once the node has
 // one, and the machine's status as the gateway reads it.
-import type { JitStats, KernelHandle } from "../sdk.ts";
+import type { JitStats, KernelHandle } from "../../../js/core/index.ts";
 import type { Registration } from "./registration.ts";
 
 /** How much console output is kept for /logs. */

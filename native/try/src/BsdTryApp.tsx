@@ -3,10 +3,10 @@
 import "@wterm/dom/src/terminal.css";
 import { WTerm } from "@wterm/dom";
 import { useLayoutEffect, useRef, useState } from "react";
-import { KW } from "../kw.ts";
-import { browserNetSpec } from "../net.ts";
-import { createKernel, type KernelHandle } from "../sdk.ts";
-import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "../wterms.ts";
+import { createKernelOn, type KernelHandle } from "../../../js/core/instance.ts";
+import { webPlatform } from "../../../js/web/platform.ts";
+import type { TryConfig } from "./config.ts";
+import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "./term.ts";
 
 import { warmHerdr } from "./bsdHerdr.ts";
 import { TryBar } from "./TryApp.tsx";
@@ -37,7 +37,7 @@ async function consoleImage(name: BsdGuest, signal: AbortSignal): Promise<Consol
 	throw new Error(guests[name].label + " is unavailable in this release.");
 }
 
-export function BsdTryApp({ name }: { name: BsdGuest }) {
+export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 	const terminal = useRef<HTMLDivElement>(null);
 	const guest = guests[name];
 	const [diskImage, setDiskImage] = useState<{ url: string; size: number }>();
@@ -46,7 +46,7 @@ export function BsdTryApp({ name }: { name: BsdGuest }) {
 		const el = terminal.current!;
 		const lifetime = new AbortController();
 		let vm: KernelHandle | undefined;
-		setTermFont(el, Math.max(16, KW.config.fontSize));
+		setTermFont(el, 16);
 		const term = new WTerm(el, {
 			...TERM_OPTIONS,
 			onData: (data) => vm?.write(data),
@@ -58,24 +58,30 @@ export function BsdTryApp({ name }: { name: BsdGuest }) {
 			await term.init();
 			if (lifetime.signal.aborted) return;
 			term.write("[host] Opening the " + guest.label + " console…\r\n");
-			if (!KW.config.coarse) term.focus();
+			if (!cfg.coarse) term.focus();
 			const { kernel, disk, segmented, size } = await consoleImage(name, lifetime.signal);
 			if (lifetime.signal.aborted) return;
 			if (segmented) setDiskImage({ url: disk, size });
 			// FreeBSD history workers can stall on SMP, blocking the login shell.
-			const cpus = name === "freebsd" ? 1 : KW.config.cpus;
-			startTry({ ...KW.config, cpus }, { system: name, memoryMiB: guest.memoryMiB, diskBytes: size });
-			vm = await createKernel({
-				worker: KW.config.worker,
+			const cpus = name === "freebsd" ? 1 : cfg.cpus;
+			startTry({ ...cfg, cpus }, { system: name, memoryMiB: guest.memoryMiB, diskBytes: size });
+			const servers = cfg.wisp.map((server) => {
+				const url = new URL(server, location.href);
+				if (url.protocol === "https:") url.protocol = "wss:";
+				else if (url.protocol === "http:") url.protocol = "ws:";
+				return url.href;
+			});
+			vm = await createKernelOn(webPlatform(new URL(kernel)), {
+				worker: cfg.worker,
 				cpus,
-				jit: KW.config.jit,
+				jit: cfg.jit,
 				kernel,
 				initrd: null,
 				cmdline: guest.cmdline,
 				memoryMiB: guest.memoryMiB,
 				disks: [{ kind: "http", url: disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
 				vsock: true,
-				net: browserNetSpec({ enabled: KW.config.net, servers: KW.config.wisp, routes: null }),
+				net: { kind: "net", backend: { kind: "wisp", servers } },
 				consoleSize: { cols: term.cols, rows: term.rows },
 				onOutput: (bytes) => term.write(bytes),
 				signal: lifetime.signal,
@@ -92,10 +98,10 @@ export function BsdTryApp({ name }: { name: BsdGuest }) {
 			lifetime.abort();
 			term.destroy();
 		};
-	}, [guest, name]);
+	}, [cfg, guest, name]);
 	return (
 		<div id="try">
-			<TryBar bsd={name} diskImage={diskImage} herdrReady={herdrReady} />
+			<TryBar cfg={cfg} bsd={name} diskImage={diskImage} herdrReady={herdrReady} />
 			<div id="try-terminal-pane"><div id="try-term" ref={terminal} /></div>
 		</div>
 	);

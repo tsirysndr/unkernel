@@ -238,7 +238,7 @@ export interface DistroEntry {
 	url: string;
 	size: number;
 	/** Its /usr/lib/kw-image where the list knows it (else boot.ts reads it from the guest). */
-	segmented?: boolean; imageId?: string;
+	imageId?: string;
 }
 
 /** The images offered, debian first. */
@@ -483,13 +483,6 @@ export interface Config {
 	coarse: boolean;
 	mobileUA: boolean;
 	fontSize: number;
-	/**
-	 * Try mode (?try=1, or the saved setting try=1): this tab is a tab worker
-	 * of the SSH gateway (try/index.ts): it boots Debian, serves the machine
-	 * API over a tunnel and joins the gateway's tailnet with keys the gateway
-	 * gives it (the page's own Tailscale option is off then).
-	 */
-	try: boolean;
 }
 
 /** The Tailscale settings (never the auth key or the node's keys: tailscale.ts keeps those). */
@@ -729,7 +722,6 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	const workerAsked = params.has("worker");
 	const workerDefault = !inlineOnce && typeof SharedArrayBuffer === "function" && crossOriginIsolated === true && typeof Worker === "function";
 	const workerParam = workerAsked ? params.get("worker") === "1" : workerDefault;
-	const tryMode = url.get("try") === "1" || (!url.has("try") && (import.meta.env.BASE_URL === "/try/" || saved.try === "1"));
 	// CPUs: as many as asked where the page can, never more than the host's
 	// threads; by default the suggestion, in worker mode where the page can
 	// boot the SMP kernel. The suggestion leaves half the threads to the host
@@ -737,7 +729,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	// deschedules stalls the others when they wait for it (.agents/status.md, SMP).
 	const hc = navigator.hardwareConcurrency || 1;
 	const cpuMax = Math.max(1, Math.min(MAX_CPUS, hc));
-	const cap = tryMode ? 2 : mobile ? SUGGESTED_CPUS.mobile : /Firefox\//.test(navigator.userAgent) ? SUGGESTED_CPUS.firefox : SUGGESTED_CPUS.desktop;
+	const cap = mobile ? SUGGESTED_CPUS.mobile : /Firefox\//.test(navigator.userAgent) ? SUGGESTED_CPUS.firefox : SUGGESTED_CPUS.desktop;
 	const half = Math.min(cap, Math.floor(hc / 2));
 	const cpuSuggested = half >= 2 ? Math.min(half, cpuMax) : 0;
 	const smpBlocked = smpBlocker();
@@ -751,26 +743,12 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	const smpWhy = resumeCpus || (smpParam < 2 && !upOnce) ? null : smpBlocked ?? upOnce;
 	const cpus = resumeCpus || (smpWhy ? 1 : Math.min(smpParam, cpuMax));
 	// The distro: one of the images ("none": the base shell).
-	// Try mode (this load's URL, or saved): a tab worker of the SSH gateway, on Debian (try/index.ts), with one
-	// terminal and no desktop (try/TryApp.tsx): no display window (so no guest GL or Vulkan either), no
-	// auto-suspend, no question on leaving (closing the tab ends the sandbox).
-	const routes = url.get("routes") === "0" ? null : { ...DEFAULT_ROUTES };
-	if (tryMode) {
-		params.set("display", "0");
-		params.set("autosuspend", "0");
-		params.set("askleave", "0");
-		// The public Try gateway can reach Debian directly over Wisp.
-		if (routes) delete routes["deb.debian.org"];
-	}
-	// Try mode: this load's URL picks the image (never the saved setting, never the base shell); debian by default.
-	const distroAsked = tryMode ? url.get("distro") || "debian" : params.get("distro");
+	const distroAsked = params.get("distro");
 	let distroParam = DEFAULT_DISTRO, distroWhy: string | null = null;
 	const names = DISTROS_OFFERED.map((d) => d.name);
-	if (distroAsked === "none" && !tryMode) distroParam = "none";
+	if (distroAsked === "none") distroParam = "none";
 	else if (distroAsked && names.includes(distroAsked)) distroParam = distroAsked;
-	else if (distroAsked) distroWhy = tryMode
-		? `Distro ${distroAsked} is unavailable. Choose an available image from the Try menu.`
-		: `distro ${distroAsked} is not an image of this page (${[...names, "none"].join(", ")}): booting ${DEFAULT_DISTRO}`;
+	else if (distroAsked) distroWhy = `distro ${distroAsked} is not an image of this page (${[...names, "none"].join(", ")}): booting ${DEFAULT_DISTRO}`;
 	const distro = DISTROS_OFFERED.find((d) => d.name === distroParam) ?? null;
 	const autosuspend = parseAutoSuspend(params.get("autosuspend"), mobile);
 	// Guest GL: on by default where the display is (the renderer loads on the guest's first GL use).
@@ -789,8 +767,6 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	const tsTarget = (p: { get(k: string): string | null }) => `${tailscaleServerOrigin(p.get("tsserver") ?? "")} ${(p.get("tsserverkey") ?? "").trim()}`;
 	const savedParams = new URLSearchParams(saved);
 	let tailscaleAsk: Config["tailscaleAsk"] = null;
-	// Try mode: the gateway's node, not the settings' (try/index.ts); the option is off this load.
-	if (tryMode) params.set("tailscale", "0");
 	if (tsOn(params) && TS_GUARDED.some((k) => url.has(k)) && (!tsOn(savedParams) || tsTarget(params) !== tsTarget(savedParams))) {
 		tailscaleAsk = { server: (params.get("tsserver") ?? "").trim(), settings: Object.fromEntries([...TS_GUARDED, "tshost"].flatMap((k) => (params.has(k) ? [[k, params.get(k)!]] : []))) };
 		for (const k of TS_GUARDED) {
@@ -826,7 +802,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		cmdlineGiven: !!append || !!root,
 		net: wispParam !== "0",
 		wisp: wisp?.length ? wisp : null,
-		routes,
+		routes: url.get("routes") === "0" ? null : { ...DEFAULT_ROUTES },
 		tailscaleParam,
 		// Not started at all while the URL's settings wait for the user (not even on the saved ones).
 		tailscale: tailscaleParam && !tailscaleWhy && !tailscaleAsk ? {
@@ -882,13 +858,12 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		vkAsked,
 		vkBlocked,
 		vkWhy,
-		shm: url.get("shm") !== "0" && !tryMode, // no Wayland windows in try mode
+		shm: url.get("shm") !== "0",
 		wlGpu: url.get("wlgpu") !== "0",
 		va: url.get("va") !== "0" && distro?.name === "debian" && typeof (globalThis as { VideoDecoder?: unknown }).VideoDecoder === "function" ? (url.get("va") === "cpu" ? { upload: "cpu" } : true) : false,
 		mobile,
 		coarse,
 		mobileUA,
 		fontSize: 14,
-		try: tryMode,
 	};
 }

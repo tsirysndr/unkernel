@@ -29,11 +29,8 @@
 // that every engine with service workers runs it as it is.
 "use strict";
 
-/** The page's base path ("/", or a build's KW_BASE such as "/try/"): the scope is <base>vm/. */
-const BASE = (() => { const p = new URL(self.registration.scope).pathname; return p.endsWith("/vm/") ? p.slice(0, -3) : "/"; })();
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-/** <base>vm/<vmId>/<port>[/<path>] */
-const PREVIEW_RE = new RegExp(`^${escapeRe(BASE)}vm/([A-Za-z0-9_-]{1,64})/(\\d{1,5})(/.*)?$`);
+/** /vm/<vmId>/<port>[/<path>] */
+const PREVIEW_RE = /^\/vm\/([A-Za-z0-9_-]{1,64})\/(\d{1,5})(\/.*)?$/;
 /** A page must accept within this, else 502 (no page runs that kernel any more). */
 const ACCEPT_MS = 5000;
 /** The guest must send the status line and headers within this, else 504. */
@@ -51,7 +48,7 @@ const DROP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade"
 	"cross-origin-embedder-policy", "cross-origin-resource-policy", "cross-origin-opener-policy"]);
 const NULL_BODY = new Set([101, 103, 204, 205, 304]);
 /** The WebSocket shim (public/vm-ws.js): always from the network, never relayed. */
-const SHIM = `${BASE}vm-ws.js`;
+const SHIM = "/vm-ws.js";
 /** How far into a document the doctype is looked for before the shim goes at the start. */
 const SNIFF_BYTES = 1024;
 
@@ -132,11 +129,11 @@ function relocate(v, prefix, port) {
 
 async function relay(event, vmId, port, path) {
 	const req = event.request;
-	const prefix = `${BASE}vm/${vmId}/${port}`;
+	const prefix = `/vm/${vmId}/${port}`;
 	if (port < 1 || port > 65535) return text(400, `Bad port in ${prefix}/`);
 	const body = req.method === "GET" || req.method === "HEAD" ? null : await req.arrayBuffer();
 	const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-	const pages = all.filter((c) => !new URL(c.url).pathname.startsWith(`${BASE}vm/`));
+	const pages = all.filter((c) => !new URL(c.url).pathname.startsWith("/vm/"));
 	const gone = `No open unkernel page runs VM ${vmId}: the preview needs the page that started it, in this browser. ` +
 		"Each boot gets a new id, so after a reload open the preview again from the page.";
 	if (!pages.length) return text(502, gone);
