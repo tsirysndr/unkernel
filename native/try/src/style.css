@@ -37,7 +37,7 @@ body { background: #000; color: #c9d1d9; font-family: ui-monospace, "SF Mono", M
 #try-bar .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
 #try-bar code { font: inherit; color: #e6edf3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; -webkit-user-select: all; }
 #try-bar button {
-	flex: 0 0 auto; font: inherit; line-height: 20px; padding: 0 6px; margin: 0; border-radius: 4px; cursor: pointer;
+	flex: 0 0 auto; font: inherit; line-height: 20px; padding: 0 6px; margin: 0; border-radius: 0; cursor: pointer;
 	color: #c9d1d9; background: transparent; border: 1px solid rgb(255 255 255 / 15%);
 }
 #try-bar button:hover { background: rgb(255 255 255 / 10%); }
