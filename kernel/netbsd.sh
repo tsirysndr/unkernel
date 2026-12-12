@@ -343,7 +343,7 @@ IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
 	local limit=$1 status=0
 	shift
-	local packages="sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux nodejs $IMAGE_PKGS"
+	local packages="btop sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux nodejs $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing pkgin with pkg_add, then $packages with pkgin, in a boot of netbsd.img ($log)"
 	(cd "$root" && python3 kernel/tools/bsd-pkg-watch.py "$log" 300 "$limit" \
