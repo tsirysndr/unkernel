@@ -9,7 +9,7 @@ pi_installer=${2:-$(dirname "$crush_installer")/install-pi.sh}
 test -r "$crush_installer"
 test -r "$pi_installer"
 os=$(uname -s)
-tools='bash sudo curl wget unzip zstd zoxide eza ripgrep fzf gh tig tmux htop btop atuin'
+tools='bash sudo curl wget unzip zstd zoxide eza ripgrep fzf gh tig tmux htop atuin'
 case "$os" in
     FreeBSD)
         export ASSUME_ALWAYS_YES=yes COMPRESSION_LEVEL=3
@@ -55,7 +55,8 @@ for tool in $tools $uv; do
     fi
 done
 # Pi is part of the base image, so a missing runtime must fail the build.
-install_packages "$@" $pi_packages
+install_packages "$@" btop $pi_packages
+btop --version
 clean_packages
 /bin/sh "$crush_installer"
 /usr/local/bin/crush --version
@@ -121,6 +122,7 @@ case $- in
 esac
 SH
 cat >/usr/local/share/unkernel-bsd-prompt.sh <<'PROMPT'
+export LANG="${LANG:-C.UTF-8}"
 case $- in
     *i*) PS1='\[\e[38;2;123;110;248m\]\u@sandbox\[\e[0m\]:\w\$ ' ;;
 esac
