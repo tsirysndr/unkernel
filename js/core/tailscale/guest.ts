@@ -49,6 +49,8 @@ export const GUEST_INTERFACE = "tailscale0";
 /** NetStack's gateway, through which the guest's tailnet routes go. */
 const GATEWAY = "10.0.2.2";
 const SCRIPT_TIMEOUT_MS = 45_000;
+/** A failed script (kwtty not up yet, early in the boot) is tried again after this long, until one succeeds. */
+const RETRY_MS = 10_000;
 
 interface Want { ipv4: string; routes: string[] }
 
@@ -131,6 +133,8 @@ export class GuestAddress {
 		this.#kick();
 		await this.#running?.catch(() => {});
 		this.#closed = true;
+		if (this.#retry) clearTimeout(this.#retry);
+		this.#retry = null;
 		this.#abort.abort();
 	}
 
@@ -166,10 +170,22 @@ export class GuestAddress {
 				} else this.#log(`[tailscale] guest: ${GUEST_INTERFACE} removed`);
 			} catch (e) {
 				this.#error = `${want ? "configuring" : "removing"} the guest's address: ${(e as Error)?.message ?? e}`;
-				this.#log(`[tailscale] ${this.#error} (NetStack keeps rewriting 10.0.2.15)`);
+				this.#log(`[tailscale] ${this.#error} (NetStack keeps rewriting 10.0.2.15; trying again in ${RETRY_MS / 1000} s)`);
+				this.#retryLater();
 			}
 			this.#onChange();
 		}
+	}
+
+	#retry: ReturnType<typeof setTimeout> | null = null;
+
+	/** Runs the loop again after RETRY_MS, unless something kicked it meanwhile. */
+	#retryLater(): void {
+		if (this.#closed || this.#retry) return;
+		this.#retry = setTimeout(() => {
+			this.#retry = null;
+			if (!this.#closed && !same(this.#want, this.#have)) this.#kick();
+		}, RETRY_MS);
 	}
 
 	/** A script has run (so a later removal has something to undo). */
