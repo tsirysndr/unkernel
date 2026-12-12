@@ -31,5 +31,5 @@ declare module "virtual:unkernel-kernel" {
 	export const kernelSmpUrl: URL | null;
 	export const glUrl: URL | null;
 	export const vkShaderUrl: URL | null;
-	export const distros: { name: string; url: string; size: number; imageId?: string }[];
+	export const distros: { name: string; url: string; size: number; segmented?: boolean; imageId?: string }[];
 }

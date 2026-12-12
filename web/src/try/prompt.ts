@@ -1,35 +1,62 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-// The sandbox prompt in try mode: the guest's shells show the purple
-// "user@sandbox" prompt the sandbox images have. The Debian image only has
-// /etc/profile.d/kw-prompt.sh, so once the guest runs (before any terminal
-// is spawned, the gateway's and the desktop's: machine.ts attach(), boot.ts)
-// one root command writes PROMPT_FILE, named "zz-" so it sorts after
-// kw-prompt.sh; mode 0644. The overlay root is writable, so it persists on
-// the data disk; writing it again each boot is idempotent. Every terminal
-// is the default user's login shell (kwtty: `user`, uid 1000, on the distro
-// images), so /etc/profile.d applies.
+// Set the default prompt before the first shell opens. Bash can reset
+// PS1 in a login profile or .bashrc after reading /etc/profile.d.
 import type { KernelHandle } from "../sdk.ts";
 
 export const PROMPT_FILE = "/etc/profile.d/zz-unkernel-prompt.sh";
-/** The file's content, as the sandbox images set it. */
-export const PROMPT_SH = "PS1='\\[\\e[38;2;123;110;248m\\]\\u@sandbox\\[\\e[0m\\]:\\w\\$ '\n";
+/** The prompt and the local history service for browser sandboxes. */
+export const PROMPT_SH = "PS1='\\[\\e[38;2;123;110;248m\\]\\u@sandbox\\[\\e[0m\\]:\\w\\$ '\n" +
+	'export ATUIN_DAEMON__ENABLED="${ATUIN_DAEMON__ENABLED:-true}"\n' +
+	'export ATUIN_DAEMON__AUTOSTART="${ATUIN_DAEMON__AUTOSTART:-true}"\n';
 
-/** Writes the file from stdin (no quoting of the content in the script), then puts it in place. */
-const SCRIPT = ['f="$1"', "umask 022", 'cat > "$f.tmp" && chmod 0644 "$f.tmp" && mv -f "$f.tmp" "$f"'].join("\n");
+// Write the system prompt from stdin without interpolating shell code.
+// Older images run the Neofetch profile every time Bash sources it.
+const SCRIPT = [
+	"set -eu",
+	"f=\"$1\"",
+	"umask 022",
+	"mkdir -p \"${f%/*}\"",
+	"tmp=$(mktemp \"${f%/*}/.kw-profile.XXXXXX\")",
+	"trap 'rm -f \"$tmp\"' EXIT",
+	"cat > \"$tmp\" && chmod 0644 \"$tmp\" && mv -f \"$tmp\" \"$f\"",
+	"banner=\"${f%/*}/kw-neofetch.sh\"",
+	"if [ -f \"$banner\" ] && ! grep -q _kw_neofetch \"$banner\"; then",
+	"  tmp=$(mktemp \"${f%/*}/.kw-profile.XXXXXX\")",
+	"  printf '%s\\n' 'case $- in *i*) [ -t 1 ] && { [ -z \"${_kw_neofetch-}\" ] || return 0; _kw_neofetch=1; } ;; esac' > \"$tmp\"",
+	"  cat \"$banner\" >> \"$tmp\" && chmod 0755 \"$tmp\" && mv -f \"$tmp\" \"$banner\"",
+	"fi",
+].join("\n");
+
+const INSTALL_SHELL_HOOK = [
+	'marker="# Unkernel Try prompt"',
+	'profile="$HOME/.bash_profile"',
+	'for candidate in "$profile" "$HOME/.bash_login" "$HOME/.profile"; do',
+	'  if [ -f "$candidate" ]; then profile="$candidate"; break; fi',
+	'done',
+	'for rc in "$HOME/.bashrc" "$profile"; do',
+	'  if ! grep -qFx "$marker" "$rc" 2>/dev/null; then',
+	'    printf "\n%s\n%s\n" "$marker" "$1" >> "$rc" || exit 1',
+	'  fi',
+	'done',
+].join("\n");
 
 /** How long to wait for the guest's kwtty and the command (the guest may still boot). */
 const TIMEOUT_MS = 120_000;
 
-/**
- * Install the prompt file as root; resolves either way (a failure, such as
- * a guest without /etc/profile.d, is logged: the shells keep their prompt).
- */
+/** Apply the sandbox prompt to both login and non-login Bash shells. */
 export async function installPrompt(vm: KernelHandle, log: (m: string) => void): Promise<void> {
 	try {
-		const r = await vm.exec("/bin/sh", ["-c", SCRIPT, "kw-prompt", PROMPT_FILE], { user: "root", input: PROMPT_SH, timeout: TIMEOUT_MS, signal: AbortSignal.timeout(TIMEOUT_MS) });
-		if (r.exitCode !== 0) log(`[try] prompt: writing ${PROMPT_FILE} failed (exit ${r.exitCode ?? "signal"}): ${r.stderr.trim()}`);
-		else log(`[try] prompt: ${PROMPT_FILE} written`);
+		const result = await vm.exec("/bin/sh", ["-c", SCRIPT, "kw-prompt", PROMPT_FILE], {
+			user: "root", input: PROMPT_SH, timeout: TIMEOUT_MS, signal: AbortSignal.timeout(TIMEOUT_MS),
+		});
+		if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `system profile exited with ${result.exitCode}`);
+		const hook = `case $- in *i*) . ${PROMPT_FILE} ;; esac`;
+		const shell = await vm.exec("/bin/sh", ["-c", INSTALL_SHELL_HOOK, "kw-prompt", hook], {
+			user: "user", timeout: TIMEOUT_MS, signal: AbortSignal.timeout(TIMEOUT_MS),
+		});
+		if (shell.exitCode !== 0) throw new Error(shell.stderr.trim() || `user profile exited with ${shell.exitCode}`);
+		log(`[try] prompt: ${PROMPT_FILE} written`);
 	} catch (e) {
 		log(`[try] prompt: ${(e as Error)?.message ?? e}`);
 	}

@@ -89,6 +89,8 @@ let reg: Registration | null = null;
 let box: Machine | null = null;
 let tunnel: Tunnel | null = null;
 let pendingVm: KernelHandle | null = null;
+type BsdFacts = { system: "freebsd" | "netbsd" | "openbsd"; memoryMiB: number; diskBytes: number };
+let bsdGuest = false;
 let machineFacts = { cpus: 1, memoryMiB: 0, diskBytes: 0 };
 const online = deferred<void>();
 const pageClosed = deferred<void>();
@@ -119,10 +121,11 @@ function holdTabSlot(slot: string): Promise<boolean> {
 }
 
 /** main.tsx: register, open the tunnel and serve (once). */
-export function startTry(cfg: Config): void {
+export function startTry(cfg: Config, bsd?: BsdFacts): void {
 	if (started) return;
 	started = true;
-	machineFacts = { cpus: cfg.cpus, memoryMiB: cfg.memMiB, diskBytes: cfg.data ? cfg.dataSizeGiB * 1073741824 : 0 };
+	bsdGuest = !!bsd;
+	machineFacts = bsd ? { cpus: cfg.cpus, ...bsd } : { cpus: cfg.cpus, memoryMiB: cfg.memMiB, diskBytes: cfg.data ? cfg.dataSizeGiB * 1073741824 : 0 };
 	// The tunnel's close starts the gateway's grace period at once; the registration stays for a reload within it.
 	addEventListener("pagehide", () => {
 		pageClosed.resolve();
@@ -142,7 +145,7 @@ export function startTry(cfg: Config): void {
 		}
 		if (pageClosed.done) return;
 		serve(r);
-		void enrollLoop();
+		if (!bsd) void enrollLoop();
 	})();
 }
 
@@ -213,12 +216,10 @@ async function enrollLoop(): Promise<void> {
 	const r = reg!;
 	setTailnet({ state: "enrolling", error: undefined });
 	try {
-		const e = await enroll(r, { deadline: Date.now() + ENROLL_MAX_MS, onRetry: (why, next) => log(`[try] tailnet enrollment: ${why}; again in ${next / 1000} s`) });
-		log(`[try] enrolled on the tailnet as ${e.hostname}`);
+		const e = await enroll(r, { deadline: Date.now() + ENROLL_MAX_MS });
 		enrolled.resolve({ reg: r, e });
 	} catch (err) {
 		const why = (err as Error)?.message ?? String(err);
-		log(`[try] tailnet: not joined: ${why}`);
 		setTailnet({ state: "failed", error: why });
 		enrolled.resolve(null);
 	}
@@ -236,13 +237,11 @@ function newPrivKey(): string {
  */
 export async function tryTailscaleSpec(): Promise<TailscaleSpec | null> {
 	const got = await Promise.race([enrolled.promise, delay(BOOT_ENROLL_WAIT_MS).then(() => null)]);
-	if (!enrolled.done) log("[try] Starting Linux without waiting longer for tailnet enrollment");
 	if (!got) return null;
 	try {
 		await loadTailscale();
 	} catch (e) {
 		const why = `the Tailscale module did not load (${(e as Error)?.message ?? e})`;
-		log(`[try] tailnet: ${why}`);
 		setTailnet({ state: "failed", error: why });
 		return null;
 	}
@@ -252,7 +251,6 @@ export async function tryTailscaleSpec(): Promise<TailscaleSpec | null> {
 	saveSaved({ registration: saved?.registration ?? r, discoKey });
 	const server = (r.tailnet.server || e.server).replace(/\/+$/, "");
 	const keyed = PRIVKEY.test(e.machineKey) && PRIVKEY.test(e.nodeKey);
-	if (!keyed) log("[try] tailnet: the enrollment gave no node keys; the node makes its own");
 	setTailnet({ state: "joining" });
 	return {
 		controlURL: server,
@@ -284,6 +282,7 @@ const prepared = new WeakMap<KernelHandle, Promise<KernelHandle>>();
  * (machine.ts ready()) wait for before they spawn a shell.
  */
 export function tryGuestReady(vm: KernelHandle): Promise<KernelHandle> {
+	if (bsdGuest) return Promise.resolve(vm);
 	let p = prepared.get(vm);
 	if (!p) prepared.set(vm, p = installPrompt(vm, log).then(() => vm));
 	return p;
@@ -294,6 +293,7 @@ export function attachTry(vm: KernelHandle): void {
 	pendingVm = vm;
 	set({ vm });
 	box?.attach(vm, tryGuestReady(vm));
+	if (bsdGuest) return;
 	const server = reg?.tailnet.server ?? "";
 	if (enrolled.done) {
 		attachTryTailscale(vm, server);

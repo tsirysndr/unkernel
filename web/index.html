@@ -62,6 +62,8 @@
 .kw-splash[data-error] .kw-splash-arc { stroke-dasharray: none; }
 :root[data-wp-hint]:not([data-wallpaper-kind]) #app { background: var(--wp-hint); }
 :root[data-wp-hint]:not([data-wallpaper-kind]) #desktop { background: none; }
+:root[data-try] #app[data-static] { background: #000; }
+:root[data-try] .kw-splash:not([data-error]) { visibility: hidden; }
 
 #app[data-blank] #win-terminal-1 > .wm-body::after {
 	position: absolute; top: 6px; left: 10px; z-index: 1; pointer-events: none;
@@ -114,9 +116,12 @@
 (() => {
 	const KW = window.KW = { t0: Date.now(), errors: [], ui: null, started: false };
 	const root = document.documentElement;
+	const params = new URLSearchParams(location.search);
+	const tryMode = params.get("try") === "1" || (!params.has("try") && /^\/try(?:\/|$)/.test(location.pathname));
+	if (tryMode) root.setAttribute("data-try", "");
 	try {
 		const p = localStorage.getItem("kw.theme");
-		const theme = p === "light" || (p !== "dark" && matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+		const theme = !tryMode && (p === "light" || (p !== "dark" && matchMedia("(prefers-color-scheme: light)").matches)) ? "light" : "dark";
 		root.setAttribute("data-theme", theme);
 		document.querySelector('meta[name="theme-color"]').setAttribute("content", theme === "light" ? "#ffffff" : "#000000");
 		document.querySelector('meta[name="color-scheme"]').setAttribute("content", theme);
@@ -130,7 +135,7 @@
 		root.setAttribute("data-term-theme", t === "light" || t === "dark" ? t : theme);
 		root.setAttribute("data-term-glass", localStorage.getItem("kw.termglass") === "off" ? "off" : "on");
 		const h = JSON.parse(localStorage.getItem("kw.wallpaper-hint") || "null");
-		if (h && typeof h.css === "string") {
+		if (!tryMode && h && typeof h.css === "string") {
 			root.style.setProperty("--wp-hint", h.css);
 			root.setAttribute("data-wp-hint", "");
 			root.setAttribute("data-wallpaper", h.light ? "light" : "dark");

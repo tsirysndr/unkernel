@@ -157,6 +157,7 @@ export function start(): void {
 	const kernelUrl = smp ? cfg.kernelSmpUrl! : cfg.kernelUrl;
 	/** The image this load boots (null: ?distro=none). */
 	const distro = cfg.distro;
+	const tryDiskFetch = cfg.try ? { segmentedSize: distro?.segmented ? distro.size : undefined, cacheRanges: true, parallelRanges: 4, chunkSize: cfg.mobileUA ? undefined : 1024 * 1024 } : {};
 	/** The session's distro (session.ts). */
 	const distroRef = distro ? { name: distro.name, url: distro.url } : null;
 	/** Inline: the distro image, opened ahead (the snapshot's first disk, for the resume check). */
@@ -1786,7 +1787,7 @@ export function start(): void {
 		// Inline: opened while the kernel downloads (one Range request and the first 64 KiB).
 		const tDistro = performance.now();
 		const distroOpening = distro && !cfg.worker
-			? openDistroDisk(distro.url, { log: (m) => { console.log(m); ui.hostLog(m); } }).then((d) => ({ d, ms: performance.now() - tDistro }))
+			? openDistroDisk(distro.url, { ...tryDiskFetch, log: (m) => { console.log(m); ui.hostLog(m); } }).then((d) => ({ d, ms: performance.now() - tDistro }))
 			: null;
 		distroOpening?.catch(() => {}); // awaited below
 		const session = sessionInfo();
@@ -1880,6 +1881,7 @@ export function start(): void {
 		// the SDK's strict HttpBase refuses a changed one) is an I/O error in the guest: say so.
 		let distroReadFailed = false;
 		const log = (m: string) => {
+			if (cfg.try && m.startsWith("[tailscale]")) return;
 			// The Tailscale login link is the user's to open, never in a log (Copy diagnostics): whoever opens it adds the node to their tailnet.
 			if (m.startsWith("[tailscale] log in at ")) m = "[tailscale] log in: the link is in Settings, Network";
 			console.log(m);
@@ -1992,7 +1994,7 @@ export function start(): void {
 					cpus: smp ? cfg.cpus : undefined, // the worker starts the other CPUs (js/web/cpu.ts)
 					shared: cfg.shared ? undefined : false, // shared memory where the page is cross-origin isolated (?shared=0: never)
 					disks: dataDisks as DiskSpec[], onDiskError: (_i, e) => saveError(e),
-					distro: distro?.url, // a spec the page makes (relative to the page); the worker opens it
+					distro: distro && cfg.try ? { kind: "http", url: new URL(distro.url, location.href).href, ...tryDiskFetch } : distro?.url,
 					net: netSpec(), // Wisp, in the worker (net.ts)
 					restore, transferRestore: true, // the snapshot is read for this boot only
 				});
