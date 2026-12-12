@@ -13,6 +13,7 @@ mod coordinator;
 pub use config::Options;
 mod state;
 mod terminal;
+mod wisp;
 use state::{Connection, State};
 
 use anyhow::{Context, Result, ensure};
@@ -49,6 +50,8 @@ fn worker_error(e: ureq::Error) -> anyhow::Error {
 #[derive(Clone)]
 struct Backend {
     branch_target: Option<(String, String)>,
+    // A browser tab worker's owner key: its loopback proxy is the whole worker.
+    tab: Option<String>,
     worker_cpus: config::WorkerCpus,
     worker_memory_mib: config::WorkerMemory,
     guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
@@ -135,6 +138,7 @@ pub async fn serve(o: Options) -> Result<()> {
     };
     let backend = Arc::new(Backend {
         branch_target: None,
+        tab: None,
         worker_cpus: o.worker_cpus,
         worker_memory_mib: o.worker_memory_mib,
         guest_workers: o.guest_workers,
@@ -203,6 +207,9 @@ pub async fn serve(o: Options) -> Result<()> {
     }
     if let Some(addr) = o.admin_listen {
         admin::listen(addr, backend.clone(), Arc::new(profiles.clone())).await?;
+    }
+    if let Some(addr) = o.wisp_listen {
+        wisp::listen(addr, o.wisp_origins).await?;
     }
     if let Some(addr) = o.coordinator_listen {
         coordinator::listen(
@@ -622,6 +629,22 @@ impl server::Handler for Client {
             .and_then(|profiles| profiles.get(username))
         {
             self.backend = profile.clone();
+        } else if workspace::tabs::is_name(username)
+            && let Some((owner, port, token)) = self.backend.state.tab_route(username).await?
+        {
+            // A browser tab worker: the name alone selects it, any key may log in.
+            let mut profile = (*self.backend).clone();
+            profile.api = format!("http://127.0.0.1:{port}").parse()?;
+            profile.token = token;
+            profile.node_id = None;
+            profile.guest_scope = None;
+            profile.branch_target = None;
+            profile.quota["guest"] = serde_json::json!("debian");
+            profile.quota["network"] = serde_json::json!(true);
+            profile.welcome_message =
+                Some("Welcome to Unkernel Sandbox. This guest runs in a browser tab.".into());
+            profile.tab = Some(owner);
+            self.backend = Arc::new(profile);
         }
         self.workspace_login = username == "ui" && workspace::origin().is_some();
         let fp = key.public_key.fingerprint(HashAlg::Sha256);

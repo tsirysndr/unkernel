@@ -4,6 +4,7 @@
 """Forced SSH command. The authorized key fixes the worker slot."""
 import base64
 import fcntl
+import hmac
 import json
 import os
 import re
@@ -64,6 +65,31 @@ def authorize(slot, account, instance):
     get = worker_client(api, token)
     if get("/v1/ssh-node")["id"] != identity:
         raise ValueError("worker identity changed")
+    guest = get("/v1/ssh-machines/" + account)
+    if guest["id"] != instance or guest["state"] != "running":
+        raise ValueError("instance changed")
+    return owner, guest["name"].replace("_", "-").lower()
+
+
+def tab_route(token):
+    """The ssh_tabs row whose bearer token matches: a browser tab worker
+    (native/examples/try/PROTOCOL.md) reachable on the gateway's loopback."""
+    with sqlite3.connect(GATEWAY, uri=True) as db:
+        rows = db.execute("""SELECT owner, instance, port, token FROM ssh_tabs
+            WHERE port IS NOT NULL AND state IN ('live', 'closed')""").fetchall()
+    route = None
+    for owner, instance, port, stored in rows:
+        # Compare every row so that timing does not reveal a match.
+        if hmac.compare_digest(stored.encode(), token.encode()):
+            route = (owner, instance, port, stored)
+    return route
+
+
+def authorize_tab(route, account, instance):
+    owner, expected, port, token = route
+    if account != owner or instance != expected:
+        raise ValueError("invalid tab placement")
+    get = worker_client("http://127.0.0.1:%d" % port, token)
     guest = get("/v1/ssh-machines/" + account)
     if guest["id"] != instance or guest["state"] != "running":
         raise ValueError("instance changed")

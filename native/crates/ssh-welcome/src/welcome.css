@@ -196,3 +196,27 @@ footer {
     }
   }
 }
+
+/* The link that opens a browser-hosted sandbox (native/examples/try): a
+   square button on the dark panel colour. */
+nav.top {
+  position: fixed;
+  top: 0.75rem;
+  right: 1rem;
+  z-index: 1;
+}
+nav.top a.try,
+nav.top a.try:visited {
+  display: inline-block;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--color-accent);
+  background-color: var(--color-raised);
+  color: var(--color-accent);
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-decoration: none;
+}
+nav.top a.try:hover,
+nav.top a.try:focus-visible {
+  background-color: var(--color-hover);
+}

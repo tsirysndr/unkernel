@@ -20,6 +20,11 @@
 // KW_WISP=<url>[,<url>...]: the page's default Wisp servers (__KW_WISP__,
 // src/net.ts) instead of the project's, which refuses other origins; a
 // relative URL (/wisp/) is on the page's own origin.
+// KW_BASE=/try/: the page under that path of its origin (Vite's base, Nitro's
+// baseURL, the images' URLs; scripts/kernel.ts pageBase()). KW_STATIC=1 also
+// prerenders index.html into .output/public/, a complete static site for
+// another server. KW_TRY_ORIGIN=<origin>: the SSH gateway of try mode
+// (?try=1, src/try/; __KW_TRY_ORIGIN__), default the page's own origin.
 //
 // The guest GL renderer (virgl.mjs and virgl.wasm, only with the page's GL
 // option) and the Vulkan translator (kwvk-naga.wasm, only with the Vulkan
@@ -56,7 +61,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 import { nitro } from "nitro/vite";
-import { pageSource, servedName } from "./scripts/kernel.ts";
+import { pageBase, pageSource, servedName } from "./scripts/kernel.ts";
 import { kernelPlugin } from "./scripts/kernel-plugin.ts";
 import { IMMUTABLE } from "./server/range.ts";
 
@@ -156,6 +161,10 @@ function wlandPkgPlugin(dir: string): Plugin {
 }
 
 export default defineConfig({
+	// KW_BASE=/try/: the page under a path of its origin (scripts/kernel.ts pageBase(): the images' URLs
+	// follow it; sw.ts, preview.ts and public/vm-sw.js read it from import.meta.env.BASE_URL and the
+	// worker's scope). Nitro takes it as its baseURL.
+	base: pageBase(),
 	// Every interface, so a phone on the LAN can open http://<this-machine>:8080/.
 	server: {
 		host: true,
@@ -190,7 +199,10 @@ export default defineConfig({
 			name: "unkernel:build-info",
 			async config(_, { command }) {
 				const wisp = (process.env.KW_WISP ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-				return { define: { __KW_BUILD__: JSON.stringify(await buildInfo(command === "serve")), __KW_WISP__: JSON.stringify(wisp) } };
+				// KW_TRY_ORIGIN: the SSH gateway of try mode (src/try/registration.ts); "" is the page's own origin.
+				const tryOrigin = (process.env.KW_TRY_ORIGIN ?? "").trim().replace(/\/+$/, "");
+				if (tryOrigin && !/^https?:\/\/[^/]+$/.test(tryOrigin)) throw new Error(`KW_TRY_ORIGIN=${tryOrigin}: not an http(s) origin`);
+				return { define: { __KW_BUILD__: JSON.stringify(await buildInfo(command === "serve")), __KW_WISP__: JSON.stringify(wisp), __KW_TRY_ORIGIN__: JSON.stringify(tryOrigin) } };
 			},
 		},
 		// src/sdk.ts's kernelUrl and kernelSmpUrl, glUrl and vkShaderUrl, and
@@ -264,6 +276,12 @@ export default defineConfig({
 			// An earlier dev server's links to the images (web/public/distros/,
 			// gitignored): never part of a build.
 			ignore: ["public/distros/**"],
+			// KW_STATIC=1: the page's HTML as .output/public/index.html too, so
+			// .output/public/ is a complete static site (a build served by another
+			// server, such as the SSH gateway at /try/; the Node server renders
+			// it otherwise). Its headers (COOP, COEP, CORP on the images) are then
+			// that server's to send.
+			...(process.env.KW_STATIC === "1" ? { prerender: { routes: ["/"] } } : {}),
 			handlers: [
 				// The guest preview (src/preview.ts): /vm/** reaches the server only when the
 				// service worker (public/vm-sw.js, served at /vm-sw.js) did not answer.
@@ -339,7 +357,7 @@ async function vercelImmutable(file: string): Promise<void> {
 	const routes = config.routes ??= [];
 	if (routes.some((r) => r.handle === "hit")) throw new Error(`[kernel] ${file} has a "hit" phase already; add the images' route to it`);
 	routes.push({ handle: "hit" }, {
-		src: "^/distros/[a-z0-9]+-[0-9a-f]{16}\\.(?:erofs|ext4)$", // a build's names only (scripts/kernel.ts servedName())
+		src: `^${pageBase().replace(/\//g, "\\/")}distros/[a-z0-9]+-[0-9a-f]{16}\\.(?:erofs|ext4)$`, // a build's names only (scripts/kernel.ts servedName())
 		headers: { "cache-control": IMMUTABLE },
 		continue: true,
 		important: true,
