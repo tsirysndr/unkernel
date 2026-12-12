@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tsiry Sandratraina
+name = "unkernel_sandbox"
+version = "1.0.0"
+target = "javascript"
+
+[javascript]
+typescript_declarations = false
+
+[dependencies]
+gleam_stdlib = "== 1.3.1"
+gleam_json = "== 3.1.0"
+gleam_javascript = "== 1.0.1"
+
+[dev_dependencies]
+gleeunit = "== 1.11.0"
