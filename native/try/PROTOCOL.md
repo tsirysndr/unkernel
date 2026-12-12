@@ -16,6 +16,7 @@ dashboard monitor need no changes.
 ```json
 { "slot": "tab-<32 hex>", "name": "amber-otter-42", "owner": "<64 hex>",
   "ticket": "<64 hex>", "token": "<64 hex>", "instance": "<64 hex>",
+  "link": "<32 hex>",
   "ssh": "ssh amber-otter-42@ssh.example.com",
   "tunnel": "wss://ssh.example.com/v1/workspaces/try/tab-<hex>/tunnel",
   "tailnet": { "server": "https://ssh.example.com", "controlPublicKey": "mkey:<64 hex>" } }
@@ -30,6 +31,20 @@ dashboard monitor need no changes.
 - Each IP can make a burst of 30 registrations, with one registration
   replenished per minute. A rate-limited response is `429` with a
   `Retry-After` header in seconds. The gateway accepts up to 20 tabs at once.
+- `link` identifies the sandbox for later restores. The gateway stores only
+  its hash, bound to `name`, `owner` and `instance`; a link unused for 90 days
+  expires. Names held by a link are never handed to a fresh registration.
+
+### Restore
+
+`POST /v1/workspaces/try` with the JSON body `{ "restore": "<32 hex>" }`
+registers a new tab (new slot, ticket and token) that keeps the link's `name`,
+`owner` and `instance`, and returns the same `link`; the browser keeps the
+disk, the link keeps the identity. While a tab with that name is still
+registered (pending, live or in its grace period) the answer is `409`
+`{ "error": "that sandbox is still open" }`. An unknown link is answered like
+a fresh registration, with a new link. An empty body is a fresh registration;
+a malformed one is `400`.
 
 ## Tunnel
 
@@ -101,3 +116,9 @@ The tab joins the sandbox tailnet with the browser Tailscale client:
 <token>` returns `{server, hostname, machineKey, nodeKey, authKey}` once the
 gateway sees the tab's machine running; `controlPublicKey` comes from the
 registration since Headscale's `/key` has no CORS.
+
+`DELETE /v1/sandbox-enroll/{owner}/{instance}` with the same bearer token
+removes the instance's controller identity and the node(s) of the owner's
+Headscale user named after the tab. The gateway sends it itself when a closed
+tab's grace period ends, before it deletes the tab's row; a restored sandbox
+enrolls again and gets fresh node keys.

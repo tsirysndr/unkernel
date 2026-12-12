@@ -22,6 +22,7 @@ import { isZeroBytes } from "../js/core/zero-scan.ts";
 import { FileBase, FileDisk, createImageFromKwsparse } from "../js/node/disk.ts";
 import { buildDisks, coreDevices, type DeviceRegistry, type DiskSpec } from "../js/core/devices.ts";
 import { openDisks } from "../js/core/distro.ts";
+import { persistentRangeFetch } from "../js/web/range-cache.ts";
 
 const B = 4096;
 
@@ -817,6 +818,58 @@ test("HttpBase read-ahead: a sequential reader gets growing windows ahead of it,
 	}
 });
 
+test("HttpBase: a later boot segment can be read while the first segment is stalled", { timeout: 5000 }, async () => {
+	const first = deferred();
+	const mib = 1024 * KiB;
+	const s = await rangeServer(12 * mib, { hold: (start) => start === CS ? first.promise : undefined });
+	try {
+		const b = await HttpBase.open(s.url, { prefetch: 8 * mib, parallelRanges: 4, readAhead: false, strict: true });
+		assert.deepEqual(await b.read(3 * mib, B), s.img.subarray(3 * mib, 3 * mib + B));
+		assert.ok(b.pending.has(2));
+		assert.equal(b.stats.lazyRequests, 0);
+		first.resolve();
+		await settled(b);
+		while (b.stats.prefetchState === "running") await new Promise<void>((resolve) => setTimeout(resolve, 1));
+		assert.equal(b.stats.prefetchState, "done");
+		assert.equal(b.stats.bytes, 8 * mib);
+	} finally {
+		first.resolve();
+		await s.close();
+	}
+});
+
+test("published disk ranges survive a new HTTP disk, with validators and a network reload", { timeout: 5000 }, async () => {
+	const url = "https://images.example.com/distros/debian-0123456789abcdef.erofs";
+	const ranges = new Map<string, Response>();
+	const written = deferred();
+	const storage = { open: async () => ({
+		match: async (key: string) => ranges.get(key)?.clone(),
+		put: async (key: string, value: Response) => {
+			assert.equal(value.status, 200);
+			ranges.set(key, value);
+			written.resolve();
+		},
+	}) as unknown as Cache };
+	const bytes = new Uint8Array([10, 20, 30, 40]);
+	let requests = 0;
+	const transport: typeof fetch = async () => {
+		requests++;
+		return new Response(bytes, {
+			status: 206,
+			headers: { "content-range": "bytes 0-3/8", "content-length": "4", etag: '"disk"' },
+		});
+	};
+	const initial = await HttpBase.open(url, { fetch: persistentRangeFetch(url, transport, storage), chunkSize: 4 });
+	assert.deepEqual(await initial.read(0, 4), bytes);
+	await written.promise;
+	const restarted = await HttpBase.open(url, { fetch: persistentRangeFetch(url, transport, storage), chunkSize: 4, strict: true });
+	assert.deepEqual(await restarted.read(0, 4), bytes);
+	assert.equal(restarted.validator, '"disk"');
+	assert.equal(requests, 1);
+	await persistentRangeFetch(url, transport, storage)(url, { cache: "reload", headers: { range: "bytes=0-3" } });
+	assert.equal(requests, 2);
+});
+
 test("HttpBase read-ahead: scattered reads fetch only their own chunks; readAhead: false turns it off", async () => {
 	const s = await rangeServer(16 * 1024 * KiB);
 	try {
@@ -858,9 +911,9 @@ test("HttpBase read-ahead: chunks arrive streamed, so a read waits only for its 
 		const b = await HttpBase.open(s.url, { prefetch: false });
 		await b.read(4 * CS, 4096);   // chunk 4: lazy (chunk 3 is not here)
 		await b.read(5 * CS, 4096);   // chunk 5: lazy, after chunk 4: read-ahead of chunks 6-9, held after chunk 6
-		assert.deepEqual(s.ranges.at(-1), [6 * CS, 10 * CS]);
 		const r6 = await Promise.race([Promise.resolve(b.read(6 * CS, 4096)), new Promise((r) => setTimeout(() => r("timeout"), 2000))]);
 		assert.deepEqual(r6, s.img.subarray(6 * CS, 6 * CS + 4096));
+		assert.deepEqual(s.ranges.at(-1), [6 * CS, 10 * CS]);
 		const r7 = b.read(7 * CS, 4096);
 		assert.ok(r7 instanceof Promise);
 		gate.resolve();
@@ -1142,4 +1195,28 @@ test("openDisks: the distro opens with the disks and comes first; a failure of e
 	}
 	const none = await openDisks(undefined, [], gatedDisks().registry, diskCtx());
 	assert.deepEqual([none.distro, none.disks, none.skipped], [undefined, [], []]);
+});
+
+test("segmented disk reads across a boundary when the CDN ignores Range on the final part", async () => {
+	const segment = 16 * 1024 * 1024;
+	const url = "https://images.example/distros/debian-0123456789abcdef.erofs";
+	const calls: string[] = [];
+	const transport: typeof fetch = async (input, init) => {
+		calls.push(String(input));
+		const range = new Headers(init?.headers).get("range");
+		if (String(input).endsWith("/0.bin")) {
+			assert.equal(range, `bytes=${segment - 1}-${segment - 1}`);
+			return new Response(Uint8Array.of(9), { status: 206, headers: {
+				"content-length": "1", "content-range": `bytes ${segment - 1}-${segment - 1}/${segment}`,
+			} });
+		}
+		assert.equal(range, "bytes=0-0");
+		return new Response(Uint8Array.of(10, 11), { status: 200, headers: { "content-length": "2" } });
+	};
+	const request = persistentRangeFetch(url, transport, undefined, segment + 2);
+	const response = await request(url, { headers: { range: `bytes=${segment - 1}-${segment}` } });
+	const result = new Uint8Array(await response.arrayBuffer());
+	assert.deepEqual(calls, [url + ".parts/0.bin", url + ".parts/1.bin"]);
+	assert.equal(response.headers.get("content-range"), `bytes ${segment - 1}-${segment}/${segment + 2}`);
+	assert.deepEqual(result, Uint8Array.of(9, 10));
 });

@@ -75,18 +75,18 @@ def tab_route(token):
     """The ssh_tabs row whose bearer token matches: a browser tab worker
     (native/examples/try/PROTOCOL.md) reachable on the gateway's loopback."""
     with sqlite3.connect(GATEWAY, uri=True) as db:
-        rows = db.execute("""SELECT owner, instance, port, token FROM ssh_tabs
+        rows = db.execute("""SELECT owner, instance, port, token, name FROM ssh_tabs
             WHERE port IS NOT NULL AND state IN ('live', 'closed')""").fetchall()
     route = None
-    for owner, instance, port, stored in rows:
+    for owner, instance, port, stored, name in rows:
         # Compare every row so that timing does not reveal a match.
         if hmac.compare_digest(stored.encode(), token.encode()):
-            route = (owner, instance, port, stored)
+            route = (owner, instance, port, stored, name)
     return route
 
 
 def authorize_tab(route, account, instance):
-    owner, expected, port, token = route
+    owner, expected, port, token, _name = route
     if account != owner or instance != expected:
         raise ValueError("invalid tab placement")
     get = worker_client("http://127.0.0.1:%d" % port, token)
@@ -96,8 +96,54 @@ def authorize_tab(route, account, instance):
     return owner, guest["name"].replace("_", "-").lower()
 
 
+def authorize_release(slot, account):
+    """A worker releasing a node of an account it hosts; the guest may be gone."""
+    with sqlite3.connect(GATEWAY, uri=True) as db:
+        route = db.execute("""
+            SELECT coalesce(g.fingerprint,p.fingerprint) FROM ssh_placements p JOIN ssh_workers w USING(slot)
+            LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint WHERE p.fingerprint=? AND p.slot=?
+        """, (account, slot)).fetchone()
+    if route is None:
+        raise ValueError("invalid placement")
+    return route[0]
+
+
+def authorize_tab_release(route, account, instance):
+    """A tab releasing its own node; its tunnel is already closed."""
+    owner, expected, _port, _token, _name = route
+    if account != owner or instance != expected:
+        raise ValueError("invalid tab placement")
+    return owner
+
+
 def controller_user(owner):
     return "u-" + base64.b32encode(bytes.fromhex(owner)).decode().rstrip("=").lower()
+
+
+def unenroll(owner, instance, hostname=None):
+    """Removes the instance's controller identity and the nodes of the owner's
+    controller user that carry its hostname (or the given one)."""
+    if hostname is not None and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", hostname):
+        raise ValueError("invalid sandbox hostname")
+    username = controller_user(owner)
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    with (STATE / "lock").open("a") as lock, sqlite3.connect(STATE / "identities.sqlite3") as db:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        hostnames = {hostname} if hostname else set()
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='nodes'").fetchone():
+            row = db.execute("SELECT owner,hostname FROM nodes WHERE instance=?", (instance,)).fetchone()
+            if row is not None:
+                if row[0] != owner:
+                    raise ValueError("instance ownership changed")
+                hostnames.add(row[1])
+                db.execute("DELETE FROM nodes WHERE instance=?", (instance,))
+                db.commit()
+        removed = 0
+        for node in control("nodes", "list") or []:
+            if node["user"]["name"] == username and node["given_name"] in hostnames:
+                control("nodes", "delete", "--identifier", str(node["id"]), "--force")
+                removed += 1
+        return removed
 
 
 def enroll(owner, instance, name):

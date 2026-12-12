@@ -2124,6 +2124,12 @@ parts that are easy to get wrong.
   time, a second apart between nodes). Only the size then tells a
   changed image, so it is safe with a URL that names one build (a
   content hash in the file name).
+- Browser disks opt into a persistent read-only range cache with
+  `cacheRanges`. The Try page uses this for HTTPS images whose filenames
+  include their content hash. CacheStorage holds up to 128 entries of at
+  most 4 MiB each. The key includes the image URL and byte range. If
+  storage is unavailable or an entry was replaced, the disk reads from
+  HTTP again. Writable data still uses OPFS or IndexedDB.
 - Other CPUs' reads (SMP): a disk whose `directRead()` gives a spec
   (a read-only `FileDisk`: `{ kind: "fd", fd }`, worker threads share the
   process's descriptors; `DistroDisk` passes its inner disk's on) gets
@@ -2143,9 +2149,11 @@ parts that are easy to get wrong.
   disk beside it, inline and in worker mode.
 - `HttpBase` `prefetch` (default: the image's distro header, distro.ts;
   a number overrides it, `false` turns it off; the `http` spec's and
-  `openDistroDisk()`'s `prefetch`): `open()` starts one streaming request
-  for `[0, prefetch)`, a plain GET without Range when it is the whole
-  image. Each chunk is kept as its bytes arrive; a read inside the window
+  `openDistroDisk()`'s `prefetch`): `open()` streams `[0, prefetch)`.
+  With `parallelRanges`, it fetches up to four ranges concurrently for a
+  partial prefix or a sequential read-ahead window. It uses a plain GET
+  without Range when the prefetch is the whole image. Each chunk is kept
+  as its bytes arrive; a read inside an active request
   waits for them, a read after it is a lazy range. The response is
   checked for size and validator, strict or not; a failure leaves the
   missing chunks to lazy ranges. `stats` (`HttpBaseStats`, also on
@@ -2156,7 +2164,7 @@ parts that are easy to get wrong.
   here or on their way also fetches the chunks after it in a separate
   request, 1 MiB first and doubling while the reader keeps up (the next
   window is asked for once the reader is halfway into the last one), up
-  to `readAhead`. One stream is tracked; a window stops before a chunk
+  to `readAhead`. One window is tracked and stops before a chunk
   that is here or on its way. Every range request (lazy, read-ahead) is
   streamed, so a read waits only for its own chunks; a failed read-ahead
   leaves its chunks to lazy ranges, which fail the read if they fail.

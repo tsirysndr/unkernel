@@ -75,24 +75,12 @@
 //                             KW_KERNEL=../vendor/build/bundle/unkernel.wasm
 //   KW_DISTROS=<dir>          the images (<name>.erofs; distros.json there
 //                             gives their image ids)
-//   KW_DISTROS_URL=<url/>     the images are on this CDN instead of the page's
-//                             origin: <url>distros/<name>-<sha256 prefix>.erofs
-//                             (servedName()), nothing copied into the output;
-//                             their names, sizes, hashes and image ids come from
-//                             KW_DISTROS/distros.json alone (the files need not
-//                             exist here; KW_TRY_DEBIAN_SHA256 still checks the
-//                             debian entry). The page fetches them with plain
-//                             CORS Range requests (js/core/block.ts HttpBase):
-//                             the CDN must allow GET with Range from the page's
-//                             origin and expose Content-Range and ETag
 //   KW_GL=<dir> | 0           the GL renderer (virgl.mjs, virgl.wasm) | none
 //   KW_VK=<dir> | 0           the Vulkan translator (kwvk-naga.wasm) | none
 //   KW_KERNEL_RELEASE=<tag>   this release instead of the newest (e.g. v0.2.0)
 //   KW_MIRROR=<url>           the release mirror (the base before /<tag>/<file>)
 //   KW_LOCAL=1 | 0            use a local build when there is one (default,
 //                             except when CI or VERCEL is set) | never
-//   KW_BASE=<path>            the page's base path (default /): a build's image
-//                             URLs are <path>distros/<name>-<hash>.erofs (pageBase())
 //   GITHUB_TOKEN, GH_TOKEN    for the GitHub API (60 requests an hour without
 //                             one; past that, github.com's /releases/latest
 //                             redirect is used)
@@ -146,7 +134,6 @@ export interface PageDistro {
 	url: string;
 	size: number;
 	/** Its /usr/lib/kw-image, where distros.json gives it (else the page reads it from the guest). */
-	segmented?: boolean;
 	imageId?: string;
 }
 
@@ -179,8 +166,6 @@ export interface PageSource {
 	 * With it, base is "" and the images' url is the mirror's (file "").
 	 */
 	remote: PageRemote | null;
-	/** KW_DISTROS_URL (with a trailing slash): the images are there, not in the output; null: the page's own /distros/. */
-	distrosUrl: string | null;
 }
 
 /** The URLs a page loads from the release mirror (page.json's files under /<tag>/). */
@@ -207,7 +192,7 @@ export interface PageGl {
 }
 
 /** One entry of distros.json (guest/tools/distros-json.mjs). */
-interface IndexEntry { segmented?: boolean; name: string; file: string; size: number; sha256: string; image?: string | null }
+interface IndexEntry { name: string; file: string; size: number; sha256: string; image?: string | null }
 interface DistrosIndex { abi: number | null; base: string | null; distros: IndexEntry[] }
 const UA = { "user-agent": "unkernel-web-build" };
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -332,32 +317,7 @@ async function localSource(base: string, images: PageImage[], why: string): Prom
 	const want = await wantAbi();
 	const { abi } = await bundleInfo(bytes);
 	if (abi !== want) log(`warning: ${rel(base)} has kwemu ABI ${abi ?? "unknown"}, this checkout's include/kw_emu.h has ${want} (a stale local build?)`);
-	return { why, kernel: { tag: "local", date: (await stat(base)).mtime.toISOString(), sha256: sha256(bytes) }, linux: banner(bytes), base, distros: images, gl: null, glWhy: "", vk: null, vkWhy: "", remote: null, distrosUrl: null };
-}
-
-/**
- * KW_DISTROS_URL: the images as distros.json in `dir` lists them (name,
- * file, size, sha256, image id), to be served from the CDN; the files need
- * not exist here. Each entry is checked as a release's are (checkIndex()),
- * but the ABI only warns, as a local build's does.
- */
-async function indexImages(dir: string): Promise<PageImage[]> {
-	const index = await readIndex(dir);
-	if (!index) throw new Error(`KW_DISTROS_URL: no readable ${path.join(dir, INDEX_ASSET)} (KW_DISTROS; guest/tools/distros-json.mjs makes it): the images' names, sizes and hashes come from it`);
-	const want = await wantAbi();
-	if (index.abi !== want) log(`warning: ${rel(path.join(dir, INDEX_ASSET))} says kwemu ABI ${index.abi ?? "unknown"}, this checkout's include/kw_emu.h has ${want}`);
-	const entries = checkIndex({ ...index, abi: want }, `KW_DISTROS=${rel(dir)}`, want);
-	return entries.map((d) => ({ name: d.name, url: "", size: d.size, file: path.join(dir, d.file), sha256: d.sha256, ...(d.segmented === true ? { segmented: true } : {}), ...(d.image ? { imageId: d.image } : {}) })).sort(byName);
-}
-
-/** KW_DISTROS_URL as an http(s) URL with a trailing slash, or null. */
-function distrosUrl(): string | null {
-	const v = (process.env.KW_DISTROS_URL ?? "").trim();
-	if (!v) return null;
-	let u: URL;
-	try { u = new URL(v); } catch { throw new Error(`KW_DISTROS_URL=${v}: not a URL`); }
-	if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`KW_DISTROS_URL=${v}: not an http(s) URL`);
-	return u.href.endsWith("/") ? u.href : `${u.href}/`;
+	return { why, kernel: { tag: "local", date: (await stat(base)).mtime.toISOString(), sha256: sha256(bytes) }, linux: banner(bytes), base, distros: images, gl: null, glWhy: "", vk: null, vkWhy: "", remote: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -480,12 +440,12 @@ async function releaseSource(why: string): Promise<PageSource> {
 	const pick = (f: PageFile) => url(f.gz?.file ?? f.file);
 	const gl = j.gl?.find((f) => f.file === GL_FILES[0]) ?? null;
 	const distros = entries.map((d) => ({
-		name: d.name, url: url(d.file), size: d.size, file: "", sha256: d.sha256, ...(d.segmented === true ? { segmented: true } : {}), ...(d.image ? { imageId: d.image } : {}),
+		name: d.name, url: url(d.file), size: d.size, file: "", sha256: d.sha256, ...(d.image ? { imageId: d.image } : {}),
 	})).sort(byName);
 	return {
 		why: `release ${r.tag} on the mirror ${MIRROR} (${why})`,
 		kernel: { tag: r.tag, date: r.date, sha256: r.assets?.get(BASE_ASSET)?.sha256 ?? "" },
-		linux: j.linux, base: "", distros, gl: null, vk: null, distrosUrl: null,
+		linux: j.linux, base: "", distros, gl: null, vk: null,
 		glWhy: gl ? `release ${r.tag} on the mirror` : `release ${r.tag} has no ${GL_FILES.join(" and ")}`,
 		vkWhy: j.vk ? `release ${r.tag} on the mirror` : `release ${r.tag} has no ${VK_FILE}`,
 		remote: { kernel: pick(j.kernel), kernelSmp: j.kernelSmp ? pick(j.kernelSmp) : null, gl: gl ? url(gl.file) : null, vk: j.vk ? pick(j.vk) : null },
@@ -546,16 +506,14 @@ async function withVk(s: PageSource): Promise<PageSource> {
 }
 
 async function choose(): Promise<PageSource> {
-	const kk = process.env.KW_KERNEL, kd = process.env.KW_DISTROS, du = distrosUrl();
+	const kk = process.env.KW_KERNEL, kd = process.env.KW_DISTROS;
 	if (kd === "0") throw new Error("KW_DISTROS=0 is gone: the page always boots a distro image (?distro=none is the base shell)");
-	if (du && !kd) throw new Error("KW_DISTROS_URL needs KW_DISTROS=<dir> holding distros.json (the images' names, sizes and hashes)");
 	if (kk || kd) {
 		const base = kk ? path.resolve(kk) : LOCAL_BASE, dir = kd ? path.resolve(kd) : LOCAL_DISTROS;
 		if (!(await isFile(base))) throw new Error(`no base bundle ${base}${kk ? " (KW_KERNEL)" : " (kernel/build.sh base, or KW_KERNEL)"}`);
-		const images = du ? await indexImages(dir) : await scanImages(dir);
+		const images = await scanImages(dir);
 		if (!images.length) throw new Error(`no distro images (<name>.erofs) in ${dir}${kd ? " (KW_DISTROS)" : " (kernel/build.sh distro, or KW_DISTROS)"}`);
-		const src = await localSource(base, images, `${[kk && "KW_KERNEL", kd && "KW_DISTROS", du && "KW_DISTROS_URL"].filter(Boolean).join(" and ")} (a local build)`);
-		return du ? { ...src, distrosUrl: du } : src;
+		return localSource(base, images, `${[kk && "KW_KERNEL", kd && "KW_DISTROS"].filter(Boolean).join(" and ")} (a local build)`);
 	}
 	const tag = process.env.KW_KERNEL_RELEASE;
 	if (tag) return releaseSource(`KW_KERNEL_RELEASE=${tag}`);
@@ -569,7 +527,7 @@ async function choose(): Promise<PageSource> {
 	return releaseSource(why);
 }
 
-const describe = (s: PageSource) => `${s.kernel.tag === "local" ? "a local build" : `release ${s.kernel.tag}`}${s.remote ? " (mirror)" : s.distrosUrl ? ` (images on ${s.distrosUrl})` : ""}, Linux ${s.linux || "?"}; ` +
+const describe = (s: PageSource) => `${s.kernel.tag === "local" ? "a local build" : `release ${s.kernel.tag}`}${s.remote ? " (mirror)" : ""}, Linux ${s.linux || "?"}; ` +
 	s.distros.map((d) => `${d.name} ${mib(d.size)}`).join(", ") + `; GL renderer: ${s.gl || s.remote?.gl ? "yes" : "none"}; Vulkan translator: ${s.vk || s.remote?.vk ? "yes" : "none"}`;
 
 let once: Promise<PageSource> | undefined;
@@ -580,18 +538,7 @@ let once: Promise<PageSource> | undefined;
  */
 export function pageSource(dev: boolean): Promise<PageSource> {
 	return (once ??= choose().then(withGl).then(withVk).then((s) => {
-		if (!dev && pageBase() === "/try/" && process.env.KW_STATIC === "1" && process.env.KW_TRY_ORIGIN) {
-			const expected = process.env.KW_TRY_DEBIAN_SHA256;
-			if (!expected || !/^[a-f0-9]{64}$/.test(expected))
-				throw new Error("Set KW_TRY_DEBIAN_SHA256 to the full SHA-256 of the tested Debian image before building Try Sandbox");
-			const debian = s.distros.find((d) => d.name === "debian");
-			if (debian?.sha256 !== expected)
-				throw new Error(`Try Sandbox Debian image mismatch: expected ${expected}, selected ${debian?.sha256 ?? "no Debian image"}`);
-		}
-		// Under the base path (pageBase()): the dev server answers /distros/ at the root, a build is served under KW_BASE;
-		// with KW_DISTROS_URL the images are on that CDN under their served names, in dev too (nothing to serve here).
-		if (s.distrosUrl) for (const d of s.distros) d.url = `${s.distrosUrl}distros/${servedName(d)}`;
-		else if (!s.remote) for (const d of s.distros) d.url = `${dev ? "/" : pageBase()}distros/${dev ? path.basename(d.file) : servedName(d)}`;
+		if (!s.remote) for (const d of s.distros) d.url = `/distros/${dev ? path.basename(d.file) : servedName(d)}`;
 		if (dev) log(`${describe(s)} (${s.why})`);
 		else {
 			const line = "=".repeat(72);
@@ -604,7 +551,7 @@ export function pageSource(dev: boolean): Promise<PageSource> {
 				for (const d of s.distros) log(`  ${d.url}${d.imageId ? ` (${d.imageId})` : ""}`);
 			} else {
 				log(`  base: ${rel(s.base)}`);
-				for (const d of s.distros) log(s.distrosUrl ? `  ${d.url} (${mib(d.size)}, from distros.json${d.imageId ? `, ${d.imageId}` : ""})` : `  ${d.url} <- ${rel(d.file)}${d.imageId ? ` (${d.imageId})` : ""}`);
+				for (const d of s.distros) log(`  ${d.url} <- ${rel(d.file)}${d.imageId ? ` (${d.imageId})` : ""}`);
 			}
 			log(`  GL renderer: ${s.gl ? `${rel(path.dirname(s.gl.mjs))}/ (${s.glWhy})` : s.remote?.gl ? `${s.remote.gl} (${s.glWhy})` : `none (${s.glWhy})`}`);
 			log(`  Vulkan translator: ${s.vk ? `${rel(s.vk.wasm)} (${s.vkWhy})` : s.remote?.vk ? `${s.remote.vk} (${s.vkWhy})` : `none (${s.vkWhy})`}`);
@@ -616,18 +563,6 @@ export function pageSource(dev: boolean): Promise<PageSource> {
 
 /** A build's file name for an image: NAME-<16 hex digits of its sha256>.erofs (or .ext4). */
 export const servedName = (d: PageImage) => `${d.name}-${d.sha256.slice(0, 16)}${path.extname(d.file)}`;
-
-/**
- * The page's base path (KW_BASE, default "/"): where a build is served on
- * its origin ("/try/"), with a leading and a trailing slash. Vite's `base`
- * (vite.config.ts) and the images' URLs follow it.
- */
-export function pageBase(): string {
-	const b = (process.env.KW_BASE ?? "/").trim();
-	if (!b || b === "/") return "/";
-	if (!/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/.test(b) || b.startsWith("//")) throw new Error(`KW_BASE=${b}: not an absolute path`);
-	return b.endsWith("/") ? b : `${b}/`;
-}
 
 /** The dev server's images again (sizes, ids and hashes as the files are now: an image may have been rebuilt). */
 export async function rescanImages(s: PageSource): Promise<PageImage[]> {

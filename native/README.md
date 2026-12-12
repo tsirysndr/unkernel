@@ -562,16 +562,23 @@ returns a tab name such as `amber-otter-42`, an owner
 key, a machine ID, a bearer token, a one-time ticket and the tunnel URL. The tab
 opens the WebSocket `/v1/workspaces/try/{slot}/tunnel?ticket=…` within two
 minutes and serves its machine API over it: the gateway multiplexes HTTP
-requests and WebSockets onto that tunnel (`native/examples/try/PROTOCOL.md`)
+requests and WebSockets onto that tunnel (`native/try/PROTOCOL.md`)
 and binds a loopback port in 45000–49999 for the tab. `ssh amber-otter-42@…`
 with any key, Rex, Herdr and `ssh -L` forwards then reach the tab's guest
 through that port exactly as they reach a private worker; the SSH listener only
 reads the `ssh_tabs` table, so it may run in a separate process sharing the
 gateway database with the `admin-listen` service. When the tunnel closes the
-tab has 60 s to reconnect before its name is freed and the port closed. The
-registration also carries the Headscale control key (read once from the
-loopback proxy of `native/examples/private-worker/Caddyfile`), and the tab's
-token authorizes `POST /v1/sandbox-enroll/{owner}/{instance}` in
+tab has 60 s to reconnect before its name is freed and the port closed; the
+reaper first asks the enrollment service (`UNKERNEL_ENROLL_URL`, default
+`http://127.0.0.1:28449`) to `DELETE /v1/sandbox-enroll/{owner}/{instance}`
+with the tab's token, which removes the tab's Headscale node. Every
+registration also returns a restore `link`: posting `{"restore": "<link>"}`
+later registers a new tab with the same name, owner key and machine ID (the
+browser keeps the disk), `409` while that sandbox is still registered; the
+gateway keeps only the link's hash in `ssh_tab_links` and drops links unused
+for 90 days. The registration carries the Headscale control key (read once
+from the loopback proxy of `native/examples/private-worker/Caddyfile`), and
+the tab's token authorizes `POST /v1/sandbox-enroll/{owner}/{instance}` in
 `native/examples/sandbox-tailnet/enroll-http.py` once the gateway sees the
 tab's machine running.
 

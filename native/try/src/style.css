@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+/* The Try page: a dark full-viewport page, the bar on top (#try-bar) and
+   the terminal under it (#try-term, wterm). The terminal's colours are the
+   desktop's dark theme (web/src/style.css, the `.wterm` block; copied: the
+   page does not import from web/). */
+:root { color-scheme: dark; }
+html, body, #root { margin: 0; height: 100%; }
+body { background: #000; color: #c9d1d9; font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; -webkit-font-smoothing: antialiased; }
+
+#try { position: fixed; inset: 0; display: flex; flex-direction: column; background: #000; }
+#try-terminal-pane { flex: 1 1 auto; min-height: 0; min-width: 0; position: relative; }
+#try-term { position: absolute; inset: 0; }
+
+#try .wterm {
+	width: 100%; height: 100%; padding: 0 0 0 4px; border-radius: 0; box-shadow: none;
+	scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #333 transparent;
+	overscroll-behavior: contain;
+	--term-font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+	--term-fg: #ededed; --term-bg: #000; --term-cursor: #ededed;
+	--term-selection-bg: rgb(255 255 255 / 22%);
+	--term-color-0: #333333; --term-color-1: #ff6166; --term-color-2: #45d483; --term-color-3: #f5a524;
+	--term-color-4: #52a8ff; --term-color-5: #c472fb; --term-color-6: #0ac7b4; --term-color-7: #d4d4d4;
+	--term-color-8: #737373; --term-color-9: #ff8589; --term-color-10: #7ee2a8; --term-color-11: #ffc96b;
+	--term-color-12: #8ec5ff; --term-color-13: #d9a6fd; --term-color-14: #5fe0d0; --term-color-15: #ffffff;
+}
+
+/* The bar: one line, 28px, monospace, dark. */
+#try-bar {
+	flex: 0 0 auto; display: flex; align-items: center; gap: 12px; height: 28px; padding: 0 12px; overflow: hidden;
+	border-bottom: 1px solid rgb(255 255 255 / 10%); background: #0b0d12; font-size: 12px; line-height: 28px; color: #c9d1d9;
+	user-select: none; -webkit-user-select: none;
+}
+#try-bar .group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#try-bar .dim { color: #8b949e; }
+#try-bar .err { color: #ff6166; }
+#try-bar .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+#try-bar code { font: inherit; color: #e6edf3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; -webkit-user-select: all; }
+#try-bar button {
+	flex: 0 0 auto; font: inherit; line-height: 20px; padding: 0 6px; margin: 0; border-radius: 4px; cursor: pointer;
+	color: #c9d1d9; background: transparent; border: 1px solid rgb(255 255 255 / 15%);
+}
+#try-bar button:hover { background: rgb(255 255 255 / 10%); }
+#try-bar .badge { flex: 0 0 auto; border: 1px solid rgb(255 255 255 / 15%); border-radius: 3px; padding: 0 4px; font-size: 9px; line-height: 16px; letter-spacing: .05em; color: #8b949e; }
+#try-bar .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#try-bar .right { margin-left: auto; }
+#try-bar .wide { display: none; }
+@media (min-width: 640px) { #try-bar .sm { display: inline; } }
+@media (min-width: 1024px) { #try-bar .wide { display: inline; } }
+#try-bar .sm { display: none; }
+@media (min-width: 640px) { #try-bar .sm { display: inline; } }

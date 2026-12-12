@@ -1,4 +1,5 @@
 packages:
   - web
+  - native/try
 minimumReleaseAgeExclude:
   - wland

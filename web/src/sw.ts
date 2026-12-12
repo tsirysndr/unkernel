@@ -5,9 +5,8 @@
 // and its build's files always come from the network (and the HTTP cache).
 // .agents/web.md, Guest preview, has the design.
 
-// Under the page's base path (vite.config.ts `base`, KW_BASE: "/" or "/try/").
-const SW_URL = `${import.meta.env.BASE_URL}vm-sw.js`;
-const SCOPE = `${import.meta.env.BASE_URL}vm/`;
+const SW_URL = "/vm-sw.js";
+const SCOPE = "/vm/";
 /** The tab came back after this long: check for a new vm-sw.js again. */
 const RECHECK_MS = 3600_000;
 

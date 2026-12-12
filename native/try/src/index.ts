@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-// Try mode (config.ts `?try=1`): this tab is a "tab worker" of the SSH
-// gateway (native/examples/try/PROTOCOL.md). main.tsx calls startTry() as
-// soon as the page runs: the tab registers (registration.ts: the saved
-// registration of this tab, else a new one), opens the tunnel (tunnel.ts)
+// The Try Sandbox: this tab is a "tab worker" of the SSH gateway
+// (PROTOCOL.md). main.tsx calls startTry() as
+// soon as the page runs: the tab registers (registration.ts: with the
+// URL's ?id= link to reopen that sandbox, else a fresh one, whose link then
+// goes into the URL, so the address bar is the restore link), opens the
+// tunnel (tunnel.ts)
 // and serves the machine API over it (api.ts, sockets.ts, monitor.ts)
-// against the kernel boot.ts then boots and hands over with attachTry();
+// against the kernel boot.ts boots and hands over with attachTry();
 // terminals the gateway opens before that wait for it. The machine counts
 // as running from the moment the tunnel is up. Once it is, the tab enrolls
 // on the sandbox tailnet (registration.ts enroll(), retried while the
@@ -13,22 +15,22 @@
 // from tryTailscaleSpec() (the gateway's keys, not the URL's: config.ts's
 // guard does not apply): the login server and its key from the
 // registration, the auth key, host name and node keys from the enrollment.
-// The node's events go through onTryTailscaleEvent() to the page's
-// Tailscale view (tailscale.ts), nothing is saved in localStorage.
+// The node's events go through onTryTailscaleEvent() to the bar's tailnet
+// facts; only the node's disco key is saved (localStorage, per link).
 // A reconnect uses the tab's existing registration and ticket. The
-// address stays visible if that registration expires. The view (try$, useTry()) drives the page's bar
+// address stays visible if that registration expires. The guest's data
+// disk is the sandbox's own, named by its link (tryDataDiskName(); boot.ts
+// waits for it), so a restored sandbox gets its files back and two tabs
+// never share one disk. The view (try$, useTry()) drives the page's bar
 // (TryApp.tsx): the ssh command, the tunnel's state, the tailnet name and
-// address; its terminal takes the kernel from `vm`.
-import { useSyncExternalStore } from "react";
-import type { Config } from "../config.ts";
-import { KW } from "../kw.ts";
-import { loadTailscale, type KernelHandle, type TailscaleEvent, type TailscaleSpec } from "../sdk.ts";
-import { createStore } from "../store.ts";
-import { attachTryTailscale, tryTailscaleEvent } from "../tailscale.ts";
+// address, the link; its terminal takes the kernel from `vm`.
+import { loadTailscale, type KernelHandle, type TailscaleEvent, type TailscaleSpec } from "../../../js/core/index.ts";
+import type { TryConfig } from "./config.ts";
+import { createStore, useStoreValue } from "./store.ts";
 import { handleRequest } from "./api.ts";
 import { Machine } from "./machine.ts";
 import { installPrompt } from "./prompt.ts";
-import { enroll, GatewayError, loadSaved, register, saveSaved, type Enrollment, type Registration } from "./registration.ts";
+import { discoKeyFor, enroll, GatewayError, LINK_RE, register, saveDiscoKey, type Enrollment, type Registration } from "./registration.ts";
 import { handleOpen } from "./sockets.ts";
 import { Tunnel } from "./tunnel.ts";
 
@@ -49,18 +51,30 @@ export interface TryView {
 	offlineSince?: number;
 	/** The kernel, from the moment boot.ts made it (attachTry(); its console streams while it boots; TryApp.tsx). */
 	vm: KernelHandle | null;
+	/** The sandbox's link (registration.ts), once registered; the URL's ?id= carries it. */
+	link: string;
+	/** The URL named a sandbox and this load reopens it (the gateway knew the link). */
+	restored: boolean;
+	/** Registering with the URL's link (not done yet). */
+	restoring: boolean;
+	/** The URL's sandbox is open in another tab (the gateway's 409): the bar offers Reload. */
+	stillOpen: boolean;
 }
 
-export const try$ = createStore<TryView>({ phase: "off", name: "", ssh: "", host: "", instance: "", tailnet: { state: "waiting", hostname: "", ip: "" }, vm: null });
+export const try$ = createStore<TryView>({ phase: "off", name: "", ssh: "", host: "", instance: "", tailnet: { state: "waiting", hostname: "", ip: "" }, vm: null, link: "", restored: false, restoring: false, stillOpen: false });
 
 /** A field of the try view; the component re-renders when it changes. */
 export function useTry<U>(select: (v: TryView) => U): U {
-	return useSyncExternalStore(try$.subscribe, () => select(try$.get()));
+	return useStoreValue(try$, select);
 }
+
+/** The terminal's size (TryApp.tsx keeps it current): the kernel's console size at boot (boot.ts). */
+export const termSize = { cols: 80, rows: 24 };
 
 const set = (p: Partial<TryView>) => try$.set(p);
 const setTailnet = (p: Partial<TryView["tailnet"]>) => try$.set((v) => ({ tailnet: { ...v.tailnet, ...p } }));
-const log = (m: string) => { console.log(m); KW.ui?.hostLog(m); };
+/** The host log: the browser console (the terminal shows what matters through bootLine()). */
+export const log = (m: string): void => { if (!m.startsWith("[tailscale]")) console.log(m); };
 
 // React mounts the terminal before boot.ts starts the kernel. Use the boot
 // callback so chunks emitted before the kernel handle is ready still reach it.
@@ -81,6 +95,10 @@ const BOOT_ENROLL_WAIT_MS = 15_000;
 const GRACE_MS = 60_000;
 /** Registering again waits these long, the last repeated. */
 const REGISTER_BACKOFF_MS = [2000, 5000, 10000, 20000, 30000];
+/** A sandbox still open elsewhere (409, e.g. the tab that was just reloaded): asked again this often, this long. */
+const STILL_OPEN_RETRY_MS = 5000, STILL_OPEN_MAX_MS = 90_000;
+/** The data disk of a sandbox: a store of its own, named by the link (js/web/disk.ts: kwdisk/<name>-v1, kwdisk:<name>-v1). */
+export const dataDiskNameFor = (link: string): string => `kwdata-try-${link.slice(0, 16)}`;
 const PRIVKEY = /^privkey:[0-9a-f]{64}$/i;
 const MKEY = /^mkey:[0-9a-f]{64}$/i;
 
@@ -94,6 +112,9 @@ let bsdGuest = false;
 let machineFacts = { cpus: 1, memoryMiB: 0, diskBytes: 0 };
 const online = deferred<void>();
 const pageClosed = deferred<void>();
+/** The sandbox's link, once registered (boot.ts names the data disk by it). */
+const linkReady = deferred<string>();
+const encoder = new TextEncoder();
 /** The enrollment (null: given up), once; tryTailscaleSpec() waits for it. */
 const enrolled = deferred<{ reg: Registration; e: Enrollment } | null>();
 
@@ -106,58 +127,90 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; done: bo
 const hostOf = (ssh: string) => ssh.split("@")[1]?.trim() ?? "";
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** A duplicated tab can inherit sessionStorage, but cannot use the original tab's lock. */
-function holdTabSlot(slot: string): Promise<boolean> {
-	if (!navigator.locks) {
-		const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
-		return Promise.resolve(navigation?.type === "reload" || navigation?.type === "back_forward");
-	}
-	return new Promise((resolve) => {
-		void navigator.locks.request(`kwtry:${slot}`, { ifAvailable: true }, (lock) => {
-			resolve(!!lock);
-			if (lock) return pageClosed.promise;
-		}).catch(() => resolve(false));
-	});
+/** The sandbox link in this page's URL (?id=), or null. */
+function linkFromUrl(): string | null {
+	const id = new URLSearchParams(location.search).get("id");
+	return id && LINK_RE.test(id) ? id : null;
+}
+
+/**
+ * Put the sandbox's link and the image it boots in the URL (the other
+ * parameters stay): the address bar is the restore link, distro included.
+ */
+function setUrlLink(link: string, distro: string): void {
+	try {
+		const u = new URL(location.href);
+		if (u.searchParams.get("id") === link && u.searchParams.get("distro") === distro) return;
+		u.searchParams.set("id", link);
+		u.searchParams.set("distro", distro);
+		history.replaceState(history.state, "", u.href);
+	} catch {}
+}
+
+/** A line of the boot's terminal (TryApp.tsx) and the host log. */
+function bootLine(m: string): void {
+	log(m);
+	writeTryBootOutput(encoder.encode(`\x1b[90m${m}\x1b[0m\r\n`));
+}
+
+/** boot.ts: the data disk's store name for this sandbox, once the link is known (never the page's kwdata disk). */
+export function tryDataDiskName(): Promise<string> {
+	return linkReady.promise.then(dataDiskNameFor);
 }
 
 /** main.tsx: register, open the tunnel and serve (once). */
-export function startTry(cfg: Config, bsd?: BsdFacts): void {
+export function startTry(cfg: TryConfig, bsd?: BsdFacts): void {
 	if (started) return;
 	started = true;
 	bsdGuest = !!bsd;
-	machineFacts = bsd ? { cpus: cfg.cpus, ...bsd } : { cpus: cfg.cpus, memoryMiB: cfg.memMiB, diskBytes: cfg.data ? cfg.dataSizeGiB * 1073741824 : 0 };
+	if (cfg.distroWhy) log(`[try] ${cfg.distroWhy}`);
+	machineFacts = bsd ? { cpus: cfg.cpus, ...bsd } : { cpus: cfg.cpus, memoryMiB: cfg.memMiB, diskBytes: cfg.dataSizeGiB * 1073741824 };
 	// The tunnel's close starts the gateway's grace period at once; the registration stays for a reload within it.
 	addEventListener("pagehide", () => {
 		pageClosed.resolve();
 		tunnel?.stop(1000, "tab closing");
 	});
 	void (async () => {
-		const saved = loadSaved();
-		let r: Registration;
-		if (saved && await holdTabSlot(saved.registration.slot)) {
-			r = saved.registration;
-			log(`[try] this tab's registration: ${r.name} (kept for a reload)`);
-		} else {
-			saveSaved(null);
-			r = await obtainRegistration();
-			await holdTabSlot(r.slot);
-			if (!pageClosed.done) saveSaved({ registration: r });
-		}
+		const id = linkFromUrl();
+		const r = await obtainRegistration(id);
 		if (pageClosed.done) return;
+		const restored = !!id && r.link === id;
+		setUrlLink(r.link, bsd?.system ?? cfg.distro.name);
+		set({ link: r.link, restored, restoring: false });
+		linkReady.resolve(r.link);
+		const disk = `${dataDiskNameFor(r.link)} (${cfg.worker ? "OPFS" : "IndexedDB"})`;
+		if (bsd) bootLine(`[host] Sandbox ${r.name}; its disk changes last until this tab closes`);
+		else if (restored) bootLine(`[host] Reopening sandbox ${r.name} and its disk ${disk}: your files are back`);
+		else if (id) bootLine(`[host] The link named no sandbox the gateway knows: a new sandbox, ${r.name}, with a new disk ${disk}`);
+		else bootLine(`[host] New sandbox ${r.name}; its disk is ${disk}. The address bar is its link: open it later for the same name and files`);
 		serve(r);
 		if (!bsd) void enrollLoop();
 	})();
 }
 
-/** A new registration, retried with backoff (the gateway rate-limits per IP). */
-async function obtainRegistration(): Promise<Registration> {
-	set({ phase: "registering", error: undefined });
+/** A registration, retried with backoff (the gateway rate-limits per IP); `restore`: the URL's sandbox link. */
+async function obtainRegistration(restore: string | null): Promise<Registration> {
+	set({ phase: "registering", error: undefined, restoring: !!restore, stillOpen: false });
+	const since = Date.now();
 	for (let attempt = 0; ; attempt++) {
 		try {
-			const r = await register();
-			log(`[try] registered as ${r.name} (${r.ssh})`);
+			const r = await register(restore ? { restore } : {});
+			log(`[try] registered as ${r.name} (${r.ssh}; link ${r.link}${restore ? r.link === restore ? ", restored" : ", the link was unknown" : ""})`);
+			set({ stillOpen: false });
 			return r;
 		} catch (e) {
+			if (restore && e instanceof GatewayError && e.status === 409) {
+				// Open in another tab (or one that just closed: the gateway's grace): asked again for a while, then the bar's Reload.
+				const why = "That sandbox is still open in another tab (or is still closing)";
+				set({ phase: "failed", error: why, stillOpen: true });
+				if (Date.now() - since > STILL_OPEN_MAX_MS) {
+					log(`[try] ${why}: gave up after ${Math.round((Date.now() - since) / 1000)} s; Reload tries again`);
+					return new Promise<Registration>(() => {});
+				}
+				log(`[try] ${why}; asking again in ${STILL_OPEN_RETRY_MS / 1000} s`);
+				await delay(STILL_OPEN_RETRY_MS);
+				continue;
+			}
 			const backoff = REGISTER_BACKOFF_MS[Math.min(attempt, REGISTER_BACKOFF_MS.length - 1)]!;
 			const limited = e instanceof GatewayError && e.status === 429;
 			const wait = limited ? Math.max(backoff, e.retryAfterMs ?? 60_000) : backoff;
@@ -205,8 +258,7 @@ function onTunnel(t: Tunnel, state: "connecting" | "online" | "offline", d: { re
 	if (d.refused && Date.now() - since >= GRACE_MS) {
 		tunnel = null;
 		t.stop(1000, "registration unavailable");
-		saveSaved(null);
-		set({ phase: "expired", error: "Reload to register a new SSH address" });
+		set({ phase: "expired", error: "Reload to reopen this sandbox" });
 	}
 }
 
@@ -225,7 +277,7 @@ async function enrollLoop(): Promise<void> {
 	}
 }
 
-/** A fresh "privkey:" (the node's disco key, kept per tab so a reload keeps its paths). */
+/** A fresh "privkey:" (the node's disco key, kept per sandbox link so a reload keeps its paths). */
 function newPrivKey(): string {
 	return `privkey:${Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
@@ -246,9 +298,9 @@ export async function tryTailscaleSpec(): Promise<TailscaleSpec | null> {
 		return null;
 	}
 	const { reg: r, e } = got;
-	const saved = loadSaved();
-	const discoKey = saved?.discoKey && PRIVKEY.test(saved.discoKey) ? saved.discoKey : newPrivKey();
-	saveSaved({ registration: saved?.registration ?? r, discoKey });
+	// The disco key per sandbox link (localStorage), so a restored sandbox's node keeps its paths.
+	let discoKey = discoKeyFor(r.link);
+	if (!discoKey) saveDiscoKey(r.link, discoKey = newPrivKey());
 	const server = (r.tailnet.server || e.server).replace(/\/+$/, "");
 	const keyed = PRIVKEY.test(e.machineKey) && PRIVKEY.test(e.nodeKey);
 	setTailnet({ state: "joining" });
@@ -261,9 +313,8 @@ export async function tryTailscaleSpec(): Promise<TailscaleSpec | null> {
 	};
 }
 
-/** boot.ts createKernel's onTailscale in try mode: the page's Tailscale view (nothing saved) and the applet's. */
+/** boot.ts createKernel's onTailscale: the bar's tailnet facts (the node's state is the gateway's, nothing is saved). */
 export function onTryTailscaleEvent(e: TailscaleEvent): void {
-	tryTailscaleEvent(e);
 	if (e.type !== "status") return;
 	const st = e.status;
 	const ip = st.addresses.find((a) => !a.includes(":")) ?? st.addresses[0] ?? "";
@@ -294,9 +345,7 @@ export function attachTry(vm: KernelHandle): void {
 	set({ vm });
 	box?.attach(vm, tryGuestReady(vm));
 	if (bsdGuest) return;
-	const server = reg?.tailnet.server ?? "";
 	if (enrolled.done) {
-		attachTryTailscale(vm, server);
 		if (!vm.tailscale) setTailnet({ state: "failed", error: "the SDK started no Tailscale node" });
 	} else {
 		// Still enrolling when the kernel came up: the node was not part of this boot.

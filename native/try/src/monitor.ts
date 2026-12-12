@@ -7,7 +7,7 @@
 // script (native/crates/api/src/monitor.sh, imported as text at build time)
 // in the guest with "sample\n" on its stdin and takes what lies between
 // UKMON_BEGIN and UKMON_END.
-import MONITOR from "../../../native/crates/api/src/monitor.sh?raw";
+import MONITOR from "../../crates/api/src/monitor.sh?raw";
 import type { Machine } from "./machine.ts";
 
 const INTERVAL_MS = 2500;

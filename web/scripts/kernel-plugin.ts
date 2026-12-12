@@ -126,7 +126,7 @@ export function kernelPlugin(options: KernelPluginOptions = {}): Plugin {
 				vk = `new URL(import.meta.ROLLUP_FILE_URL_${ref}, import.meta.url)`;
 			}
 			const images = dev ? await (devImages ??= rescanImages(s)) : buildImages || s.remote ? s.distros : [];
-			const distros = images.map(({ name, url, size, imageId, segmented }) => ({ name, url, size, segmented, ...(imageId ? { imageId } : {}) }));
+			const distros = images.map(({ name, url, size, imageId }) => ({ name, url, size, ...(imageId ? { imageId } : {}) }));
 			return [
 				`export const kernelUrl = ${up};`,
 				`export const kernelSmpUrl = ${smp};`,
