@@ -16,6 +16,8 @@
 // here too, off screen. ui.ask() questions (the data disk open in another
 // tab) get the desktop's dialog (Confirm); nothing else of the desktop.
 import "@wterm/dom/src/terminal.css";
+import { ImageCache } from "./ImageCache.tsx";
+import type { CacheImage } from "../../../js/web/image-cache.ts";
 import { WTerm } from "@wterm/dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Confirm } from "../components/Overlays.tsx";
@@ -165,7 +167,9 @@ function runTerminal(el: HTMLElement, setShellReady: (ready: boolean) => void): 
 const DOT: Record<TryPhase, string> = { off: "#555", registering: "#f5a524", connecting: "#f5a524", online: "#45d483", offline: "#ff6166", failed: "#ff6166", expired: "#ff6166" };
 const WORD: Record<TryPhase, string> = { off: "off", registering: "registering", connecting: "connecting", online: "online", offline: "offline", failed: "failed", expired: "expired" };
 
-export function TryBar({ bsd, herdrReady = true, showPrompt }: { bsd?: string; herdrReady?: boolean; showPrompt?: () => void }) {
+export function TryBar({ bsd, diskImage, herdrReady = true, showPrompt }: { bsd?: string; diskImage?: CacheImage; herdrReady?: boolean; showPrompt?: () => void }) {
+	const distro = KW.config.distro;
+	const cacheImage = bsd ? diskImage : distro?.segmented ? { url: new URL(distro.url, location.href).href, size: distro.size } : undefined;
 	const v = useTry((s) => s);
 	const [copied, setCopied] = useState<{ id: string; label: string } | null>(null);
 	useEffect(() => {
@@ -202,6 +206,7 @@ export function TryBar({ bsd, herdrReady = true, showPrompt }: { bsd?: string; h
 					</>}
 				</span>
 			) : <span className="truncate text-[#8b949e]">{v.phase === "failed" ? v.error ?? "Registration failed" : "registering with the gateway…"}</span>}
+			{cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
 			{tailnet && <span id="try-tailnet" className="hidden truncate text-[#8b949e] sm:inline" title="the sandbox tailnet">{tailnet}</span>}
 			{KW.config.jit && <span id="try-jit" className="flex-none rounded border border-white/15 px-1 text-[9px] leading-4 tracking-wide text-[#8b949e]" title="kwemu's JIT tier is on">JIT</span>}
 			{showPrompt && <button type="button" className="ml-auto flex-none rounded border border-white/15 px-1.5 leading-5 hover:bg-white/10" onClick={showPrompt}>Shell prompt</button>}
