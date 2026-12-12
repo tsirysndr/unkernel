@@ -41,6 +41,11 @@ log-level = "info"
 # Optional coordinator dashboard, authenticated with its own admin token.
 # admin-listen = "127.0.0.1:7783"
 
+# Optional Wisp relay for the browser page's guest network, proxied from
+# https://host/wisp/. Only the listed Origins may connect; others get 404.
+# wisp-listen = "127.0.0.1:6680"
+# wisp-origins = ["https://ssh.example.com"]
+
 # Optional guest memory defaults for a registered worker, keyed by its identity.
 # [worker-memory-mib."0123456789abcdef0123456789abcdef"]
 # alpine = 512

@@ -64,6 +64,7 @@ impl std::error::Error for ClaimError {}
 impl Backend {
     pub(super) fn owner_key(&self, key: &str) -> String {
         if let Some((owner, _)) = &self.branch_target { return owner.clone(); }
+        if let Some(owner) = &self.tab { return owner.clone(); }
         match &self.guest_scope {
             Some(guest) => format!(
                 "{:x}",

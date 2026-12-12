@@ -81,6 +81,8 @@
 //   KW_MIRROR=<url>           the release mirror (the base before /<tag>/<file>)
 //   KW_LOCAL=1 | 0            use a local build when there is one (default,
 //                             except when CI or VERCEL is set) | never
+//   KW_BASE=<path>            the page's base path (default /): a build's image
+//                             URLs are <path>distros/<name>-<hash>.erofs (pageBase())
 //   GITHUB_TOKEN, GH_TOKEN    for the GitHub API (60 requests an hour without
 //                             one; past that, github.com's /releases/latest
 //                             redirect is used)
@@ -538,7 +540,8 @@ let once: Promise<PageSource> | undefined;
  */
 export function pageSource(dev: boolean): Promise<PageSource> {
 	return (once ??= choose().then(withGl).then(withVk).then((s) => {
-		if (!s.remote) for (const d of s.distros) d.url = `/distros/${dev ? path.basename(d.file) : servedName(d)}`;
+		// Under the base path (pageBase()): the dev server answers /distros/ at the root, a build is served under KW_BASE.
+		if (!s.remote) for (const d of s.distros) d.url = `${dev ? "/" : pageBase()}distros/${dev ? path.basename(d.file) : servedName(d)}`;
 		if (dev) log(`${describe(s)} (${s.why})`);
 		else {
 			const line = "=".repeat(72);
@@ -563,6 +566,18 @@ export function pageSource(dev: boolean): Promise<PageSource> {
 
 /** A build's file name for an image: NAME-<16 hex digits of its sha256>.erofs (or .ext4). */
 export const servedName = (d: PageImage) => `${d.name}-${d.sha256.slice(0, 16)}${path.extname(d.file)}`;
+
+/**
+ * The page's base path (KW_BASE, default "/"): where a build is served on
+ * its origin ("/try/"), with a leading and a trailing slash. Vite's `base`
+ * (vite.config.ts) and the images' URLs follow it.
+ */
+export function pageBase(): string {
+	const b = (process.env.KW_BASE ?? "/").trim();
+	if (!b || b === "/") return "/";
+	if (!/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/.test(b) || b.startsWith("//")) throw new Error(`KW_BASE=${b}: not an absolute path`);
+	return b.endsWith("/") ? b : `${b}/`;
+}
 
 /** The dev server's images again (sizes, ids and hashes as the files are now: an image may have been rebuilt). */
 export async function rescanImages(s: PageSource): Promise<PageImage[]> {

@@ -3,6 +3,7 @@
 mod private_workers;
 mod shares;
 mod sdk;
+pub(super) mod tabs;
 use super::Backend;
 use axum::{
     Json, Router,
@@ -900,6 +901,7 @@ pub(super) fn routes(b: App, profiles: super::Profiles) -> Router {
         .route("/v1/workspaces/{id}/session/challenge", post(challenge))
         .route("/v1/workspaces/{id}/session/renew", post(renew))
         .merge(private_workers::routes())
+        .merge(tabs::routes(&b))
         .merge(shares::routes())
         .merge(sdk::routes(profiles))
         .route("/v1/workspaces/{id}/guests", get(list))

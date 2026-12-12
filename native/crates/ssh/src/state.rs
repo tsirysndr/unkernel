@@ -139,7 +139,11 @@ impl State {
             CREATE INDEX IF NOT EXISTS ssh_usage_time ON ssh_events(fingerprint,timestamp)
                 WHERE event IN ('authenticated','shell_opened');
             CREATE TABLE IF NOT EXISTS ssh_rate_limits (
-            scope TEXT NOT NULL, subject TEXT NOT NULL, next_ms REAL NOT NULL, PRIMARY KEY(scope, subject));")
+            scope TEXT NOT NULL, subject TEXT NOT NULL, next_ms REAL NOT NULL, PRIMARY KEY(scope, subject));
+            CREATE TABLE IF NOT EXISTS ssh_tabs (
+            slot TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, instance TEXT NOT NULL,
+            ticket TEXT, token TEXT NOT NULL, port INTEGER, created INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('pending','live','closed')));")
             .execute(&db).await?;
         Ok(Self::Local(db))
     }
@@ -231,7 +235,20 @@ impl State {
                 )
                 .await;
         }
-        let interval = 60_000.0 / f64::from(per_minute);
+        let interval = Duration::from_secs_f64(60.0 / f64::from(per_minute));
+        self.admit_every(scope, subject, interval, per_minute).await
+    }
+
+    // The same bucket with an explicit refill interval and burst, for limits
+    // slower than one per minute. Local databases only.
+    pub(super) async fn admit_every(
+        &self,
+        scope: &str,
+        subject: &str,
+        every: Duration,
+        burst: u32,
+    ) -> Result<bool> {
+        let interval = every.as_secs_f64() * 1000.0;
         let result = sqlx::query(
             "INSERT INTO ssh_rate_limits(scope,subject,next_ms)
             VALUES(?,?,CAST(unixepoch('subsec')*1000 AS INTEGER)+?)
@@ -243,10 +260,23 @@ impl State {
         .bind(interval)
         .bind(interval)
         .bind(interval)
-        .bind((f64::from(per_minute) - 1.0) * interval)
+        .bind((f64::from(burst) - 1.0) * interval)
         .execute(self.db()?)
         .await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    /// The loopback route of a live tab worker by SSH username: its owner key,
+    /// proxy port and bearer token. Only tabs whose tunnel is up or within its
+    /// reconnection grace have a port.
+    pub(super) async fn tab_route(&self, name: &str) -> Result<Option<(String, u16, String)>> {
+        let Self::Local(db) = self else { return Ok(None) };
+        Ok(sqlx::query_as(
+            "SELECT owner,port,token FROM ssh_tabs WHERE name=? AND port IS NOT NULL AND state IN ('live','closed')",
+        )
+        .bind(name)
+        .fetch_optional(db)
+        .await?)
     }
 
     pub async fn prune(&self) -> Result<()> {
@@ -314,16 +344,19 @@ impl Connection {
     }
 }
 
-// These lists and their order are part of the persistent name format.
+// These lists and their order are part of the persistent name format. Tab
+// worker names (workspace::tabs) draw from the same words.
+pub(crate) const TAB_ADJECTIVES: [&str; 16] = [
+    "amber", "brisk", "calm", "coral", "dusky", "golden", "green", "lunar", "misty", "quiet",
+    "silver", "snowy", "solar", "swift", "tawny", "velvet",
+];
+pub(crate) const TAB_ANIMALS: [&str; 16] = [
+    "badger", "crane", "dolphin", "falcon", "finch", "fox", "gecko", "heron", "ibis", "lynx",
+    "otter", "owl", "panda", "raven", "seal", "wren",
+];
 fn rex_machine_name(number: i64) -> String {
-    const FIRST: [&str; 16] = [
-        "amber", "brisk", "calm", "coral", "dusky", "golden", "green", "lunar", "misty", "quiet",
-        "silver", "snowy", "solar", "swift", "tawny", "velvet",
-    ];
-    const LAST: [&str; 16] = [
-        "badger", "crane", "dolphin", "falcon", "finch", "fox", "gecko", "heron", "ibis", "lynx",
-        "otter", "owl", "panda", "raven", "seal", "wren",
-    ];
+    const FIRST: [&str; 16] = TAB_ADJECTIVES;
+    const LAST: [&str; 16] = TAB_ANIMALS;
     let index = (number - 1) as u64;
     let cycle = (FIRST.len() * LAST.len()) as u64;
     // A permutation spreads consecutive assignments across both word lists.

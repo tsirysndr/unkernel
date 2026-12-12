@@ -196,8 +196,8 @@ async fn welcome(headers: HeaderMap) -> Response {
     let body = if html {
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
-<link rel="stylesheet" href="/welcome.css"></head>
-<body><main><pre><span class="accent">{LOGO}</span>
+<link rel="stylesheet" href="/welcome.css?v=try-dark"></head>
+<body><nav class="top"><a class="try" href="/try/?try=1" target="_blank" rel="noopener">Try in new tab &rarr;</a></nav><main><pre><span class="accent">{LOGO}</span>
 
 {message}</pre></main>
 <footer aria-label="Public cluster allocations"><strong class="mode">CLUSTER</strong><span id="stats">{summary}</span></footer>
