@@ -39,6 +39,8 @@ docker push registry.cloudflare.com/ACCOUNT/unkernel-sandbox:TAG
 
 A first deploy can report that the container settings were not fully applied, or that the migration tag failed a precondition. Run the same deploy again. Generate one API token per Worker and keep it.
 
+The Worker is written in Gleam, so the machine that deploys needs [Gleam](https://gleam.run) installed: `wrangler deploy` runs `gleam build --target javascript` first.
+
 ```sh
 cd native/examples/cloudflare
 npm install
