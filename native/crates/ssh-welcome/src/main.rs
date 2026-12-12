@@ -196,13 +196,71 @@ async fn welcome(headers: HeaderMap) -> Response {
     let body = if html {
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
-<link rel="stylesheet" href="/welcome.css?v=try-dark"></head>
-<body><nav class="top"><a class="try" href="/try/?try=1" target="_blank" rel="noopener">Try in new tab &rarr;</a></nav><main><pre><span class="accent">{LOGO}</span>
+<link rel="stylesheet" href="/welcome.css?v=try-menu-charcoal"></head>
+<body><nav class="top"><div class="try-group"><a class="try" href="/try/?try=1" target="_blank" rel="noopener" title="Open a Debian sandbox in a new tab: it runs in your browser and is reachable by ssh">Try in new tab</a><button type="button" class="try-more" aria-haspopup="menu" aria-expanded="false" aria-controls="try-menu" title="Choose a distro">&#9662;</button>
+<ul id="try-menu" class="try-menu" role="menu" hidden>
+<li role="none"><a role="menuitem" href="/try/?try=1&amp;distro=debian" target="_blank" rel="noopener">Debian</a></li>
+<li role="none"><a role="menuitem" data-distro="nixos" aria-disabled="true" target="_blank" rel="noopener">NixOS</a></li>
+<li role="none"><a role="menuitem" data-distro="alpine" aria-disabled="true" target="_blank" rel="noopener">Alpine</a></li>
+<li role="none"><a role="menuitem" data-distro="fedora" aria-disabled="true" target="_blank" rel="noopener">Fedora</a></li>
+<li role="none"><a role="menuitem" data-distro="slackware" aria-disabled="true" target="_blank" rel="noopener">Slackware</a></li>
+<li role="none"><a role="menuitem" data-distro="gentoo" aria-disabled="true" target="_blank" rel="noopener">Gentoo</a></li>
+<li role="none"><a role="menuitem" data-distro="arch" aria-disabled="true" target="_blank" rel="noopener">Arch</a></li>
+<li role="none"><a role="menuitem" data-distro="freebsd" aria-disabled="true" target="_blank" rel="noopener">FreeBSD</a></li>
+<li role="none"><a role="menuitem" data-distro="openbsd" aria-disabled="true" target="_blank" rel="noopener">OpenBSD</a></li>
+<li role="none"><a role="menuitem" data-distro="netbsd" aria-disabled="true" target="_blank" rel="noopener">NetBSD</a></li>
+<li role="none"><a role="menuitem" data-distro="ubuntu" aria-disabled="true" target="_blank" rel="noopener">Ubuntu</a></li>
+</ul></div></nav><main><pre><span class="accent">{LOGO}</span>
 
 {message}</pre></main>
 <footer aria-label="Public cluster allocations"><strong class="mode">CLUSTER</strong><span id="stats">{summary}</span></footer>
 <span class="sr-status" role="status" id="copy-status"></span>
 <script>
+{{
+  // The distro menu of the Try button: its arrow opens it; a click elsewhere or Escape closes it.
+  const more = document.querySelector("button.try-more"), menu = document.getElementById("try-menu");
+  const enabled = () => [...menu.querySelectorAll("a[href]")];
+  const show = (on) => {{ menu.hidden = !on; more.setAttribute("aria-expanded", String(on)); }};
+  const sync = async () => {{
+    try {{
+      const response = await fetch("/try/guests.json", {{ cache: "no-cache" }});
+      if (!response.ok) return;
+      const guests = await response.json();
+      for (const item of menu.querySelectorAll("[data-distro]")) {{
+        const distro = item.dataset.distro;
+        if (Object.hasOwn(guests, distro)) {{
+          item.href = "/try/?try=1&distro=" + encodeURIComponent(distro);
+          item.removeAttribute("aria-disabled");
+        }} else {{
+          item.removeAttribute("href");
+          item.setAttribute("aria-disabled", "true");
+        }}
+      }}
+    }} catch {{ /* Keep the last known menu if the manifest is unavailable. */ }}
+  }};
+  more.addEventListener("click", (e) => {{
+    e.stopPropagation();
+    show(menu.hidden);
+    if (!menu.hidden) {{ enabled()[0]?.focus(); void sync(); }}
+  }});
+  more.addEventListener("keydown", (e) => {{
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    show(true);
+    enabled().at(e.key === "ArrowDown" ? 0 : -1)?.focus();
+    void sync();
+  }});
+  document.addEventListener("click", (e) => {{ if (!menu.hidden && !menu.contains(e.target)) show(false); }});
+  document.addEventListener("keydown", (e) => {{ if (e.key === "Escape" && !menu.hidden) {{ show(false); more.focus(); }} }});
+  menu.addEventListener("click", (e) => {{ if (e.target.closest("a[href]")) {{ show(false); more.focus(); }} }});
+  menu.addEventListener("keydown", (e) => {{
+    const items = enabled(), current = items.indexOf(document.activeElement);
+    const next = e.key === "ArrowDown" ? (current + 1) % items.length
+      : e.key === "ArrowUp" ? (current + items.length - 1) % items.length
+      : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : null;
+    if (next !== null) {{ e.preventDefault(); items[next]?.focus(); }}
+  }});
+}}
 document.querySelectorAll("button.copy").forEach(button => {{
   let timer;
   button.addEventListener("click", async () => {{
