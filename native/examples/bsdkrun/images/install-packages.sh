@@ -44,7 +44,7 @@ case "$distro" in
         printf '%s\n' https://slackware.uk/slackware/slackware64-current/ > /etc/slackpkg/mirrors
         slackpkg -batch=on -default_answer=y update gpg
         slackpkg -batch=on -default_answer=y update
-        packages='sudo ca-certificates curl wget unzip xz zstd
+        packages='sudo ca-certificates curl wget unzip xz zstd lz4
             git perl tmux iproute2 net-tools less file btop htop iptables iputils procps-ng vim
             util-linux python3 libevent ncurses gcc make binutils kernel-headers glibc
             nghttp2 nghttp3 ngtcp2 brotli krb5 libidn2 libpsl libssh2 libunistring openldap cyrus-sasl'
