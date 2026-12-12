@@ -76,22 +76,29 @@ async function prepare(vm: KernelHandle, op: string, session: string | null, lif
 // hc allows 20 seconds for the first reply. Start the guest's default bridge
 // while it boots, so an arriving client can use an already logged-in PTY.
 const lifetimes = new WeakMap<KernelHandle, AbortSignal>();
-const waiting = new WeakMap<KernelHandle, ReturnType<typeof prepare>>();
+const waiting = new WeakMap<KernelHandle, ReturnType<typeof prepare>[]>();
 export function warmHerdr(vm: KernelHandle, lifetime: AbortSignal) {
-	if (waiting.has(vm) || lifetime.aborted) return;
+	if (lifetime.aborted) return;
 	lifetimes.set(vm, lifetime);
-	const opening = prepare(vm, "connect", null, lifetime);
-	waiting.set(vm, opening);
-	void opening.catch(() => { if (waiting.get(vm) === opening) waiting.delete(vm); });
-	return opening;
+	let pool = waiting.get(vm);
+	if (!pool) { pool = []; waiting.set(vm, pool); }
+	// Adding a host and immediately executing a command opens two SSH channels.
+	while (pool.length < 2) {
+		const opening = prepare(vm, "connect", null, lifetime);
+		pool.push(opening);
+		void opening.catch(() => {
+			const i = pool.indexOf(opening);
+			if (i >= 0) pool.splice(i, 1);
+		});
+	}
+	return Promise.all(pool);
 }
 
 export function openBsdHerdr(sock: TunnelSocket, kernel: Promise<KernelHandle>, op: string, session: string | null): null {
 	const ready = kernel.then(async vm => {
 		sock.signal.throwIfAborted();
-		const existing = op === "connect" && (session === null || session === "default") && waiting.get(vm);
+		const existing = op === "connect" && (session === null || session === "default") && waiting.get(vm)?.shift();
 		if (!existing) return prepare(vm, op, session, sock.signal);
-		waiting.delete(vm);
 		const lifetime = lifetimes.get(vm);
 		if (lifetime) warmHerdr(vm, lifetime);
 		const connection = await existing;
