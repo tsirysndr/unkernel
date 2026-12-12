@@ -30,7 +30,7 @@
       "vars": {
         "INSTANCE": "basic",
         "SLOTS": "20",
-        "IMAGES": "sandbox,fedora,gentoo",
+        "IMAGES": "sandbox,fedora,gentoo,slackware",
         "ENROLL_URL": "https://ssh.tsiry-sandratraina.com/v1/sandbox-enroll/"
       },
       "durable_objects": {
@@ -57,7 +57,10 @@
               "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-fedora@sha256:e392775a26fa4c18ab0d559dfc283d8a1f1e39a36ba651f07b72c101ec760456"
             },
             "gentoo": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:6c9271714f8bd52dc1577ac5a6536efb07910178579eebde1d1ad92848c25fe9"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:b57242510f99c94645e78a7f1b914f335daeefeff31735c463cf67ff2ce75f84"
+            },
+            "slackware": {
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:a209ece7b123973a34ccc8d143213193ca2f68510d1e595a78a17dae500372d9"
             }
           }
         }
@@ -77,7 +80,7 @@
       "vars": {
         "INSTANCE": "standard-1",
         "SLOTS": "10",
-        "IMAGES": "sandbox,fedora,gentoo",
+        "IMAGES": "sandbox,fedora,gentoo,slackware",
         "ENROLL_URL": "https://ssh.tsiry-sandratraina.com/v1/sandbox-enroll/"
       },
       "durable_objects": {
@@ -104,7 +107,10 @@
               "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-fedora@sha256:e392775a26fa4c18ab0d559dfc283d8a1f1e39a36ba651f07b72c101ec760456"
             },
             "gentoo": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:6c9271714f8bd52dc1577ac5a6536efb07910178579eebde1d1ad92848c25fe9"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:b57242510f99c94645e78a7f1b914f335daeefeff31735c463cf67ff2ce75f84"
+            },
+            "slackware": {
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:a209ece7b123973a34ccc8d143213193ca2f68510d1e595a78a17dae500372d9"
             }
           }
         }
@@ -124,7 +130,7 @@
       "vars": {
         "INSTANCE": "standard-2",
         "SLOTS": "10",
-        "IMAGES": "sandbox,fedora,gentoo",
+        "IMAGES": "sandbox,fedora,gentoo,slackware",
         "ENROLL_URL": "https://ssh.tsiry-sandratraina.com/v1/sandbox-enroll/"
       },
       "durable_objects": {
@@ -151,7 +157,10 @@
               "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-fedora@sha256:e392775a26fa4c18ab0d559dfc283d8a1f1e39a36ba651f07b72c101ec760456"
             },
             "gentoo": {
-              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:6c9271714f8bd52dc1577ac5a6536efb07910178579eebde1d1ad92848c25fe9"
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-gentoo@sha256:b57242510f99c94645e78a7f1b914f335daeefeff31735c463cf67ff2ce75f84"
+            },
+            "slackware": {
+              "image": "registry.cloudflare.com/fe5b1e2ce9f94f4c0415ab94ce402012/unkernel-sandbox-slackware@sha256:a209ece7b123973a34ccc8d143213193ca2f68510d1e595a78a17dae500372d9"
             }
           }
         }

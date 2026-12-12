@@ -22,7 +22,9 @@ if [ -n "${BASH_VERSION-}" ]; then
     case $- in *i*) [ ! -r /usr/local/share/blesh/ble.sh ] || . /usr/local/share/blesh/ble.sh --attach=none ;; esac
 fi
 SH
-install -m 644 "$here/sandbox-prompt.sh" /etc/profile.d/zz-unkernel-prompt.sh
+install -m 755 "$here/sandbox-prompt.sh" /etc/profile.d/zz-unkernel-prompt.sh
+# Slackware's /etc/profile sources only executable profile.d scripts.
+chmod 755 /etc/profile.d/00-unkernel-blesh.sh
 
 # The user, with the first free ID from 1000 (NixOS-WSL already has 1000).
 if ! grep -q '^user:' /etc/passwd; then
