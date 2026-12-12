@@ -115,7 +115,12 @@ The tab joins the sandbox tailnet with the browser Tailscale client:
 `POST /v1/sandbox-enroll/{owner}/{instance}` with `Authorization: Bearer
 <token>` returns `{server, hostname, machineKey, nodeKey, authKey}` once the
 gateway sees the tab's machine running; `controlPublicKey` comes from the
-registration since Headscale's `/key` has no CORS.
+registration since Headscale's `/key` has no CORS. Try sends a separate
+`X-Unkernel-Browser-Network` credential on enrollment. Tabs on the same origin
+and browser profile share this random secret in IndexedDB. The controller
+groups their nodes under one Headscale user. Each machine has its own keys, SSH
+name and disk. While two machines are online, either can ping the other's SSH
+username as a short DNS name. A sandbox link does not carry the network credential.
 
 `DELETE /v1/sandbox-enroll/{owner}/{instance}` with the same bearer token
 removes the instance's controller identity and the node(s) of the owner's
