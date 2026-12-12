@@ -28,6 +28,8 @@ export class Sandbox extends DurableObject {
 	constructor(ctx, env) {
 		super(ctx, env);
 		this.sandbox = entry.sandbox_new(ctx, env);
+		// A running container outlives the instance that set its timeout.
+		ctx.blockConcurrencyWhile(() => entry.sandbox_resume(this.sandbox));
 	}
 	claim(seconds, image, identity) {
 		return entry.sandbox_claim(this.sandbox, seconds, image, identity);

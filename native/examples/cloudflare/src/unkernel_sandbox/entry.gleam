@@ -59,6 +59,11 @@ pub fn sandbox_new(ctx: State, env: Env) -> Sandbox {
   state.new(ctx, env)
 }
 
+/// Re-arms the container's inactivity timeout for this new instance.
+pub fn sandbox_resume(sandbox: Sandbox) -> Promise(Nil) {
+  lifecycle.resume(sandbox)
+}
+
 fn optional(value: Dynamic, decoder: decode.Decoder(a)) -> Option(a) {
   case js.truthy(value) {
     False -> None
