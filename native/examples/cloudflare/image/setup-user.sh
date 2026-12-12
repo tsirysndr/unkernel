@@ -13,7 +13,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 # ble.sh at the pin of guest/tools/install-blesh.sh, without its host helpers.
 curl -fLsS --retry 3 -o "$here/ble.tar.xz" \
     https://github.com/akinomyoga/ble.sh/releases/download/v0.4.0-devel3/ble-0.4.0-devel3-2.tar.xz
-echo "bdcdcfff216495403adf82a701fe41675f64b64644dc77caabd3e015871ebd61  $here/ble.tar.xz" | sha256sum -c --quiet
+# A plain comparison: busybox's sha256sum (NixOS) has no --quiet.
+[ "$(sha256sum "$here/ble.tar.xz" | cut -d' ' -f1)" = bdcdcfff216495403adf82a701fe41675f64b64644dc77caabd3e015871ebd61 ] ||
+    { echo "ble.sh checksum mismatch" >&2; exit 1; }
 mkdir -p /usr/local/share/blesh /etc/profile.d
 tar -xJf "$here/ble.tar.xz" --strip-components=1 -C /usr/local/share/blesh
 cat > /etc/profile.d/00-unkernel-blesh.sh <<'SH'
@@ -56,6 +58,11 @@ chmod 440 /etc/sudoers.d/kw-user
 if [ -L /etc/sudoers ]; then cp --remove-destination "$(readlink -f /etc/sudoers)" /etc/sudoers; fi
 grep -Eq '^[@#]includedir /etc/sudoers.d' /etc/sudoers || echo '@includedir /etc/sudoers.d' >> /etc/sudoers
 chmod 440 /etc/sudoers
+# NixOS's PAM account check for sudo runs the unix_chkpwd wrapper that only
+# its activation creates; the account is ours, so permit it.
+if [ -f /etc/pam.d/sudo ] && grep -q '^account .*/nix/store/.*pam_unix\.so' /etc/pam.d/sudo; then
+    sed -i -E 's#^(account[[:space:]]+required[[:space:]]+)(/nix/store/[^[:space:]]+/)pam_unix\.so.*#\1\2pam_permit.so#' /etc/pam.d/sudo
+fi
 sudo=$(readlink -f "$(command -v sudo)")
 chown root:root "$sudo"
 chmod 4755 "$sudo"
