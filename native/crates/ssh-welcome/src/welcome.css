@@ -255,8 +255,8 @@ nav.top .try-more[aria-expanded="true"] {
 }
 .try-menu a[href]:hover,
 .try-menu a[href]:focus-visible {
-  background-color: #26282d;
-  color: #f1f3f5;
+  background-color: rgb(255 255 255 / 4%);
+  color: var(--color-accent);
   outline: none;
 }
 .try-menu a[aria-disabled] {
