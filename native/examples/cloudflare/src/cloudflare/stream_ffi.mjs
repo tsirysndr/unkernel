@@ -14,3 +14,18 @@ export function from_bit_array(bits) {
 	return new Uint8Array(raw.buffer, raw.byteOffset, bits.byteSize);
 }
 export const decode_utf8 = bytes => new TextDecoder().decode(bytes);
+export function source() {
+	const s = { controller: undefined, cancelled: false };
+	const stream = new ReadableStream({ start(c) { s.controller = c; }, cancel() { s.cancelled = true; } });
+	return [stream, s];
+}
+export function enqueue(s, bytes) {
+	if (s.cancelled) return;
+	try { s.controller.enqueue(bytes); } catch { s.cancelled = true; }
+}
+export function end(s) {
+	if (s.cancelled) return;
+	s.cancelled = true;
+	try { s.controller.close(); } catch {}
+}
+export const cancelled = s => s.cancelled;

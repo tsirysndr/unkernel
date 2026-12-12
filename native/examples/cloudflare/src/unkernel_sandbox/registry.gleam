@@ -82,6 +82,16 @@ pub fn fetch(registry: Registry, request: Request) -> Promise(Response) {
           |> ok
         }
         "POST", "/v1/ssh-node", _ -> admit(registry, request, node, None)
+        // The dashboard's guest monitor stream for an instance.
+        "GET", "/v1/events", _ ->
+          case
+            worker.url_param(url, "monitor")
+            |> option.then(machines.by_instance(registry.sql, _))
+          {
+            Some(machine) ->
+              durable_object.stub_fetch(sandbox(registry, machine.id), request)
+            None -> promise.resolve(http.failure(404, "unknown instance"))
+          }
         "PUT", _, Some(owner) -> admit(registry, request, node, Some(owner))
         "GET", _, Some(owner) -> describe(registry, owner, mib)
         _, _, _ ->

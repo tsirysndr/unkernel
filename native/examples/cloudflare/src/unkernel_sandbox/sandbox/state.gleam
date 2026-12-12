@@ -38,10 +38,12 @@ pub type Sandbox {
     readying: Ref(Option(Promise(Nil))),
     /// The image of the running container.
     image: Ref(String),
+    /// The guest monitor's sampling script (native/crates/api/src/monitor.sh).
+    monitor: String,
   )
 }
 
-pub fn new(state: State, env: Env) -> Sandbox {
+pub fn new(state: State, env: Env, monitor: String) -> Sandbox {
   let container = container.from_state(state)
   let instance = option.unwrap(worker.env_string(env, "INSTANCE"), "")
   Sandbox(
@@ -63,6 +65,7 @@ pub fn new(state: State, env: Env) -> Sandbox {
     ready: ref.new(False),
     readying: ref.new(None),
     image: ref.new(""),
+    monitor:,
   )
 }
 
