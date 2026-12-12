@@ -4,7 +4,7 @@
 // PS1 in a login profile or .bashrc after reading /etc/profile.d.
 import type { KernelHandle } from "../../../js/core/index.ts";
 
-export const PROMPT_FILE = "/etc/profile.d/zz-unkernel-prompt.sh";
+export const PROMPT_FILE = "/etc/profile.d/kw-zz-unkernel-prompt.sh";
 /** The prompt and the local history service for browser sandboxes. */
 export const PROMPT_SH = "PS1='\\[\\e[38;2;123;110;248m\\]\\u@sandbox\\[\\e[0m\\]:\\w\\$ '\n" +
 	'export ATUIN_DAEMON__ENABLED="${ATUIN_DAEMON__ENABLED:-true}"\n' +
@@ -35,7 +35,7 @@ const INSTALL_SHELL_HOOK = [
 	'  if [ -f "$candidate" ]; then profile="$candidate"; break; fi',
 	'done',
 	'for rc in "$HOME/.bashrc" "$profile"; do',
-	'  if ! grep -qFx "$marker" "$rc" 2>/dev/null; then',
+	'  if ! grep -qFx "$1" "$rc" 2>/dev/null; then',
 	'    printf "\n%s\n%s\n" "$marker" "$1" >> "$rc" || exit 1',
 	'  fi',
 	'done',
