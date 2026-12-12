@@ -55,8 +55,9 @@ pub fn registry_fetch(object: Registry, request: Request) -> Promise(Response) {
   registry.fetch(object, request)
 }
 
-pub fn sandbox_new(ctx: State, env: Env) -> Sandbox {
-  state.new(ctx, env)
+/// `monitor` is the text of native/crates/api/src/monitor.sh.
+pub fn sandbox_new(ctx: State, env: Env, monitor: String) -> Sandbox {
+  state.new(ctx, env, monitor)
 }
 
 /// Re-arms the container's inactivity timeout for this new instance.

@@ -4,6 +4,7 @@
 //// Workers runtime basics: the environment, `Request`, `Response`, URLs and
 //// `fetch`.
 
+import cloudflare/stream.{type ReadableStream}
 import cloudflare/websocket.{type WebSocket}
 import gleam/dynamic.{type Dynamic}
 import gleam/javascript/promise.{type Promise}
@@ -82,6 +83,10 @@ pub fn text_response(
 
 /// A `101 Switching Protocols` response handing over the client end of a
 /// WebSocket pair.
+/// A streaming response body with its content type, not cached.
+@external(javascript, "./worker_ffi.mjs", "stream_response")
+pub fn stream_response(body: ReadableStream, content_type: String) -> Response
+
 @external(javascript, "./worker_ffi.mjs", "websocket_response")
 pub fn websocket_response(client: WebSocket) -> Response
 

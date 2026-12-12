@@ -4,6 +4,9 @@
 // `gleam build` into build/dev/javascript) behind the classes and handler the
 // platform expects. Every method delegates to unkernel_sandbox/entry.gleam.
 import { DurableObject } from "cloudflare:workers";
+// The guest monitor's sampling script, shared with the native worker (a Text
+// module: wrangler.jsonc rules).
+import monitor from "../../../crates/api/src/monitor.sh";
 import * as entry from "../build/dev/javascript/unkernel_sandbox/unkernel_sandbox/entry.mjs";
 
 export { DirectoryBackupGateway } from "@cloudflare/sandbox";
@@ -27,7 +30,7 @@ export class Registry extends DurableObject {
 export class Sandbox extends DurableObject {
 	constructor(ctx, env) {
 		super(ctx, env);
-		this.sandbox = entry.sandbox_new(ctx, env);
+		this.sandbox = entry.sandbox_new(ctx, env, monitor);
 		// A running container outlives the instance that set its timeout.
 		ctx.blockConcurrencyWhile(() => entry.sandbox_resume(this.sandbox));
 	}

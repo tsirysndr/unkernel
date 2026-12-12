@@ -23,6 +23,7 @@ import unkernel_sandbox/protocol/terminal
 import unkernel_sandbox/ref
 import unkernel_sandbox/routes
 import unkernel_sandbox/sandbox/activity
+import unkernel_sandbox/sandbox/monitor
 import unkernel_sandbox/sandbox/start
 import unkernel_sandbox/sandbox/state.{type Sandbox}
 
@@ -31,10 +32,15 @@ pub fn handle(sandbox: Sandbox, request: Request) -> Promise(Response) {
   let path = worker.url_pathname(url)
   let upgrade =
     worker.request_header(request, "Upgrade") |> option.map(string.lowercase)
-  case string.ends_with(path, "/logs"), upgrade {
-    True, _ -> logs(sandbox, url)
-    False, Some("websocket") -> guest(sandbox, url, path)
-    False, _ -> promise.resolve(http.empty(426))
+  case path == "/v1/events", string.ends_with(path, "/logs"), upgrade {
+    True, _, _ ->
+      promise.resolve(case container.running(sandbox.container) {
+        True -> monitor.serve(sandbox)
+        False -> http.empty(503)
+      })
+    _, True, _ -> logs(sandbox, url)
+    _, False, Some("websocket") -> guest(sandbox, url, path)
+    _, False, _ -> promise.resolve(http.empty(426))
   }
 }
 

@@ -30,3 +30,5 @@ export function with_header(response, name, value) {
 	return copy;
 }
 export const fetch = (url, method, headers) => globalThis.fetch(url, { method, headers: Object.fromEntries(headers) });
+export const stream_response = (body, type) =>
+	new Response(body, { headers: { "Content-Type": type, "Cache-Control": "no-store" } });
