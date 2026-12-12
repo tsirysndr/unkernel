@@ -10,7 +10,7 @@ import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "./term.ts";
 
 import { warmHerdr } from "./bsdHerdr.ts";
 import { TryBar } from "./TryApp.tsx";
-import { startTry, attachTry } from "./index.ts";
+import { startTry, attachTry, tryTailscaleSpec, onTryTailscaleEvent } from "./index.ts";
 
 const guests = {
 	freebsd: { label: "FreeBSD", memoryMiB: 1024, cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },
@@ -71,6 +71,7 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				else if (url.protocol === "http:") url.protocol = "ws:";
 				return url.href;
 			});
+			const tailscale = await tryTailscaleSpec();
 			vm = await createKernelOn(webPlatform(new URL(kernel)), {
 				worker: cfg.worker,
 				cpus,
@@ -81,7 +82,8 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				memoryMiB: guest.memoryMiB,
 				disks: [{ kind: "http", url: disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
 				vsock: true,
-				net: { kind: "net", backend: { kind: "wisp", servers } },
+				net: { kind: "net", backend: { kind: "wisp", servers }, ...(tailscale && { tailscale: { ...tailscale, guestAddress: false } }) },
+				onTailscale: onTryTailscaleEvent,
 				consoleSize: { cols: term.cols, rows: term.rows },
 				onOutput: (bytes) => term.write(bytes),
 				signal: lifetime.signal,

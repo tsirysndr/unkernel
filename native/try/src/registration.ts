@@ -144,6 +144,33 @@ const delay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 	signal?.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason ?? new Error("aborted")); }, { once: true });
 });
 
+/** A browser profile proves network membership separately from a tab's SSH token. */
+export function browserNetwork(): Promise<string> {
+	// A read/write transaction serializes first use even across browser processes.
+	return new Promise((resolve, reject) => {
+		const open = indexedDB.open("kw.try.network", 1);
+		open.onupgradeneeded = () => open.result.createObjectStore("credentials");
+		open.onerror = () => reject(open.error);
+		open.onsuccess = () => {
+			const db = open.result;
+			const tx = db.transaction("credentials", "readwrite");
+			const store = tx.objectStore("credentials");
+			const get = store.get("membership");
+			let secret: string;
+			get.onsuccess = () => {
+				if (typeof get.result === "string" && HEX64.test(get.result)) {
+					secret = get.result;
+				} else {
+					secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+					store.put(secret, "membership");
+				}
+			};
+			tx.oncomplete = () => { db.close(); resolve(secret); };
+			tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Browser network storage unavailable")); };
+		};
+	});
+}
+
 /** The enrollment's retry schedule: these waits, then the last one again, until `deadline`. */
 const ENROLL_BACKOFF_MS = [1000, 2000, 3000, 5000, 8000];
 
@@ -155,10 +182,11 @@ const ENROLL_BACKOFF_MS = [1000, 2000, 3000, 5000, 8000];
  */
 export async function enroll(r: Registration, opts: { signal?: AbortSignal; deadline: number; onRetry?: (why: string, nextMs: number) => void }): Promise<Enrollment> {
 	const url = `${tryOrigin()}/v1/sandbox-enroll/${r.owner}/${r.instance}`;
+	const network = await browserNetwork();
 	for (let attempt = 0; ; attempt++) {
 		let why: string;
 		try {
-			const res = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${r.token}`, accept: "application/json" }, signal: opts.signal });
+			const res = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${r.token}`, "X-Unkernel-Browser-Network": network, accept: "application/json" }, signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000) });
 			if (res.ok) {
 				const j = await res.json().catch(() => null) as Partial<Enrollment> | null;
 				if (!j || !str(j.authKey) || !str(j.hostname)) throw new GatewayError(res.status, `${url}: the enrollment lacks an auth key or a host name`);

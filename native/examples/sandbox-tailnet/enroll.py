@@ -4,6 +4,7 @@
 """Forced SSH command. The authorized key fixes the worker slot."""
 import base64
 import fcntl
+import hashlib
 import hmac
 import json
 import os
@@ -86,14 +87,20 @@ def tab_route(token):
 
 
 def authorize_tab(route, account, instance):
-    owner, expected, port, token, _name = route
+    owner, expected, port, token, name = route
     if account != owner or instance != expected:
         raise ValueError("invalid tab placement")
     get = worker_client("http://127.0.0.1:%d" % port, token)
     guest = get("/v1/ssh-machines/" + account)
     if guest["id"] != instance or guest["state"] != "running":
         raise ValueError("instance changed")
-    return owner, guest["name"].replace("_", "-").lower()
+    return owner, name
+
+
+def browser_network(secret):
+    if not re.fullmatch(r"[a-f0-9]{64}", secret):
+        raise ValueError("invalid browser network credential")
+    return hashlib.sha256(b"unkernel.try.network.v1\0" + bytes.fromhex(secret)).hexdigest()
 
 
 def authorize_release(slot, account):
@@ -120,6 +127,11 @@ def controller_user(owner):
     return "u-" + base64.b32encode(bytes.fromhex(owner)).decode().rstrip("=").lower()
 
 
+def network_bindings(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS tab_networks (
+        instance TEXT PRIMARY KEY, placement TEXT NOT NULL, network TEXT NOT NULL)""")
+
+
 def unenroll(owner, instance, hostname=None):
     """Removes the instance's controller identity and the nodes of the owner's
     controller user that carry its hostname (or the given one)."""
@@ -129,33 +141,51 @@ def unenroll(owner, instance, hostname=None):
     STATE.mkdir(mode=0o700, exist_ok=True)
     with (STATE / "lock").open("a") as lock, sqlite3.connect(STATE / "identities.sqlite3") as db:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        network_bindings(db)
+        binding = db.execute("SELECT placement,network FROM tab_networks WHERE instance=?", (instance,)).fetchone()
+        if binding:
+            if binding[0] != owner:
+                raise ValueError("invalid tab placement")
+            owner = binding[1]
+            username = controller_user(owner)
         hostnames = {hostname} if hostname else set()
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='nodes'").fetchone():
+        has_nodes = db.execute("SELECT 1 FROM sqlite_master WHERE name='nodes'").fetchone()
+        if has_nodes:
             row = db.execute("SELECT owner,hostname FROM nodes WHERE instance=?", (instance,)).fetchone()
             if row is not None:
                 if row[0] != owner:
                     raise ValueError("instance ownership changed")
-                hostnames.add(row[1])
-                db.execute("DELETE FROM nodes WHERE instance=?", (instance,))
-                db.commit()
+                hostnames = {row[1]}
+
         removed = 0
         for node in control("nodes", "list") or []:
             if node["user"]["name"] == username and node["given_name"] in hostnames:
                 control("nodes", "delete", "--identifier", str(node["id"]), "--force")
                 removed += 1
+        if has_nodes:
+            db.execute("DELETE FROM nodes WHERE instance=?", (instance,))
+        db.execute("DELETE FROM tab_networks WHERE instance=?", (instance,))
         return removed
 
 
-def enroll(owner, instance, name):
+def enroll(owner, instance, name, network=None):
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or len(name) > 48:
         raise ValueError("invalid sandbox hostname")
     # Full fingerprints become DNS-compatible controller usernames.
-    username = controller_user(owner)
+    username = controller_user(network or owner)
     STATE.mkdir(mode=0o700, exist_ok=True)
     with (STATE / "lock").open("a") as lock, sqlite3.connect(STATE / "identities.sqlite3") as db:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if control("policy", "get") != POLICY:
             raise ValueError("controller owner policy mismatch")
+        network_bindings(db)
+        binding = db.execute("SELECT placement,network FROM tab_networks WHERE instance=?", (instance,)).fetchone()
+        if binding and binding != (owner, network):
+            raise ValueError("invalid browser network credential")
+        if network and not binding:
+            db.execute("INSERT INTO tab_networks VALUES(?,?,?)", (instance, owner, network))
+        placement = owner
+        owner = network or owner
         users = control("users", "list") or []
         user = next((u for u in users if u["name"] == username), None)
         if user is None:
@@ -165,6 +195,13 @@ def enroll(owner, instance, name):
             machine_key TEXT NOT NULL, node_key TEXT NOT NULL)""")
         row = db.execute("SELECT owner,hostname,machine_key,node_key FROM nodes WHERE instance=?",
                          (instance,)).fetchone()
+        if network and not binding and row and row[0] == placement:
+            # Move an older, per-tab node without reusing its private keys.
+            for node in control("nodes", "list") or []:
+                if node["user"]["name"] == controller_user(placement) and node["given_name"] == row[1]:
+                    control("nodes", "delete", "--identifier", str(node["id"]), "--force")
+            db.execute("DELETE FROM nodes WHERE instance=?", (instance,))
+            row = None
         if row is None:
             hostname = name
             words = ("amber", "birch", "cedar", "coral", "fern", "jade", "lunar", "maple", "mist", "oak", "pine", "swift")

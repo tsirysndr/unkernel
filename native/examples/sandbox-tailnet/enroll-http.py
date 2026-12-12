@@ -69,11 +69,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         slot, tab, account, instance = route
         try:
+            network = None
             if tab:
                 owner, name = enroll.authorize_tab(tab, account, instance)
+                secret = self.headers.get("X-Unkernel-Browser-Network")
+                if secret is not None:
+                    network = enroll.browser_network(secret)
             else:
                 owner, name = enroll.authorize(slot, account, instance)
-            keys = enroll.enroll(owner, instance, name)
+            keys = enroll.enroll(owner, instance, name, network)
         except Exception as exc:
             return self.reply(403, {"error": "Enrollment refused (" + type(exc).__name__ + ")"})
         self.reply(200, {**keys, "server": PUBLIC})

@@ -184,7 +184,7 @@ export function startTry(cfg: TryConfig, bsd?: BsdFacts): void {
 		else if (id) bootLine(`[host] The link named no sandbox the gateway knows: a new sandbox, ${r.name}, with a new disk ${disk}`);
 		else bootLine(`[host] New sandbox ${r.name}; its disk is ${disk}. The address bar is its link: open it later for the same name and files`);
 		serve(r);
-		if (!bsd) void enrollLoop();
+		void enrollLoop();
 	})();
 }
 
@@ -288,7 +288,9 @@ function newPrivKey(): string {
  * only). The login server and its key come from the registration.
  */
 export async function tryTailscaleSpec(): Promise<TailscaleSpec | null> {
-	const got = await Promise.race([enrolled.promise, delay(BOOT_ENROLL_WAIT_MS).then(() => null)]);
+	// Once the tunnel is up, let enrollment finish its retries before starting the NIC.
+	const connected = await Promise.race([online.promise.then(() => true), delay(BOOT_ENROLL_WAIT_MS).then(() => false)]);
+	const got = connected ? await enrolled.promise : null;
 	if (!got) return null;
 	try {
 		await loadTailscale();
@@ -344,7 +346,6 @@ export function attachTry(vm: KernelHandle): void {
 	pendingVm = vm;
 	set({ vm });
 	box?.attach(vm, tryGuestReady(vm));
-	if (bsdGuest) return;
 	if (enrolled.done) {
 		if (!vm.tailscale) setTailnet({ state: "failed", error: "the SDK started no Tailscale node" });
 	} else {
