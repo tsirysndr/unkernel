@@ -52,12 +52,18 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         if not match:
             return self.reply(404, {"error": "not found"})
-        slot = auth.startswith("Bearer ") and worker_slot(auth[7:])
-        if not slot:
+        token = auth[7:] if auth.startswith("Bearer ") else None
+        slot = token and worker_slot(token)
+        # A browser tab worker's token selects its ssh_tabs row instead.
+        tab = None if slot or not token else enroll.tab_route(token)
+        if not slot and not tab:
             return self.reply(401, {"error": "worker authentication required"})
         account, instance = match.groups()
         try:
-            owner, name = enroll.authorize(slot, account, instance)
+            if tab:
+                owner, name = enroll.authorize_tab(tab, account, instance)
+            else:
+                owner, name = enroll.authorize(slot, account, instance)
             keys = enroll.enroll(owner, instance, name)
         except Exception as exc:
             return self.reply(403, {"error": "Enrollment refused (" + type(exc).__name__ + ")"})

@@ -188,6 +188,10 @@ impl Backend {
     }
 
     pub(super) async fn place(self: &Arc<Self>, key: &str, fingerprint: &str) -> Result<Arc<Self>> {
+        // A tab worker is its own placement: no budgets, no worker probes.
+        if self.tab.is_some() {
+            return Ok(self.clone());
+        }
         if let State::Remote(remote) = &self.state {
             let route: super::coordinator::Route =
                 remote.call("place",serde_json::json!({"key":key,"fingerprint":fingerprint,"guest":self.quota["guest"]})).await?;

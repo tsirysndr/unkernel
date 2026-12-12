@@ -483,6 +483,13 @@ export interface Config {
 	coarse: boolean;
 	mobileUA: boolean;
 	fontSize: number;
+	/**
+	 * Try mode (?try=1, or the saved setting try=1): this tab is a tab worker
+	 * of the SSH gateway (try/index.ts): it boots Debian, serves the machine
+	 * API over a tunnel and joins the gateway's tailnet with keys the gateway
+	 * gives it (the page's own Tailscale option is off then).
+	 */
+	try: boolean;
 }
 
 /** The Tailscale settings (never the auth key or the node's keys: tailscale.ts keeps those). */
@@ -743,7 +750,19 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	const smpWhy = resumeCpus || (smpParam < 2 && !upOnce) ? null : smpBlocked ?? upOnce;
 	const cpus = resumeCpus || (smpWhy ? 1 : Math.min(smpParam, cpuMax));
 	// The distro: one of the images ("none": the base shell).
-	const distroAsked = params.get("distro");
+	// Try mode (this load's URL, or saved): a tab worker of the SSH gateway, on Debian (try/index.ts), with one
+	// terminal and no desktop (try/TryApp.tsx): no display window (so no guest GL or Vulkan either), no
+	// auto-suspend, no question on leaving (closing the tab ends the sandbox).
+	const tryMode = url.get("try") === "1" || (!url.has("try") && saved.try === "1");
+	const routes = url.get("routes") === "0" ? null : { ...DEFAULT_ROUTES };
+	if (tryMode) {
+		params.set("display", "0");
+		params.set("autosuspend", "0");
+		params.set("askleave", "0");
+		// The public Try gateway can reach Debian directly over Wisp.
+		if (routes) delete routes["deb.debian.org"];
+	}
+	const distroAsked = tryMode && DISTROS_OFFERED.some((d) => d.name === "debian") ? "debian" : params.get("distro");
 	let distroParam = DEFAULT_DISTRO, distroWhy: string | null = null;
 	const names = DISTROS_OFFERED.map((d) => d.name);
 	if (distroAsked === "none") distroParam = "none";
@@ -767,6 +786,8 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	const tsTarget = (p: { get(k: string): string | null }) => `${tailscaleServerOrigin(p.get("tsserver") ?? "")} ${(p.get("tsserverkey") ?? "").trim()}`;
 	const savedParams = new URLSearchParams(saved);
 	let tailscaleAsk: Config["tailscaleAsk"] = null;
+	// Try mode: the gateway's node, not the settings' (try/index.ts); the option is off this load.
+	if (tryMode) params.set("tailscale", "0");
 	if (tsOn(params) && TS_GUARDED.some((k) => url.has(k)) && (!tsOn(savedParams) || tsTarget(params) !== tsTarget(savedParams))) {
 		tailscaleAsk = { server: (params.get("tsserver") ?? "").trim(), settings: Object.fromEntries([...TS_GUARDED, "tshost"].flatMap((k) => (params.has(k) ? [[k, params.get(k)!]] : []))) };
 		for (const k of TS_GUARDED) {
@@ -802,7 +823,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		cmdlineGiven: !!append || !!root,
 		net: wispParam !== "0",
 		wisp: wisp?.length ? wisp : null,
-		routes: url.get("routes") === "0" ? null : { ...DEFAULT_ROUTES },
+		routes,
 		tailscaleParam,
 		// Not started at all while the URL's settings wait for the user (not even on the saved ones).
 		tailscale: tailscaleParam && !tailscaleWhy && !tailscaleAsk ? {
@@ -858,12 +879,13 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		vkAsked,
 		vkBlocked,
 		vkWhy,
-		shm: url.get("shm") !== "0",
+		shm: url.get("shm") !== "0" && !tryMode, // no Wayland windows in try mode
 		wlGpu: url.get("wlgpu") !== "0",
 		va: url.get("va") !== "0" && distro?.name === "debian" && typeof (globalThis as { VideoDecoder?: unknown }).VideoDecoder === "function" ? (url.get("va") === "cpu" ? { upload: "cpu" } : true) : false,
 		mobile,
 		coarse,
 		mobileUA,
 		fontSize: 14,
+		try: tryMode,
 	};
 }

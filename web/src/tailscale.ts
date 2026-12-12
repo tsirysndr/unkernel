@@ -397,6 +397,26 @@ export function attachTailscale(vm: KernelHandle, cfg: Config): void {
 }
 
 /**
+ * Try mode (try/index.ts), where the node's spec comes from the SSH gateway,
+ * not from the settings: the node's status events show as the page's
+ * Tailscale view, and nothing is saved (the gateway owns the keys).
+ */
+export function tryTailscaleEvent(e: TailscaleEvent): void {
+	if (e.type === "status") showStatus(e.status);
+}
+
+/** Try mode, once the kernel runs: its node (vm.tailscale) for the view; `server`: the gateway's login server. */
+export function attachTryTailscale(vm: KernelHandle, server: string): void {
+	set({ server: serverName(server), saved: false });
+	client = vm.tailscale;
+	if (!client) {
+		set({ state: "failed", error: "the SDK started no Tailscale node" });
+		return;
+	}
+	showStatus(client.status());
+}
+
+/**
  * "Enable and reboot" (the toast, Settings): asks, naming the login server,
  * then sets the Tailscale options to the URL's and reboots, which saves them.
  */

@@ -50,6 +50,7 @@ import { clearResumeRequest, setResumeRequest, takeResumeRequest } from "./ui.ts
 import { createTerminals, ctrlCInterrupts, pasteText, setTermFont, termText, TERM_OPTIONS } from "./wterms.ts";
 import { attachWayland, waylandApi } from "./wayland.ts";
 import { attachTailscale, onTailscaleEvent, tailscaleCheck, tailscaleSpec } from "./tailscale.ts";
+import { attachTry, onTryTailscaleEvent, tryGuestReady, tryTailscaleSpec, writeTryBootOutput } from "./try/index.ts";
 import { attachSerial } from "./serial.ts";
 import { attachBluetooth } from "./bluetooth.ts";
 import { attachUsb } from "./usb.ts";
@@ -206,6 +207,16 @@ export function start(): void {
 		diskLock = await acquireDiskLock();
 		if (diskLock.held) return;
 		ui.hostLog(`[host] data disk: open in another tab (${diskLock.how})`);
+		const startWithoutDisk = () => {
+			otherTab = true;
+			ui.setDiskElsewhere();
+			ui.hostLog("[host] data disk: open in another tab; this tab runs without it (no /data, the root's changes in memory)");
+		};
+		if (cfg.try) {
+			startWithoutDisk();
+			writeTryBootOutput(new TextEncoder().encode("[host] The data disk is in use. Changes in this tab will stay in memory.\r\n"));
+			return;
+		}
 		unquiet();
 		ui.bootStep("Open in another tab");
 		/** The lock, once the other tab let go of it (never while `signal` is aborted: it is let go again). */
@@ -234,12 +245,7 @@ export function start(): void {
 		]);
 		watch.abort();
 		if (typeof r !== "string") return gotIt(r);
-		if (r === "without") {
-			otherTab = true;
-			ui.setDiskElsewhere();
-			ui.hostLog("[host] data disk: open in another tab; this tab runs without it (no /data, the root's changes in memory)");
-			return;
-		}
+		if (r === "without") return startWithoutDisk();
 		window.close();
 		await new Promise((r) => setTimeout(r, 500)); // a close the browser allows ends the page before this
 		ui.hostLog("[host] data disk: the browser did not close this tab (a tab the page did not open); not booting while the other tab has the disk");
@@ -653,7 +659,7 @@ export function start(): void {
 		early = null;
 		for (const d of q) term.write(d);
 		if (!quietResume) ui.consoleShown(); // the first host lines are on it now
-		if (!cfg.coarse) term.focus(); // not on touch, as everywhere the page focuses by itself: it would raise the on-screen keyboard
+		if (!cfg.coarse && !cfg.try) term.focus(); // not on touch, as everywhere the page focuses by itself: it would raise the on-screen keyboard; try mode: its own terminal has the focus
 	});
 	// --- terminals (wterms.ts) -------------------------------------------------
 	// Terminal 0 is this console; 1 to 9 are terminal sessions over vsock, opened
@@ -670,7 +676,8 @@ export function start(): void {
 		terminals.closeAll();
 	};
 	const terminals = createTerminals({
-		term0: term, send0: send, ready: () => guestReady, alive: () => !stopped && !ended() && !isStopped(ui$().get()),
+		// Try mode: the shells wait for the guest's setup (the sandbox prompt, try/prompt.ts).
+		term0: term, send0: send, ready: () => (cfg.try ? guestReady.then(tryGuestReady) : guestReady), alive: () => !stopped && !ended() && !isStopped(ui$().get()),
 		autoFocus: !cfg.coarse,
 	});
 	KW.windows = terminals; // "windows": the name the browser tests use
@@ -874,6 +881,7 @@ export function start(): void {
 	});
 	function consoleWrite(bytes: Uint8Array) {
 		sawOutput = true;
+		if (cfg.try) writeTryBootOutput(bytes);
 		router.write(bytes);
 	}
 
@@ -1765,8 +1773,9 @@ export function start(): void {
 		// Several CPUs: the SMP kernel, once a suspended session was offered (below).
 		let loading = smp ? null : load(kernelUrl);
 		// Tailscale: its module loads while the kernel downloads (null: off, blocked, or it did not load).
+		// Try mode: the gateway's node instead, once the tab is enrolled (try/index.ts).
 		if (cfg.tailscaleWhy) ui.hostLog(`[host] tailscale: off this boot: ${cfg.tailscaleWhy}`);
-		const tailscaleLoading = tailscaleSpec(cfg, (m) => { console.log(m); ui.hostLog(m); });
+		const tailscaleLoading = cfg.try ? tryTailscaleSpec() : tailscaleSpec(cfg, (m) => { console.log(m); ui.hostLog(m); });
 		// The image to boot (worker mode: the worker opens it from its URL).
 		if (cfg.distroWhy) {
 			warn(cfg.distroWhy);
@@ -1935,7 +1944,7 @@ export function start(): void {
 			// so H.264 black frames match the camera's from the first stream of a load on (the stream's VUI stays the same)
 			camera: cam ? cameraIn({ log, colorSpace: cameraColour(), onColorSpace: (c) => store("camera-colour", JSON.stringify(c)) }) : false,
 			vsock: true, // the terminals (wterms.ts: kwtty sessions)
-			onTailscale: onTailscaleEvent, // the node's state (saved), login link and status (tailscale.ts)
+			onTailscale: cfg.try ? onTryTailscaleEvent : onTailscaleEvent, // the node's state (saved), login link and status (tailscale.ts; try mode: try/index.ts)
 			// /dev/ttyACM0..3, for Web Serial ports attached later (serial.ts); nothing until a program opens one.
 			serial: true,
 			// kwbt, for the adapter chosen in Settings (bluetooth.ts); the guest has no hci0 until one is attached.
@@ -2058,8 +2067,10 @@ export function start(): void {
 		// The desktop's machine (desktop.has(), machine$): it follows vm.exited, and the next boot's replaces it.
 		desktop.setMachine(vm);
 		// The Tailscale node's status (Settings, Network) and its Environment row, from its events.
-		attachTailscale(vm, cfg);
-		if (cfg.tailscaleParam) {
+		// Try mode: the tab worker gets the kernel (its terminals, the API) and the gateway's node.
+		if (cfg.try) attachTry(vm);
+		else attachTailscale(vm, cfg);
+		if (cfg.tailscaleParam || cfg.try) {
 			let shown = "";
 			const row = () => {
 				const c = tailscaleCheck(ui$().get().tailscale);

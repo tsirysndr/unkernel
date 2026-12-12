@@ -172,6 +172,12 @@ struct Settings {
     /// Serve the cluster admin API and dashboard on a separate listen address.
     #[arg(long)]
     admin_listen: Option<SocketAddr>,
+    /// Serve a Wisp relay (the browser page's guest network) on a separate listen address.
+    #[arg(long)]
+    wisp_listen: Option<SocketAddr>,
+    /// Origin allowed to use the Wisp relay, e.g. https://ssh.example.com (repeatable; others get 404).
+    #[arg(long, value_name = "ORIGIN")]
+    wisp_origins: Vec<String>,
     /// Use an existing coordinator for SSH placement, events and admission.
     #[arg(long)]
     coordinator: Option<Url>,
@@ -236,6 +242,8 @@ pub(super) struct Gateway {
     pub worker_memory_mib: WorkerMemory,
     pub guest_username: bool,
     pub admin_listen: Option<SocketAddr>,
+    pub wisp_listen: Option<SocketAddr>,
+    pub wisp_origins: Vec<String>,
     pub guest_workers: std::collections::HashMap<String, std::collections::HashSet<String>>,
     pub guest_listen: Vec<(String, SocketAddr)>,
     pub coordinator_listen: Option<SocketAddr>,
@@ -304,6 +312,9 @@ impl Settings {
         if let Some(level) = &self.log_level {
             level.parse::<LevelFilter>().context("invalid log-level")?;
         }
+        for origin in &self.wisp_origins {
+            super::wisp::origin(origin).with_context(|| format!("invalid wisp-origins entry {origin}"))?;
+        }
         if let Some(api) = &self.api {
             ensure!(
                 matches!(api.scheme(), "http" | "https"),
@@ -351,6 +362,19 @@ impl Options {
         ensure!(
             admin_listen.is_none() || coordinator.is_none(),
             "run the admin listener on the coordinator host"
+        );
+        let wisp_listen = cli.wisp_listen.or(file.wisp_listen);
+        let wisp_origins = if cli.wisp_origins.is_empty() {
+            file.wisp_origins
+        } else {
+            cli.wisp_origins
+        }
+        .iter()
+        .map(|origin| super::wisp::origin(origin))
+        .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            wisp_listen.is_none() || !wisp_origins.is_empty(),
+            "wisp-listen needs at least one wisp-origins entry"
         );
         let guest_username = cli.guest_username.or(file.guest_username).unwrap_or(false);
         ensure!(
@@ -438,6 +462,8 @@ impl Options {
             guest_workers,
             guest_listen,
             admin_listen,
+            wisp_listen,
+            wisp_origins,
             coordinator,
             coordinator_listen,
             listen: cli
@@ -574,8 +600,27 @@ mod tests {
             "log-level='loud'",
             "guest='other'",
             "listen=[",
+            "wisp-origins=['ssh.example.com']",
         ] {
             assert!(load(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn wisp_listener_needs_origins() {
+        let resolve = |args: &[&str]| {
+            Cli::try_parse_from(["ssh-server"].into_iter().chain(args.iter().copied()))
+                .map_err(anyhow::Error::from)
+                .and_then(|cli| cli.opts.resolve())
+        };
+        assert!(resolve(&["--wisp-listen", "127.0.0.1:6680"]).is_err());
+        let config = resolve(&[
+            "--wisp-listen", "127.0.0.1:6680",
+            "--wisp-origins", "https://ssh.example.com/",
+            "--wisp-origins", "http://localhost:5173",
+        ])
+        .unwrap();
+        assert_eq!(config.wisp_listen, Some(([127, 0, 0, 1], 6680).into()));
+        assert_eq!(config.wisp_origins, ["https://ssh.example.com", "http://localhost:5173"]);
     }
 }

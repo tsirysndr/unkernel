@@ -2733,7 +2733,23 @@ installs come from the data disk on later tours. `KW.showcase` has
   `web/.output/` the same way (a build beside the main outputs:
   `KW_KERNEL=<dir>/unkernel.wasm KW_DISTROS=<dir> pnpm build:web`), and
   `pnpm start:web` runs it (port 3000 unless `PORT=`). `pnpm
-  typecheck:web` type-checks it.
+  typecheck:web` type-checks it. `KW_BASE=/try/` builds the page for
+  that path of its origin and `KW_STATIC=1` prerenders `index.html`, so
+  `web/.output/public/` is a complete static site (its server must send
+  COOP `same-origin` and COEP `require-corp` on every file, and answer
+  Range requests on `distros/`); `KW_TRY_ORIGIN=<origin>` names the SSH
+  gateway of try mode (`?try=1`, `src/try/`: the tab registers as a tab
+  worker, serves the machine API over a tunnel and joins the gateway's
+  tailnet; native/examples/try/PROTOCOL.md). Try mode renders no desktop:
+  `src/try/TryApp.tsx` streams Linux boot output from the first console bytes
+  and keeps it in the same terminal as the default user's login shell, which
+  respawns when it exits. The bar shows the tab's SSH address, tunnel state,
+  tailnet address and JIT badge. Reconnects keep the assigned address and an
+  expired registration requires a reload. Boot waits up to 15 seconds for
+  tailnet enrollment before proceeding with Wisp. If another tab holds the
+  data disk, a Try tab starts with an in-memory filesystem overlay.
+  Set `KW_WISP=/wisp/` when publishing behind the SSH gateway. Try mode
+  reaches Debian's package archive through Wisp.
 - On Vercel, Nitro detects the platform and writes `web/.vercel/output`.
   Elsewhere, `NITRO_PRESET=vercel pnpm build:web` produces the same for
   `vercel deploy --prebuilt`. Vercel's build sets `VERCEL`, so it takes

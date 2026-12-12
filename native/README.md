@@ -520,6 +520,23 @@ checks. Workers lists registered identities and assigned keys. While the dashboa
 vCPUs, memory and disk space and streams the results to the dashboard. Placements and Logs
 show up to 100 recent records and support SSH fingerprint prefix searches. In Logs, filter by event type or search the displayed text.
 
+### Wisp relay
+
+The gateway can also serve the browser page's guest network: a Wisp v1
+server (TCP streams and UDP flows multiplexed over one WebSocket, the backend
+of `wispBackend()` in the SDK) on its own listener with
+`--wisp-listen 127.0.0.1:6680` (TOML `wisp-listen`). It answers only the
+Origins listed in `--wisp-origins https://ssh.example.com` (TOML
+`wisp-origins`, repeatable; at least one is required) and any other Origin,
+or none, with 404. Every path upgrades, so an HTTPS reverse proxy can forward
+`https://host/wisp/` to it unchanged. Destinations are resolved on the
+gateway and limited to public addresses: loopback, private, link-local,
+carrier NAT and benchmarking ranges are refused, also when embedded in an
+IPv6 address, as is port 0. A connection may hold 512 streams; each TCP
+stream has a credit of 128 packets, a stream idle for ten minutes (one
+minute for UDP) is closed, and so is a connection without streams or
+packets for ten minutes.
+
 ## Personal guest dashboard
 
 Run `ssh ui@ssh.tsiry-sandratraina.com` and open the printed HTTPS link. Each link
@@ -535,6 +552,28 @@ To enable this login, set `UNKERNEL_WORKSPACE_ORIGIN` to the public HTTPS origin
 on the public gateway and the gateway serving `admin-listen`. Both services use
 the same gateway database. The example Caddyfile serves the React bundle for
 workspace links and proxies the workspace API to the loopback listener.
+
+### Tab workers
+
+A browser tab running the Debian unkernel can register itself as a worker.
+`POST /v1/workspaces/try` (no authentication, one registration per minute per
+IP, an initial burst of up to 30 registrations, and at most 20 live tabs)
+returns a tab name such as `amber-otter-42`, an owner
+key, a machine ID, a bearer token, a one-time ticket and the tunnel URL. The tab
+opens the WebSocket `/v1/workspaces/try/{slot}/tunnel?ticket=…` within two
+minutes and serves its machine API over it: the gateway multiplexes HTTP
+requests and WebSockets onto that tunnel (`native/examples/try/PROTOCOL.md`)
+and binds a loopback port in 45000–49999 for the tab. `ssh amber-otter-42@…`
+with any key, Rex, Herdr and `ssh -L` forwards then reach the tab's guest
+through that port exactly as they reach a private worker; the SSH listener only
+reads the `ssh_tabs` table, so it may run in a separate process sharing the
+gateway database with the `admin-listen` service. When the tunnel closes the
+tab has 60 s to reconnect before its name is freed and the port closed. The
+registration also carries the Headscale control key (read once from the
+loopback proxy of `native/examples/private-worker/Caddyfile`), and the tab's
+token authorizes `POST /v1/sandbox-enroll/{owner}/{instance}` in
+`native/examples/sandbox-tailnet/enroll-http.py` once the gateway sees the
+tab's machine running.
 
 ## Embedded machine console
 

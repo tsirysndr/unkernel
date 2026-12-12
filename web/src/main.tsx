@@ -42,11 +42,15 @@ if (/Macintosh/.test(navigator.userAgent) && !navigator.maxTouchPoints) {
 const cfg = (KW.config = readConfig());
 const ui = createUi(cfg);
 KW.ui = ui;
+// Try mode (?try=1): no desktop. One terminal and a bar (try/TryApp.tsx), and the tab registers with the SSH
+// gateway and opens its tunnel now, while the preflight and the download run (try/index.ts).
+const Page = cfg.try ? (await import("./try/TryApp.tsx")).TryApp : App;
 // The desktop theme first (themes/index.ts: a saved one other than the page's own is a chunk to fetch), so the first render is its.
-await initTheme();
+if (!cfg.try) await initTheme();
 // Rendered at once (it replaces index.html's splash), so boot.ts finds the terminal's element.
-flushSync(() => createRoot(document.getElementById("root")!).render(<App />));
-initDrop();
+flushSync(() => createRoot(document.getElementById("root")!).render(<Page />));
+if (cfg.try) import("./try/index.ts").then((m) => m.startTry(cfg), (e: Error) => ui.hostLog(`[try] the try module did not load: ${e.message}`));
+else initDrop();
 
 async function preflight(): Promise<boolean> {
 	ui.stage("preflight", "active");
@@ -98,7 +102,9 @@ async function preflight(): Promise<boolean> {
 	return true;
 }
 
-// Errors that happened before this module ran.
+// Errors that happened before this module ran. The splash's watchdog (index.html) says this module did not run
+// when it has not after 8 s; on a slow network that is late, not false: it is retracted here, since it runs now.
+KW.errors = KW.errors.filter((e) => e.kind !== "watchdog" || !e.message.startsWith("The page script"));
 for (const e of KW.errors.slice()) ui.onError(e);
 
 if (ui.state() !== "error") {
