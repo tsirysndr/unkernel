@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 // Translate logical disk reads to immutable 16 MiB CDN objects.
-const SEGMENT = 16 * 1024 * 1024;
+export const DISK_SEGMENT_BYTES = 16 * 1024 * 1024;
 
 export function segmentedDiskFetch(url: string, size: number, request: typeof fetch = fetch): typeof fetch {
 	if (!Number.isSafeInteger(size) || size <= 0) throw new Error("Invalid segmented disk size");
@@ -16,8 +16,8 @@ export function segmentedDiskFetch(url: string, size: number, request: typeof fe
 		let pos = start;
 		const stream = new ReadableStream<Uint8Array>({
 			async pull(controller) {
-				const index = Math.floor(pos / SEGMENT), base = index * SEGMENT;
-				const partSize = Math.min(SEGMENT, size - base);
+				const index = Math.floor(pos / DISK_SEGMENT_BYTES), base = index * DISK_SEGMENT_BYTES;
+				const partSize = Math.min(DISK_SEGMENT_BYTES, size - base);
 				const from = pos - base, to = Math.min(last - base, partSize - 1);
 				headers.set("range", `bytes=${from}-${to}`);
 				const part = await request(`${url}.parts/${index}.bin`, { ...init, headers });

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { savedPartFetch } from "./image-cache.ts";
 import { segmentedDiskFetch } from "../core/disk-segments.ts";
 // Read-only ranges of published disk images. These entries never hold a
 // guest's writes. Fixed slots bound disk use even when tabs write concurrently.
@@ -20,7 +21,7 @@ function slotFor(identity: string): string {
 
 /** CacheStorage rejects status 206. Store the bytes as 200 and restore the range response on read. */
 export function persistentRangeFetch(url: string, transport: typeof fetch = fetch, storage?: Pick<CacheStorage, "open">, segmentedSize?: number): typeof fetch {
-	if (segmentedSize !== undefined) transport = segmentedDiskFetch(url, segmentedSize, transport);
+	if (segmentedSize !== undefined) transport = segmentedDiskFetch(url, segmentedSize, savedPartFetch({ url, size: segmentedSize }, transport));
 	const disk = new URL(url);
 	if (disk.protocol !== "https:" || disk.username || disk.password || disk.search || disk.hash || !IMMUTABLE_DISK.test(disk.pathname))
 		return transport;
