@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+# HTTPS enrollment for container workers, behind the gateway's Caddy site:
+#   handle /v1/sandbox-enroll/* { reverse_proxy 127.0.0.1:28449 }
+#   handle /key /ts2021 { reverse_proxy 100.111.58.95:8448 }
+[Unit]
+Description=Headscale enrollment over HTTPS for Unkernel container workers
+After=network-online.target unkernel-headscale.service
+
+[Service]
+EnvironmentFile=/etc/unkernel-gateway/secrets.env
+Environment=UNKERNEL_HEADSCALE_PUBLIC_URL=https://ssh.tsiry-sandratraina.com
+ExecStart=/usr/bin/python3 /etc/unkernel-headscale/enroll-http.py
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
