@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+# ~/.bashrc of the sandbox user on the Gentoo, Fedora, Slackware and NixOS
+# images (setup-user.sh). A login shell has read /etc/profile and its
+# profile.d files (ble.sh, atuin, zoxide, eza, neofetch, the prompt); the
+# shells Rex, Herdr and tmux open are not login shells, so they read them
+# here. ble.sh loads first with --attach=none and attaches last, so that the
+# other tools' key bindings end up in its keymap.
+
+[[ $- == *i* ]] || return
+if ! shopt -q login_shell && [ -r /etc/profile ]; then
+    . /etc/profile
+fi
+. /etc/profile.d/zz-unkernel-prompt.sh
+[[ ! ${BLE_VERSION-} ]] || ble-attach
