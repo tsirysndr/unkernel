@@ -78,17 +78,68 @@ pub(super) enum Guest {
     #[serde(rename = "standard-2")]
     #[value(name = "standard-2")]
     Standard2,
+    #[serde(rename = "gentoo-basic")]
+    #[value(name = "gentoo-basic")]
+    GentooBasic,
+    #[serde(rename = "gentoo-1")]
+    #[value(name = "gentoo-1")]
+    Gentoo1,
+    #[serde(rename = "gentoo-2")]
+    #[value(name = "gentoo-2")]
+    Gentoo2,
+    #[serde(rename = "fedora-basic")]
+    #[value(name = "fedora-basic")]
+    FedoraBasic,
+    #[serde(rename = "fedora-1")]
+    #[value(name = "fedora-1")]
+    Fedora1,
+    #[serde(rename = "fedora-2")]
+    #[value(name = "fedora-2")]
+    Fedora2,
+    #[serde(rename = "slackware-basic")]
+    #[value(name = "slackware-basic")]
+    SlackwareBasic,
+    #[serde(rename = "slackware-1")]
+    #[value(name = "slackware-1")]
+    Slackware1,
+    #[serde(rename = "slackware-2")]
+    #[value(name = "slackware-2")]
+    Slackware2,
+    #[serde(rename = "nixos-basic")]
+    #[value(name = "nixos-basic")]
+    NixosBasic,
+    #[serde(rename = "nixos-1")]
+    #[value(name = "nixos-1")]
+    Nixos1,
+    #[serde(rename = "nixos-2")]
+    #[value(name = "nixos-2")]
+    Nixos2,
 }
 
-/// Debian containers on Cloudflare, named after their instance types, with
-/// their memory in MiB.
-pub(super) const CONTAINER_PROFILES: &[(&str, u32)] =
-    &[("basic", 1024), ("standard-1", 4096), ("standard-2", 6144)];
+/// Containers on Cloudflare: profile, distribution, instance type and its
+/// memory in MiB. Debian takes the instance type's name.
+pub(super) const CONTAINER_PROFILES: &[(&str, &str, &str, u32)] = &[
+    ("basic", "Debian trixie", "basic", 1024),
+    ("gentoo-basic", "Gentoo", "basic", 1024),
+    ("fedora-basic", "Fedora", "basic", 1024),
+    ("slackware-basic", "Slackware", "basic", 1024),
+    ("nixos-basic", "NixOS", "basic", 1024),
+    ("standard-1", "Debian trixie", "standard-1", 4096),
+    ("gentoo-1", "Gentoo", "standard-1", 4096),
+    ("fedora-1", "Fedora", "standard-1", 4096),
+    ("slackware-1", "Slackware", "standard-1", 4096),
+    ("nixos-1", "NixOS", "standard-1", 4096),
+    ("standard-2", "Debian trixie", "standard-2", 6144),
+    ("gentoo-2", "Gentoo", "standard-2", 6144),
+    ("fedora-2", "Fedora", "standard-2", 6144),
+    ("slackware-2", "Slackware", "standard-2", 6144),
+    ("nixos-2", "NixOS", "standard-2", 6144),
+];
 
 /// Profiles that exactly one pinned worker hosts and that only their SSH
 /// username selects: bsdkrun VMs and Cloudflare containers.
 pub(super) fn pinned_profile(name: &str) -> bool {
-    name.ends_with("-vm") || CONTAINER_PROFILES.iter().any(|(profile, _)| *profile == name)
+    name.ends_with("-vm") || CONTAINER_PROFILES.iter().any(|(profile, ..)| *profile == name)
 }
 
 #[derive(Args, Default, Deserialize)]
