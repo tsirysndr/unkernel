@@ -250,16 +250,14 @@ nav.top .try-more[aria-expanded="true"] {
 .try-menu a {
   display: block;
   padding: 0.2rem 0.75rem;
-  color: var(--color-accent);
+  color: #fff;
   text-decoration: none;
 }
 .try-menu a[href]:hover,
 .try-menu a[href]:focus-visible {
   background-color: rgb(255 255 255 / 4%);
-  color: var(--color-accent);
   outline: none;
 }
 .try-menu a[aria-disabled] {
-  color: #5d6b6e;
   cursor: not-allowed;
 }
