@@ -62,10 +62,12 @@ export function BsdTryApp({ name }: { name: BsdGuest }) {
 			const { kernel, disk, segmented, size } = await consoleImage(name, lifetime.signal);
 			if (lifetime.signal.aborted) return;
 			if (segmented) setDiskImage({ url: disk, size });
-			startTry(KW.config, { system: name, memoryMiB: guest.memoryMiB, diskBytes: size });
+			// FreeBSD history workers can stall on SMP, blocking the login shell.
+			const cpus = name === "freebsd" ? 1 : KW.config.cpus;
+			startTry({ ...KW.config, cpus }, { system: name, memoryMiB: guest.memoryMiB, diskBytes: size });
 			vm = await createKernel({
 				worker: KW.config.worker,
-				cpus: KW.config.cpus,
+				cpus,
 				jit: KW.config.jit,
 				kernel,
 				initrd: null,
