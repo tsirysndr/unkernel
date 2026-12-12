@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tsiry Sandratraina
+import "@wterm/dom/src/terminal.css";
+import { WTerm } from "@wterm/dom";
+import { useLayoutEffect, useRef, useState } from "react";
+import { KW } from "../kw.ts";
+import { browserNetSpec } from "../net.ts";
+import { createKernel, type KernelHandle } from "../sdk.ts";
+import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "../wterms.ts";
+
+import { warmHerdr } from "./bsdHerdr.ts";
+import { TryBar } from "./TryApp.tsx";
+import { startTry, attachTry } from "./index.ts";
+
+const guests = {
+	freebsd: { label: "FreeBSD", memoryMiB: 1024, cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },
+	openbsd: { label: "OpenBSD", memoryMiB: 1024, cmdline: "" },
+	netbsd: { label: "NetBSD", memoryMiB: 512, cmdline: "root=ld0a" },
+};
+
+type BsdGuest = keyof typeof guests;
+
+interface ConsoleImage {
+	kernel: string;
+	disk: string;
+	size: number;
+	segmented?: boolean;
+}
+
+async function consoleImage(name: BsdGuest, signal: AbortSignal): Promise<ConsoleImage> {
+	const response = await fetch(import.meta.env.BASE_URL + "guests.json", { signal, cache: "no-cache" });
+	if (response.ok) {
+		const entries = await response.json() as Partial<Record<BsdGuest, ConsoleImage>>;
+		const image = entries[name];
+		if (typeof image?.kernel === "string" && typeof image.disk === "string") return image;
+	}
+	throw new Error(guests[name].label + " is unavailable in this release.");
+}
+
+export function BsdTryApp({ name }: { name: BsdGuest }) {
+	const terminal = useRef<HTMLDivElement>(null);
+	const guest = guests[name];
+	const [herdrReady, setHerdrReady] = useState(false);
+	useLayoutEffect(() => {
+		const el = terminal.current!;
+		const lifetime = new AbortController();
+		let vm: KernelHandle | undefined;
+		setTermFont(el, Math.max(16, KW.config.fontSize));
+		const term = new WTerm(el, {
+			...TERM_OPTIONS,
+			onData: (data) => vm?.write(data),
+			onBinary: (data) => vm?.write(data),
+			onResize: (cols, rows) => vm?.resize(cols, rows),
+		});
+		ctrlCInterrupts(el, term);
+		void (async () => {
+			await term.init();
+			if (lifetime.signal.aborted) return;
+			term.write("[host] Opening the " + guest.label + " console…\r\n");
+			if (!KW.config.coarse) term.focus();
+			const { kernel, disk, segmented, size } = await consoleImage(name, lifetime.signal);
+			if (lifetime.signal.aborted) return;
+			startTry(KW.config, { system: name, memoryMiB: guest.memoryMiB, diskBytes: size });
+			vm = await createKernel({
+				worker: KW.config.worker,
+				cpus: KW.config.cpus,
+				jit: KW.config.jit,
+				kernel,
+				initrd: null,
+				cmdline: guest.cmdline,
+				memoryMiB: guest.memoryMiB,
+				disks: [{ kind: "http", url: disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
+				vsock: true,
+				net: browserNetSpec({ enabled: KW.config.net, servers: KW.config.wisp, routes: null }),
+				consoleSize: { cols: term.cols, rows: term.rows },
+				onOutput: (bytes) => term.write(bytes),
+				signal: lifetime.signal,
+			});
+			attachTry(vm);
+			void warmHerdr(vm, lifetime.signal)?.then(() => { if (!lifetime.signal.aborted) setHerdrReady(true); }, () => { if (!lifetime.signal.aborted) setHerdrReady(true); });
+			vm.resize(term.cols, term.rows);
+			await vm.exited;
+			if (!lifetime.signal.aborted) term.write("\r\n[host] The guest stopped. Reload to start a new console.\r\n");
+		})().catch((error: unknown) => {
+			if (!lifetime.signal.aborted) term.write("\r\n[host] " + String(error) + "\r\n");
+		});
+		return () => {
+			lifetime.abort();
+			term.destroy();
+		};
+	}, [guest, name]);
+	return (
+		<div id="try">
+			<TryBar bsd={name} herdrReady={herdrReady} />
+			<div id="try-terminal-pane"><div id="try-term" ref={terminal} /></div>
+		</div>
+	);
+}

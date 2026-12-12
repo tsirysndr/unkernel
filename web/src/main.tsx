@@ -10,7 +10,6 @@
 // fails to load is reported the same way.
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { App } from "./components/App.tsx";
 import { readConfig } from "./config.ts";
 import { initDrop } from "./drop.ts";
 import { KW } from "./kw.ts";
@@ -42,15 +41,23 @@ if (/Macintosh/.test(navigator.userAgent) && !navigator.maxTouchPoints) {
 const cfg = (KW.config = readConfig());
 const ui = createUi(cfg);
 KW.ui = ui;
+const requested = cfg.try ? new URLSearchParams(location.search).get("distro") : null;
+const bsdName = requested === "freebsd" || requested === "openbsd" || requested === "netbsd" ? requested : null;
+const bsdConsole = bsdName ? await import("./try/BsdTryApp.tsx") : undefined;
+const unavailable = cfg.try && !bsdName ? cfg.distroWhy : null;
 // Try mode (?try=1): no desktop. One terminal and a bar (try/TryApp.tsx), and the tab registers with the SSH
 // gateway and opens its tunnel now, while the preflight and the download run (try/index.ts).
-const Page = cfg.try ? (await import("./try/TryApp.tsx")).TryApp : App;
+const Page = bsdName || unavailable ? null : cfg.try
+	? (await import("./try/TryApp.tsx")).TryApp
+	: (await import("./components/App.tsx")).App;
 // The desktop theme first (themes/index.ts: a saved one other than the page's own is a chunk to fetch), so the first render is its.
 if (!cfg.try) await initTheme();
 // Rendered at once (it replaces index.html's splash), so boot.ts finds the terminal's element.
-flushSync(() => createRoot(document.getElementById("root")!).render(<Page />));
-if (cfg.try) import("./try/index.ts").then((m) => m.startTry(cfg), (e: Error) => ui.hostLog(`[try] the try module did not load: ${e.message}`));
-else initDrop();
+flushSync(() => createRoot(document.getElementById("root")!).render(unavailable
+	? <main id="try"><div id="try-bar" role="status">{unavailable}</div></main>
+	: bsdConsole && bsdName ? <bsdConsole.BsdTryApp name={bsdName} /> : Page && <Page />));
+if (cfg.try && !bsdName && !unavailable) import("./try/index.ts").then((m) => m.startTry(cfg), (e: Error) => ui.hostLog(`[try] the try module did not load: ${e.message}`));
+else if (!cfg.try) initDrop();
 
 async function preflight(): Promise<boolean> {
 	ui.stage("preflight", "active");
@@ -107,7 +114,7 @@ async function preflight(): Promise<boolean> {
 KW.errors = KW.errors.filter((e) => e.kind !== "watchdog" || !e.message.startsWith("The page script"));
 for (const e of KW.errors.slice()) ui.onError(e);
 
-if (ui.state() !== "error") {
+if (!bsdName && !unavailable && ui.state() !== "error") {
 	// Fetched while the preflight runs (it has no side effects until start()); its failure counts only once the preflight passed.
 	const boot = import("./boot.ts");
 	boot.catch(() => {});

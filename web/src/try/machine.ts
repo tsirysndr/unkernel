@@ -16,6 +16,7 @@ const LOG_KEEP = 32768;
 const REMAINING_S = 365 * 86400;
 
 export interface MachineInfo {
+	system?: string;
 	instance: string;
 	owner: string;
 	name: string;
@@ -112,9 +113,14 @@ export class Machine {
 	status(): MachineStatus {
 		const i = this.info;
 		let jit: JitStats | null = null;
-		try { jit = this.vm ? this.vm.stats().jit : null; } catch { jit = null; }
+		let cpus = i.cpus;
+		try {
+			const stats = this.vm?.stats();
+			jit = stats?.jit ?? null;
+			cpus = stats?.cpus ?? cpus;
+		} catch { /* The guest may still be starting. */ }
 		return {
-			id: i.instance, parent_id: null, name: i.name, cpus: i.cpus, memory_mib: i.memoryMiB, network: this.network(),
+			id: i.instance, parent_id: null, name: i.name, cpus, memory_mib: i.memoryMiB, network: this.network(),
 			state: this.exited ? "exited" : "running", jit,
 			can_share: false, can_branch: false, disk_bytes: i.diskBytes, remaining_seconds: REMAINING_S,
 		};

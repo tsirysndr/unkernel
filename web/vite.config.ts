@@ -15,6 +15,8 @@
 // KW_DISTROS give the base bundle and the images; else a local build
 // (vendor/build) when there is one and it may be used (not where CI or
 // VERCEL is set, unless KW_LOCAL=1; KW_LOCAL=0 never); else the newest
+// (KW_DISTROS_URL=<url/>: the images stay on that CDN, listed from
+// KW_DISTROS/distros.json, nothing copied into the output); else the newest
 // GitHub release (KW_KERNEL_RELEASE=<tag>: that one), whose files the page
 // loads from the release mirror (KW_MIRROR); GITHUB_TOKEN for the API.
 // KW_WISP=<url>[,<url>...]: the page's default Wisp servers (__KW_WISP__,
@@ -323,14 +325,40 @@ export default defineConfig({
 			// assets. The copy keeps the image's mtime. On Vercel, a route in the
 			// "hit" phase (a request a static file answers) marks them immutable.
 			name: "unkernel:distro-images",
+			async transformIndexHtml() {
+				if (pageBase() !== "/try/") return;
+				const source = await pageSource(false);
+				if (!source.distrosUrl) return;
+				return [{ tag: "link", attrs: { rel: "preconnect", href: new URL(source.distrosUrl).origin, crossorigin: "anonymous" }, injectTo: "head-prepend" }];
+			},
 			buildApp: {
 				order: "post",
 				async handler() {
 					const s = await pageSource(false);
 					if (!output) throw new Error("[kernel] Nitro gave no output directory for the images");
+					if (pageBase() === "/try/" && process.env.KW_STATIC === "1") {
+						const consoles = process.env.KW_TRY_BSD_MANIFEST;
+						const catalog: Record<string, { disk: string; size: number; segmented?: boolean; kernel?: string }> = {};
+						for (const image of s.distros) catalog[image.name] = { disk: image.url, size: image.size, segmented: image.segmented };
+						if (consoles) {
+							if (!s.distrosUrl) throw new Error("KW_TRY_BSD_MANIFEST requires KW_DISTROS_URL");
+							const listed = JSON.parse(await readFile(consoles, "utf8")) as Record<string, { disk: string; size: number; kernel: string; segmented?: boolean }>;
+							for (const [name, guest] of Object.entries(listed)) {
+								if (!["freebsd", "openbsd", "netbsd"].includes(name)
+									|| !new RegExp(`^distros/${name}-[a-f0-9]{16}\\.img$`).test(guest.disk)
+									|| !new RegExp(`^kernels/${name}-[a-f0-9]{16}\\.wasm$`).test(guest.kernel)
+									|| !Number.isSafeInteger(guest.size) || guest.size <= 0) {
+									throw new Error(`KW_TRY_BSD_MANIFEST: invalid console image for ${name}`);
+								}
+								catalog[name] = { disk: new URL(guest.disk, s.distrosUrl).href, kernel: new URL(guest.kernel, s.distrosUrl).href, size: guest.size, segmented: guest.segmented === true };
+							}
+						}
+						await writeFile(path.join(output.publicDir, "guests.json"), JSON.stringify(catalog));
+					}
 					const dir = path.join(output.publicDir, "distros");
 					await rm(dir, { recursive: true, force: true });
 					if (s.remote) return console.log(`[kernel] distro images: on the release mirror, none in the output`);
+					if (s.distrosUrl) return console.log(`[kernel] distro images: on ${s.distrosUrl} (KW_DISTROS_URL), none in the output`);
 					await mkdir(dir, { recursive: true });
 					for (const d of s.distros) {
 						const to = path.join(dir, servedName(d));
