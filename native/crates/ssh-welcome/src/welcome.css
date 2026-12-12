@@ -197,26 +197,69 @@ footer {
   }
 }
 
-/* The link that opens a browser-hosted sandbox (native/examples/try): a
-   square button on the dark panel colour. */
+/* The Try button (native/examples/try): a square dark button on the panel
+   colour with a teal border; its arrow segment opens the distro menu. */
 nav.top {
   position: fixed;
   top: 0.75rem;
   right: 1rem;
   z-index: 1;
 }
+.try-group {
+  position: relative;
+  display: flex;
+}
 nav.top a.try,
-nav.top a.try:visited {
+nav.top a.try:visited,
+nav.top .try-more {
   display: inline-block;
   padding: 0.25rem 0.75rem;
   border: 1px solid var(--color-accent);
-  background-color: var(--color-raised);
+  background-color: var(--color-panel);
   color: var(--color-accent);
+  font: inherit;
   font-weight: 700;
   letter-spacing: .06em;
+  line-height: inherit;
   text-decoration: none;
+  cursor: pointer;
+}
+nav.top .try-more {
+  padding-inline: 0.5rem;
+  border-left: 0;
 }
 nav.top a.try:hover,
-nav.top a.try:focus-visible {
-  background-color: var(--color-hover);
+nav.top a.try:focus-visible,
+nav.top .try-more:hover,
+nav.top .try-more:focus-visible,
+nav.top .try-more[aria-expanded="true"] {
+  background-color: var(--color-accent);
+  color: #08201b;
+}
+.try-menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin: 0.25rem 0 0;
+  padding: 0.25rem 0;
+  min-width: 12rem;
+  list-style: none;
+  border: 1px solid var(--color-accent);
+  background-color: var(--color-panel);
+}
+.try-menu a {
+  display: block;
+  padding: 0.2rem 0.75rem;
+  color: var(--color-accent);
+  text-decoration: none;
+}
+.try-menu a[href]:hover,
+.try-menu a[href]:focus-visible {
+  background-color: #26282d;
+  color: #f1f3f5;
+  outline: none;
+}
+.try-menu a[aria-disabled] {
+  color: #5d6b6e;
+  cursor: not-allowed;
 }
