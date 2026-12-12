@@ -118,7 +118,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 		while (!gone && !exited) {
 			try {
 				const px = termPixels(el, term);
-				shell = await vm.spawn(undefined, [], { env: { _kw_neofetch: "1" }, cols: term.cols, rows: term.rows, xpixel: px.x, ypixel: px.y, timeout: SPAWN_TIMEOUT_MS });
+				shell = await vm.spawn(undefined, [], { env: cfg.distro.name === "nixos" ? {} : { _kw_neofetch: "1" }, cols: term.cols, rows: term.rows, xpixel: px.x, ypixel: px.y, timeout: SPAWN_TIMEOUT_MS });
 			} catch (e) {
 				if (gone || exited) break;
 				write(`\r\n${RED}[host] the shell could not start: ${(e as Error)?.message ?? e}${OFF}\r\n`);
