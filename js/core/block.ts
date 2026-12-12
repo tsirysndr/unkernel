@@ -1275,6 +1275,8 @@ export interface HttpBaseOptions {
 	 * one block (the prefetch keeps the image's URL and can span several).
 	 */
 	maxRequest?: number;
+	/** Maximum concurrent segments for boot prefetch and sequential read-ahead (1–4, default 1). */
+	parallelRanges?: number;
 	/**
 	 * Read-ahead for sequential readers: a read that misses right after
 	 * chunks already here (or on their way) also fetches the chunks after
@@ -1310,8 +1312,8 @@ export interface HttpBaseOptions {
 	 */
 	ignoreValidator?: boolean;
 	/**
-	 * Fetch the first `prefetch` bytes right after open(), in one streaming
-	 * request (the image's size: one plain GET of the whole image, which
+	 * Fetch the first `prefetch` bytes right after open(), streaming
+	 * segments (the image's size: one plain GET of the whole image, which
 	 * HTTP caches keep). Reads inside it wait for its bytes instead of
 	 * making their own requests; reads after it are lazy ranges, and so is
 	 * everything if it fails. Default: what the image's distro header says
@@ -1403,7 +1405,7 @@ export class HttpBase implements DiskBase {
 	 * prefetch, if any, starts (see HttpBaseOptions.prefetch), and the
 	 * background tier waits for its turn (HttpBaseOptions.background).
 	 */
-	static async open(url: string, { fetch: request, chunkSize = 256 * 1024, maxRequest = 4 * 1024 * 1024, readAhead = 4 * 1024 * 1024, strict = false, ignoreValidator = false, prefetch, background, cacheTurns = false, log }: HttpBaseOptions = {}): Promise<HttpBase> {
+	static async open(url: string, { fetch: request, chunkSize = 256 * 1024, maxRequest = 4 * 1024 * 1024, parallelRanges = 1, readAhead = 4 * 1024 * 1024, strict = false, ignoreValidator = false, prefetch, background, cacheTurns = false, log }: HttpBaseOptions = {}): Promise<HttpBase> {
 		// The one request that asks the server (a cached copy is revalidated):
 		// its validator is what every later, cached response is held to.
 		const r = await (request ?? fetch)(url, { headers: { range: `bytes=0-${chunkSize - 1}` }, cache: "no-cache" });
@@ -1423,15 +1425,17 @@ export class HttpBase implements DiskBase {
 		b.identity = `${url} ${b.size} ${validator}`;
 		if (strict) b.validator = validator;
 		b.#seen = validator;
-		b.#cacheTurns = cacheTurns;
+		// A custom transport (HttpBaseOptions.fetch: a range cache, segments, a storage binding) caches by itself: no turns.
+		b.#cacheTurns = cacheTurns && !request;
 		b.chunkSize = chunkSize;
 		b.maxChunks = Math.max(1, Math.floor(maxRequest / chunkSize));
 		// Block URLs (cacheTurns): http(s) or relative, without a query of its own.
 		const path = url.split("#", 1)[0]!;
-		if (cacheTurns && !path.includes("?") && (/^https?:/i.test(path) || !/^[a-z][a-z\d+.-]*:/i.test(path))) {
+		if (b.#cacheTurns && !path.includes("?") && (/^https?:/i.test(path) || !/^[a-z][a-z\d+.-]*:/i.test(path))) {
 			b.#block = b.maxChunks;
 			b.#urlParts = [path, url.slice(path.length)];
 		}
+		b.#parallelRanges = Number.isFinite(parallelRanges) ? Math.min(4, Math.max(1, Math.floor(parallelRanges))) : 1;
 		b.#aheadMax = readAhead ? Math.max(1, Math.floor(readAhead / chunkSize)) : 0;
 		b.stats.requests++;
 		b.stats.bytes += head.length;
@@ -1479,7 +1483,11 @@ export class HttpBase implements DiskBase {
 			this.#fetchRun(a, fold && e === last![1] ? ahead![1] : e, e);
 			for (let c = a; c < e; c++) waits.push(this.pending.get(c)!);
 		}
-		if (ahead && !fold) this.#fetchRun(ahead[0], ahead[1], ahead[0]);
+		if (ahead && !fold) {
+			// parallelRanges: the window in that many requests (each at least 1 MiB); it never crosses a block.
+			const segment = Math.max(Math.ceil((ahead[1] - ahead[0]) / this.#parallelRanges), Math.ceil(1024 * 1024 / this.chunkSize));
+			for (let c = ahead[0]; c < ahead[1]; c += segment) this.#fetchRun(c, Math.min(ahead[1], c + segment), c);
+		}
 		const assemble = () => {
 			if (c0 === c1) {
 				const s = off - c0 * cs;
@@ -1595,6 +1603,7 @@ export class HttpBase implements DiskBase {
 	#aheadEnd = -1;
 	#aheadWin = 0;
 	#aheadLen = 0;
+	#parallelRanges = 1;
 
 	/**
 	 * After a read of chunks up to `last` that fetched from chunk `miss` on
@@ -1713,7 +1722,7 @@ export class HttpBase implements DiskBase {
 	}
 
 	/**
-	 * The boot prefetch: [0, n) in one streamed request (#stream; n = size: a
+	 * The boot prefetch: [0, n) in streamed segments (#stream; n = size: a
 	 * plain GET of the whole image). A failure leaves its chunks to lazy
 	 * reads. The promise settles when it is over, and never rejects.
 	 */
@@ -1721,7 +1730,33 @@ export class HttpBase implements DiskBase {
 		const whole = n >= this.size;
 		this.stats.prefetch = whole ? this.size : Math.min(this.size, Math.ceil(n / this.chunkSize) * this.chunkSize);
 		this.stats.prefetchState = "running";
-		return this.#stream(this.url, 0, n, validator, "prefetch", (k) => { this.stats.prefetchBytes += k; }).then(() => {
+		const count = (bytes: number) => { this.stats.prefetchBytes += bytes; };
+		// The whole image streams on its own URL; a piece (one block with cacheTurns) on its block's.
+		const stream = (from: number, to: number) => this.#stream(from === 0 && to === n ? this.url : this.#blockUrl(Math.floor(from / this.chunkSize)), from, to, validator, "prefetch", count);
+		const prefetch = async () => {
+			if (whole || this.#parallelRanges === 1) {
+				await stream(0, n);
+				return;
+			}
+			const chunks = Math.ceil(n / this.chunkSize);
+			// With cacheTurns a piece is one block, so that every request stays on its block's URL.
+			const piece = this.#block === Infinity ? Math.min(this.maxChunks, Math.ceil(chunks / this.#parallelRanges)) : this.#block;
+			let next = 0;
+			let failure: unknown;
+			await Promise.all(Array.from({ length: Math.min(this.#parallelRanges, Math.ceil(chunks / piece)) }, async () => {
+				while (next < chunks && failure === undefined) {
+					const from = next;
+					next += piece;
+					try {
+						await stream(from * this.chunkSize, Math.min(n, next * this.chunkSize));
+					} catch (error) {
+						failure = error ?? new Error("prefetch segment failed");
+					}
+				}
+			}));
+			if (failure !== undefined) throw failure;
+		};
+		return prefetch().then(() => {
 			this.stats.prefetchState = "done";
 		}, (e: unknown) => {
 			this.stats.prefetchState = "failed";
