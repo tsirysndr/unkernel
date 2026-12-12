@@ -41,8 +41,10 @@ if ! grep -q '^user:' /etc/passwd; then
 fi
 mkdir -p /home/user
 printf '%s\n' '[ ! -r ~/.bashrc ] || . ~/.bashrc' > /home/user/.bash_profile
-# Some distributions (Gentoo) set their prompt after profile.d: apply ours last.
-printf '%s\n' '[[ $- == *i* ]] || return' '. /etc/profile.d/zz-unkernel-prompt.sh' '[[ ! ${BLE_VERSION-} ]] || ble-attach' > /home/user/.bashrc
+# Non-login shells (Rex, Herdr, tmux) read the profile files from .bashrc;
+# some distributions (Gentoo) set their prompt after profile.d, so the
+# prompt comes last.
+install -m 644 "$here/bashrc" /home/user/.bashrc
 for file in .tmux.conf .tmux.conf.local; do
     [ ! -e "/usr/local/share/oh-my-tmux/$file" ] || ln -sfn "/usr/local/share/oh-my-tmux/$file" "/home/user/$file"
 done
