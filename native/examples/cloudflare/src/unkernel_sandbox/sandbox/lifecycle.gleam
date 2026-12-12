@@ -194,6 +194,23 @@ fn drop(sandbox: Sandbox, saved: Dynamic, context: String) -> Promise(Nil) {
   }
 }
 
+/// Keeps a running container past this Durable Object instance's life: the
+/// inactivity timeout belongs to the instance that set it, so after an
+/// eviction or a deploy the platform would stop the container about a minute
+/// after the object goes idle, with no backup. Called from the constructor
+/// and from every alarm.
+pub fn resume(sandbox: Sandbox) -> Promise(Nil) {
+  case container.running(sandbox.container) {
+    False -> promise.resolve(Nil)
+    True ->
+      js.attempt(container.set_inactivity_timeout(
+        sandbox.container,
+        config.idle_ms + config.hour,
+      ))
+      |> promise.map(fn(_) { Nil })
+  }
+}
+
 /// Stops the container at the daily deadline, or after `idle_ms` without
 /// sessions; otherwise checks again within a minute.
 pub fn alarm(sandbox: Sandbox) -> Promise(Nil) {
@@ -201,6 +218,7 @@ pub fn alarm(sandbox: Sandbox) -> Promise(Nil) {
     False -> promise.resolve(Nil)
     True -> {
       let storage = sandbox.storage
+      use _ <- promise.await(resume(sandbox))
       use lease <- promise.await(lease.load(storage, None, False))
       let sessions = ref.get(sandbox.sessions)
       use idle <- promise.await(case sessions {
