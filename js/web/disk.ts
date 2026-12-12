@@ -9,6 +9,7 @@ import { DistroDisk } from "../core/distro.ts";
 import { decodeKwsparse, gunzipIfNeeded, isZeroBlock, type KwsparseImage } from "../core/kwsparse.ts";
 import { OPFS_EXTENT, OpfsDisk, type OpfsDiskDir } from "../core/opfs-disk.ts";
 import { OpfsUnavailableError, opfsDiskBlocker, opfsDiskDir, readOpfsHeader, removeOpfsDisk } from "./opfs.ts";
+import { browserDiskFetch } from "./range-cache.ts";
 
 const BLOCK = 4096;
 
@@ -376,9 +377,10 @@ export async function resetHttpDisk(name: string): Promise<void> {
  * say what was fetched. `sha256` (the image's, hex) is the stamp a snapshot
  * records instead of the URL, size and ETag (distro.ts).
  */
-export async function openDistroDisk(url: string, { chunkSize, prefetch, ignoreValidator, log, sha256 }: { chunkSize?: number; prefetch?: number | false; ignoreValidator?: boolean; log?: (msg: string) => void; sha256?: string } = {}): Promise<DistroDisk> {
+export async function openDistroDisk(url: string, { chunkSize, prefetch, parallelRanges, cacheRanges, segmentedSize, ignoreValidator, log, sha256 }: { chunkSize?: number; prefetch?: number | false; parallelRanges?: number; cacheRanges?: boolean; segmentedSize?: number; ignoreValidator?: boolean; log?: (msg: string) => void; sha256?: string } = {}): Promise<DistroDisk> {
 	const abs = typeof location === "object" && location?.href ? new URL(url, location.href).href : url;
-	return DistroDisk.open(new BaseDisk(await HttpBase.open(abs, { chunkSize, prefetch, ignoreValidator, log, strict: true })), { name: abs, log, sha256 });
+	return DistroDisk.open(new BaseDisk(await HttpBase.open(abs, { chunkSize, prefetch, parallelRanges,
+		fetch: browserDiskFetch(abs, cacheRanges, segmentedSize), ignoreValidator, log, strict: true })), { name: abs, log, sha256 });
 }
 
 

@@ -31,6 +31,7 @@
 //          caller's thread: in worker mode the worker's NetStack passes the
 //          tunnel's packets to the owner, net-tunnel.ts RemoteTunnel)
 
+import { segmentedDiskFetch } from "./disk-segments.ts";
 import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats } from "./block.ts";
 import { OpfsDisk, type OpfsDiskStats } from "./opfs-disk.ts";
 import { BootError } from "./load.ts";
@@ -73,8 +74,14 @@ export interface HttpDiskSpec extends SpecCommon {
 	persist?: string;
 	/** No overlay: the guest's writes fail (EROFS), and every range must come from the image first seen (HttpBase strict). `persist` is ignored. */
 	readOnly?: boolean;
-	/** Bytes to fetch ahead at open, in one streaming request (HttpBaseOptions.prefetch); default: what the image's distro header says; false: none. */
+	/** Bytes to fetch ahead at open (HttpBaseOptions.prefetch); default: what the image's distro header says; false: none. */
 	prefetch?: number | false;
+	/** Maximum concurrent boot prefetch and sequential read-ahead segments (1–4, default 1). */
+	parallelRanges?: number;
+	/** Browsers: keep ranges of published, content-addressed image URLs in CacheStorage. */
+	cacheRanges?: boolean;
+	/** Byte size of an immutable image published as 16 MiB .parts/<index>.bin objects. */
+	segmentedSize?: number;
 	/** Check every range against the image's size only, not its ETag or Last-Modified (HttpBaseOptions.ignoreValidator): for hosts whose edge nodes disagree on them, such as GitHub Pages. */
 	ignoreValidator?: boolean;
 	/** As the distro image (CreateKernelOptions.distro): its SHA-256 (hex), the stamp a snapshot records (distro.ts); other disks ignore it. */
@@ -184,7 +191,7 @@ export interface DeviceRegistry {
 export const coreDevices: DeviceRegistry = {
 	disks: {
 		async http(spec: HttpDiskSpec, ctx: DeviceContext) {
-			const opts = { chunkSize: spec.chunkSize, prefetch: spec.prefetch, ignoreValidator: spec.ignoreValidator, log: ctx.log };
+			const opts = { chunkSize: spec.chunkSize, prefetch: spec.prefetch, parallelRanges: spec.parallelRanges, fetch: spec.segmentedSize === undefined ? undefined : segmentedDiskFetch(spec.url, spec.segmentedSize), ignoreValidator: spec.ignoreValidator, log: ctx.log };
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
 			return new CowDisk(await HttpBase.open(spec.url, opts), { log: ctx.log });
 		},
