@@ -8,6 +8,7 @@ if [ -L /nix/var/nix/profiles/system ]; then
     ln -s /nix/var/nix/profiles/system /run/current-system
     export PATH=/usr/local/bin:/run/current-system/sw/bin:$PATH
 fi
+if [ -c /dev/fuse ]; then chmod 0666 /dev/fuse; fi
 hostname sandbox
 printf '%s\n' sandbox > /etc/hostname
 if ! grep -Eq '(^|[[:space:]])sandbox([[:space:]]|$)' /etc/hosts; then
