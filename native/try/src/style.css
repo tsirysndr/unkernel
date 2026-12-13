@@ -110,3 +110,12 @@ body > .machine-monitor::backdrop { background: #0009; }
 #try-bar .branch-form button { padding: 3px 12px; }
 #try-bar .branch-form button[type="submit"] { color: #00ffd7; border-color: #27776b; }
 .branch-note { width: 0; min-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.forward-content { padding: 16px 18px; font-size: 14px; white-space: normal; }
+.forward-content p { margin: 0 0 14px; color: #bbbcc1; line-height: 1.5; }
+.forward-ports, .forward-command { display: grid; gap: 8px 12px; }
+.forward-ports { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 16px; }
+.forward-ports label { display: grid; gap: 5px; }
+.forward-ports input { box-sizing: border-box; width: 100%; padding: 8px; font: inherit; color: #eee; background: #141416; border: 1px solid #444448; border-radius: 0; }
+.forward-command { grid-template-columns: 1fr auto; align-items: center; margin-top: 12px; }
+#try-bar .forward-command code { grid-column: 1 / -1; max-width: none; white-space: pre-wrap; overflow-wrap: anywhere; background: #19191c; padding: 8px; }
