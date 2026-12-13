@@ -4,7 +4,18 @@ export interface BranchNode {
 	id: string;
 	name: string;
 	parent?: string;
+	link?: string;
+	search?: string;
 	created: number | null;
+}
+
+export function branchUrl(node: BranchNode): string | undefined {
+	if (!node.link || !/^[a-f0-9]{32}$/.test(node.link)) return;
+	const url = new URL(location.pathname, location.origin);
+	url.search = node.search ?? location.search;
+	url.searchParams.set("id", node.link);
+	url.hash = "view";
+	return url.href;
 }
 
 const prefix = "kw.try.lineage.";
@@ -14,7 +25,7 @@ export function recordBranch(node: BranchNode) {
 	const key = prefix + node.id;
 	try {
 		const existing = localStorage.getItem(key);
-		if (existing && !node.parent) return;
+		if (existing && !node.parent) node = { ...node, ...JSON.parse(existing), link: node.link, search: node.search };
 		localStorage.setItem(key, JSON.stringify(node));
 	} catch { /* A private tab can still show its current node. */ }
 	nodes.set(node.id, node);

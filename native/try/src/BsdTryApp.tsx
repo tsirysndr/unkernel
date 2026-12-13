@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import "@wterm/dom/src/terminal.css";
+import { publishConsole } from "./branch-view.tsx";
 import { WTerm } from "@wterm/dom";
 import { useLayoutEffect, useRef, useState } from "react";
 import { branchStarted, receiveBranch } from "./branch.ts";
@@ -11,7 +12,7 @@ import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "./term.ts";
 
 import { warmHerdr } from "./bsdHerdr.ts";
 import { TryBar } from "./TryApp.tsx";
-import { startTry, attachTry, tryDataDiskName, tryTailscaleSpec, onTryTailscaleEvent } from "./index.ts";
+import { try$, startTry, attachTry, tryDataDiskName, tryTailscaleSpec, onTryTailscaleEvent } from "./index.ts";
 
 const guests = {
 	freebsd: { label: "FreeBSD", memoryMiB: 1024, cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },
@@ -48,6 +49,7 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 		const el = terminal.current!;
 		const lifetime = new AbortController();
 		let vm: KernelHandle | undefined;
+		const mirror = publishConsole(data => vm?.write(data));
 		setTermFont(el, 16);
 		const term = new WTerm(el, {
 			...TERM_OPTIONS,
@@ -75,7 +77,8 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				return url.href;
 			});
 			const branch = await receiveBranch(name, disk);
-			if (branch) await tryDataDiskName();
+			const persist = await tryDataDiskName() + "-" + name;
+			mirror.register(try$.get().link);
 			const tailscale = await tryTailscaleSpec();
 			vm = await createKernelOn(webPlatform(new URL(kernel)), {
 				worker: cfg.worker,
@@ -85,12 +88,12 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				initrd: null,
 				cmdline: guest.cmdline,
 				memoryMiB: guest.memoryMiB,
-				disks: [{ kind: "http", url: disk, overlay: branch?.disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
+				disks: [{ kind: "http", url: disk, persist, onMismatch: "refuse", overlay: branch?.disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
 				vsock: true,
 				net: { kind: "net", backend: { kind: "wisp", servers }, ...(tailscale && { tailscale: { ...tailscale, guestAddress: false } }) },
 				onTailscale: onTryTailscaleEvent,
 				consoleSize: { cols: term.cols, rows: term.rows },
-				onOutput: (bytes) => term.write(bytes),
+				onOutput: (bytes) => { mirror.write(bytes); term.write(bytes); },
 				signal: lifetime.signal,
 			});
 			branchStarted();
@@ -103,6 +106,7 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 			if (!lifetime.signal.aborted) term.write("\r\n[host] " + String(error) + "\r\n");
 		});
 		return () => {
+			mirror.close();
 			lifetime.abort();
 			term.destroy();
 		};

@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 // The page: a slim bar on top (#try-bar: the image's name, the ssh command
 // with Copy, Rex, Herdr and Link buttons, the tunnel's state as a coloured
-// dot, the tailnet host name and address once joined, a JIT badge, and that
-// closing the tab ends the sandbox) and one wterm terminal filling the rest
+// dot, the tailnet address once joined, and a JIT badge) and one wterm terminal filling the rest
 // (#try-term; the terminal wiring of the desktop's terminals, term.ts).
 // While the kernel boots the terminal shows the host's lines and the
 // kernel's console (boot.ts, through index.ts onTryBootOutput()); once the
@@ -11,6 +10,7 @@
 // in place) it runs the default user's login shell on a pty below the boot
 // log (vm.spawn(), as the gateway's /terminals), spawned again whenever it
 // exits, until the kernel stops.
+import { publishConsole } from "./branch-view.tsx";
 import { BranchIcon, BranchGraph } from "./BranchGraph.tsx";
 import { newBranch, takeTerminal } from "./branch.ts";
 import { ImageCache } from "./ImageCache.tsx";
@@ -50,9 +50,11 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 	let shell: Pty | null = null, gone = false, booting = true;
 	/** The kernel, once boot.ts made it (its console takes what is typed while booting). */
 	const kernel = () => try$.get().vm ?? undefined;
+	const input = (d: string | Uint8Array) => { if (shell) void shell.write(d).catch(() => {}); else if (booting) kernel()?.write(d); };
+	const mirror = publishConsole(input);
 	const term = new WTerm(el, {
 		...TERM_OPTIONS,
-		onData: (d) => { if (shell) void shell.write(d).catch(() => {}); else if (booting) kernel()?.write(d); },
+		onData: input,
 		onBinary: (d) => { if (shell) void shell.write(d).catch(() => {}); },
 		onResize: (cols, rows) => {
 			termSize.cols = cols;
@@ -63,7 +65,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 	});
 	ctrlCInterrupts(el, term);
 	let early: (string | Uint8Array)[] | null = [];
-	const write = (d: string | Uint8Array) => { if (early) early.push(d); else if (!gone) term.write(d); };
+	const write = (d: string | Uint8Array) => { mirror.write(d); if (early) early.push(d); else if (!gone) term.write(d); };
 	void term.init().then(() => {
 		const q = early ?? [];
 		early = null;
@@ -78,6 +80,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 	const offOutput = onTryBootOutput(write);
 	let seen: KernelHandle | null = null;
 	const onVm = () => {
+		mirror.register(try$.get().link);
 		const vm = try$.get().vm;
 		if (!vm || vm === seen) return;
 		seen = vm;
@@ -149,6 +152,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 
 	return () => {
 		gone = true;
+		mirror.close();
 		offTry();
 		offOutput();
 		void shell?.close().catch(() => {});
@@ -207,7 +211,7 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady = true, cfg }: { b
 						{copyButton("try-copy", "Copy SSH", v.ssh, `Copy the ssh command: ${v.ssh}`)}
 						{bsd !== "netbsd" && bsd !== "openbsd" && copyButton("try-copy-rex", "Copy Rex", `ssh://${target}`, `Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`)}
 						{!herdrReady ? <button type="button" disabled title="Waiting for the guest login service">Copy Herdr</button> : copyButton("try-copy-herdr", "Copy Herdr", target, `Copy the Herdr host ${target} (Herdr: Add host over SSH)`)}
-						<button type="button" className="branch-action" disabled={!v.vm || !branchImage || branchBusy} aria-busy={branchBusy} title={bsd ? "Boot a new sandbox from this filesystem" : "Resume a copy of this running sandbox"} onClick={() => void branch()}><BranchIcon/> New branch</button>
+						<button type="button" className="branch-action" disabled={!v.vm || !branchImage || branchBusy} aria-busy={branchBusy} title={bsd ? "Boot a new sandbox from this filesystem" : "Resume a copy of this running sandbox"} onClick={() => void branch()}><BranchIcon add/> New branch</button>
 						<button type="button" className="branch-action" aria-haspopup="dialog" onClick={() => setGraphOpen(true)}><BranchIcon/> Branches</button>
 						<button type="button" className="branch-action" aria-label="Monitor sandbox" title="Monitor sandbox" aria-haspopup="dialog" disabled={!v.vm} onClick={() => setMonitorOpen(true)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></button>
 						{monitorOpen && v.vm && <Suspense fallback={<span role="status">Opening monitor…</span>}><TryMonitor vm={v.vm} name={v.name} id={v.instance} bsd={bsd} close={() => setMonitorOpen(false)}/></Suspense>}
@@ -226,7 +230,6 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady = true, cfg }: { b
 			{cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
 			{tailnet && <span id="try-tailnet" className="dim truncate sm" title={v.tailnet.state === "running" ? "Private IP address" : "Sandbox network status"}>{tailnet}</span>}
 			{cfg.jit && <span id="try-jit" className="badge" title="kwemu's JIT tier is on">JIT</span>}
-			<span className="dim wide right">closing this tab ends the sandbox</span>
 		</div>
 	);
 }
