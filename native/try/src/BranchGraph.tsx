@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useEffect, useRef, useState } from "react";
-import { family } from "./branch-history.ts";
+import { branchUrl, family } from "./branch-history.ts";
 
-export function BranchIcon() {
-	return <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="6" cy="5" r="2.6"/><circle cx="6" cy="19" r="2.6"/><circle cx="18" cy="6" r="2.6"/><path d="M6 8v8m0-1c0-5 12 0 12-6"/></svg>;
+export function BranchIcon({ add = false }: { add?: boolean } = {}) {
+	return <svg aria-hidden="true" width="15" height="15" viewBox={add ? "0 0 27 24" : "0 0 24 24"} fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="6" cy="5" r="2.6"/><circle cx="6" cy="19" r="2.6"/><circle cx="18" cy="6" r="2.6"/><path d="M6 8v8m0-1c0-5 12 0 12-6"/>{add && <path d="M21 13v9m-4.5-4.5h9" strokeWidth="2.3"/>}</svg>;
 }
 
 const palette = ["#00ffd7", "#a889ff", "#ffca8a", "#76bcff", "#ed89ae"];
@@ -38,10 +38,13 @@ export function BranchGraph({ id, close }: { id: string; close: () => void }) {
 					return <path key={n.id} d={`M ${x(p)} ${y(p)} C ${x(p)} ${y(p)+26}, ${x(i)} ${y(p)+18}, ${x(i)} ${y(p)+42} V ${y(i)}`} fill="none" stroke={palette[lanes[i]! % palette.length]} strokeWidth="2"/>; })}
 				{rows.map((n,i) => <circle key={n.id} cx={x(i)} cy={y(i)} r={n.id === id ? 6 : 4} fill="#101013" stroke={palette[lanes[i]! % palette.length]} strokeWidth="2"/>)}
 			</svg>
-			<ol>{rows.map(n => <li key={n.id}><div><strong>{n.name}</strong>{n.id === id && <em>Current</em>}</div>
+			<ol>{rows.map(n => {
+				const url = branchUrl(n);
+				return <li key={n.id}><div>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{n.name}</a> : <strong title="Reopen this sandbox from its original link to enable navigation">{n.name}</strong>}{n.id === id && <em>Current</em>}</div>
 				{n.created ? <time dateTime={new Date(n.created).toISOString()}>{new Date(n.created).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time> : <span>Creation date unavailable</span>}
 				{n.parent && <span className="branch-sr">Branched from {rows[index.get(n.parent)!]?.name}</span>}
-			</li>)}</ol>
+			</li>;
+			})}</ol>
 		</div></div>
 	</dialog>;
 }

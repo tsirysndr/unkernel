@@ -178,12 +178,16 @@ export function startTry(cfg: TryConfig, bsd?: BsdFacts): void {
 		const r = await obtainRegistration(id);
 		if (pageClosed.done) return;
 		const restored = !!id && r.link === id;
-		if (!location.hash.startsWith("#branch=")) recordBranch({ id: r.instance, name: r.name, created: restored ? null : Date.now() });
+		if (location.hash === "#view" && !restored) {
+			set({ phase: "failed", error: "The saved branch is no longer registered." });
+			return;
+		}
 		setUrlLink(r.link, bsd?.system ?? cfg.distro.name);
+		if (!location.hash.startsWith("#branch=")) recordBranch({ id: r.instance, name: r.name, link: r.link, search: location.search, created: restored ? null : Date.now() });
 		set({ link: r.link, restored, restoring: false });
 		linkReady.resolve(r.link);
 		const disk = `${dataDiskNameFor(r.link)} (${cfg.worker ? "OPFS" : "IndexedDB"})`;
-		if (bsd) bootLine(`[host] Sandbox ${r.name}; its disk changes last until this tab closes`);
+		if (bsd) bootLine(`[host] Sandbox ${r.name}; its changed disk blocks are saved in this browser`);
 		else if (restored) bootLine(`[host] Reopening sandbox ${r.name} and its disk ${disk}: your files are back`);
 		else if (id) bootLine(`[host] The link named no sandbox the gateway knows: a new sandbox, ${r.name}, with a new disk ${disk}`);
 		else bootLine(`[host] New sandbox ${r.name}; its disk is ${disk}. The address bar is its link: open it later for the same name and files`);

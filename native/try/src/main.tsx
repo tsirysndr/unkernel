@@ -10,6 +10,8 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { checkSupport } from "../../../js/core/index.ts";
 import { boot, host } from "./boot.ts";
+import { BranchView } from "./branch-view.tsx";
+import { LINK_RE } from "./registration.ts";
 import { readConfig } from "./config.ts";
 import { startTry } from "./index.ts";
 import { TryApp } from "./TryApp.tsx";
@@ -20,21 +22,29 @@ const bsdName = requested === "freebsd" || requested === "openbsd" || requested 
 const bsd = bsdName ? await import("./BsdTryApp.tsx") : undefined;
 const unavailable = bsdName ? null : cfg.distroWhy;
 // Rendered at once, so the terminal exists before the first host line.
-flushSync(() => createRoot(document.getElementById("root")!).render(unavailable
-	? <main id="try"><div id="try-bar" role="status">{unavailable}</div></main>
-	: bsd && bsdName ? <bsd.BsdTryApp name={bsdName} cfg={cfg} /> : <TryApp cfg={cfg} />));
+const root = createRoot(document.getElementById("root")!);
+function openSandbox() {
+	flushSync(() => root.render(unavailable
+		? <main id="try"><div id="try-bar" role="status">{unavailable}</div></main>
+		: bsd && bsdName ? <bsd.BsdTryApp name={bsdName} cfg={cfg} /> : <TryApp cfg={cfg} />));
 
-if (!bsdName && !unavailable) void (async () => {
-	startTry(cfg);
-	const s = await checkSupport();
-	if (!s.wasm || !s.bigint || !s.jspi) {
-		host(`this browser cannot run the sandbox: ${s.problems.join("; ") || "no WebAssembly with JSPI"}. Use a current Chrome, Edge or Firefox.`, "err");
-		return;
-	}
-	try {
-		await boot(cfg);
-	} catch (e) {
-		host(`the boot failed: ${(e as Error)?.message ?? e}`, "err");
-		console.error(e);
-	}
-})();
+	if (!bsdName && !unavailable) void (async () => {
+		startTry(cfg);
+		const s = await checkSupport();
+		if (!s.wasm || !s.bigint || !s.jspi) {
+			host(`this browser cannot run the sandbox: ${s.problems.join("; ") || "no WebAssembly with JSPI"}. Use a current Chrome, Edge or Firefox.`, "err");
+			return;
+		}
+		try {
+			await boot(cfg);
+		} catch (e) {
+			host(`the boot failed: ${(e as Error)?.message ?? e}`, "err");
+			console.error(e);
+		}
+	})();
+}
+const params = new URLSearchParams(location.search);
+const link = params.get("id");
+if (location.hash === "#view" && link && LINK_RE.test(link) && typeof BroadcastChannel !== "undefined") {
+	root.render(<BranchView link={link} name={params.get("distro") ?? "Sandbox"} boot={openSandbox}/>);
+} else openSandbox();

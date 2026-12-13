@@ -88,7 +88,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 	host(`Compiled the kernel (Linux ${cfg.linux || "?"}); ${cfg.memMiB} MiB of memory (${cfg.memWhy}), ${cfg.jit ? "JIT on" : "JIT off (?jit=0)"}, ${cfg.cpus} requested vCPU${cfg.cpus === 1 ? "" : "s"}`, "ok");
 	const bundle = bundledBoot(module);
 	// The sandbox's own disk, named by its link (the gateway's registration), never a shared one.
-	const name = branching ? await tryDataDiskName() : await Promise.race([tryDataDiskName(), new Promise<null>((r) => setTimeout(() => r(null), LINK_WAIT_MS))]);
+	const name = branching || location.hash === "#view" ? await tryDataDiskName() : await Promise.race([tryDataDiskName(), new Promise<null>((r) => setTimeout(() => r(null), LINK_WAIT_MS))]);
 	const branch = await receiveBranch("linux", cfg.distro.url);
 	const restored = branch?.ram ? decodeSnapshot(new Uint8Array(await branch.ram.arrayBuffer())) : undefined;
 	if (branch) {
@@ -116,7 +116,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 	let vm: KernelHandle;
 	if (cfg.worker) {
 		// The worker builds the disks and the network from specs; the data disk in OPFS (several times faster than IndexedDB).
-		const disks: DiskSpec[] = name ? [{ kind: "data", template: "bundled", mode: "persistent", backend: "opfs", name, size: cfg.dataSizeGiB * 1073741824, optional: true }] : [];
+		const disks: DiskSpec[] = name ? [{ kind: "data", template: "bundled", mode: "persistent", backend: "opfs", name, size: cfg.dataSizeGiB * 1073741824, optional: location.hash !== "#view" }] : [];
 		try {
 			vm = await createKernelOn(platform, { ...common, worker: true, kernelFetch: { cache: "default" }, disks,
 				distro: { kind: "http", url: new URL(cfg.distro.url, location.href).href, ...distroFetch(cfg) }, net });
@@ -143,6 +143,7 @@ async function bootInline(cfg: TryConfig, platform: ReturnType<typeof webPlatfor
 		try {
 			disks.push(await openDataDisk({ template, name, size, log, onError: (e) => host(`data disk: ${(e as Error)?.message ?? e}`, "err") }));
 		} catch (e) {
+			if (location.hash === "#view") throw e;
 			// A saved disk of another format, or IndexedDB refusing (private browsing): a copy of the template, in memory (web/src/data.ts).
 			host(`data disk: not kept (${(e as Error).name}: ${(e as Error).message}); this tab's /data is a fresh disk in memory`, "err");
 			disks.push(await openDataDisk({ template, name, size, mode: "snapshot", snapshotLimit: 0, log }));

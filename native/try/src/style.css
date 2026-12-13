@@ -48,10 +48,7 @@ body { background: #000; color: #c9d1d9; font-family: ui-monospace, "SF Mono", M
 #try-bar > .group > button:enabled:hover { color: #00ffd7; border-color: currentColor; }
 #try-bar .badge { flex: 0 0 auto; border: 1px solid rgb(255 255 255 / 15%); border-radius: 3px; padding: 0 4px; font-size: 9px; line-height: 16px; letter-spacing: .05em; color: #8b949e; }
 #try-bar .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#try-bar .right { margin-left: auto; }
-#try-bar .wide { display: none; }
 @media (min-width: 640px) { #try-bar .sm { display: inline; } }
-@media (min-width: 1024px) { #try-bar .wide { display: inline; } }
 #try-bar .sm { display: none; }
 @media (min-width: 640px) { #try-bar .sm { display: inline; } }
 
@@ -94,3 +91,6 @@ body > .machine-monitor::backdrop { background: #0009; }
 	border: 1px solid #4f4f4f; border-radius: 0; background: transparent;
 }
 .machine-monitor button:hover { border-color: #b5b5b5; background: #202a2d; }
+
+.branch-tree li a { color: inherit; font-weight: 700; text-decoration: none; }
+.branch-tree li a:is(:hover, :focus-visible) { color: #00ffd7; text-decoration: underline; }

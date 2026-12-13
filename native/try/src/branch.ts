@@ -21,7 +21,7 @@ async function capture(vm: KernelHandle, system: string, image: string, terminal
 	if (system !== "linux") {
 		const { syncBsd } = await import("./bsdHerdr.ts");
 		await syncBsd(vm);
-		const disk = worker ? await worker.exportOverlay(0) : local instanceof CowDisk ? local.exportOverlay() : null;
+		const disk = worker ? await worker.exportOverlay(0) : local instanceof CowDisk ? await local.exportOverlay() : null;
 		if (!disk) throw new Error("This disk cannot be branched");
 		return { system, image, disk };
 	}
@@ -98,7 +98,7 @@ export function receiveBranch(system: string, image: string): Promise<Branch | u
 export function branchStarted() {
 	if (ticket) {
 		const { name, instance } = try$.get();
-		recordBranch({ id: instance, name, parent: parentId, created: Date.now() });
+		recordBranch({ id: instance, name, link: try$.get().link, search: location.search, parent: parentId, created: Date.now() });
 		const url = new URL(location.href);
 		url.hash = "";
 		history.replaceState(history.state, "", url);
