@@ -42,7 +42,14 @@ export function BranchGraph({ id, close }: { id: string; close: () => void }) {
 		lanes.push(lane); ends[lane] = lastChild.get(node.id) ?? i;
 	});
 	const w = Math.max(48, 32 + ends.length * 16);
-	const x = (i: number) => 18 + lanes[i]! * 16, y = (i: number) => 29 + i * 58;
+	const heights = rows.map(node => node.description ? 76 : 58);
+	let totalHeight = 0;
+	const centers = heights.map(height => {
+		const center = totalHeight + height / 2;
+		totalHeight += height;
+		return center;
+	});
+	const x = (i: number) => 18 + lanes[i]! * 16, y = (i: number) => centers[i]!;
 	return <dialog ref={dialog} className="branch-dialog" aria-labelledby="branch-title" onClose={close} onClick={e => { if (e.target === dialog.current) dialog.current?.close(); }}>
 		<header><h2 id="branch-title"><BranchIcon/> Branches <small>{rows.length}</small></h2><button autoFocus aria-label="Close branch graph" onClick={() => dialog.current?.close()}>×</button></header>
 		{selected ? <section className="branch-confirm" aria-labelledby="delete-branch-title">
@@ -52,17 +59,18 @@ export function BranchGraph({ id, close }: { id: string; close: () => void }) {
 			<div><button ref={cancel} onClick={() => select(undefined)} disabled={busy}>Cancel</button>
 				<button className="branch-delete" disabled={busy} onClick={() => void confirm(selected)}>{busy ? "Deleting…" : "Delete branch"}</button></div>
 		</section> : <div className="branch-scroll"><div className="branch-tree">
-			<svg aria-hidden="true" width={w} height={rows.length * 58}>
+			<svg aria-hidden="true" width={w} height={totalHeight}>
 				{rows.map((n, i) => { const p = n.parent ? index.get(n.parent) : undefined; if (p === undefined) return null;
 					return <path key={n.id} d={`M ${x(p)} ${y(p)} C ${x(p)} ${y(p)+26}, ${x(i)} ${y(p)+18}, ${x(i)} ${y(p)+42} V ${y(i)}`} fill="none" stroke={palette[lanes[i]! % palette.length]} strokeWidth="2"/>; })}
 				{rows.map((n,i) => <circle key={n.id} cx={x(i)} cy={y(i)} r={n.id === id ? 6 : 4} fill="#101013" stroke={palette[lanes[i]! % palette.length]} strokeWidth="2"/>)}
 			</svg>
-			<ol>{rows.map(n => {
+			<ol>{rows.map((n, i) => {
 				const url = branchUrl(n);
-				return <li key={n.id}><div>{url && !n.deletion ? <a href={url} target="_blank" rel="noopener noreferrer">{n.name}</a> : <strong title="Reopen this sandbox from its original link to enable navigation">{n.name}</strong>}{n.id === id && <em>Current</em>}
+				return <li key={n.id} style={{ height: heights[i] }}><div>{url && !n.deletion ? <a href={url} target="_blank" rel="noopener noreferrer">{n.name}</a> : <strong title="Reopen this sandbox from its original link to enable navigation">{n.name}</strong>}{n.id === id && <em>Current</em>}
 				{n.parent && url && <button className="branch-remove" type="button" aria-label={"Delete " + n.name} title={"Delete " + n.name} onClick={() => { setError(""); select(n); }}>
 					<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
 				</button>}</div>
+				{n.description && <span className="branch-note" title={n.description}>{n.description}</span>}
 				{n.created ? <time dateTime={new Date(n.created).toISOString()}>{new Date(n.created).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time> : <span>Creation date unavailable</span>}
 				{n.parent && <span className="branch-sr">Branched from {rows[index.get(n.parent)!]?.name}</span>}
 			</li>;

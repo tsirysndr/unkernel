@@ -4,6 +4,7 @@ export interface BranchNode {
 	id: string;
 	name: string;
 	parent?: string;
+	description?: string;
 	link?: string;
 	search?: string;
 	created: number | null;
