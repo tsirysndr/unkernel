@@ -22,6 +22,19 @@ import { IdbStore, openDataDisk } from "./disk.ts";
 import { decodeKwsparse } from "../core/kwsparse.ts";
 import { browserDiskFetch } from "./range-cache.ts";
 
+// Some BSD disk drivers acknowledge sync without sending a host flush.
+class WriteThroughDisk extends CowDisk {
+	override async write(off: number, views: Uint8Array[]) {
+		await super.write(off, views);
+		await this.flush();
+	}
+
+	override async writeZeroes(off: number, len: number) {
+		await super.writeZeroes(off, len);
+		await this.flush();
+	}
+}
+
 export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 	disks: {
 		async http(spec: HttpDiskSpec, ctx: DeviceContext) {
@@ -30,12 +43,24 @@ export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
 			const base = await HttpBase.open(spec.url, opts);
 			const store = spec.persist && typeof indexedDB !== "undefined" ? new IdbStore(spec.persist, { log: ctx.log }) : null;
-			const disk = await new CowDisk(base, { store, log: ctx.log, onError: (e) => ctx.onDiskError(ctx.index, e) }).open({ onMismatch: spec.onMismatch ?? "clear" });
+			if (spec.writeThrough && !store) throw new Error("Persistent disk storage is unavailable");
+			const Disk = spec.writeThrough ? WriteThroughDisk : CowDisk;
+			const options = { onMismatch: spec.onMismatch ?? "clear" };
+			const disk = await new Disk(base, { store, log: ctx.log, onError: (e) => ctx.onDiskError(ctx.index, e) }).open(options);
 			if (spec.overlay) {
 				const image = decodeKwsparse(await spec.overlay.arrayBuffer());
 				if (disk.stored.size || image.size !== disk.size || image.blockSize !== 4096) throw new Error("incompatible branch overlay");
-				for (const [i, block] of image.indices.entries()) await disk.write(block * image.blockSize, [image.block(i)]);
-				await disk.flush();
+				if (store) {
+					// IndexedDB clones the backing buffer of a typed-array view.
+					// Store each block on its own buffer, never the whole image per row.
+					const records = function* (): Iterable<[number, Uint8Array]> {
+						for (const [i, key] of image.indices.entries()) yield [key, image.block(i).slice()];
+					};
+					await store.seed(records(), base.identity);
+					await disk.open(options);
+				} else {
+					for (const [i, block] of image.indices.entries()) await disk.write(block * image.blockSize, [image.block(i)]);
+				}
 			}
 			return disk;
 		},

@@ -88,7 +88,7 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				initrd: null,
 				cmdline: guest.cmdline,
 				memoryMiB: guest.memoryMiB,
-				disks: [{ kind: "http", url: disk, persist, onMismatch: "refuse", overlay: branch?.disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
+				disks: [{ kind: "http", url: disk, persist, writeThrough: true, onMismatch: "refuse", overlay: branch?.disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
 				vsock: true,
 				net: { kind: "net", backend: { kind: "wisp", servers }, ...(tailscale && { tailscale: { ...tailscale, guestAddress: false } }) },
 				onTailscale: onTryTailscaleEvent,
