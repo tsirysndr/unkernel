@@ -15,6 +15,7 @@ const ISOLATION = { "cross-origin-opener-policy": "same-origin", "cross-origin-e
 
 export default defineConfig({
 	base: "/try/",
+	resolve: { dedupe: ["react", "react-dom"] },
 	// The SDK is imported from source outside this directory.
 	server: { port: 8081, headers: ISOLATION, fs: { allow: [path.resolve(import.meta.dirname, "../..")] } },
 	preview: { headers: ISOLATION },

@@ -11,14 +11,18 @@
 // in place) it runs the default user's login shell on a pty below the boot
 // log (vm.spawn(), as the gateway's /terminals), spawned again whenever it
 // exits, until the kernel stops.
+import { BranchIcon, BranchGraph } from "./BranchGraph.tsx";
+import { newBranch, takeTerminal } from "./branch.ts";
 import { ImageCache } from "./ImageCache.tsx";
 import type { CacheImage } from "../../../js/web/image-cache.ts";
 import { WTerm } from "@wterm/dom";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KernelHandle, Pty } from "../../../js/core/index.ts";
 import { bannerOnPty, type TryConfig } from "./config.ts";
 import { copy, onTryBootOutput, termSize, try$, tryGuestReady, useTry, type TryPhase } from "./index.ts";
 import { ctrlCInterrupts, setTermFont, TERM_OPTIONS, termPixels } from "./term.ts";
+
+const TryMonitor = lazy(() => import("./TryMonitor.tsx"));
 
 const DIM = "\x1b[90m", RED = "\x1b[31m", OFF = "\x1b[0m";
 const FONT_PX = 16;
@@ -39,6 +43,8 @@ function revealPrompt(el: HTMLElement): void {
 }
 
 /** The terminal: the boot's console, then the shell, spawned again when it exits. */
+let currentPty: string | undefined;
+
 function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 	setTermFont(el, FONT_PX);
 	let shell: Pty | null = null, gone = false, booting = true;
@@ -118,7 +124,8 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 		while (!gone && !exited) {
 			try {
 				const px = termPixels(el, term);
-				shell = await vm.spawn(undefined, [], { env: bannerOnPty(cfg.distro) ? {} : { _kw_neofetch: "1" }, cols: term.cols, rows: term.rows, xpixel: px.x, ypixel: px.y, timeout: SPAWN_TIMEOUT_MS });
+				const resumed = takeTerminal();
+				shell = resumed ? await vm.attach(resumed, { cols: term.cols, rows: term.rows }) : await vm.spawn(undefined, [], { detachable: true, env: bannerOnPty(cfg.distro) ? {} : { _kw_neofetch: "1" }, cols: term.cols, rows: term.rows, xpixel: px.x, ypixel: px.y, timeout: SPAWN_TIMEOUT_MS });
 			} catch (e) {
 				if (gone || exited) break;
 				write(`\r\n${RED}[host] the shell could not start: ${(e as Error)?.message ?? e}${OFF}\r\n`);
@@ -128,7 +135,9 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 			if (gone) { void shell.close().catch(() => {}); break; }
 			el.scrollTop = el.scrollHeight;
 			if (!cfg.coarse) term.focus();
+			currentPty = shell.sessionId;
 			await pump(shell);
+			currentPty = undefined;
 			await shell.ended.catch(() => {});
 			shell = null;
 			if (gone || exited) break;
@@ -149,10 +158,23 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 const DOT: Record<TryPhase, string> = { off: "#555", registering: "#f5a524", connecting: "#f5a524", online: "#45d483", offline: "#ff6166", failed: "#ff6166", expired: "#ff6166" };
 const WORD: Record<TryPhase, string> = { off: "off", registering: "registering", connecting: "connecting", online: "online", offline: "offline", failed: "failed", expired: "expired" };
 
-export function TryBar({ bsd, diskImage, herdrReady = true, cfg }: { bsd?: string; diskImage?: CacheImage; herdrReady?: boolean; cfg: TryConfig }) {
+export function TryBar({ bsd, bsdImage, diskImage, herdrReady = true, cfg }: { bsd?: string; bsdImage?: string; diskImage?: CacheImage; herdrReady?: boolean; cfg: TryConfig }) {
 	const distro = cfg.distro;
 	const cacheImage = bsd ? diskImage : distro?.segmented ? { url: new URL(distro.url, location.href).href, size: distro.size } : undefined;
 	const v = useTry((s) => s);
+	const [monitorOpen, setMonitorOpen] = useState(false);
+	const [graphOpen, setGraphOpen] = useState(false);
+	const [branchBusy, setBranchBusy] = useState(false);
+	const [branchError, setBranchError] = useState("");
+	const branchImage = bsd ? bsdImage : distro.url;
+	async function branch() {
+		if (!v.vm || !branchImage || branchBusy) return;
+		setBranchBusy(true);
+		setBranchError("");
+		try { await newBranch(v.vm, bsd ?? "linux", branchImage, currentPty); }
+		catch (e) { setBranchError(e instanceof Error ? e.message : String(e)); }
+		finally { setBranchBusy(false); }
+	}
 	// Which button copied last, and what it says for 1.5 s.
 	const [copied, setCopied] = useState<{ id: string; word: "Copied" | "Copy failed" } | null>(null);
 	useEffect(() => {
@@ -185,6 +207,13 @@ export function TryBar({ bsd, diskImage, herdrReady = true, cfg }: { bsd?: strin
 						{copyButton("try-copy", "Copy SSH", v.ssh, `Copy the ssh command: ${v.ssh}`)}
 						{bsd !== "netbsd" && bsd !== "openbsd" && copyButton("try-copy-rex", "Copy Rex", `ssh://${target}`, `Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`)}
 						{!herdrReady ? <button type="button" disabled title="Waiting for the guest login service">Copy Herdr</button> : copyButton("try-copy-herdr", "Copy Herdr", target, `Copy the Herdr host ${target} (Herdr: Add host over SSH)`)}
+						<button type="button" className="branch-action" disabled={!v.vm || !branchImage || branchBusy} aria-busy={branchBusy} title={bsd ? "Boot a new sandbox from this filesystem" : "Resume a copy of this running sandbox"} onClick={() => void branch()}><BranchIcon/> New branch</button>
+						<button type="button" className="branch-action" aria-haspopup="dialog" onClick={() => setGraphOpen(true)}><BranchIcon/> Branches</button>
+						<button type="button" className="branch-action" aria-label="Monitor sandbox" title="Monitor sandbox" aria-haspopup="dialog" disabled={!v.vm} onClick={() => setMonitorOpen(true)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></button>
+						{monitorOpen && v.vm && <Suspense fallback={<span role="status">Opening monitor…</span>}><TryMonitor vm={v.vm} name={v.name} id={v.instance} bsd={bsd} close={() => setMonitorOpen(false)}/></Suspense>}
+						{graphOpen && <BranchGraph id={v.instance} close={() => setGraphOpen(false)}/>}
+						{branchBusy && <span role="status">Copying sandbox…</span>}
+						{branchError && <span role="alert" className="err">{branchError}</span>}
 						{!bsd && v.link && copyButton("try-copy-link", "Link", location.href, "Copy this sandbox's link: open it later in this browser to get the same ssh name and your files back")}
 					</>}
 				</span>

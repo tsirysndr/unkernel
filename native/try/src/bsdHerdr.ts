@@ -5,7 +5,7 @@ import { spawnLoginPty } from "../../../js/core/tty.ts";
 import bridge from "../../crates/ssh/src/herdr/bridge.pl?raw";
 import type { TunnelSocket } from "./tunnel.ts";
 
-async function prepare(vm: KernelHandle, op: string, session: string | null, lifetime: AbortSignal) {
+async function login(vm: KernelHandle, lifetime: AbortSignal) {
 	const signal = AbortSignal.any([lifetime, AbortSignal.timeout(180000)]);
 	const pty = await spawnLoginPty(vm.vsock!, { cols: 240, rows: 30, timeout: 180000, signal });
 	const close = () => { void pty.close().catch(() => {}); };
@@ -46,6 +46,40 @@ async function prepare(vm: KernelHandle, op: string, session: string | null, lif
 			await pty.write("unkernel\r");
 			await prompt();
 		}
+		return { pty, until, close, signal, buffer: { get bytes() { return pending; }, set bytes(v) { pending = v; } }, read };
+	} catch (error) { close(); throw error; }
+}
+
+export async function syncBsd(vm: KernelHandle) {
+	const { pty, until, close } = await login(vm, AbortSignal.timeout(120000));
+	try {
+		await pty.write("sync && printf '\\036SYNCED\\037'\r");
+		await until(/\x1eSYNCED\x1f/);
+	} finally { close(); }
+}
+
+/** A dedicated sampler PTY; closing the modal aborts any pending read. */
+export async function bsdSampler(vm: KernelHandle, lifetime: AbortSignal, script: string) {
+	const { pty, until, close, signal } = await login(vm, lifetime);
+	try {
+		await pty.write("stty -echo; printf '\\036MONSHELL\\037'; exec /bin/sh\r");
+		await until(/\x1eMONSHELL\x1f/);
+		await pty.write("exec /bin/sh -c '" + script.replaceAll("'", "'\\''").replaceAll("\n", "\r") + "'\r");
+		await until(/UKMON_READY\r*\n/);
+		signal.removeEventListener("abort", close);
+		lifetime.addEventListener("abort", close, { once: true });
+		lifetime.throwIfAborted();
+		return async () => {
+			await pty.write("sample\r");
+			const result = await until(/UKMON_BEGIN\r*\n[\s\S]*?UKMON_END\r*\n/);
+			return result.trim().split(/\r*\n/).slice(1, -1);
+		};
+	} catch (error) { close(); throw error; }
+}
+
+async function prepare(vm: KernelHandle, op: string, session: string | null, lifetime: AbortSignal) {
+	const { pty, until, close, signal, buffer, read } = await login(vm, lifetime);
+	try {
 		// op and session have been validated by the route before reaching the shell.
 		await pty.write(`exec /bin/sh -c 'stty raw -echo || exit 1; printf "\\036HC_BOOT\\037"; exec perl - ${op} ${session ?? ""}'\r`);
 		await until(/\x1eHC_BOOT\x1f/);
@@ -55,19 +89,19 @@ async function prepare(vm: KernelHandle, op: string, session: string | null, lif
 		lifetime.addEventListener("abort", close, { once: true });
 		return { pty, close, async output(sock: TunnelSocket) {
 			for (;;) {
-				while (pending.length < 5) await read();
-				const header = new DataView(pending.buffer, pending.byteOffset, pending.length);
-				const type = pending[0], n = header.getUint32(1);
+				while (buffer.bytes.length < 5) await read();
+				const header = new DataView(buffer.bytes.buffer, buffer.bytes.byteOffset, buffer.bytes.length);
+				const type = buffer.bytes[0], n = header.getUint32(1);
 				if (n > 16384 || type === undefined || type > 2 || (type === 2 && n !== 4)) throw new Error("Invalid BSD Herdr frame");
-				while (pending.length < n + 5) await read();
+				while (buffer.bytes.length < n + 5) await read();
 				if (type === 2) {
-					sock.send("exit:" + new DataView(pending.buffer, pending.byteOffset + 5, 4).getUint32(0));
+					sock.send("exit:" + new DataView(buffer.bytes.buffer, buffer.bytes.byteOffset + 5, 4).getUint32(0));
 					return;
 				}
-				const frame = pending.slice(4, n + 5);
+				const frame = buffer.bytes.slice(4, n + 5);
 				frame[0] = type;
 				sock.send(frame);
-				pending = pending.subarray(n + 5);
+				buffer.bytes = buffer.bytes.subarray(n + 5);
 			}
 		} };
 	} catch (error) { close(); throw error; }

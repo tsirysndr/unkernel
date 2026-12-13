@@ -4,6 +4,10 @@
     "module": "preserve",
     "jsx": "react-jsx",
     "moduleResolution": "bundler",
+    "paths": {
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime.d.ts"]
+    },
     "lib": ["esnext", "dom", "dom.iterable"],
     "types": ["node", "vite/client"],
     "strict": true,
