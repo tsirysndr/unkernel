@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 ssh.tsiry-sandratraina.com {
+	@tryShares path /v1/try-shares /v1/try-shares/*
+	handle @tryShares {
+		reverse_proxy 127.0.0.1:17869
+	}
 	@workspace path_regexp workspace ^/([a-f0-9]{32}|share)$
 	handle @workspace {
 		root * /usr/local/share/unkernel-admin

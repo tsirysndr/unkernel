@@ -26,3 +26,10 @@
 @media (max-width: 700px) {
 	#try-bar:has(.image-cache-trigger) { overflow-x: auto; white-space: nowrap; }
 }
+.share-dialog { white-space: normal; overflow-wrap: anywhere; }
+.share-dialog h1, .share-dialog h2 { font-size: 1.1rem; }
+.share-dialog section { margin-top: 1rem; border-top: 1px solid #343438; }
+.share-dialog input[readonly] { width: 100%; box-sizing: border-box; margin-bottom: .5rem; }
+.share-dialog footer { margin-top: .7rem; }
+.shared-landing { min-height: 100dvh; display: grid; place-items: center; background: #090a0c; }
+.shared-landing .share-dialog { position: static; }

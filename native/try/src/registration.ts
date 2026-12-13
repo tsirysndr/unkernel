@@ -148,7 +148,7 @@ const delay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 });
 
 /** A browser profile proves network membership separately from a tab's SSH token. */
-export function browserNetwork(): Promise<string> {
+export function browserNetwork(slot = "membership"): Promise<string> {
 	// A read/write transaction serializes first use even across browser processes.
 	return new Promise((resolve, reject) => {
 		const open = indexedDB.open("kw.try.network", 1);
@@ -158,14 +158,14 @@ export function browserNetwork(): Promise<string> {
 			const db = open.result;
 			const tx = db.transaction("credentials", "readwrite");
 			const store = tx.objectStore("credentials");
-			const get = store.get("membership");
+			const get = store.get(slot);
 			let secret: string;
 			get.onsuccess = () => {
 				if (typeof get.result === "string" && HEX64.test(get.result)) {
 					secret = get.result;
 				} else {
 					secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
-					store.put(secret, "membership");
+					store.put(secret, slot);
 				}
 			};
 			tx.oncomplete = () => { db.close(); resolve(secret); };
@@ -185,7 +185,9 @@ const ENROLL_BACKOFF_MS = [1000, 2000, 3000, 5000, 8000];
  */
 export async function enroll(r: Registration, opts: { signal?: AbortSignal; deadline: number; onRetry?: (why: string, nextMs: number) => void }): Promise<Enrollment> {
 	const url = `${tryOrigin()}/v1/sandbox-enroll/${r.owner}/${r.instance}`;
-	const network = await browserNetwork();
+	const isolated = "kw.try.isolated." + r.link;
+	if (new URLSearchParams(location.search).has("shared-copy")) localStorage.setItem(isolated, "1");
+	const network = await browserNetwork(localStorage.getItem(isolated) ? isolated : "membership");
 	for (let attempt = 0; ; attempt++) {
 		let why: string;
 		try {

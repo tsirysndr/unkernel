@@ -18,14 +18,19 @@ import { readConfig } from "./config.ts";
 import { startTry } from "./index.ts";
 import { TryApp } from "./TryApp.tsx";
 
-const cfg = readConfig();
-const requested = new URLSearchParams(location.search).get("distro");
-const bsdName = requested === "freebsd" || requested === "openbsd" || requested === "netbsd" ? requested : null;
-const bsd = bsdName ? await import("./BsdTryApp.tsx") : undefined;
-const unavailable = bsdName ? null : cfg.distroWhy;
+import { SharedLanding } from "./Share.tsx";
+import { importShare } from "./branch.ts";
 // Rendered at once, so the terminal exists before the first host line.
 const root = createRoot(document.getElementById("root")!);
-function openSandbox() {
+function requestedBsd() {
+	const name = new URLSearchParams(location.search).get("distro");
+	return name === "freebsd" || name === "openbsd" || name === "netbsd" ? name : null;
+}
+async function openSandbox() {
+	const cfg = readConfig();
+	const bsdName = requestedBsd();
+	const bsd = bsdName ? await import("./BsdTryApp.tsx") : undefined;
+	const unavailable = bsdName ? null : cfg.distroWhy;
 	flushSync(() => root.render(unavailable
 		? <main id="try"><div id="try-bar" role="status">{unavailable}</div></main>
 		: bsd && bsdName ? <bsd.BsdTryApp name={bsdName} cfg={cfg} /> : <TryApp cfg={cfg} />));
@@ -48,7 +53,26 @@ function openSandbox() {
 const params = new URLSearchParams(location.search);
 const link = params.get("id");
 const removed = deletedBranch(link);
-if (removed) {
+const share = location.hash.match(/^#share=([a-f0-9]{64})$/)?.[1];
+if (share) {
+	root.render(<SharedLanding id={share} start={async (m,state) => {
+		const url = new URL(location.pathname,location.origin);
+		url.searchParams.set("distro",m.distro);
+		url.searchParams.set("shared-copy","1");
+		if (m.ram) {
+			url.searchParams.set("cpus",String(m.cpus));
+			url.searchParams.set("mem",String(m.mem));
+		}
+		if (m.system === "linux") {
+			const target = readConfig(url.search);
+			if (target.distroWhy || target.distro.url !== m.image) throw new Error("This snapshot's base image is unavailable.");
+			if (m.ram && target.cpus !== m.cpus) throw new Error("This browser cannot resume the snapshot's CPU configuration.");
+		}
+		importShare(state);
+		history.replaceState(null,"",url);
+		await openSandbox();
+	}}/>);
+} else if (removed) {
 	const done = () => root.render(<main id="try"><div id="try-bar" role="status">Branch {removed.name} deleted.</div></main>);
 	const clean = () => {
 		root.render(<main id="try"><div id="try-bar" role="status">Deleting {removed.name}…</div></main>);
@@ -61,6 +85,6 @@ if (removed) {
 		if (event.key?.startsWith("kw.try.lineage.") && deletedBranch(new URLSearchParams(location.search).get("id"))) location.reload();
 	});
 	if (location.hash === "#view" && link && LINK_RE.test(link) && typeof BroadcastChannel !== "undefined") {
-		root.render(<BranchView link={link} cfg={cfg} bsd={bsdName ?? undefined} boot={openSandbox}/>);
+		root.render(<BranchView link={link} cfg={readConfig()} bsd={requestedBsd() ?? undefined} boot={openSandbox}/>);
 	} else openSandbox();
 }

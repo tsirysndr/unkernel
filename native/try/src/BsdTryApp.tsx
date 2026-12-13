@@ -77,7 +77,9 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				return url.href;
 			});
 			const branch = await receiveBranch(name, disk);
-			const persist = await tryDataDiskName() + "-" + name;
+			const diskName = await tryDataDiskName();
+			if (branch && !diskName) throw new Error("A new persistent disk is required to restore this copy");
+			const persist = diskName + "-" + name;
 			mirror.register(try$.get().link);
 			const tailscale = await tryTailscaleSpec();
 			vm = await createKernelOn(webPlatform(new URL(kernel)), {

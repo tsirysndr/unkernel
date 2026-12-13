@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tsiry Sandratraina
+{
+  "name": "unkernel-try-share-storage",
+  "main": "storage.js",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "r2_buckets": [{ "binding": "SNAPSHOTS", "bucket_name": "unkernel-try-shares" }]
+}
