@@ -11,10 +11,11 @@ export interface ToolbarState {
 	image?: string;
 	diskImage?: CacheImage;
 	herdrReady: boolean;
+	publicSnapshots?: boolean;
 }
 
 export interface ToolbarActions {
-	capture(): Promise<Branch>;
+	capture(programs?: boolean, publishing?: boolean): Promise<Branch>;
 	subscribe: Subscribe;
 }
 
@@ -34,7 +35,7 @@ export function serveToolbar(link: string, state: () => ToolbarState, actions: T
 		};
 		if (data.type === "capture") {
 			const result = new BroadcastChannel(address(link) + "." + id);
-			try { result.postMessage({ state: await actions.capture() }); }
+			try { result.postMessage({ state: await actions.capture(data.programs, data.publishing) }); }
 			catch (error) { result.postMessage({ error: String(error) }); }
 			finally { result.close(); }
 		} else if (data.type === "monitor" && !monitors.has(id)) {
@@ -58,7 +59,7 @@ export function connectToolbar(link: string, update: (state: ToolbarState) => vo
 	channel.onmessage = ({ data }) => { if (data.type === "state") update(data.state); };
 	channel.postMessage({ type: "hello" });
 	const actions: ToolbarActions = {
-		capture: () => new Promise((resolve, reject) => {
+		capture: (programs, publishing) => new Promise((resolve, reject) => {
 			const id = crypto.randomUUID();
 			const result = new BroadcastChannel(address(link) + "." + id);
 			function cleanup() {
@@ -77,7 +78,7 @@ export function connectToolbar(link: string, update: (state: ToolbarState) => vo
 				if (data.error) reject(new Error(data.error));
 				else resolve(data.state);
 			};
-			channel.postMessage({ type: "capture", id });
+			channel.postMessage({ type: "capture", id, programs, publishing });
 		}),
 		subscribe(update, fail) {
 			const id = crypto.randomUUID();

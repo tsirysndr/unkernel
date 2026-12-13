@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 // The page: a slim bar on top (#try-bar: the image's name, the ssh command
-// with Copy, Rex, Herdr and Link buttons, the tunnel's state as a coloured
+// with Copy, Rex, Herdr and Share buttons, the tunnel's state as a coloured
 // dot, the tailnet address once joined, and a JIT badge) and one wterm terminal filling the rest
 // (#try-term; the terminal wiring of the desktop's terminals, term.ts).
 // While the kernel boots the terminal shows the host's lines and the
@@ -13,6 +13,7 @@
 import { publishConsole } from "./branch-console.ts";
 import { BranchIcon, BranchGraph } from "./BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "./branch-toolbar.ts";
+import { ShareButton } from "./Share.tsx";
 import { capture, newBranch, takeTerminal } from "./branch.ts";
 import { ImageCache } from "./ImageCache.tsx";
 import type { CacheImage } from "../../../js/web/image-cache.ts";
@@ -173,9 +174,9 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady: localHerdrReady =
 	const herdrReady = remote?.state.herdrReady ?? localHerdrReady;
 	const branchImage = remote?.state.image ?? (bsd ? bsdImage : distro.url);
 	const actions = useMemo<ToolbarActions>(() => remote?.actions ?? ({
-		async capture() {
+		async capture(programs, publishing) {
 			if (!vm || !branchImage) throw new Error("Sandbox is not ready");
-			return capture(vm, bsd ?? "linux", branchImage, currentPty);
+			return capture(vm, bsd ?? "linux", branchImage, currentPty, programs, publishing);
 		},
 		subscribe(update, fail) {
 			let stopped = false, cleanup: (() => void) | undefined;
@@ -190,7 +191,7 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady: localHerdrReady =
 	const server = useRef<ReturnType<typeof serveToolbar> | undefined>(undefined);
 	const state = useMemo<ToolbarState>(() => {
 		const { vm: _vm, ...view } = local;
-		return { view, cpus, image: branchImage, diskImage, herdrReady };
+		return { view, cpus, image: branchImage, diskImage, herdrReady, publicSnapshots: true };
 	}, [local, cpus, branchImage, diskImage, herdrReady]);
 	const latest = useRef(state);
 	useLayoutEffect(() => { latest.current = state; server.current?.publish(); }, [state]);
@@ -269,7 +270,7 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady: localHerdrReady =
 						{graphOpen && <BranchGraph id={v.instance} close={() => setGraphOpen(false)}/>}
 						{branchBusy && <span role="status">Copying sandbox…</span>}
 						{branchError && <span role="alert" className="err">{branchError}</span>}
-						{!bsd && v.link && copyButton("try-copy-link", "Link", location.href, "Copy this sandbox's link: open it later in this browser to get the same ssh name and your files back")}
+						{v.link && <ShareButton publisher={v.link} distro={bsd ?? distro.name} linux={!bsd} capture={actions.capture} ready={!legacy && (!remote || !!remote.state.publicSnapshots) && cpus != null && !!branchImage} />}
 					</>}
 				</span>
 			) : v.stillOpen ? (

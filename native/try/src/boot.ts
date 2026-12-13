@@ -12,7 +12,7 @@
 // the page's thread (IndexedDB; the disks opened here, as web/src/data.ts
 // attachDataDisk() does). The console goes to the terminal (index.ts
 // writeTryBootOutput()); attachTry() hands the kernel to the tab worker.
-import { branching, branchStarted, receiveBranch, rememberTerminal, seedBranchDisk } from "./branch.ts";
+import { importingShare, branching, branchStarted, receiveBranch, rememberTerminal, seedBranchDisk } from "./branch.ts";
 import { BootError, decodeSnapshot, bundledBoot, loadKernelModule, type BlockDevice, type BootProgress, type CreateKernelOptions, type DiskSpec, type KernelHandle, type NetSpec } from "../../../js/core/index.ts";
 import { createKernelOn } from "../../../js/core/instance.ts";
 import { openDataDisk, openDistroDisk } from "../../../js/web/disk.ts";
@@ -88,11 +88,11 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 	host(`Compiled the kernel (Linux ${cfg.linux || "?"}); ${cfg.memMiB} MiB of memory (${cfg.memWhy}), ${cfg.jit ? "JIT on" : "JIT off (?jit=0)"}, ${cfg.cpus} requested vCPU${cfg.cpus === 1 ? "" : "s"}`, "ok");
 	const bundle = bundledBoot(module);
 	// The sandbox's own disk, named by its link (the gateway's registration), never a shared one.
-	const name = branching || location.hash === "#view" ? await tryDataDiskName() : await Promise.race([tryDataDiskName(), new Promise<null>((r) => setTimeout(() => r(null), LINK_WAIT_MS))]);
+	const name = importingShare || branching || location.hash === "#view" ? await tryDataDiskName() : await Promise.race([tryDataDiskName(), new Promise<null>((r) => setTimeout(() => r(null), LINK_WAIT_MS))]);
 	const branch = await receiveBranch("linux", cfg.distro.url);
-	const restored = branch?.ram ? decodeSnapshot(new Uint8Array(await branch.ram.arrayBuffer())) : undefined;
+	const restored = branch?.ram ? decodeSnapshot(new Uint8Array(await branch.ram.arrayBuffer()), importingShare ? cfg.memMiB * 1048576 : undefined) : undefined;
 	if (branch) {
-		if (!restored || !name || restored.disks.length !== 2) throw new Error("Incomplete Linux checkpoint");
+		if ((!restored && !importingShare) || !name || (restored && restored.disks.length !== 2)) throw new Error("Incomplete Linux checkpoint");
 		await seedBranchDisk(name, branch.disk, cfg.worker, restored);
 		rememberTerminal(branch.terminal);
 	}
@@ -116,12 +116,12 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 	let vm: KernelHandle;
 	if (cfg.worker) {
 		// The worker builds the disks and the network from specs; the data disk in OPFS (several times faster than IndexedDB).
-		const disks: DiskSpec[] = name ? [{ kind: "data", template: "bundled", mode: "persistent", backend: "opfs", name, size: cfg.dataSizeGiB * 1073741824, optional: location.hash !== "#view" }] : [];
+		const disks: DiskSpec[] = name ? [{ kind: "data", template: "bundled", mode: "persistent", backend: "opfs", name, size: cfg.dataSizeGiB * 1073741824, requirePersistent: !!branch, optional: !branch && location.hash !== "#view" }] : [];
 		try {
 			vm = await createKernelOn(platform, { ...common, worker: true, kernelFetch: { cache: "default" }, disks,
 				distro: { kind: "http", url: new URL(cfg.distro.url, location.href).href, ...distroFetch(cfg) }, net });
 		} catch (e) {
-			if (restored || !(e instanceof BootError && e.stage === "support")) throw e;
+			if (branch || !(e instanceof BootError && e.stage === "support")) throw e;
 			host(`the kernel worker could not start (${e.message}); booting on the page's thread`);
 			const up = cfg.cpus > 1 ? await loadKernel(cfg.kernelUrl) : module;
 			const upBundle = bundledBoot(up);
@@ -143,7 +143,7 @@ async function bootInline(cfg: TryConfig, platform: ReturnType<typeof webPlatfor
 		try {
 			disks.push(await openDataDisk({ template, name, size, log, onError: (e) => host(`data disk: ${(e as Error)?.message ?? e}`, "err") }));
 		} catch (e) {
-			if (location.hash === "#view") throw e;
+			if (importingShare || location.hash === "#view") throw e;
 			// A saved disk of another format, or IndexedDB refusing (private browsing): a copy of the template, in memory (web/src/data.ts).
 			host(`data disk: not kept (${(e as Error).name}: ${(e as Error).message}); this tab's /data is a fresh disk in memory`, "err");
 			disks.push(await openDataDisk({ template, name, size, mode: "snapshot", snapshotLimit: 0, log }));

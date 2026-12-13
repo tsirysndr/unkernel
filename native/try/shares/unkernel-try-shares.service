@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[Unit]
+Description=Unkernel browser sandbox snapshots
+After=network.target
+[Service]
+User=unkernel-gw
+ExecStart=/usr/bin/python3 /usr/local/lib/unkernel-try-shares/server.py
+EnvironmentFile=/etc/unkernel-try-shares.env
+Environment=SHARE_DB=/var/lib/unkernel-try-shares/shares.sqlite3
+Environment=GATEWAY_DB=/var/lib/unkernel-gateway/gateway.sqlite3
+Environment=PUBLIC_ORIGIN=https://ssh.tsiry-sandratraina.com
+StateDirectory=unkernel-try-shares
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

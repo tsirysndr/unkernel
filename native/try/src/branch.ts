@@ -9,14 +9,17 @@ import { WorkerKernel } from "../../../js/core/worker-host.ts";
 
 let parentId: string | undefined;
 let branchDescription: string | undefined;
-export type Branch = { system: string; image: string; disk: Blob; ram?: Blob; terminal?: string };
+export type Branch = { system: string; image: string; disk: Blob; ram?: Blob; terminal?: string; cpus?: number; mem?: number };
+let incoming: Branch | undefined;
+export let importingShare = false;
+export function importShare(state: Branch) { incoming = state; importingShare = true; }
 const ticket = location.hash.match(/^#branch=([a-f0-9-]{36})$/)?.[1];
 export const branching = !!ticket;
 let resumedTerminal: string | undefined;
 export function takeTerminal() { const id = resumedTerminal; resumedTerminal = undefined; return id; }
 export function rememberTerminal(id?: string) { resumedTerminal = id; }
 
-export async function capture(vm: KernelHandle, system: string, image: string, terminal?: string): Promise<Branch> {
+export async function capture(vm: KernelHandle, system: string, image: string, terminal?: string, programs = true, publishing = false): Promise<Branch> {
 	const worker = vm instanceof WorkerKernel ? vm : undefined;
 	const local = vm instanceof KernelInstance ? vm.kernel.block.disks[vm.distro ? 1 : 0] : undefined;
 	if (system !== "linux") {
@@ -26,6 +29,7 @@ export async function capture(vm: KernelHandle, system: string, image: string, t
 		if (!disk) throw new Error("This disk cannot be branched");
 		return { system, image, disk };
 	}
+	if (!programs && !await vm.sync({ timeout: 30000 })) throw new Error("The guest did not finish flushing its disk. Retry sharing.");
 	let disk: Blob | undefined;
 	const saved = await vm.snapshot({ commitTimeoutMs: 120000, async commit(snapshot, signal) {
 		if (snapshot.disks.length !== 2) throw new Error("Branching requires an attached Linux data disk");
@@ -35,7 +39,9 @@ export async function capture(vm: KernelHandle, system: string, image: string, t
 		disk = new Blob(copy.parts);
 	}, hold: () => "continue" });
 	if (!disk) throw new Error("Branch disk capture failed");
-	return { system, image, disk, ram: new Blob([encodeSnapshot(saved) as Uint8Array<ArrayBuffer>]), terminal };
+	if (!programs) return { system, image, disk };
+	if (publishing) saved.disks[1] = { name: "copy", identity: "copy", gen: 0 };
+	return { system, image, disk, cpus: saved.cpus ?? 1, mem: Math.ceil(saved.memory.byteLength / 1048576), ram: new Blob([encodeSnapshot(saved) as Uint8Array<ArrayBuffer>]), terminal };
 }
 
 /** Only the freshly opened same-origin window can receive this checkpoint. */
@@ -75,6 +81,11 @@ export async function newBranch(parent: string, checkpoint: () => Promise<Branch
 }
 
 export function receiveBranch(system: string, image: string): Promise<Branch | undefined> {
+	if (incoming) {
+		const state = incoming; incoming = undefined;
+		if (state.system !== system || state.image !== image) return Promise.reject(new Error("The shared snapshot needs a different base image"));
+		return Promise.resolve(state);
+	}
 	if (!ticket) return Promise.resolve(undefined);
 	const parent = window.opener as Window | null;
 	if (!parent) return Promise.reject(new Error("Reopen New branch from the source sandbox"));
@@ -107,7 +118,7 @@ export function branchStarted() {
 	}
 }
 
-export async function seedBranchDisk(name: string, disk: Blob, opfs: boolean, saved: KernelSnapshot) {
+export async function seedBranchDisk(name: string, disk: Blob, opfs: boolean, saved?: KernelSnapshot) {
 	const worker = new Worker(new URL("./branch-disk.worker.ts", import.meta.url), { type: "module" });
 	try {
 		const result = await new Promise<KernelSnapshot["disks"][number]>((resolve, reject) => {
@@ -117,6 +128,6 @@ export async function seedBranchDisk(name: string, disk: Blob, opfs: boolean, sa
 		});
 		// Only the writable disk changes identity: its complete contents were
 		// exported while the RAM checkpoint held the parent at the same instant.
-		saved.disks[1] = result;
+		if (saved) saved.disks[1] = result;
 	} finally { worker.terminate(); }
 }

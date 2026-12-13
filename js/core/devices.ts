@@ -98,6 +98,8 @@ export interface HttpDiskSpec extends SpecCommon {
 
 /** The persistent data disk (browsers: IndexedDB or OPFS; see js/web/disk.ts openDataDisk()). */
 export interface DataDiskSpec extends SpecCommon {
+	/** Fail the boot if the persistent disk cannot open (restoring a named copy). */
+	requirePersistent?: boolean;
 	kind: "data";
 	/** A kwsparse image (gzipped or not), or "bundled": the kernel module's unkernel.datadisk section. */
 	template: Uint8Array | "bundled";
