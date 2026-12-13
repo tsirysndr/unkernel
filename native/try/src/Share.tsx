@@ -12,6 +12,7 @@ type Meta = {
 	image: string;
 	disk: number;
 	ram: number;
+	gzipBytes?: number;
 	terminal?: string;
 	cpus: number;
 	mem: number;
@@ -85,6 +86,7 @@ export function ShareButton({
 	const [busy, setBusy] = useState(false),
 		[total, setTotal] = useState(0),
 		[done, setDone] = useState(0);
+	const [preparing, setPreparing] = useState("Preparing snapshot…");
 	const [links, setLinks] = useState<Link[]>([]),
 		[error, fail] = useState(""),
 		[copied, setCopied] = useState("");
@@ -118,13 +120,18 @@ export function ShareButton({
 		fail("");
 		setDone(0);
 		setTotal(0);
+		setPreparing("Preparing snapshot…");
 		setBusy(true);
 		let pending: Link | undefined;
 		try {
 			const state = await capture(programs, true);
 			if (!programs && state.ram) throw new Error("Reopen the hosting tab before sharing a files-only snapshot.");
 			ctrl.signal.throwIfAborted();
-			const payload = new Blob(state.ram ? [state.disk, state.ram] : [state.disk]);
+			const raw = new Blob(state.ram ? [state.disk, state.ram] : [state.disk]);
+			setPreparing("Compressing snapshot…");
+			const compressed = await new Response(raw.stream().pipeThrough(new CompressionStream("gzip"), { signal: ctrl.signal })).blob();
+			ctrl.signal.throwIfAborted();
+			const payload = compressed.size < raw.size ? compressed : raw;
 			const response = await request("", {
 				method: "POST",
 				headers: { ...owner(publisher), "Content-Type": "application/json" },
@@ -133,6 +140,7 @@ export function ShareButton({
 					system: state.system,
 					image: state.image,
 					disk: state.disk.size,
+					gzipBytes: payload === compressed ? compressed.size : undefined,
 					ram: state.ram?.size ?? 0,
 					terminal: state.terminal,
 					cpus: state.cpus ?? 1,
@@ -215,7 +223,7 @@ export function ShareButton({
 						(total ? (
 							<Transfer label="Uploading changes" done={done} total={total} />
 						) : (
-							<p role="status">Preparing snapshot…</p>
+							<p role="status">{preparing}</p>
 						))}
 					{error && <p role="alert">{error}</p>}
 					<footer>
@@ -267,7 +275,7 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
 		fail("");
 		progress(0);
 		try {
-			const length = m.disk + m.ram,
+			const length = m.gzipBytes ?? (m.disk + m.ram),
 				parts: Blob[] = [];
 			for (let offset = 0; offset < length; offset += PART) {
 				const response = await request("/parts/" + offset / PART, { headers: reader(id) });
@@ -276,7 +284,22 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
 				parts.push(part);
 				progress(offset + part.size);
 			}
-			const data = new Blob(parts);
+			let data = new Blob(parts);
+			if (m.gzipBytes !== undefined) {
+				const expected = m.disk + m.ram;
+				let expanded = 0;
+				const bounded = new TransformStream<Uint8Array, Uint8Array>({
+					transform(chunk, controller) {
+						expanded += chunk.byteLength;
+						if (expanded > expected) throw new Error("Snapshot exceeds its declared size");
+						controller.enqueue(chunk);
+					},
+					flush() {
+						if (expanded !== expected) throw new Error("Incomplete compressed snapshot");
+					},
+				});
+				data = await new Response(data.stream().pipeThrough(new DecompressionStream("gzip")).pipeThrough(bounded)).blob();
+			}
 			await start(m, {
 				system: m.system,
 				image: m.image,
@@ -296,7 +319,7 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
 				{m ? (
 					<>
 						<p>
-							{m.distro} · {size(m.disk + m.ram)} · {m.ram ? "Files and running programs" : "Files only"}
+							{m.distro} · {size(m.gzipBytes ?? (m.disk + m.ram))} download · {m.ram ? "Files and running programs" : "Files only"}
 						</p>
 						{m.ram > 0 && (
 							<p>
@@ -306,7 +329,7 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
 						<p>Link expires {new Date(m.expires * 1000).toLocaleString()}.</p>
 						<p>Start an independent copy in this browser. Only open snapshots from people you trust.</p>
 						{busy ? (
-							<Transfer label="Restoring changes" done={done} total={m.disk + m.ram} />
+							<Transfer label="Restoring changes" done={done} total={m.gzipBytes ?? (m.disk + m.ram)} />
 						) : (
 							<button onClick={restore}>Start my copy</button>
 						)}

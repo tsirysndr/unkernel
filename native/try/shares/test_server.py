@@ -105,3 +105,35 @@ class SnapshotAccess(unittest.IsolatedAsyncioTestCase):
             (await self.client.delete(BASE, headers=authorized)).status, 204
         )
         self.assertEqual((await self.client.get(part, headers=share)).status, 404)
+
+    async def test_compressed_transfer_uses_wire_size(self):
+        import gzip
+
+        payload = gzip.compress(b"disk" * 1024)
+        manifest = dict(
+            distro="alpine",
+            system="linux",
+            disk=4096,
+            ram=0,
+            image="test",
+            cpus=1,
+            mem=512,
+            days=1,
+            gzipBytes=len(payload),
+        )
+        owner = {"Authorization": "Bearer " + self.owner}
+        for invalid in (0, True, 4097):
+            response = await self.client.post(
+                BASE, json={**manifest, "gzipBytes": invalid}, headers=owner
+            )
+            self.assertEqual(response.status, 400)
+        response = await self.client.post(BASE, json=manifest, headers=owner)
+        self.assertEqual(response.status, 200)
+        share = {"X-Share-Id": (await response.json())["id"]}
+        response = await self.client.put(
+            BASE + "/parts/0", headers={**owner, **share}, data=payload
+        )
+        self.assertEqual(response.status, 204)
+        metadata = await (await self.client.get(BASE + "/read", headers=share)).json()
+        self.assertEqual(metadata["gzipBytes"], len(payload))
+        self.assertEqual(metadata["disk"], 4096)

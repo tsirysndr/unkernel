@@ -59,15 +59,18 @@ def create_app():
         try:
             m = await req.json()
             if not isinstance(m, dict) or not set(m) <= set(
-                "distro system image disk ram terminal days cpus mem".split()
+                "distro system image disk ram gzipBytes terminal days cpus mem".split()
             ):
                 raise ValueError()
             for k in ("disk", "ram", "days", "cpus", "mem"):
                 if type(m[k]) is not int:
                     raise ValueError()
-            size = m["disk"] + m["ram"]
+            raw_size = m["disk"] + m["ram"]
+            size = m.get("gzipBytes", raw_size)
             if not (
-                0 < m["disk"] <= size <= 2 << 30
+                0 < m["disk"] <= raw_size <= 2 << 30
+                and type(size) is int
+                and 0 < size <= raw_size
                 and m["days"] in (1, 7)
                 and 1 <= m["cpus"] <= 64
                 and 16 <= m["mem"] <= 8192
