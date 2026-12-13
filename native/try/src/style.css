@@ -94,3 +94,10 @@ body > .machine-monitor::backdrop { background: #0009; }
 
 .branch-tree li a { color: inherit; font-weight: 700; text-decoration: none; }
 .branch-tree li a:is(:hover, :focus-visible) { color: #00ffd7; text-decoration: underline; }
+
+.branch-tree li > div { display: flex; align-items: center; }
+#try-bar .branch-remove { margin-left: auto; display: inline-grid; place-items: center; padding: 4px; border-color: transparent; color: #aaa; }
+#try-bar .branch-remove:hover, #try-bar .branch-delete { color: #ff9494; }
+.branch-confirm { padding: 16px 18px; line-height: 1.5; }
+.branch-confirm h3 { margin: 0; }
+.branch-confirm > div { display: flex; justify-content: flex-end; gap: 8px; }

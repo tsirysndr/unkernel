@@ -7,6 +7,7 @@ export interface BranchNode {
 	link?: string;
 	search?: string;
 	created: number | null;
+	deletion?: "pending" | "done";
 }
 
 export function branchUrl(node: BranchNode): string | undefined {
@@ -25,6 +26,7 @@ export function recordBranch(node: BranchNode) {
 	const key = prefix + node.id;
 	try {
 		const existing = localStorage.getItem(key);
+		if (existing && JSON.parse(existing).deletion) return;
 		if (existing && !node.parent) node = { ...node, ...JSON.parse(existing), link: node.link, search: node.search };
 		localStorage.setItem(key, JSON.stringify(node));
 	} catch { /* A private tab can still show its current node. */ }
@@ -34,7 +36,7 @@ export function recordBranch(node: BranchNode) {
 
 /** Only relatives of this sandbox appear in its graph. The per-node keys let
  * simultaneous sibling tabs record both births without a shared-list race. */
-export function family(id: string): BranchNode[] {
+function readNodes() {
 	const all = new Map(nodes);
 	try {
 		for (const key of Object.keys(localStorage)) {
@@ -45,6 +47,38 @@ export function family(id: string): BranchNode[] {
 			} catch {}
 		}
 	} catch {}
+	return all;
+}
+
+export function deletedBranch(link: string | null) {
+	if (!link) return;
+	return [...readNodes().values()].find(node => node.link === link && node.deletion);
+}
+
+export function markDeletion(node: BranchNode, deletion: "pending" | "done") {
+	const stored = readNodes().get(node.id);
+	if (!stored?.parent || stored.link !== node.link || !branchUrl(stored)) throw new Error("Branch restore link unavailable");
+	if (stored.deletion === "done") return;
+	const next = { ...stored, deletion };
+	localStorage.setItem(prefix + node.id, JSON.stringify(next));
+	nodes.set(node.id, next);
+	window.dispatchEvent(new Event("try-lineage"));
+}
+
+export function family(id: string): BranchNode[] {
+	const all = readNodes();
+	// Keep deleted ancestry for branches that finish registering after deletion.
+	for (const [key, node] of all) {
+		if (node.deletion === "done") continue;
+		let parent = node.parent;
+		const visited = new Set<string>();
+		while (parent && all.get(parent)?.deletion === "done" && !visited.has(parent)) {
+			visited.add(parent);
+			parent = all.get(parent)?.parent;
+		}
+		if (parent !== node.parent) all.set(key, { ...node, parent });
+	}
+	for (const [key, node] of all) if (node.deletion === "done") all.delete(key);
 	let root = all.get(id);
 	if (!root) return [];
 	const ancestors = new Set<string>();
