@@ -13,6 +13,7 @@
 import { publishConsole } from "./branch-console.ts";
 import { BranchIcon, BranchGraph } from "./BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "./branch-toolbar.ts";
+import { ForwardPort } from "./ForwardPort.tsx";
 import { ShareButton } from "./Share.tsx";
 import { capture, newBranch, takeTerminal } from "./branch.ts";
 import { ImageCache } from "./ImageCache.tsx";
@@ -200,6 +201,8 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady: localHerdrReady =
 		server.current = serveToolbar(local.link, () => latest.current, actions);
 		return () => { server.current?.close(); server.current = undefined; };
 	}, [local.link, remote, actions]);
+	const [forwardOpen, setForwardOpen] = useState(false);
+	const supportsRex = bsd !== "netbsd" && bsd !== "openbsd";
 	const [monitorOpen, setMonitorOpen] = useState(false);
 	const [graphOpen, setGraphOpen] = useState(false);
 	const createDialog = useRef<HTMLDialogElement>(null);
@@ -245,8 +248,10 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady: localHerdrReady =
 						<button type="button" title={`${v.error ?? "The sandbox is gone"}. Reload the page to get a new name.`} onClick={() => location.reload()}>Reload</button>
 					) : <>
 						{copyButton("try-copy", "Copy SSH", v.ssh, `Copy the ssh command: ${v.ssh}`)}
-						{bsd !== "netbsd" && bsd !== "openbsd" && copyButton("try-copy-rex", "Copy Rex", `ssh://${target}`, `Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`)}
+						{supportsRex && copyButton("try-copy-rex", "Copy Rex", `ssh://${target}`, `Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`)}
 						{!herdrReady ? <button type="button" disabled title="Waiting for the guest login service">Copy Herdr</button> : copyButton("try-copy-herdr", "Copy Herdr", target, `Copy the Herdr host ${target} (Herdr: Add host over SSH)`)}
+						<button type="button" aria-haspopup="dialog" onClick={() => setForwardOpen(true)}>Forward port</button>
+						{forwardOpen && <ForwardPort target={target} rex={supportsRex} close={() => setForwardOpen(false)}/>}
 						<button type="button" className="branch-action" disabled={cpus == null || !branchImage || branchBusy} aria-busy={branchBusy} title={bsd ? "Boot a new sandbox from this filesystem" : "Resume a copy of this running sandbox"} aria-haspopup="dialog" onClick={() => setCreateOpen(true)}><BranchIcon add/> New branch</button>
 						<button type="button" className="branch-action" aria-haspopup="dialog" onClick={() => setGraphOpen(true)}><BranchIcon/> Branches</button>
 						<button type="button" className="branch-action" aria-label="Monitor sandbox" title="Monitor sandbox" aria-haspopup="dialog" disabled={cpus == null} onClick={() => setMonitorOpen(true)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></button>
