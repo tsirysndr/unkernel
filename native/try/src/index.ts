@@ -95,8 +95,10 @@ const BOOT_ENROLL_WAIT_MS = 15_000;
 const GRACE_MS = 60_000;
 /** Registering again waits these long, the last repeated. */
 const REGISTER_BACKOFF_MS = [2000, 5000, 10000, 20000, 30000];
-/** A sandbox still open elsewhere (409, e.g. the tab that was just reloaded): asked again this often, this long. */
-const STILL_OPEN_RETRY_MS = 5000, STILL_OPEN_MAX_MS = 90_000;
+// Allow the gateway to reap even a tab closed before its tunnel opened
+// (120-second pending ticket plus the 10-second reaper interval).
+const RESTORE_TIMEOUT_MS = 135_000;
+const RESTORE_BACKOFF_MS = [750, 2000, 5000, 10_000];
 /** The data disk of a sandbox: a store of its own, named by the link (js/web/disk.ts: kwdisk/<name>-v1, kwdisk:<name>-v1). */
 export const dataDiskNameFor = (link: string): string => `kwdata-try-${link.slice(0, 16)}`;
 const PRIVKEY = /^privkey:[0-9a-f]{64}$/i;
@@ -200,15 +202,14 @@ async function obtainRegistration(restore: string | null): Promise<Registration>
 			return r;
 		} catch (e) {
 			if (restore && e instanceof GatewayError && e.status === 409) {
-				// Open in another tab (or one that just closed: the gateway's grace): asked again for a while, then the bar's Reload.
-				const why = "That sandbox is still open in another tab (or is still closing)";
-				set({ phase: "failed", error: why, stillOpen: true });
-				if (Date.now() - since > STILL_OPEN_MAX_MS) {
-					log(`[try] ${why}: gave up after ${Math.round((Date.now() - since) / 1000)} s; Reload tries again`);
+				const remaining = RESTORE_TIMEOUT_MS - (Date.now() - since);
+				if (remaining <= 0) {
+					set({ phase: "failed", error: "Sandbox is still busy. Close any other tab using it, then retry.", stillOpen: true });
 					return new Promise<Registration>(() => {});
 				}
-				log(`[try] ${why}; asking again in ${STILL_OPEN_RETRY_MS / 1000} s`);
-				await delay(STILL_OPEN_RETRY_MS);
+				set({ phase: "registering", error: undefined, stillOpen: false });
+				const wait = RESTORE_BACKOFF_MS[Math.min(attempt, RESTORE_BACKOFF_MS.length - 1)]!;
+				await delay(Math.min(remaining, wait));
 				continue;
 			}
 			const backoff = REGISTER_BACKOFF_MS[Math.min(attempt, REGISTER_BACKOFF_MS.length - 1)]!;
