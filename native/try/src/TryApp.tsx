@@ -183,7 +183,7 @@ export function TryBar({ bsd, diskImage, herdrReady = true, cfg }: { bsd?: strin
 						<button type="button" title={`${v.error ?? "The sandbox is gone"}. Reload the page to get a new name.`} onClick={() => location.reload()}>Reload</button>
 					) : <>
 						{copyButton("try-copy", "Copy SSH", v.ssh, `Copy the ssh command: ${v.ssh}`)}
-						{bsd === "netbsd" || bsd === "openbsd" ? <button type="button" disabled title="Rex Server is unavailable for this OS">Copy Rex</button> : copyButton("try-copy-rex", "Copy Rex", `ssh://${target}`, `Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`)}
+						{bsd !== "netbsd" && bsd !== "openbsd" && copyButton("try-copy-rex", "Copy Rex", `ssh://${target}`, `Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`)}
 						{!herdrReady ? <button type="button" disabled title="Waiting for the guest login service">Copy Herdr</button> : copyButton("try-copy-herdr", "Copy Herdr", target, `Copy the Herdr host ${target} (Herdr: Add host over SSH)`)}
 						{!bsd && v.link && copyButton("try-copy-link", "Link", location.href, "Copy this sandbox's link: open it later in this browser to get the same ssh name and your files back")}
 					</>}
