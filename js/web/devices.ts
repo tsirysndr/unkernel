@@ -30,11 +30,12 @@ export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
 			const base = await HttpBase.open(spec.url, opts);
 			const store = spec.persist && typeof indexedDB !== "undefined" ? new IdbStore(spec.persist, { log: ctx.log }) : null;
-			const disk = await new CowDisk(base, { store, log: ctx.log, onError: (e) => ctx.onDiskError(ctx.index, e) }).open({ onMismatch: "clear" });
+			const disk = await new CowDisk(base, { store, log: ctx.log, onError: (e) => ctx.onDiskError(ctx.index, e) }).open({ onMismatch: spec.onMismatch ?? "clear" });
 			if (spec.overlay) {
 				const image = decodeKwsparse(await spec.overlay.arrayBuffer());
-				if (store || image.size !== disk.size || image.blockSize !== 4096) throw new Error("incompatible branch overlay");
+				if (disk.stored.size || image.size !== disk.size || image.blockSize !== 4096) throw new Error("incompatible branch overlay");
 				for (const [i, block] of image.indices.entries()) await disk.write(block * image.blockSize, [image.block(i)]);
+				await disk.flush();
 			}
 			return disk;
 		},
