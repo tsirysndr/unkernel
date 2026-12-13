@@ -11,6 +11,15 @@
   color: var(--fg);
   font: 14px/1.5 var(--font-mono);
 }
+.machine-monitor, .machine-monitor * {
+  box-sizing: border-box;
+}
+.machine-monitor :is(h2, h3, p) {
+  margin-block: 0;
+}
+.machine-monitor h3 {
+  font-size: inherit;
+}
 .machine-monitor::backdrop {
   background: #000a;
 }
@@ -25,7 +34,7 @@
   font-size: 22px;
   font-weight: 650;
 }
-.monitor-sub {
+.machine-monitor .monitor-sub {
   margin: 10px 0 24px;
   color: var(--muted);
 }
@@ -85,8 +94,37 @@
   justify-content: space-between;
   margin: 26px 0 8px;
 }
-.process-tools .search-box {
+.monitor-search {
+  position: relative;
+  display: block;
   width: min(100%, 24ch);
+}
+.monitor-search svg {
+  pointer-events: none;
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  stroke-width: 1.65;
+}
+.machine-monitor .monitor-search input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px 8px 34px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+}
+.machine-monitor .monitor-search input:focus {
+  outline: none;
+  border-color: #aaa;
 }
 .process-title {
   font-weight: 650;
