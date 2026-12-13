@@ -58,7 +58,7 @@ export function BranchGraph({ id, close }: { id: string; close: () => void }) {
 			{error && <p role="alert">{error}</p>}
 			<div><button ref={cancel} onClick={() => select(undefined)} disabled={busy}>Cancel</button>
 				<button className="branch-delete" disabled={busy} onClick={() => void confirm(selected)}>{busy ? "Deleting…" : "Delete branch"}</button></div>
-		</section> : <div className="branch-scroll"><div className="branch-tree">
+		</section> : <div className="max-h-[min(62vh,540px)] overflow-auto px-4 py-1"><div className="branch-tree">
 			<svg aria-hidden="true" width={w} height={totalHeight}>
 				{rows.map((n, i) => { const p = n.parent ? index.get(n.parent) : undefined; if (p === undefined) return null;
 					return <path key={n.id} d={`M ${x(p)} ${y(p)} C ${x(p)} ${y(p)+26}, ${x(i)} ${y(p)+18}, ${x(i)} ${y(p)+42} V ${y(i)}`} fill="none" stroke={palette[lanes[i]! % palette.length]} strokeWidth="2"/>; })}
@@ -72,7 +72,7 @@ export function BranchGraph({ id, close }: { id: string; close: () => void }) {
 				</button>}</div>
 				{n.description && <span className="branch-note" title={n.description}>{n.description}</span>}
 				{n.created ? <time dateTime={new Date(n.created).toISOString()}>{new Date(n.created).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time> : <span>Creation date unavailable</span>}
-				{n.parent && <span className="branch-sr">Branched from {rows[index.get(n.parent)!]?.name}</span>}
+				{n.parent && <span className="sr-only">Branched from {rows[index.get(n.parent)!]?.name}</span>}
 			</li>;
 			})}</ol>
 		</div></div>}

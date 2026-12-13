@@ -285,7 +285,7 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady: localHerdrReady =
 				</span>
 			) : <span role="status" className="dim truncate">{v.phase === "failed" ? v.error ?? "Registration failed" : v.restoring ? "reopening the sandbox…" : "registering with the gateway…"}</span>}
 			{cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
-			{tailnet && <span id="try-tailnet" className="dim truncate sm" title={v.tailnet.state === "running" ? "Private IP address" : "Sandbox network status"}>{tailnet}</span>}
+			{tailnet && <span id="try-tailnet" className="dim hidden truncate sm:inline" title={v.tailnet.state === "running" ? "Private IP address" : "Sandbox network status"}>{tailnet}</span>}
 			{legacy && <span className="dim">Use the hosting tab for monitoring and branching until it reopens on the current version.</span>}
 			{cfg.jit && <span id="try-jit" className="badge" title="kwemu's JIT tier is on">JIT</span>}
 		</div>

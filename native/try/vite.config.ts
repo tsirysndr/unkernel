@@ -7,6 +7,7 @@
 // cross-origin isolation headers the production server (Caddy) must send
 // too: COOP same-origin and COEP require-corp (README.md).
 import path from "node:path";
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { tryDefines, tryKernelPlugin } from "./scripts/kernel.ts";
@@ -23,5 +24,5 @@ export default defineConfig({
 	// The SDK's kernel worker (js/web/worker.ts): a module worker Vite bundles.
 	worker: { format: "es" },
 	define: tryDefines(),
-	plugins: [tryKernelPlugin(), react()],
+	plugins: [tryKernelPlugin(), react(), tailwindcss()],
 });
