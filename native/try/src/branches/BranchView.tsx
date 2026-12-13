@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useLayoutEffect, useRef, useState } from "react";
 import { WTerm } from "@wterm/dom";
-import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "./term.ts";
+import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "../sandbox/term.ts";
 
 import { branchByLink } from "./branch-history.ts";
-import { try$ } from "./index.ts";
-import { tryOrigin } from "./registration.ts";
-import { TryBar } from "./TryApp.tsx";
+import { try$ } from "../gateway/session.ts";
+import { tryOrigin } from "../gateway/registration.ts";
+import { TryBar } from "../app/TryApp.tsx";
 import { connectToolbar, type ToolbarState, type ToolbarActions } from "./branch-toolbar.ts";
-import type { TryConfig } from "./config.ts";
+import type { TryConfig } from "../app/config.ts";
 
 import { channelName, type Chunk } from "./branch-console.ts";
 

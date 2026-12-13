@@ -29,22 +29,22 @@ Choose **Cache this distro** to save the selected read-only disk in this browser
 A separate React + Vite + TypeScript project: the SDK is imported from
 `../../js/core` and `../../js/web` (sources), nothing from `web/`. The few
 helpers it shares with the desktop page are copied with a note saying where
-from (`src/term.ts`, `src/store.ts`, parts of `src/boot.ts`).
+from (`src/sandbox/term.ts`, `src/app/store.ts`, parts of `src/sandbox/boot.ts`).
 
 ## Layout
 
-- `src/main.tsx` entry; `src/config.ts` the URL (`?distro=`, `?id=`,
-  `?jit=0`, `?mem=`); `src/boot.ts` the boot (kernel download with progress,
+- `src/main.tsx` entry; `src/app/config.ts` the URL (`?distro=`, `?id=`,
+  `?jit=0`, `?mem=`); `src/sandbox/boot.ts` the boot (kernel download with progress,
   the image over HTTP Range from the CDN, the per-link data disk, Wisp, the
   tailnet node, worker mode where cross-origin isolated else inline);
-  `src/TryApp.tsx` the page (the bar and the terminal: console while
-  booting, then the shell, respawned when it exits); `src/style.css`.
-- `src/index.ts` the tab worker: registration and restore, the tunnel, the
+  `src/app/TryApp.tsx` the page (the bar and the terminal: console while
+  booting, then the shell, respawned when it exits); `src/app/style.css`.
+- `src/gateway/session.ts` the tab worker: registration and restore, the tunnel, the
   machine, the tailnet enrollment and spec, the view store;
-  `src/registration.ts`, `src/tunnel.ts` (the mux), `src/api.ts` (HTTP
-  endpoints), `src/sockets.ts` (terminals, tcp, rex, herdr), `src/monitor.ts`
-  (SSE samples with `../../crates/api/src/monitor.sh`), `src/machine.ts`
-  (status, logs), `src/prompt.ts` (the purple `user@sandbox` prompt and the
+  `src/gateway/registration.ts`, `src/gateway/tunnel.ts` (the mux), `src/gateway/api.ts` (HTTP
+  endpoints), `src/gateway/sockets.ts` (terminals, tcp, rex, herdr), `src/monitoring/monitor.ts`
+  (SSE samples with `../../crates/api/src/monitor.sh`), `src/gateway/machine.ts`
+  (status, logs), `src/sandbox/prompt.ts` (the purple `user@sandbox` prompt and the
   `~/.bashrc` hook).
 - `scripts/kernel.ts` the build's inputs as a Vite plugin
   (`virtual:try-kernel`, `dist/guests.json`); `test/` Node tests;
@@ -113,9 +113,9 @@ pnpm test        # node --test: the tunnel mux and machine API against a fake ga
 pnpm typecheck
 ```
 
-The tests drive `src/tunnel.ts`, `src/api.ts`, `src/sockets.ts`,
-`src/machine.ts`, `src/monitor.ts`, `src/prompt.ts` and
-`src/registration.ts` with a fake WebSocket as the gateway and a fake
+The tests drive `src/gateway/tunnel.ts`, `src/gateway/api.ts`, `src/gateway/sockets.ts`,
+`src/gateway/machine.ts`, `src/monitoring/monitor.ts`, `src/sandbox/prompt.ts` and
+`src/gateway/registration.ts` with a fake WebSocket as the gateway and a fake
 kernel handle; `test/raw-loader.mjs` makes Node accept the `?raw` import of
 `monitor.sh`. The page itself is tested by hand: open
 `https://<gateway>/try/`, wait for the shell, run the ssh command the bar

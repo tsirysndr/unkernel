@@ -90,10 +90,10 @@ function fakeVm() {
 	return vm;
 }
 
-const { Tunnel } = await import("../src/tunnel.ts");
-const { Machine } = await import("../src/machine.ts");
-const { handleRequest } = await import("../src/api.ts");
-const { handleOpen } = await import("../src/sockets.ts");
+const { Tunnel } = await import("../src/gateway/tunnel.ts");
+const { Machine } = await import("../src/gateway/machine.ts");
+const { handleRequest } = await import("../src/gateway/api.ts");
+const { handleOpen } = await import("../src/gateway/sockets.ts");
 
 const OWNER = "a".repeat(64), INSTANCE = "b".repeat(64), TOKEN = "t".repeat(64);
 const LINK = "9".repeat(32);
@@ -357,7 +357,7 @@ test("a closed socket before opening counts as refused; a drop reconnects with b
 	t.stop();
 });
 
-const { installPrompt, PROMPT_FILE, PROMPT_SH } = await import("../src/prompt.ts");
+const { installPrompt, PROMPT_FILE, PROMPT_SH } = await import("../src/sandbox/prompt.ts");
 test("the sandbox prompt is written as root before the first terminal", async () => {
 	const box = new Machine(Machine.infoFrom(reg, { cpus: 1, memoryMiB: 512, diskBytes: 0 }));
 	const vm = fakeVm();
@@ -387,7 +387,7 @@ test("the sandbox prompt is written as root before the first terminal", async ()
 	t.stop();
 });
 
-const { register, validRegistration, discoKeyFor, saveDiscoKey, DISCO_KEY, GatewayError, SandboxBusy } = await import("../src/registration.ts");
+const { register, validRegistration, discoKeyFor, saveDiscoKey, DISCO_KEY, GatewayError, SandboxBusy } = await import("../src/gateway/registration.ts");
 test("registration: the link is required, restore is sent as the body, 409 is a GatewayError", async () => {
 	assert.equal(validRegistration(reg), true);
 	assert.equal(validRegistration({ ...reg, link: undefined }), false);

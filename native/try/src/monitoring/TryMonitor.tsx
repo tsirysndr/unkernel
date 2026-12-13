@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { createPortal } from "react-dom";
-import type { KernelHandle } from "../../../js/core/instance.ts";
-import { MonitorDialog, type Subscribe } from "../../ui/src/machines/monitor/MonitorDialog.tsx";
-import { sample } from "../../ui/src/machines/monitor/model.ts";
-import script from "../../crates/api/src/monitor.sh?raw";
+import type { KernelHandle } from "../../../../js/core/instance.ts";
+import { MonitorDialog, type Subscribe } from "../../../ui/src/machines/monitor/MonitorDialog.tsx";
+import { sample } from "../../../ui/src/machines/monitor/model.ts";
+import script from "../../../crates/api/src/monitor.sh?raw";
 import { sampleLinux } from "./monitor.ts";
 
 export function subscribeMonitor(vm: KernelHandle, bsd?: string): Subscribe {
@@ -15,7 +15,7 @@ export function subscribeMonitor(vm: KernelHandle, bsd?: string): Subscribe {
 		let prev: ReturnType<typeof sample> | undefined;
 		void (async () => {
 			try {
-				const read = bsd ? await (await import("./bsdHerdr.ts")).bsdSampler(vm, signal, script) : () => sampleLinux(vm, signal);
+				const read = bsd ? await (await import("../sandbox/bsdHerdr.ts")).bsdSampler(vm, signal, script) : () => sampleLinux(vm, signal);
 				const tick = async () => {
 					if (signal.aborted) return;
 					const lines = await read();

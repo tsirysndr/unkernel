@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 // Entry: read the URL (config.ts), render the page (TryApp.tsx), register
-// with the gateway and open the tunnel (index.ts startTry()) while the
+// with the gateway and open the tunnel (session.ts startTry()) while the
 // browser is checked (the SDK's checkSupport(): JSPI) and the kernel boots
 // (boot.ts). A browser without JSPI gets the reason in the terminal.
 import "@wterm/dom/src/terminal.css";
-import "./style.css";
+import "./app/style.css";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { checkSupport } from "../../../js/core/index.ts";
-import { boot, host } from "./boot.ts";
-import { deletedBranch } from "./branch-history.ts";
-import { deleteBranch } from "./delete-branch.ts";
-import { BranchView } from "./branch-view.tsx";
-import { LINK_RE } from "./registration.ts";
-import { readConfig } from "./config.ts";
-import { startTry } from "./index.ts";
-import { TryApp } from "./TryApp.tsx";
+import { boot, host } from "./sandbox/boot.ts";
+import { deletedBranch } from "./branches/branch-history.ts";
+import { deleteBranch } from "./branches/delete-branch.ts";
+import { BranchView } from "./branches/BranchView.tsx";
+import { LINK_RE } from "./gateway/registration.ts";
+import { readConfig } from "./app/config.ts";
+import { startTry } from "./gateway/session.ts";
+import { TryApp } from "./app/TryApp.tsx";
 
-import { SharedLanding } from "./Share.tsx";
-import { importShare } from "./branch.ts";
+import { SharedLanding } from "./branches/Share.tsx";
+import { importShare } from "./branches/branch.ts";
 // Rendered at once, so the terminal exists before the first host line.
 const root = createRoot(document.getElementById("root")!);
 function requestedBsd() {
@@ -29,7 +29,7 @@ function requestedBsd() {
 async function openSandbox() {
 	const cfg = readConfig();
 	const bsdName = requestedBsd();
-	const bsd = bsdName ? await import("./BsdTryApp.tsx") : undefined;
+	const bsd = bsdName ? await import("./app/BsdTryApp.tsx") : undefined;
 	const unavailable = bsdName ? null : cfg.distroWhy;
 	flushSync(() => root.render(unavailable
 		? <main id="try"><div id="try-bar" role="status">{unavailable}</div></main>

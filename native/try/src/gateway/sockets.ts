@@ -15,9 +15,9 @@
 //   pipes: frames prefixed with 0 (stdout) or 1 (stderr), "exit:N".
 // Every open must carry the bearer token (401), else a bad path is 400 or
 // 404. Guest input is queued in order and capped at 1 MiB.
-import type { GuestSocket, KernelHandle, Pty, Subprocess } from "../../../js/core/index.ts";
-import { spawnLoginPty, connectRex } from "../../../js/core/tty.ts";
-import { openBsdHerdr } from "./bsdHerdr.ts";
+import type { GuestSocket, KernelHandle, Pty, Subprocess } from "../../../../js/core/index.ts";
+import { spawnLoginPty, connectRex } from "../../../../js/core/tty.ts";
+import { openBsdHerdr } from "../sandbox/bsdHerdr.ts";
 import { authorized, failure, isMachine } from "./api.ts";
 import type { Machine } from "./machine.ts";
 import type { TunnelReply, TunnelSocket } from "./tunnel.ts";

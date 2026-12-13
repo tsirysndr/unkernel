@@ -24,13 +24,13 @@
 // never share one disk. The view (try$, useTry()) drives the page's bar
 // (TryApp.tsx): the ssh command, the tunnel's state, the tailnet name and
 // address, the link; its terminal takes the kernel from `vm`.
-import { loadTailscale, type KernelHandle, type TailscaleEvent, type TailscaleSpec } from "../../../js/core/index.ts";
-import type { TryConfig } from "./config.ts";
-import { createStore, useStoreValue } from "./store.ts";
+import { loadTailscale, type KernelHandle, type TailscaleEvent, type TailscaleSpec } from "../../../../js/core/index.ts";
+import type { TryConfig } from "../app/config.ts";
+import { createStore, useStoreValue } from "../app/store.ts";
 import { handleRequest } from "./api.ts";
 import { Machine } from "./machine.ts";
-import { recordBranch } from "./branch-history.ts";
-import { installPrompt } from "./prompt.ts";
+import { recordBranch } from "../branches/branch-history.ts";
+import { installPrompt } from "../sandbox/prompt.ts";
 import { discoKeyFor, enroll, GatewayError, LINK_RE, register, saveDiscoKey, SandboxBusy, type Enrollment, type Registration } from "./registration.ts";
 import { handleOpen } from "./sockets.ts";
 import { Tunnel } from "./tunnel.ts";

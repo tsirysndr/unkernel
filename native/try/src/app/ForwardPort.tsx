@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useLayoutEffect, useRef, useState } from "react";
-import { copy } from "./index.ts";
+import { copy } from "../gateway/session.ts";
 
 function validPort(value: string) {
 	return /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535;

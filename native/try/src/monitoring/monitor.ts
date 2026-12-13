@@ -7,9 +7,9 @@
 // script (native/crates/api/src/monitor.sh, imported as text at build time)
 // in the guest with "sample\n" on its stdin and takes what lies between
 // UKMON_BEGIN and UKMON_END.
-import MONITOR from "../../crates/api/src/monitor.sh?raw";
-import type { KernelHandle } from "../../../js/core/instance.ts";
-import type { Machine } from "./machine.ts";
+import MONITOR from "../../../crates/api/src/monitor.sh?raw";
+import type { KernelHandle } from "../../../../js/core/instance.ts";
+import type { Machine } from "../gateway/machine.ts";
 
 const INTERVAL_MS = 2500;
 const SAMPLE_TIMEOUT_MS = 60000;

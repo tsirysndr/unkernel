@@ -11,7 +11,7 @@
 // once `end` came) and answer with a TunnelReply whose body may stream
 // (the monitor's event stream, the log's follow), or a TunnelSocket (send,
 // close, onMessage, onClose). A closed tunnel is reopened with backoff
-// (RECONNECT_MS); the owner (index.ts) decides when a slot is given up
+// (RECONNECT_MS); the owner (session.ts) decides when a slot is given up
 // (onState's `refused`: the socket closed before it ever opened, as a
 // gateway refusing the ticket does).
 

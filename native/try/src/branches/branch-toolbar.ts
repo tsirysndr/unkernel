@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import type { TryView } from "./index.ts";
+import type { TryView } from "../gateway/session.ts";
 import type { Branch } from "./branch.ts";
-import type { CacheImage } from "../../../js/web/image-cache.ts";
-import type { Subscribe } from "../../ui/src/machines/monitor/MonitorDialog.tsx";
+import type { CacheImage } from "../../../../js/web/image-cache.ts";
+import type { Subscribe } from "../../../ui/src/machines/monitor/MonitorDialog.tsx";
 
 export interface ToolbarState {
 	view: Omit<TryView, "vm">;

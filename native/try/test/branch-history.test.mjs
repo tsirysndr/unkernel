@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deletedBranch, family, markDeletion, recordBranch } from "../src/branch-history.ts";
+import { deletedBranch, family, markDeletion, recordBranch } from "../src/branches/branch-history.ts";
 
 test("deleting an ancestor preserves existing and concurrently registered children", () => {
 	globalThis.window = new EventTarget();
