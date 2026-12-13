@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import "@wterm/dom/src/terminal.css";
-import { publishConsole } from "./branch-console.ts";
+import { publishConsole } from "../branches/branch-console.ts";
 import { WTerm } from "@wterm/dom";
 import { useLayoutEffect, useRef, useState } from "react";
-import { branchStarted, receiveBranch } from "./branch.ts";
-import { createKernelOn, type KernelHandle } from "../../../js/core/instance.ts";
-import { webPlatform } from "../../../js/web/platform.ts";
+import { branchStarted, receiveBranch } from "../branches/branch.ts";
+import { createKernelOn, type KernelHandle } from "../../../../js/core/instance.ts";
+import { webPlatform } from "../../../../js/web/platform.ts";
 import type { TryConfig } from "./config.ts";
-import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "./term.ts";
+import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "../sandbox/term.ts";
 
-import { warmHerdr } from "./bsdHerdr.ts";
+import { warmHerdr } from "../sandbox/bsdHerdr.ts";
 import { TryBar } from "./TryApp.tsx";
-import { try$, startTry, attachTry, tryDataDiskName, tryTailscaleSpec, onTryTailscaleEvent } from "./index.ts";
+import { try$, startTry, attachTry, tryDataDiskName, tryTailscaleSpec, onTryTailscaleEvent } from "../gateway/session.ts";
 
 const guests = {
 	freebsd: { label: "FreeBSD", memoryMiB: 1024, cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },

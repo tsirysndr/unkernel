@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { recordBranch } from "./branch-history.ts";
-import { try$ } from "./index.ts";
-import { CowDisk } from "../../../js/core/block.ts";
-import { KernelInstance, type KernelHandle } from "../../../js/core/instance.ts";
-import { encodeSnapshot, type KernelSnapshot } from "../../../js/core/snapshot.ts";
-import { WorkerKernel } from "../../../js/core/worker-host.ts";
+import { try$ } from "../gateway/session.ts";
+import { CowDisk } from "../../../../js/core/block.ts";
+import { KernelInstance, type KernelHandle } from "../../../../js/core/instance.ts";
+import { encodeSnapshot, type KernelSnapshot } from "../../../../js/core/snapshot.ts";
+import { WorkerKernel } from "../../../../js/core/worker-host.ts";
 
 let parentId: string | undefined;
 let branchDescription: string | undefined;
@@ -23,7 +23,7 @@ export async function capture(vm: KernelHandle, system: string, image: string, t
 	const worker = vm instanceof WorkerKernel ? vm : undefined;
 	const local = vm instanceof KernelInstance ? vm.kernel.block.disks[vm.distro ? 1 : 0] : undefined;
 	if (system !== "linux") {
-		const { syncBsd } = await import("./bsdHerdr.ts");
+		const { syncBsd } = await import("../sandbox/bsdHerdr.ts");
 		await syncBsd(vm);
 		const disk = worker ? await worker.exportOverlay(0) : local instanceof CowDisk ? await local.exportOverlay() : null;
 		if (!disk) throw new Error("This disk cannot be branched");

@@ -11,7 +11,7 @@
 // tab is the lifecycle), POST .../herder (501), GET /v1/events?monitor={id}
 // (monitor.ts). The WebSocket paths are sockets.ts's.
 import type { Machine } from "./machine.ts";
-import { monitorStream } from "./monitor.ts";
+import { monitorStream } from "../monitoring/monitor.ts";
 import { bodyText, type TunnelReply, type TunnelRequest } from "./tunnel.ts";
 
 const JSON_H = { "content-type": "application/json" };

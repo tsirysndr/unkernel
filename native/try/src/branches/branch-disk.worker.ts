@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { dataDiskInfo, openDataDisk } from "../../../js/web/disk.ts";
-import { OpfsDisk } from "../../../js/core/opfs-disk.ts";
+import { dataDiskInfo, openDataDisk } from "../../../../js/web/disk.ts";
+import { OpfsDisk } from "../../../../js/core/opfs-disk.ts";
 
 self.onmessage = async ({ data: { name, disk, opfs } }) => {
 	try {

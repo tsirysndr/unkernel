@@ -5,27 +5,27 @@
 // dot, the tailnet address once joined, and a JIT badge) and one wterm terminal filling the rest
 // (#try-term; the terminal wiring of the desktop's terminals, term.ts).
 // While the kernel boots the terminal shows the host's lines and the
-// kernel's console (boot.ts, through index.ts onTryBootOutput()); once the
+// kernel's console (boot.ts, through session.ts onTryBootOutput()); once the
 // guest is set up (tryGuestReady(): user space runs, the sandbox prompt is
 // in place) it runs the default user's login shell on a pty below the boot
 // log (vm.spawn(), as the gateway's /terminals), spawned again whenever it
 // exits, until the kernel stops.
-import { publishConsole } from "./branch-console.ts";
-import { BranchIcon, BranchGraph } from "./BranchGraph.tsx";
-import { serveToolbar, type ToolbarState, type ToolbarActions } from "./branch-toolbar.ts";
+import { publishConsole } from "../branches/branch-console.ts";
+import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
+import { serveToolbar, type ToolbarState, type ToolbarActions } from "../branches/branch-toolbar.ts";
 import { ForwardPort } from "./ForwardPort.tsx";
-import { ShareButton } from "./Share.tsx";
-import { capture, newBranch, takeTerminal } from "./branch.ts";
-import { ImageCache } from "./ImageCache.tsx";
-import type { CacheImage } from "../../../js/web/image-cache.ts";
+import { ShareButton } from "../branches/Share.tsx";
+import { capture, newBranch, takeTerminal } from "../branches/branch.ts";
+import { ImageCache } from "../images/ImageCache.tsx";
+import type { CacheImage } from "../../../../js/web/image-cache.ts";
 import { WTerm } from "@wterm/dom";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { KernelHandle, Pty } from "../../../js/core/index.ts";
+import type { KernelHandle, Pty } from "../../../../js/core/index.ts";
 import { bannerOnPty, type TryConfig } from "./config.ts";
-import { copy, onTryBootOutput, termSize, try$, tryGuestReady, useTry, type TryPhase } from "./index.ts";
-import { ctrlCInterrupts, setTermFont, TERM_OPTIONS, termPixels } from "./term.ts";
+import { copy, onTryBootOutput, termSize, try$, tryGuestReady, useTry, type TryPhase } from "../gateway/session.ts";
+import { ctrlCInterrupts, setTermFont, TERM_OPTIONS, termPixels } from "../sandbox/term.ts";
 
-const TryMonitor = lazy(() => import("./TryMonitor.tsx"));
+const TryMonitor = lazy(() => import("../monitoring/TryMonitor.tsx"));
 
 const DIM = "\x1b[90m", RED = "\x1b[31m", OFF = "\x1b[0m";
 const FONT_PX = 16;
@@ -181,7 +181,7 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady: localHerdrReady =
 		},
 		subscribe(update, fail) {
 			let stopped = false, cleanup: (() => void) | undefined;
-			void import("./TryMonitor.tsx").then(({ subscribeMonitor }) => {
+			void import("../monitoring/TryMonitor.tsx").then(({ subscribeMonitor }) => {
 				if (stopped) return;
 				if (!vm) { fail("Sandbox is not ready"); return; }
 				cleanup = subscribeMonitor(vm, bsd)(update, fail);

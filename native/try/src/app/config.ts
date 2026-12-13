@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 // What this load runs, from the URL: ?distro=<name> (one of the build's
-// images, debian by default), ?id=<link> (a sandbox to reopen, index.ts), ?jit=0 (kwemu's JIT
+// images, debian by default), ?id=<link> (a sandbox to reopen, session.ts), ?jit=0 (kwemu's JIT
 // tier off; on otherwise), ?mem=<MiB> (else the SDK's automatic choice),
 // and ?cpus=<N> (two by default on browsers with SMP and spare host threads).
 // The Wisp network of the build (KW_WISP), the data disk per
 // sandbox link (boot.ts). Nothing is saved as a setting.
-import { MAX_CPUS } from "../../../js/core/cpu.ts";
-import { webCpuBlocker } from "../../../js/web/cpu.ts";
-import { autoMemoryMiB } from "../../../js/web/memory.ts";
+import { MAX_CPUS } from "../../../../js/core/cpu.ts";
+import { webCpuBlocker } from "../../../../js/web/cpu.ts";
+import { autoMemoryMiB } from "../../../../js/web/memory.ts";
 import { distros as DISTROS, kernelUrl, kernelSmpUrl, linux } from "virtual:try-kernel";
 
 export interface TryDistro { name: string; url: string; size: number; sha256: string; segmented?: boolean; imageId?: string }

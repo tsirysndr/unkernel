@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { DATA_DISK_VERSION } from "../../../js/web/disk.ts";
-import { removeOpfsDisk } from "../../../js/web/opfs.ts";
+import { DATA_DISK_VERSION } from "../../../../js/web/disk.ts";
+import { removeOpfsDisk } from "../../../../js/web/opfs.ts";
 import { type BranchNode, deletedBranch, markDeletion } from "./branch-history.ts";
-import { dataDiskNameFor } from "./index.ts";
-import { LINK_RE } from "./registration.ts";
+import { dataDiskNameFor } from "../gateway/session.ts";
+import { LINK_RE } from "../gateway/registration.ts";
 
 function removeDatabase(name: string) {
 	return new Promise<void>((resolve, reject) => {

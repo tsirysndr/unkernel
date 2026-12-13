@@ -4,22 +4,22 @@
 // (../../js/core, ../../js/web) directly. Download and compile the kernel
 // (its progress as host lines in the terminal), boot it with the image over
 // HTTP Range from the CDN (config.ts), the sandbox's own data disk
-// (kwdata-try-<16 hex of the link>, index.ts tryDataDiskName(); made from
+// (kwdata-try-<16 hex of the link>, session.ts tryDataDiskName(); made from
 // the bundle's template on first use), the Wisp network and the tailnet
-// node from the enrollment (index.ts tryTailscaleSpec()), one CPU. Worker
+// node from the enrollment (session.ts tryTailscaleSpec()), one CPU. Worker
 // mode where the page is cross-origin isolated (the data disk in OPFS;
 // disks and the network as specs the SDK's worker builds), else inline on
 // the page's thread (IndexedDB; the disks opened here, as web/src/data.ts
-// attachDataDisk() does). The console goes to the terminal (index.ts
+// attachDataDisk() does). The console goes to the terminal (session.ts
 // writeTryBootOutput()); attachTry() hands the kernel to the tab worker.
-import { importingShare, branching, branchStarted, receiveBranch, rememberTerminal, seedBranchDisk } from "./branch.ts";
-import { BootError, decodeSnapshot, bundledBoot, loadKernelModule, type BlockDevice, type BootProgress, type CreateKernelOptions, type DiskSpec, type KernelHandle, type NetSpec } from "../../../js/core/index.ts";
-import { createKernelOn } from "../../../js/core/instance.ts";
-import { openDataDisk, openDistroDisk } from "../../../js/web/disk.ts";
-import { DEFAULT_MEMORY_FALLBACK_MIB } from "../../../js/web/memory.ts";
-import { webPlatform } from "../../../js/web/platform.ts";
-import { bannerOnPty, type TryConfig } from "./config.ts";
-import { attachTry, log, onTryTailscaleEvent, termSize, tryDataDiskName, tryTailscaleSpec, writeTryBootOutput } from "./index.ts";
+import { importingShare, branching, branchStarted, receiveBranch, rememberTerminal, seedBranchDisk } from "../branches/branch.ts";
+import { BootError, decodeSnapshot, bundledBoot, loadKernelModule, type BlockDevice, type BootProgress, type CreateKernelOptions, type DiskSpec, type KernelHandle, type NetSpec } from "../../../../js/core/index.ts";
+import { createKernelOn } from "../../../../js/core/instance.ts";
+import { openDataDisk, openDistroDisk } from "../../../../js/web/disk.ts";
+import { DEFAULT_MEMORY_FALLBACK_MIB } from "../../../../js/web/memory.ts";
+import { webPlatform } from "../../../../js/web/platform.ts";
+import { bannerOnPty, type TryConfig } from "../app/config.ts";
+import { attachTry, log, onTryTailscaleEvent, termSize, tryDataDiskName, tryTailscaleSpec, writeTryBootOutput } from "../gateway/session.ts";
 
 const encoder = new TextEncoder();
 const DIM = "\x1b[90m", RED = "\x1b[31m", OK = "\x1b[32m", OFF = "\x1b[0m";
@@ -97,7 +97,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 		rememberTerminal(branch.terminal);
 	}
 	if (!name) host(`no sandbox link from the gateway within ${LINK_WAIT_MS / 1000} s: no /data this boot, the root's changes stay in memory`, "err");
-	// The tailnet node, once enrolled (index.ts bounds the wait; without it the network is Wisp only).
+	// The tailnet node, once enrolled (session.ts bounds the wait; without it the network is Wisp only).
 	const tailscale = await tryTailscaleSpec();
 	const net: NetSpec = { kind: "net", backend: { kind: "wisp", servers: cfg.wisp.map(wispUrl) }, ...(tailscale ? { tailscale } : {}) };
 	const onProgress = (p: BootProgress) => {

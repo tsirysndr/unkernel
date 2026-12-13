@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useEffect, useRef, useState } from "react";
-import { cachedImageBytes, imageCacheName, olderImageCaches, saveImage, type CacheImage } from "../../../js/web/image-cache.ts";
+import { cachedImageBytes, imageCacheName, olderImageCaches, saveImage, type CacheImage } from "../../../../js/web/image-cache.ts";
 import "./image-cache.css";
 
 const gib = (n: number) => (n / 2 ** 30).toFixed(2) + " GiB";

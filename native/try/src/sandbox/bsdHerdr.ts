@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import type { KernelHandle } from "../../../js/core/instance.ts";
-import { spawnLoginPty } from "../../../js/core/tty.ts";
-import bridge from "../../crates/ssh/src/herdr/bridge.pl?raw";
-import type { TunnelSocket } from "./tunnel.ts";
+import type { KernelHandle } from "../../../../js/core/instance.ts";
+import { spawnLoginPty } from "../../../../js/core/tty.ts";
+import bridge from "../../../crates/ssh/src/herdr/bridge.pl?raw";
+import type { TunnelSocket } from "../gateway/tunnel.ts";
 
 async function login(vm: KernelHandle, lifetime: AbortSignal) {
 	const signal = AbortSignal.any([lifetime, AbortSignal.timeout(180000)]);
