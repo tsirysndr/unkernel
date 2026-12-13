@@ -3,6 +3,7 @@
 import "@wterm/dom/src/terminal.css";
 import { WTerm } from "@wterm/dom";
 import { useLayoutEffect, useRef, useState } from "react";
+import { branchStarted, receiveBranch } from "./branch.ts";
 import { createKernelOn, type KernelHandle } from "../../../js/core/instance.ts";
 import { webPlatform } from "../../../js/web/platform.ts";
 import type { TryConfig } from "./config.ts";
@@ -10,7 +11,7 @@ import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "./term.ts";
 
 import { warmHerdr } from "./bsdHerdr.ts";
 import { TryBar } from "./TryApp.tsx";
-import { startTry, attachTry, tryTailscaleSpec, onTryTailscaleEvent } from "./index.ts";
+import { startTry, attachTry, tryDataDiskName, tryTailscaleSpec, onTryTailscaleEvent } from "./index.ts";
 
 const guests = {
 	freebsd: { label: "FreeBSD", memoryMiB: 1024, cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },
@@ -40,6 +41,7 @@ async function consoleImage(name: BsdGuest, signal: AbortSignal): Promise<Consol
 export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 	const terminal = useRef<HTMLDivElement>(null);
 	const guest = guests[name];
+	const [imageUrl, setImageUrl] = useState<string>();
 	const [diskImage, setDiskImage] = useState<{ url: string; size: number }>();
 	const [herdrReady, setHerdrReady] = useState(false);
 	useLayoutEffect(() => {
@@ -61,6 +63,7 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 			if (!cfg.coarse) term.focus();
 			const { kernel, disk, segmented, size } = await consoleImage(name, lifetime.signal);
 			if (lifetime.signal.aborted) return;
+			setImageUrl(disk);
 			if (segmented) setDiskImage({ url: disk, size });
 			// FreeBSD history workers can stall on SMP, blocking the login shell.
 			const cpus = name === "freebsd" ? 1 : cfg.cpus;
@@ -71,6 +74,8 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				else if (url.protocol === "http:") url.protocol = "ws:";
 				return url.href;
 			});
+			const branch = await receiveBranch(name, disk);
+			if (branch) await tryDataDiskName();
 			const tailscale = await tryTailscaleSpec();
 			vm = await createKernelOn(webPlatform(new URL(kernel)), {
 				worker: cfg.worker,
@@ -80,7 +85,7 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				initrd: null,
 				cmdline: guest.cmdline,
 				memoryMiB: guest.memoryMiB,
-				disks: [{ kind: "http", url: disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
+				disks: [{ kind: "http", url: disk, overlay: branch?.disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
 				vsock: true,
 				net: { kind: "net", backend: { kind: "wisp", servers }, ...(tailscale && { tailscale: { ...tailscale, guestAddress: false } }) },
 				onTailscale: onTryTailscaleEvent,
@@ -88,6 +93,7 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				onOutput: (bytes) => term.write(bytes),
 				signal: lifetime.signal,
 			});
+			branchStarted();
 			attachTry(vm);
 			void warmHerdr(vm, lifetime.signal)?.then(() => { if (!lifetime.signal.aborted) setHerdrReady(true); }, () => { if (!lifetime.signal.aborted) setHerdrReady(true); });
 			vm.resize(term.cols, term.rows);
@@ -103,7 +109,7 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 	}, [cfg, guest, name]);
 	return (
 		<div id="try">
-			<TryBar cfg={cfg} bsd={name} diskImage={diskImage} herdrReady={herdrReady} />
+			<TryBar cfg={cfg} bsd={name} bsdImage={imageUrl} diskImage={diskImage} herdrReady={herdrReady} />
 			<div id="try-terminal-pane"><div id="try-term" ref={terminal} /></div>
 		</div>
 	);

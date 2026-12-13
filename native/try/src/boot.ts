@@ -12,7 +12,8 @@
 // the page's thread (IndexedDB; the disks opened here, as web/src/data.ts
 // attachDataDisk() does). The console goes to the terminal (index.ts
 // writeTryBootOutput()); attachTry() hands the kernel to the tab worker.
-import { BootError, bundledBoot, loadKernelModule, type BlockDevice, type BootProgress, type CreateKernelOptions, type DiskSpec, type KernelHandle, type NetSpec } from "../../../js/core/index.ts";
+import { branching, branchStarted, receiveBranch, rememberTerminal, seedBranchDisk } from "./branch.ts";
+import { BootError, decodeSnapshot, bundledBoot, loadKernelModule, type BlockDevice, type BootProgress, type CreateKernelOptions, type DiskSpec, type KernelHandle, type NetSpec } from "../../../js/core/index.ts";
 import { createKernelOn } from "../../../js/core/instance.ts";
 import { openDataDisk, openDistroDisk } from "../../../js/web/disk.ts";
 import { DEFAULT_MEMORY_FALLBACK_MIB } from "../../../js/web/memory.ts";
@@ -87,7 +88,14 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 	host(`Compiled the kernel (Linux ${cfg.linux || "?"}); ${cfg.memMiB} MiB of memory (${cfg.memWhy}), ${cfg.jit ? "JIT on" : "JIT off (?jit=0)"}, ${cfg.cpus} requested vCPU${cfg.cpus === 1 ? "" : "s"}`, "ok");
 	const bundle = bundledBoot(module);
 	// The sandbox's own disk, named by its link (the gateway's registration), never a shared one.
-	const name = await Promise.race([tryDataDiskName(), new Promise<null>((r) => setTimeout(() => r(null), LINK_WAIT_MS))]);
+	const name = branching ? await tryDataDiskName() : await Promise.race([tryDataDiskName(), new Promise<null>((r) => setTimeout(() => r(null), LINK_WAIT_MS))]);
+	const branch = await receiveBranch("linux", cfg.distro.url);
+	const restored = branch?.ram ? decodeSnapshot(new Uint8Array(await branch.ram.arrayBuffer())) : undefined;
+	if (branch) {
+		if (!restored || !name || restored.disks.length !== 2) throw new Error("Incomplete Linux checkpoint");
+		await seedBranchDisk(name, branch.disk, cfg.worker, restored);
+		rememberTerminal(branch.terminal);
+	}
 	if (!name) host(`no sandbox link from the gateway within ${LINK_WAIT_MS / 1000} s: no /data this boot, the root's changes stay in memory`, "err");
 	// The tailnet node, once enrolled (index.ts bounds the wait; without it the network is Wisp only).
 	const tailscale = await tryTailscaleSpec();
@@ -97,7 +105,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 		else if (p.stage === "start") host(`Starting Linux: ${p.cmdline}`);
 	};
 	const common: CreateKernelOptions = {
-		kernel: module, ...(bundle.cmdline ? { cmdline: bundle.cmdline } : {}),
+		...(restored ? { restore: restored } : {}), kernel: module, ...(bundle.cmdline ? { cmdline: bundle.cmdline } : {}),
 		memoryMiB: cfg.memMiB, memoryFallbackMiB: [...DEFAULT_MEMORY_FALLBACK_MIB], jit: cfg.jit, cpus: cfg.cpus,
 		consoleSize: { cols: termSize.cols, rows: termSize.rows },
 		onOutput: bannerOnPty(cfg.distro) ? serialBootLog() : writeTryBootOutput, log, onProgress,
@@ -113,13 +121,14 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
 			vm = await createKernelOn(platform, { ...common, worker: true, kernelFetch: { cache: "default" }, disks,
 				distro: { kind: "http", url: new URL(cfg.distro.url, location.href).href, ...distroFetch(cfg) }, net });
 		} catch (e) {
-			if (!(e instanceof BootError && e.stage === "support")) throw e;
+			if (restored || !(e instanceof BootError && e.stage === "support")) throw e;
 			host(`the kernel worker could not start (${e.message}); booting on the page's thread`);
 			const up = cfg.cpus > 1 ? await loadKernel(cfg.kernelUrl) : module;
 			const upBundle = bundledBoot(up);
 			vm = await bootInline(cfg, platform, { ...common, kernel: up, cpus: 1, cmdline: upBundle.cmdline }, upBundle.datadisk, name, net);
 		}
 	} else vm = await bootInline(cfg, platform, common, bundle.datadisk, name, net);
+	branchStarted();
 	attachTry(vm);
 	void vm.exited.then((r) => host(`the machine stopped: ${r.reason || `code ${r.code}`}`, "err"));
 	return vm;

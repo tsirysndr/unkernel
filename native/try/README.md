@@ -20,6 +20,8 @@ cross-origin isolated), made from the kernel bundle's template on first use.
 
 FreeBSD, NetBSD and OpenBSD Try tabs also register with the gateway. Copy SSH or Copy Herdr to connect to the running BSD guest. FreeBSD also provides Copy Rex. BSD disk changes last for the lifetime of the tab.
 
+Choose **New branch** to open an independent sandbox in a new tab. Linux copies the data disk and resumes running programs from a RAM checkpoint. BSD syncs the filesystem and boots a fresh kernel from a copy of the changed disk blocks. The parent keeps running. **Branches** shows the sandbox family recorded in this browser, including names, creation dates and the current branch.
+
 Choose **Cache this distro** to save the selected read-only disk in this browser. Downloads resume after a reload, or manually after pausing. Tabs share saved parts by image version. The cache dialog can remove the current image or its older versions while preserving writable sandbox disks.
 
 A separate React + Vite + TypeScript project: the SDK is imported from

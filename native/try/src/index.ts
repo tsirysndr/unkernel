@@ -29,6 +29,7 @@ import type { TryConfig } from "./config.ts";
 import { createStore, useStoreValue } from "./store.ts";
 import { handleRequest } from "./api.ts";
 import { Machine } from "./machine.ts";
+import { recordBranch } from "./branch-history.ts";
 import { installPrompt } from "./prompt.ts";
 import { discoKeyFor, enroll, GatewayError, LINK_RE, register, saveDiscoKey, SandboxBusy, type Enrollment, type Registration } from "./registration.ts";
 import { handleOpen } from "./sockets.ts";
@@ -177,6 +178,7 @@ export function startTry(cfg: TryConfig, bsd?: BsdFacts): void {
 		const r = await obtainRegistration(id);
 		if (pageClosed.done) return;
 		const restored = !!id && r.link === id;
+		if (!location.hash.startsWith("#branch=")) recordBranch({ id: r.instance, name: r.name, created: restored ? null : Date.now() });
 		setUrlLink(r.link, bsd?.system ?? cfg.distro.name);
 		set({ link: r.link, restored, restoring: false });
 		linkReady.resolve(r.link);

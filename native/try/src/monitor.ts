@@ -8,6 +8,7 @@
 // in the guest with "sample\n" on its stdin and takes what lies between
 // UKMON_BEGIN and UKMON_END.
 import MONITOR from "../../crates/api/src/monitor.sh?raw";
+import type { KernelHandle } from "../../../js/core/instance.ts";
 import type { Machine } from "./machine.ts";
 
 const INTERVAL_MS = 2500;
@@ -16,9 +17,7 @@ const encoder = new TextEncoder();
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** One sample's lines, or null when the guest gave none. */
-async function sample(box: Machine, signal: AbortSignal): Promise<string[] | null> {
-	const vm = box.vm;
-	if (!vm || box.exited) return null;
+export async function sampleLinux(vm: KernelHandle, signal: AbortSignal): Promise<string[] | null> {
 	const { stdout } = await vm.exec("/bin/sh", ["-c", MONITOR], {
 		input: "sample\n", signal: AbortSignal.any([signal, AbortSignal.timeout(SAMPLE_TIMEOUT_MS)]), maxBuffer: 1 << 20, timeout: SAMPLE_TIMEOUT_MS,
 	});
@@ -36,7 +35,7 @@ export function monitorStream(box: Machine, signal: AbortSignal): ReadableStream
 			if (signal.aborted) { controller.close(); return; }
 			let data: unknown;
 			try {
-				const lines = await sample(box, signal);
+				const lines = box.vm && !box.exited ? await sampleLinux(box.vm, signal) : null;
 				if (!lines) throw new Error("incomplete sample");
 				data = { lines, time: Date.now() };
 			} catch {

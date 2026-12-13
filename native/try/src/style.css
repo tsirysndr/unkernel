@@ -54,3 +54,32 @@ body { background: #000; color: #c9d1d9; font-family: ui-monospace, "SF Mono", M
 @media (min-width: 1024px) { #try-bar .wide { display: inline; } }
 #try-bar .sm { display: none; }
 @media (min-width: 640px) { #try-bar .sm { display: inline; } }
+
+#try-bar .branch-action { display: inline-flex; align-items: center; gap: 5px; height: 22px; }
+#try-bar .branch-dialog { padding: 0; width: min(560px, calc(100vw - 24px)); color: #ededed; background: #101013; border: 1px solid #363639; box-shadow: 0 20px 70px #0009; }
+.branch-dialog::backdrop { background: #000a; }
+.branch-dialog header { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #303035; }
+.branch-dialog h2 { margin: 0; display: flex; gap: 9px; align-items: center; font-size: 16px; font-weight: 600; line-height: 24px; }
+.branch-dialog h2 svg { color: #00ffd7; }
+.branch-dialog h2 small { font-size: 12px; color: #9c9ca3; }
+#try-bar .branch-dialog header button { font-size: 20px; padding: 2px 6px; }
+.branch-scroll { overflow: auto; max-height: min(62vh, 540px); padding: 4px 16px; }
+.branch-tree { display: flex; width: max-content; min-width: 100%; }
+.branch-tree ol { flex: 1; margin: 0; padding: 0; list-style: none; }
+.branch-tree li { height: 58px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; gap: 4px; line-height: 16px; }
+.branch-tree li + li { border-top: 1px solid #202025; }
+.branch-tree li em { font-style: normal; font-size: 10px; color: #00ffd7; margin-left: 10px; }
+.branch-tree li time, .branch-tree li > span { color: #a3a3aa; font-size: 11px; }
+.branch-sr { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+
+@media (max-width: 720px) {
+	#try-bar { overflow-x: auto; scrollbar-width: none; }
+	#try-bar > .group { flex-shrink: 0; }
+	#try-bar code { max-width: 42vw; }
+}
+#try-bar .machine-monitor {
+	--line: #343439; --color-panel: #101013; --color-raised: #232328;
+	--fg: #ededed; --muted: #a3a3aa; --accent: #00ffd7; --warning: #ffca8a;
+	--font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+	user-select: text;
+}
