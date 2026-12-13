@@ -118,7 +118,7 @@ export class Tunnel {
 		this.#connect();
 	}
 
-	/** Close the tunnel for good (code 1000: the gateway starts its grace period). */
+	/** Close the tunnel for good; a normal tab close lets the gateway release its slot. */
 	stop(code = 1000, reason = "tab closing"): void {
 		this.#stopped = true;
 		clearTimeout(this.#timer);

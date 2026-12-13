@@ -28,8 +28,8 @@ dashboard monitor need no changes.
 - `token` is the bearer token the gateway sends on every API call; the tab
   checks it.
 - The ticket expires if no tunnel opens within 2 minutes.
-- Each IP can make a burst of 30 registrations, with one registration
-  replenished per minute. A rate-limited response is `429` with a
+- Each IP can make a burst of 30 new sandboxes, with one registration
+  replenished per minute. Restoring a known link and waiting for it to close consume no creation quota. A rate-limited response is `429` with a
   `Retry-After` header in seconds. The gateway accepts up to 20 tabs at once.
 - `link` identifies the sandbox for later restores. The gateway stores only
   its hash, bound to `name`, `owner` and `instance`; a link unused for 90 days
@@ -43,14 +43,15 @@ registers a new tab (new slot, ticket and token) that keeps the link's `name`,
 disk, the link keeps the identity. While a tab with that name is still
 registered (pending, live or in its grace period) the answer is `409`
 `{ "error": "that sandbox is still open" }`. An unknown link is answered like
-a fresh registration, with a new link. An empty body is a fresh registration;
+a fresh registration, with a new link. Clients sending `Prefer: sandbox-status` receive
+`200 {"state":"busy"}` for an occupied link and can wait before retrying. An empty body is a fresh registration;
 a malformed one is `400`.
 
 ## Tunnel
 
 `GET /v1/workspaces/try/{slot}/tunnel?ticket=…` upgrades to a WebSocket. One
 tunnel per slot; a second connection replaces the first. When the tunnel closes
-the slot is dead after a 60 s grace period (the name is freed, the loopback
+an explicit `1000` close with reason `tab closing` releases the slot on the next cleanup pass. Other disconnects get a 60 s grace period (the name is freed, the loopback
 port closed, the Headscale node pruned).
 
 Control frames are JSON text; payload frames are binary with a 4-byte

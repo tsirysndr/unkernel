@@ -30,7 +30,7 @@ import { createStore, useStoreValue } from "./store.ts";
 import { handleRequest } from "./api.ts";
 import { Machine } from "./machine.ts";
 import { installPrompt } from "./prompt.ts";
-import { discoKeyFor, enroll, GatewayError, LINK_RE, register, saveDiscoKey, type Enrollment, type Registration } from "./registration.ts";
+import { discoKeyFor, enroll, GatewayError, LINK_RE, register, saveDiscoKey, SandboxBusy, type Enrollment, type Registration } from "./registration.ts";
 import { handleOpen } from "./sockets.ts";
 import { Tunnel } from "./tunnel.ts";
 
@@ -167,7 +167,7 @@ export function startTry(cfg: TryConfig, bsd?: BsdFacts): void {
 	bsdGuest = !!bsd;
 	if (cfg.distroWhy) log(`[try] ${cfg.distroWhy}`);
 	machineFacts = bsd ? { cpus: cfg.cpus, ...bsd } : { cpus: cfg.cpus, memoryMiB: cfg.memMiB, diskBytes: cfg.dataSizeGiB * 1073741824 };
-	// The tunnel's close starts the gateway's grace period at once; the registration stays for a reload within it.
+	// A deliberate close lets the gateway release this slot promptly. The link survives.
 	addEventListener("pagehide", () => {
 		pageClosed.resolve();
 		tunnel?.stop(1000, "tab closing");
@@ -201,7 +201,7 @@ async function obtainRegistration(restore: string | null): Promise<Registration>
 			set({ stillOpen: false });
 			return r;
 		} catch (e) {
-			if (restore && e instanceof GatewayError && e.status === 409) {
+			if (restore && (e instanceof SandboxBusy || (e instanceof GatewayError && e.status === 409))) {
 				const remaining = RESTORE_TIMEOUT_MS - (Date.now() - since);
 				if (remaining <= 0) {
 					set({ phase: "failed", error: "Sandbox is still busy. Close any other tab using it, then retry.", stillOpen: true });
