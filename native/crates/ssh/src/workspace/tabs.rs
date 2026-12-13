@@ -22,8 +22,8 @@ use subtle::ConstantTimeEq;
 use tunnel::Tunnel;
 
 /// Registrations per IP refill once a minute, with room for shared networks.
-// Keep old, slower buckets from carrying their debt into the new policy.
-const REGISTRATION_SCOPE: &str = "try_ip_v2";
+// Previous buckets also counted restore attempts.
+const REGISTRATION_SCOPE: &str = "try_new_ip_v3";
 const REGISTRATION_INTERVAL: Duration = Duration::from_secs(60);
 const REGISTRATION_BURST: u32 = 30;
 pub(crate) const MAX_TABS: i64 = 20;
@@ -163,6 +163,7 @@ struct Identity {
 async fn identity(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     restore: Option<String>,
+    ip: &str,
 ) -> Api<Result<Identity, Response>> {
     if let Some(link) = restore {
         let link_hash = hex::encode(hash(&link));
@@ -195,6 +196,9 @@ async fn identity(
             return Ok(Ok(Identity { name, owner, instance, link }));
         }
     }
+    if let Some(limited) = charge_new_sandbox(tx, ip).await? {
+        return Ok(Err(limited));
+    }
     let mut name = None;
     for _ in 0..64 {
         let candidate = random_name();
@@ -220,17 +224,8 @@ async fn identity(
     Ok(Ok(Identity { name, owner, instance, link }))
 }
 
-async fn register(State(b): State<App>, h: HeaderMap, body: axum::body::Bytes) -> Api<Response> {
-    let restore = parse_restore(&body)?;
-    let origin = origin().ok_or(Code::SERVICE_UNAVAILABLE)?;
-    let host = url::Url::parse(&origin)
-        .ok()
-        .and_then(|u| Some(format!("{}{}", u.host_str()?, u.port().map(|p| format!(":{p}")).unwrap_or_default())))
-        .ok_or(Code::SERVICE_UNAVAILABLE)?;
-    let ip = client_ip(&h);
-    let admitted = b
-        .state
-        .admit_every(REGISTRATION_SCOPE, &ip, REGISTRATION_INTERVAL, REGISTRATION_BURST)
+async fn charge_new_sandbox(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, ip: &str) -> Api<Option<Response>> {
+    let admitted = crate::State::admit_every(tx, REGISTRATION_SCOPE, ip, REGISTRATION_INTERVAL, REGISTRATION_BURST)
         .await
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     if !admitted {
@@ -239,19 +234,29 @@ async fn register(State(b): State<App>, h: HeaderMap, body: axum::body::Bytes) -
              FROM ssh_rate_limits WHERE scope=? AND subject=?",
         )
         .bind(REGISTRATION_SCOPE)
-        .bind(&ip)
-        .fetch_optional(db(&b)?)
+        .bind(ip)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(unavailable)?
         .unwrap_or_default()
             - i64::from(REGISTRATION_BURST - 1) * REGISTRATION_INTERVAL.as_millis() as i64;
         let retry_after = ((wait_ms.max(1) + 999) / 1000).to_string();
-        return Ok((
+        return Ok(Some((
             Code::TOO_MANY_REQUESTS,
             [("retry-after", retry_after)],
             Json(json!({ "error": "Try Sandbox registration limit reached. Try again shortly." })),
-        ).into_response());
+        ).into_response()));
     }
+    Ok(None)
+}
+
+async fn register(State(b): State<App>, h: HeaderMap, body: axum::body::Bytes) -> Api<Response> {
+    let restore = parse_restore(&body)?;
+    let origin = origin().ok_or(Code::SERVICE_UNAVAILABLE)?;
+    let host = url::Url::parse(&origin)
+        .ok()
+        .and_then(|u| Some(format!("{}{}", u.host_str()?, u.port().map(|p| format!(":{p}")).unwrap_or_default())))
+        .ok_or(Code::SERVICE_UNAVAILABLE)?;
     let slot = format!("tab-{:032x}", rand::random::<u128>());
     let (ticket, token) = (secret(), secret());
     let mut tx = db(&b)?.begin_with("BEGIN IMMEDIATE").await.map_err(unavailable)?;
@@ -262,11 +267,16 @@ async fn register(State(b): State<App>, h: HeaderMap, body: axum::body::Bytes) -
     if live >= MAX_TABS {
         return Err(Code::SERVICE_UNAVAILABLE);
     }
-    let restored = restore.is_some();
-    let Identity { name, owner, instance, link } = match identity(&mut tx, restore).await? {
+
+    let Identity { name, owner, instance, link } = match identity(&mut tx, restore.clone(), &client_ip(&h)).await? {
         Ok(identity) => identity,
-        Err(conflict) => return Ok(conflict),
+        Err(response) if response.status() == Code::CONFLICT
+            && h.get("prefer").and_then(|v| v.to_str().ok()) == Some("sandbox-status") => {
+            return Ok(([("cache-control", "no-store")], Json(json!({"state": "busy"}))).into_response());
+        }
+        Err(response) => return Ok(response),
     };
+    let restored = restore.as_deref() == Some(link.as_str());
     sqlx::query("INSERT INTO ssh_tabs(slot,name,owner,instance,ticket,token,port,created,last_seen,state) VALUES(?,?,?,?,?,?,NULL,unixepoch(),unixepoch(),'pending')")
         .bind(&slot).bind(&name).bind(&owner).bind(&instance).bind(hex::encode(hash(&ticket))).bind(&token)
         .execute(&mut *tx).await.map_err(unavailable)?;
@@ -359,7 +369,7 @@ async fn tunnel(
                 .execute(&pool)
                 .await;
             tracing::info!(slot=%tab.slot, "tab tunnel connected");
-            tunnel.clone().run(socket, rx).await;
+            let tab_closing = tunnel.clone().run(socket, rx).await;
             let last = {
                 let mut current = tab.tunnel.lock().unwrap();
                 let last = current.as_ref().is_some_and(|t| Arc::ptr_eq(t, &tunnel));
@@ -369,7 +379,8 @@ async fn tunnel(
                 last
             };
             if last {
-                let _ = sqlx::query("UPDATE ssh_tabs SET state='closed',last_seen=unixepoch() WHERE slot=? AND state='live'")
+                let _ = sqlx::query("UPDATE ssh_tabs SET state='closed',last_seen=unixepoch()-? WHERE slot=? AND state='live'")
+                    .bind(if tab_closing { GRACE_SECONDS } else { 0 })
                     .bind(&tab.slot)
                     .execute(&pool)
                     .await;
@@ -530,28 +541,37 @@ mod tests {
         let state = crate::State::open(&dir.path().join("gateway.sqlite")).await?;
         let pool = state.db()?;
         let mut tx = pool.begin().await?;
-        let fresh = identity(&mut tx, None).await.unwrap().ok().unwrap();
+        let fresh = identity(&mut tx, None, "test-ip").await.unwrap().ok().unwrap();
         // An unknown link is a fresh registration with a new link.
-        let other = identity(&mut tx, Some(format!("{:032x}", 5u128))).await.unwrap().ok().unwrap();
+        let other = identity(&mut tx, Some(format!("{:032x}", 5u128)), "test-ip").await.unwrap().ok().unwrap();
         assert_ne!(fresh.name, other.name);
         assert_ne!(fresh.link, other.link);
         // A known link reuses name, owner and instance while its tab is closed.
-        let restored = identity(&mut tx, Some(fresh.link.clone())).await.unwrap().ok().unwrap();
+        let restored = identity(&mut tx, Some(fresh.link.clone()), "test-ip").await.unwrap().ok().unwrap();
         assert_eq!(
             (&restored.name, &restored.owner, &restored.instance, &restored.link),
             (&fresh.name, &fresh.owner, &fresh.instance, &fresh.link)
         );
         sqlx::query("INSERT INTO ssh_tabs(slot,name,owner,instance,ticket,token,port,created,last_seen,state) VALUES('tab-x',?,?,?,NULL,'t',NULL,unixepoch(),unixepoch(),'live')")
             .bind(&fresh.name).bind(&fresh.owner).bind(&fresh.instance).execute(&mut *tx).await?;
-        let conflict = identity(&mut tx, Some(fresh.link.clone())).await.unwrap().err().unwrap();
+        let conflict = identity(&mut tx, Some(fresh.link.clone()), "test-ip").await.unwrap().err().unwrap();
         assert_eq!(conflict.status(), Code::CONFLICT);
         // Fresh names never collide with a name a link holds.
         let links: i64 = sqlx::query_scalar("SELECT count(*) FROM ssh_tab_links").fetch_one(&mut *tx).await?;
         assert_eq!(links, 2);
-        for _ in 0..50 {
-            let next = identity(&mut tx, None).await.unwrap().ok().unwrap();
+        for _ in 2..REGISTRATION_BURST {
+            let next = identity(&mut tx, None, "test-ip").await.unwrap().ok().unwrap();
             assert_ne!(next.name, fresh.name);
         }
+        for link in [None, Some(format!("{:032x}", 6u128))] {
+            let limited = identity(&mut tx, link, "test-ip").await.unwrap().err().unwrap();
+            assert_eq!(limited.status(), Code::TOO_MANY_REQUESTS);
+            assert!(limited.headers().contains_key("retry-after"));
+        }
+        let busy = identity(&mut tx, Some(fresh.link.clone()), "test-ip").await.unwrap().err().unwrap();
+        assert_eq!(busy.status(), Code::CONFLICT);
+        let reopened = identity(&mut tx, Some(other.link.clone()), "test-ip").await.unwrap().ok().unwrap();
+        assert_eq!(reopened.instance, other.instance);
         tx.commit().await?;
         Ok(())
     }

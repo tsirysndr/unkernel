@@ -254,7 +254,8 @@ impl Tunnel {
 
     /// Pumps frames in both directions until the socket closes, the tunnel is
     /// closed from the gateway side or the tab misses three pings.
-    pub(super) async fn run(self: Arc<Self>, mut socket: WebSocket, mut rx: mpsc::Receiver<Message>) {
+    pub(super) async fn run(self: Arc<Self>, mut socket: WebSocket, mut rx: mpsc::Receiver<Message>) -> bool {
+        let mut tab_closing = false;
         let mut closed = self.closed.subscribe();
         let mut ping = tokio::time::interval(PING_INTERVAL);
         ping.tick().await;
@@ -273,7 +274,11 @@ impl Tunnel {
                         Some(Ok(Message::Binary(bytes))) => decode_binary(bytes)
                             .map(|(id, payload)| Incoming::Stream(id, Event::Payload(payload))),
                         Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                        Some(Ok(Message::Close(frame))) => {
+                            tab_closing = frame.is_some_and(|f| f.code == 1000 && f.reason.as_str() == "tab closing");
+                            break;
+                        }
+                        Some(Err(_)) | None => break,
                     };
                     let Some(decoded) = decoded else { continue };
                     if decoded == Incoming::Pong { missed = 0; }
@@ -294,6 +299,7 @@ impl Tunnel {
         // Dropping the senders ends every consumer's event stream.
         self.streams.lock().unwrap().clear();
         let _ = socket.close().await;
+        tab_closing
     }
 }
 

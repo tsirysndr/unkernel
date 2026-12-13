@@ -89,6 +89,8 @@ export function saveDiscoKey(link: string, key: string): boolean {
 	}
 }
 
+export class SandboxBusy extends Error {}
+
 /** An error with the gateway's HTTP status (0: no answer). */
 export class GatewayError extends Error {
 	readonly status: number;
@@ -127,7 +129,7 @@ export async function register({ restore, signal }: { restore?: string; signal?:
 	try {
 		res = await fetch(url, {
 			method: "POST", signal,
-			headers: { accept: "application/json", ...(restore ? { "content-type": "application/json" } : {}) },
+			headers: { accept: "application/json", ...(restore ? { "content-type": "application/json", prefer: "sandbox-status" } : {}) },
 			...(restore ? { body: JSON.stringify({ restore }) } : {}),
 		});
 	} catch (e) {
@@ -135,6 +137,7 @@ export async function register({ restore, signal }: { restore?: string; signal?:
 	}
 	if (!res.ok) await fail(res, url);
 	const j: unknown = await res.json().catch(() => null);
+	if (restore && res.status === 200 && (j as { state?: string } | null)?.state === "busy") throw new SandboxBusy();
 	if (!validRegistration(j)) throw new GatewayError(res.status, `${url}: the registration is not in the expected shape`);
 	return j;
 }

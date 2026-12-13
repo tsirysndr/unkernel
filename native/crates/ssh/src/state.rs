@@ -239,13 +239,14 @@ impl State {
                 .await;
         }
         let interval = Duration::from_secs_f64(60.0 / f64::from(per_minute));
-        self.admit_every(scope, subject, interval, per_minute).await
+        let mut conn = self.db()?.acquire().await?;
+        Self::admit_every(&mut conn, scope, subject, interval, per_minute).await
     }
 
     // The same bucket with an explicit refill interval and burst, for limits
     // slower than one per minute. Local databases only.
     pub(super) async fn admit_every(
-        &self,
+        conn: &mut sqlx::SqliteConnection,
         scope: &str,
         subject: &str,
         every: Duration,
@@ -264,7 +265,7 @@ impl State {
         .bind(interval)
         .bind(interval)
         .bind((f64::from(burst) - 1.0) * interval)
-        .execute(self.db()?)
+        .execute(conn)
         .await?;
         Ok(result.rows_affected() == 1)
     }

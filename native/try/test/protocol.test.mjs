@@ -387,7 +387,7 @@ test("the sandbox prompt is written as root before the first terminal", async ()
 	t.stop();
 });
 
-const { register, validRegistration, discoKeyFor, saveDiscoKey, DISCO_KEY, GatewayError } = await import("../src/registration.ts");
+const { register, validRegistration, discoKeyFor, saveDiscoKey, DISCO_KEY, GatewayError, SandboxBusy } = await import("../src/registration.ts");
 test("registration: the link is required, restore is sent as the body, 409 is a GatewayError", async () => {
 	assert.equal(validRegistration(reg), true);
 	assert.equal(validRegistration({ ...reg, link: undefined }), false);
@@ -403,6 +403,9 @@ test("registration: the link is required, restore is sent as the body, 409 is a 
 	r = await register({ restore: LINK });
 	assert.equal(calls[1].init.headers["content-type"], "application/json");
 	assert.deepEqual(JSON.parse(calls[1].init.body), { restore: LINK });
+	assert.equal(calls[1].init.headers.prefer, "sandbox-status");
+	status = 200; body = { state: "busy" };
+	await assert.rejects(register({ restore: LINK }), SandboxBusy);
 	status = 409; body = { error: "that sandbox is still open" };
 	await assert.rejects(register({ restore: LINK }), (e) => e instanceof GatewayError && e.status === 409 && /still open/.test(e.message));
 	status = 201; body = { ...reg, link: undefined };
