@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import "@wterm/dom/src/terminal.css";
-import { publishConsole } from "./branch-view.tsx";
+import { publishConsole } from "./branch-console.ts";
 import { WTerm } from "@wterm/dom";
 import { useLayoutEffect, useRef, useState } from "react";
 import { branchStarted, receiveBranch } from "./branch.ts";
