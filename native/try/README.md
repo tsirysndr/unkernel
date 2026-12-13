@@ -33,19 +33,16 @@ from (`src/sandbox/term.ts`, `src/app/store.ts`, parts of `src/sandbox/boot.ts`)
 
 ## Layout
 
-- `src/main.tsx` entry; `src/app/config.ts` the URL (`?distro=`, `?id=`,
-  `?jit=0`, `?mem=`); `src/sandbox/boot.ts` the boot (kernel download with progress,
-  the image over HTTP Range from the CDN, the per-link data disk, Wisp, the
-  tailnet node, worker mode where cross-origin isolated else inline);
-  `src/app/TryApp.tsx` the page (the bar and the terminal: console while
-  booting, then the shell, respawned when it exits); `src/app/style.css`.
-- `src/gateway/session.ts` the tab worker: registration and restore, the tunnel, the
-  machine, the tailnet enrollment and spec, the view store;
-  `src/gateway/registration.ts`, `src/gateway/tunnel.ts` (the mux), `src/gateway/api.ts` (HTTP
-  endpoints), `src/gateway/sockets.ts` (terminals, tcp, rex, herdr), `src/monitoring/monitor.ts`
-  (SSE samples with `../../crates/api/src/monitor.sh`), `src/gateway/machine.ts`
-  (status, logs), `src/sandbox/prompt.ts` (the purple `user@sandbox` prompt and the
-  `~/.bashrc` hook).
+- `src/main.tsx` reads the URL and starts the sandbox or branch view.
+- `src/app/` contains the Linux and BSD page components, URL configuration,
+  shared view store, port-forwarding dialog and page styles.
+- `src/sandbox/` boots the kernel and sets up the terminal, shell prompt and BSD Herdr connection.
+- `src/gateway/` manages the tab's session, registration, tunnel and machine API,
+  including terminal and TCP streams.
+- `src/branches/` handles snapshots, disk copying, branch history, sharing
+  and communication between tabs.
+- `src/monitoring/` contains the monitor dialog and samples served over SSE.
+- `src/images/` contains the image cache controls and their stylesheet.
 - `scripts/kernel.ts` the build's inputs as a Vite plugin
   (`virtual:try-kernel`, `dist/guests.json`); `test/` Node tests;
   `public/favicon.svg` the page's own icon; `deploy-page.sh` publishing.
