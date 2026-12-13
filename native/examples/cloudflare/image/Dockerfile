@@ -18,8 +18,9 @@ RUN /tmp/kw/install-tools.sh
 
 # Coding agents and agent tools: the guest images' installers, for x86_64.
 COPY kernel/tools/env.sh /tmp/kw/kernel/tools/
-COPY guest/tools/install-coding-agents.sh guest/tools/install-agent-tools.sh /tmp/kw/guest/tools/
-RUN /tmp/kw/guest/tools/install-coding-agents.sh / x86_64 glibc /tmp/kw/cache \
+COPY guest/tools/install-coding-agents.sh guest/tools/install-agent-tools.sh guest/tools/install-artifact-fs.sh /tmp/kw/guest/tools/
+RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/root/go/pkg/mod /tmp/kw/guest/tools/install-artifact-fs.sh / x86_64 \
+    && /tmp/kw/guest/tools/install-coding-agents.sh / x86_64 glibc /tmp/kw/cache \
     && /tmp/kw/guest/tools/install-agent-tools.sh / x86_64 /tmp/kw/cache \
     && rm -rf /tmp/kw
 

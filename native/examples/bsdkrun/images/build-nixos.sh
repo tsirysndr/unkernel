@@ -88,5 +88,6 @@ install -m 644 "$repo/guest/lib/eza-alias.sh" "$stage/etc/profile.d/unkernel-eza
 printf '%s\n' 'export REX_RUNTIME_DIR=/run/rex' > "$stage/etc/profile.d/unkernel-rex.sh"
 install -m 755 "$here/init.sh" "$stage/usr/local/libexec/unkernel-vm-init"
 chmod 1777 "$stage/tmp"
+"$repo/guest/tools/install-artifact-fs.sh" "$stage" x86_64
 mv -T "$stage" "$output/nixos-vm"
 trap - EXIT
