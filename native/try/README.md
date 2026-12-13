@@ -33,6 +33,8 @@ from (`src/sandbox/term.ts`, `src/app/store.ts`, parts of `src/sandbox/boot.ts`)
 
 ## Layout
 
+See the [architecture diagram](ARCHITECTURE.md) for the boot sequence, remote terminal path and storage lifetimes.
+
 - `src/main.tsx` reads the URL and starts the sandbox or branch view.
 - `src/app/` contains the Linux and BSD page components, URL configuration,
   shared view store, port-forwarding dialog and page styles.
