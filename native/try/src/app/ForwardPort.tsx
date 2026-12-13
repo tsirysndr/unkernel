@@ -9,7 +9,7 @@ function validPort(value: string) {
 
 function Command({ label, command }: { label: string; command: string }) {
 	const [result, setResult] = useState("");
-	return <section className="forward-command">
+	return <section className="forward-command mt-3 grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2">
 		<strong>{label}</strong>
 		<button type="button" aria-label={"Copy " + label + " command"} onClick={async () => setResult(await copy(command) ? "Copied" : "Copy failed")}>
 			{result || "Copy"}
@@ -27,11 +27,11 @@ export function ForwardPort({ target, rex, close }: { target: string; rex: boole
 	const mapping = `127.0.0.1:${Number(local)}:127.0.0.1:${Number(guest)}`;
 	return <dialog className="branch-dialog forward-dialog" aria-labelledby="forward-title" ref={dialog} onClose={close}>
 		<header><h2 id="forward-title">Forward port</h2><button type="button" aria-label="Close" onClick={() => dialog.current?.close()}>×</button></header>
-		<div className="forward-content">
+		<div className="forward-content whitespace-normal px-[18px] py-4 text-[14px]">
 			<p>Run a command on your computer. Keep this sandbox tab and the tunnel open while using the service.</p>
-			<div className="forward-ports">
-				<label>Local port<input autoFocus type="number" min="1" max="65535" step="1" placeholder="8000" value={local} onChange={e => setLocal(e.target.value)}/></label>
-				<label>Sandbox port<input type="number" min="1" max="65535" step="1" placeholder="8000" value={guest} onChange={e => setGuest(e.target.value)}/></label>
+			<div className="forward-ports mb-4 grid grid-cols-2 gap-x-3 gap-y-2">
+				<label className="grid gap-[5px]">Local port<input autoFocus type="number" min="1" max="65535" step="1" placeholder="8000" value={local} onChange={e => setLocal(e.target.value)}/></label>
+				<label className="grid gap-[5px]">Sandbox port<input type="number" min="1" max="65535" step="1" placeholder="8000" value={guest} onChange={e => setGuest(e.target.value)}/></label>
 			</div>
 			{valid ? <>
 				<Command key={"ssh"+mapping} label="SSH" command={`ssh -N -o ExitOnForwardFailure=yes -L ${mapping} ${target}`}/>

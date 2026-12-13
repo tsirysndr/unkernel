@@ -31,5 +31,4 @@
 .share-dialog section { margin-top: 1rem; border-top: 1px solid #343438; }
 .share-dialog input[readonly] { width: 100%; box-sizing: border-box; margin-bottom: .5rem; }
 .share-dialog footer { margin-top: .7rem; }
-.shared-landing { min-height: 100dvh; display: grid; place-items: center; background: #090a0c; }
 .shared-landing .share-dialog { position: static; }

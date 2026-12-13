@@ -1,5 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (C) 2026 Tsiry Sandratraina */
+@layer theme, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "../";
+
+@theme {
+	--color-accent: #00ffd7;
+}
+
 /* The Try page: a dark full-viewport page, the bar on top (#try-bar) and
    the terminal under it (#try-term, wterm). The terminal's colours are the
    desktop's dark theme (web/src/style.css, the `.wterm` block; copied: the
@@ -8,9 +17,9 @@
 html, body, #root { margin: 0; height: 100%; }
 body { background: #000; color: #c9d1d9; font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; -webkit-font-smoothing: antialiased; }
 
-#try { position: fixed; inset: 0; display: flex; flex-direction: column; background: #000; }
-#try-terminal-pane { flex: 1 1 auto; min-height: 0; min-width: 0; position: relative; }
-#try-term { position: absolute; inset: 0; }
+#try { @apply fixed inset-0 flex flex-col bg-black; }
+#try-terminal-pane { @apply relative min-h-0 min-w-0 flex-auto; }
+#try-term { @apply absolute inset-0; }
 
 #try .wterm {
 	width: 100%; height: 100%; padding: 0 0 0 4px; border-radius: 0; box-shadow: none;
@@ -27,7 +36,7 @@ body { background: #000; color: #c9d1d9; font-family: ui-monospace, "SF Mono", M
 
 /* The bar: one line, 28px, monospace, dark. */
 #try-bar {
-	flex: 0 0 auto; display: flex; align-items: center; gap: 12px; height: 28px; padding: 0 12px; overflow: hidden;
+	@apply flex h-7 flex-none items-center gap-3 overflow-hidden px-3;
 	border-bottom: 1px solid rgb(255 255 255 / 10%); background: #0b0d12; font-size: 12px; line-height: 28px; color: #c9d1d9;
 	user-select: none; -webkit-user-select: none;
 }
@@ -45,29 +54,23 @@ body { background: #000; color: #c9d1d9; font-family: ui-monospace, "SF Mono", M
 }
 #try-bar button:hover { background: rgb(255 255 255 / 10%); }
 #try-bar > button:enabled:hover,
-#try-bar > .group > button:enabled:hover { color: #00ffd7; border-color: currentColor; }
+#try-bar > .group > button:enabled:hover { @apply border-current text-accent; }
 #try-bar .badge { flex: 0 0 auto; border: 1px solid rgb(255 255 255 / 15%); border-radius: 3px; padding: 0 4px; font-size: 9px; line-height: 16px; letter-spacing: .05em; color: #8b949e; }
-#try-bar .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (min-width: 640px) { #try-bar .sm { display: inline; } }
-#try-bar .sm { display: none; }
-@media (min-width: 640px) { #try-bar .sm { display: inline; } }
 
 #try-bar .branch-action { display: inline-flex; align-items: center; gap: 5px; height: 22px; }
 #try-bar .branch-dialog { padding: 0; width: min(560px, calc(100vw - 24px)); color: #ededed; background: #101013; border: 1px solid #363639; box-shadow: 0 20px 70px #0009; }
 .branch-dialog::backdrop { background: #000a; }
 .branch-dialog header { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #303035; }
 .branch-dialog h2 { margin: 0; display: flex; gap: 9px; align-items: center; font-size: 16px; font-weight: 600; line-height: 24px; }
-.branch-dialog h2 svg { color: #00ffd7; }
+.branch-dialog h2 svg { @apply text-accent; }
 .branch-dialog h2 small { font-size: 12px; color: #9c9ca3; }
 #try-bar .branch-dialog header button { font-size: 20px; padding: 2px 6px; }
-.branch-scroll { overflow: auto; max-height: min(62vh, 540px); padding: 4px 16px; }
-.branch-tree { display: flex; width: max-content; min-width: 100%; }
+.branch-tree { @apply flex w-max min-w-full; }
 .branch-tree ol { flex: 1; margin: 0; padding: 0; list-style: none; }
 .branch-tree li { height: 58px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; gap: 4px; line-height: 16px; }
 .branch-tree li + li { border-top: 1px solid #202025; }
 .branch-tree li em { font-style: normal; font-size: 10px; color: #00ffd7; margin-left: 10px; }
 .branch-tree li time, .branch-tree li > span { color: #a3a3aa; font-size: 11px; }
-.branch-sr { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 
 @media (max-width: 720px) {
 	#try-bar { overflow-x: auto; scrollbar-width: none; }
@@ -102,7 +105,7 @@ body > .machine-monitor::backdrop { background: #0009; }
 .branch-confirm h3 { margin: 0; }
 .branch-confirm > div { display: flex; justify-content: flex-end; gap: 8px; }
 
-.branch-form { display: grid; gap: 8px; padding: 16px 18px; line-height: 1.5; }
+.branch-form { @apply grid gap-2 px-[18px] py-4 leading-normal; }
 .branch-form label span, .branch-note { color: #a3a3aa; }
 .branch-form textarea { box-sizing: border-box; width: 100%; resize: vertical; background: #080809; color: #eee; border: 1px solid #454548; padding: 8px; font: inherit; }
 .branch-form textarea:focus-visible { outline: 1px solid #00ffd7; outline-offset: -1px; }
@@ -111,11 +114,6 @@ body > .machine-monitor::backdrop { background: #0009; }
 #try-bar .branch-form button[type="submit"] { color: #00ffd7; border-color: #27776b; }
 .branch-note { width: 0; min-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
-.forward-content { padding: 16px 18px; font-size: 14px; white-space: normal; }
 .forward-content p { margin: 0 0 14px; color: #bbbcc1; line-height: 1.5; }
-.forward-ports, .forward-command { display: grid; gap: 8px 12px; }
-.forward-ports { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 16px; }
-.forward-ports label { display: grid; gap: 5px; }
 .forward-ports input { box-sizing: border-box; width: 100%; padding: 8px; font: inherit; color: #eee; background: #141416; border: 1px solid #444448; border-radius: 0; }
-.forward-command { grid-template-columns: 1fr auto; align-items: center; margin-top: 12px; }
 #try-bar .forward-command code { grid-column: 1 / -1; max-width: none; white-space: pre-wrap; overflow-wrap: anywhere; background: #19191c; padding: 8px; }

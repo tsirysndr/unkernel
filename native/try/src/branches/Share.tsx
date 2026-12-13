@@ -313,7 +313,7 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
 		}
 	}
 	return (
-		<main className="shared-landing">
+		<main className="shared-landing grid min-h-dvh place-items-center bg-[#090a0c]">
 			<section className="image-cache-dialog share-dialog">
 				<h1>Shared sandbox</h1>
 				{m ? (
