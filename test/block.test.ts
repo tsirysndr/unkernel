@@ -163,6 +163,19 @@ test("partial write of a stored block that is not in memory (read-modify-write)"
 	assert.deepEqual(await rd(d, 20 * B, B), z);
 });
 
+test("a branch keeps explicit zeros and excludes subsequent parent writes", async () => {
+	const base = new SparseBase(4 * B, new Map([[1, fill(7)]]));
+	const parent = new CowDisk(base);
+	await wr(parent, B, fill(0));
+	await wr(parent, 2 * B, fill(8));
+	const captured = parent.exportOverlay();
+	await wr(parent, 2 * B, fill(9));
+	const changes = decodeKwsparse(new Uint8Array(await captured.arrayBuffer())).map();
+	assert.deepEqual([...changes.keys()], [1, 2]);
+	assert.deepEqual(changes.get(1), fill(0));
+	assert.deepEqual(changes.get(2), fill(8));
+});
+
 test("reads combine memory, the store (one batched request) and the base", async () => {
 	const base = new SparseBase(64 * B, new Map([[3, fill(0x33)], [4, fill(0x44)]]));
 	const { d, store } = await openDisk({ 1: fill(0x11), 2: fill(0x22) }, base);

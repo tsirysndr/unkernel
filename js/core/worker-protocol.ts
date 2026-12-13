@@ -179,7 +179,7 @@ export type ToWorker =
 	 * store; "export" returns its content as kwsparse parts
 	 * (CowDisk.exportParts(), OpfsDisk.exportParts(): Blobs).
 	 */
-	| { t: "disk"; id: number; index: number; op: "detach" | "export" }
+	| { t: "disk"; id: number; index: number; op: "detach" | "export" | "overlay" }
 	/** Evdev calls, in order (EVDEV_OP triples). */
 	| { t: "evdev"; ops: number[] }
 	/** The display size wanted now (kwfb asks at the next first open); `hotplug`: virtio-gpu offers it (updateDisplaySize()). */

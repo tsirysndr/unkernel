@@ -19,6 +19,7 @@ import { BaseDisk, CowDisk, HttpBase } from "../core/block.ts";
 import { bundledBoot } from "../core/kernel.ts";
 import { coreDevices, extendDevices, type DataDiskSpec, type DeviceContext, type DeviceRegistry, type HttpDiskSpec } from "../core/devices.ts";
 import { IdbStore, openDataDisk } from "./disk.ts";
+import { decodeKwsparse } from "../core/kwsparse.ts";
 import { browserDiskFetch } from "./range-cache.ts";
 
 export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
@@ -29,7 +30,13 @@ export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
 			const base = await HttpBase.open(spec.url, opts);
 			const store = spec.persist && typeof indexedDB !== "undefined" ? new IdbStore(spec.persist, { log: ctx.log }) : null;
-			return new CowDisk(base, { store, log: ctx.log, onError: (e) => ctx.onDiskError(ctx.index, e) }).open({ onMismatch: "clear" });
+			const disk = await new CowDisk(base, { store, log: ctx.log, onError: (e) => ctx.onDiskError(ctx.index, e) }).open({ onMismatch: "clear" });
+			if (spec.overlay) {
+				const image = decodeKwsparse(await spec.overlay.arrayBuffer());
+				if (store || image.size !== disk.size || image.blockSize !== 4096) throw new Error("incompatible branch overlay");
+				for (const [i, block] of image.indices.entries()) await disk.write(block * image.blockSize, [image.block(i)]);
+			}
+			return disk;
 		},
 		async data(spec: DataDiskSpec, ctx: DeviceContext) {
 			const template = spec.template === "bundled" ? bundledBoot(ctx.module).datadisk : spec.template;

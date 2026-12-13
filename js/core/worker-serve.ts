@@ -566,8 +566,12 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		});
 	};
 
-	const diskOp = async (index: number, op: "detach" | "export"): Promise<unknown> => {
+	const diskOp = async (index: number, op: "detach" | "export" | "overlay"): Promise<unknown> => {
 		const d = byIndex.get(index);
+		if (op === "overlay") {
+			if (!(d instanceof CowDisk)) throw new Error("branch disk has no volatile overlay");
+			return d.exportOverlay();
+		}
 		if (d instanceof OpfsDisk) {
 			// Detach: the requests in flight finish, the files are flushed and closed (the lock too).
 			if (op === "export") return d.exportParts();
