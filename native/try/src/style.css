@@ -77,9 +77,20 @@ body { background: #000; color: #c9d1d9; font-family: ui-monospace, "SF Mono", M
 	#try-bar > .group { flex-shrink: 0; }
 	#try-bar code { max-width: 42vw; }
 }
-#try-bar .machine-monitor {
-	--line: #343439; --color-panel: #101013; --color-raised: #232328;
-	--fg: #ededed; --muted: #a3a3aa; --accent: #00ffd7; --warning: #ffca8a;
-	--font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-	user-select: text;
+@font-face {
+	font-family: Iosevka;
+	src: url("/fonts/Iosevka-Regular.woff2") format("woff2");
+	font-display: swap;
 }
+body > .machine-monitor {
+	--font-mono: Iosevka, ui-monospace, monospace;
+	--fg: #dee2e4; --muted: #a1aeb0; --line: #344245;
+	--color-panel: #000; --color-raised: #161d20; --accent: #00ffd7; --warning: #e4bb67;
+	margin: clamp(8px, 3dvh, 24px) auto auto;
+}
+body > .machine-monitor::backdrop { background: #0009; }
+.machine-monitor button {
+	font: inherit; color: inherit; padding: 9px 15px; cursor: pointer;
+	border: 1px solid #4f4f4f; border-radius: 0; background: transparent;
+}
+.machine-monitor button:hover { border-color: #b5b5b5; background: #202a2d; }

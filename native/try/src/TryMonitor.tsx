@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { createPortal } from "react-dom";
 import { useCallback } from "react";
 import type { KernelHandle } from "../../../js/core/instance.ts";
 import { MonitorDialog, type Subscribe } from "../../ui/src/machines/monitor/MonitorDialog.tsx";
@@ -35,5 +36,5 @@ export default function TryMonitor({ vm, name, id, bsd, close }: {
 		}
 		return () => { clearTimeout(timer); controller.abort(); };
 	}, [vm, bsd]);
-	return <MonitorDialog machine={{ id, name, metadata: { os: bsd ?? "Linux", cpus: vm.stats().cpus } }} close={close} subscribe={subscribe}/>;
+	return createPortal(<MonitorDialog machine={{ id, name, metadata: { os: bsd ?? "Linux", cpus: vm.stats().cpus } }} close={close} subscribe={subscribe}/>, document.body);
 }

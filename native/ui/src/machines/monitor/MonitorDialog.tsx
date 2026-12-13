@@ -208,7 +208,7 @@ export function MonitorDialog({ machine, close, subscribe }: MonitorProps & { su
                 {data.processes.length}
               </span>
             </h3>
-            <label className="search-box">
+            <label className="monitor-search">
               <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="10.5" cy="10.5" r="7.5" /><path d="m16 16 5 5" /></svg>
               <input
                 type="search"
