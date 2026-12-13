@@ -168,14 +168,17 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady = true, cfg }: { b
 	const v = useTry((s) => s);
 	const [monitorOpen, setMonitorOpen] = useState(false);
 	const [graphOpen, setGraphOpen] = useState(false);
+	const createDialog = useRef<HTMLDialogElement>(null);
+	const [createOpen, setCreateOpen] = useState(false);
+	useLayoutEffect(() => { if (createOpen) createDialog.current?.showModal(); }, [createOpen]);
 	const [branchBusy, setBranchBusy] = useState(false);
 	const [branchError, setBranchError] = useState("");
 	const branchImage = bsd ? bsdImage : distro.url;
-	async function branch() {
+	async function branch(description: string) {
 		if (!v.vm || !branchImage || branchBusy) return;
 		setBranchBusy(true);
 		setBranchError("");
-		try { await newBranch(v.vm, bsd ?? "linux", branchImage, currentPty); }
+		try { await newBranch(v.vm, bsd ?? "linux", branchImage, currentPty, description); }
 		catch (e) { setBranchError(e instanceof Error ? e.message : String(e)); }
 		finally { setBranchBusy(false); }
 	}
@@ -211,10 +214,26 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady = true, cfg }: { b
 						{copyButton("try-copy", "Copy SSH", v.ssh, `Copy the ssh command: ${v.ssh}`)}
 						{bsd !== "netbsd" && bsd !== "openbsd" && copyButton("try-copy-rex", "Copy Rex", `ssh://${target}`, `Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`)}
 						{!herdrReady ? <button type="button" disabled title="Waiting for the guest login service">Copy Herdr</button> : copyButton("try-copy-herdr", "Copy Herdr", target, `Copy the Herdr host ${target} (Herdr: Add host over SSH)`)}
-						<button type="button" className="branch-action" disabled={!v.vm || !branchImage || branchBusy} aria-busy={branchBusy} title={bsd ? "Boot a new sandbox from this filesystem" : "Resume a copy of this running sandbox"} onClick={() => void branch()}><BranchIcon add/> New branch</button>
+						<button type="button" className="branch-action" disabled={!v.vm || !branchImage || branchBusy} aria-busy={branchBusy} title={bsd ? "Boot a new sandbox from this filesystem" : "Resume a copy of this running sandbox"} aria-haspopup="dialog" onClick={() => setCreateOpen(true)}><BranchIcon add/> New branch</button>
 						<button type="button" className="branch-action" aria-haspopup="dialog" onClick={() => setGraphOpen(true)}><BranchIcon/> Branches</button>
 						<button type="button" className="branch-action" aria-label="Monitor sandbox" title="Monitor sandbox" aria-haspopup="dialog" disabled={!v.vm} onClick={() => setMonitorOpen(true)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></button>
 						{monitorOpen && v.vm && <Suspense fallback={<span role="status">Opening monitor…</span>}><TryMonitor vm={v.vm} name={v.name} id={v.instance} bsd={bsd} close={() => setMonitorOpen(false)}/></Suspense>}
+						{createOpen && <dialog ref={createDialog} className="branch-dialog" aria-labelledby="create-branch-title" onClose={() => setCreateOpen(false)}>
+							<header><h2 id="create-branch-title"><BranchIcon add/> New branch</h2></header>
+							<form className="branch-form" onSubmit={e => {
+								e.preventDefault();
+								const description = String(new FormData(e.currentTarget).get("description") ?? "").trim();
+								createDialog.current?.close();
+								void branch(description);
+							}}>
+								<label htmlFor="branch-description">Description <span>(optional)</span></label>
+								<textarea autoFocus id="branch-description" name="description" rows={3}/>
+								<footer>
+									<button type="button" onClick={() => createDialog.current?.close()}>Cancel</button>
+									<button type="submit">Create</button>
+								</footer>
+							</form>
+						</dialog>}
 						{graphOpen && <BranchGraph id={v.instance} close={() => setGraphOpen(false)}/>}
 						{branchBusy && <span role="status">Copying sandbox…</span>}
 						{branchError && <span role="alert" className="err">{branchError}</span>}

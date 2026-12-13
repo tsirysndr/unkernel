@@ -101,3 +101,12 @@ body > .machine-monitor::backdrop { background: #0009; }
 .branch-confirm { padding: 16px 18px; line-height: 1.5; }
 .branch-confirm h3 { margin: 0; }
 .branch-confirm > div { display: flex; justify-content: flex-end; gap: 8px; }
+
+.branch-form { display: grid; gap: 8px; padding: 16px 18px; line-height: 1.5; }
+.branch-form label span, .branch-note { color: #a3a3aa; }
+.branch-form textarea { box-sizing: border-box; width: 100%; resize: vertical; background: #080809; color: #eee; border: 1px solid #454548; padding: 8px; font: inherit; }
+.branch-form textarea:focus-visible { outline: 1px solid #00ffd7; outline-offset: -1px; }
+.branch-form footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+#try-bar .branch-form button { padding: 3px 12px; }
+#try-bar .branch-form button[type="submit"] { color: #00ffd7; border-color: #27776b; }
+.branch-note { width: 0; min-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
