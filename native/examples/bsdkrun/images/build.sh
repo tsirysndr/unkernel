@@ -62,6 +62,7 @@ for profile do
     find "$stage" -type f ! -perm -0400 -exec chmod u+r {} +
     docker rm "$container" >/dev/null
     container=
+    "$repo/guest/tools/install-artifact-fs.sh" "$stage" x86_64
     mv -T "$stage" "$output/$profile"
     stage=
     exec {profile_lock}>&-
