@@ -172,8 +172,8 @@ export function TryBar({ bsd, diskImage, herdrReady = true, cfg }: { bsd?: strin
 	return (
 		<div id="try-bar">
 			<span className="group" title={`tunnel ${WORD[v.phase]}${v.error ? `: ${v.error}` : ""}`}>
-				<span aria-hidden="true" className="dot" style={{ background: DOT[v.phase] }} />
-				<span className="dim">{WORD[v.phase]}</span>
+				{v.restoring && v.phase === "registering" ? <span aria-hidden="true" className="restore-spinner" /> : <span aria-hidden="true" className="dot" style={{ background: DOT[v.phase] }} />}
+				<span className="dim">{v.restoring && v.phase === "registering" ? "reopening" : WORD[v.phase]}</span>
 			</span>
 			{v.ssh ? (
 				<span className="group">
@@ -191,9 +191,9 @@ export function TryBar({ bsd, diskImage, herdrReady = true, cfg }: { bsd?: strin
 			) : v.stillOpen ? (
 				<span className="group">
 					<span className="err truncate" title={v.error}>{v.error ?? "that sandbox is still open"}</span>
-					<button id="try-reload" type="button" title="Close the other tab of this sandbox, then reload" onClick={() => location.reload()}>Reload</button>
+					<button id="try-reload" type="button" title="Retry opening this sandbox" onClick={() => location.reload()}>Reload</button>
 				</span>
-			) : <span className="dim truncate">{v.phase === "failed" ? v.error ?? "Registration failed" : v.restoring ? "reopening the sandbox…" : "registering with the gateway…"}</span>}
+			) : <span role="status" className="dim truncate">{v.phase === "failed" ? v.error ?? "Registration failed" : v.restoring ? "reopening the sandbox…" : "registering with the gateway…"}</span>}
 			{cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
 			{tailnet && <span id="try-tailnet" className="dim truncate sm" title={v.tailnet.state === "running" ? "Private IP address" : "Sandbox network status"}>{tailnet}</span>}
 			{cfg.jit && <span id="try-jit" className="badge" title="kwemu's JIT tier is on">JIT</span>}
