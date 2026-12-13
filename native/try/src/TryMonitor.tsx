@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { createPortal } from "react-dom";
-import { useCallback } from "react";
 import type { KernelHandle } from "../../../js/core/instance.ts";
 import { MonitorDialog, type Subscribe } from "../../ui/src/machines/monitor/MonitorDialog.tsx";
 import { sample } from "../../ui/src/machines/monitor/model.ts";
 import script from "../../crates/api/src/monitor.sh?raw";
 import { sampleLinux } from "./monitor.ts";
 
-export default function TryMonitor({ vm, name, id, bsd, close }: {
-	vm: KernelHandle; name: string; id: string; bsd?: string; close: () => void;
-}) {
-	const subscribe = useCallback<Subscribe>((update, fail) => {
+export function subscribeMonitor(vm: KernelHandle, bsd?: string): Subscribe {
+	return (update, fail) => {
 		const controller = new AbortController();
 		const signal = controller.signal;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -35,6 +32,11 @@ export default function TryMonitor({ vm, name, id, bsd, close }: {
 			if (!signal.aborted) { fail(String(error)); controller.abort(); }
 		}
 		return () => { clearTimeout(timer); controller.abort(); };
-	}, [vm, bsd]);
-	return createPortal(<MonitorDialog machine={{ id, name, metadata: { os: bsd ?? "Linux", cpus: vm.stats().cpus } }} close={close} subscribe={subscribe}/>, document.body);
+	};
+}
+
+export default function TryMonitor({ subscribe, cpus, name, id, bsd, close }: {
+	subscribe: Subscribe; cpus?: number; name: string; id: string; bsd?: string; close: () => void;
+}) {
+	return createPortal(<MonitorDialog machine={{ id, name, metadata: { os: bsd ?? "Linux", cpus } }} close={close} subscribe={subscribe}/>, document.body);
 }

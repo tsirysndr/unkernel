@@ -61,6 +61,6 @@ if (removed) {
 		if (event.key?.startsWith("kw.try.lineage.") && deletedBranch(new URLSearchParams(location.search).get("id"))) location.reload();
 	});
 	if (location.hash === "#view" && link && LINK_RE.test(link) && typeof BroadcastChannel !== "undefined") {
-		root.render(<BranchView link={link} name={params.get("distro") ?? "Sandbox"} boot={openSandbox}/>);
+		root.render(<BranchView link={link} cfg={cfg} bsd={bsdName ?? undefined} boot={openSandbox}/>);
 	} else openSandbox();
 }

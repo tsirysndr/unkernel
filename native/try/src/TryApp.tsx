@@ -10,13 +10,14 @@
 // in place) it runs the default user's login shell on a pty below the boot
 // log (vm.spawn(), as the gateway's /terminals), spawned again whenever it
 // exits, until the kernel stops.
-import { publishConsole } from "./branch-view.tsx";
+import { publishConsole } from "./branch-console.ts";
 import { BranchIcon, BranchGraph } from "./BranchGraph.tsx";
-import { newBranch, takeTerminal } from "./branch.ts";
+import { serveToolbar, type ToolbarState, type ToolbarActions } from "./branch-toolbar.ts";
+import { capture, newBranch, takeTerminal } from "./branch.ts";
 import { ImageCache } from "./ImageCache.tsx";
 import type { CacheImage } from "../../../js/web/image-cache.ts";
 import { WTerm } from "@wterm/dom";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KernelHandle, Pty } from "../../../js/core/index.ts";
 import { bannerOnPty, type TryConfig } from "./config.ts";
 import { copy, onTryBootOutput, termSize, try$, tryGuestReady, useTry, type TryPhase } from "./index.ts";
@@ -162,10 +163,42 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 const DOT: Record<TryPhase, string> = { off: "#555", registering: "#f5a524", connecting: "#f5a524", online: "#45d483", offline: "#ff6166", failed: "#ff6166", expired: "#ff6166" };
 const WORD: Record<TryPhase, string> = { off: "off", registering: "registering", connecting: "connecting", online: "online", offline: "offline", failed: "failed", expired: "expired" };
 
-export function TryBar({ bsd, bsdImage, diskImage, herdrReady = true, cfg }: { bsd?: string; bsdImage?: string; diskImage?: CacheImage; herdrReady?: boolean; cfg: TryConfig }) {
+export function TryBar({ bsd, bsdImage, diskImage, herdrReady: localHerdrReady = true, cfg, remote, legacy }: { legacy?: boolean; remote?: { state: ToolbarState; actions: ToolbarActions }; bsd?: string; bsdImage?: string; diskImage?: CacheImage; herdrReady?: boolean; cfg: TryConfig }) {
 	const distro = cfg.distro;
-	const cacheImage = bsd ? diskImage : distro?.segmented ? { url: new URL(distro.url, location.href).href, size: distro.size } : undefined;
-	const v = useTry((s) => s);
+	const cacheImage = bsd ? remote?.state.diskImage ?? diskImage : distro?.segmented ? { url: new URL(distro.url, location.href).href, size: distro.size } : undefined;
+	const local = useTry((s) => s);
+	const v = remote?.state.view ?? local;
+	const vm = local.vm;
+	const cpus = remote?.state.cpus ?? vm?.stats().cpus;
+	const herdrReady = remote?.state.herdrReady ?? localHerdrReady;
+	const branchImage = remote?.state.image ?? (bsd ? bsdImage : distro.url);
+	const actions = useMemo<ToolbarActions>(() => remote?.actions ?? ({
+		async capture() {
+			if (!vm || !branchImage) throw new Error("Sandbox is not ready");
+			return capture(vm, bsd ?? "linux", branchImage, currentPty);
+		},
+		subscribe(update, fail) {
+			let stopped = false, cleanup: (() => void) | undefined;
+			void import("./TryMonitor.tsx").then(({ subscribeMonitor }) => {
+				if (stopped) return;
+				if (!vm) { fail("Sandbox is not ready"); return; }
+				cleanup = subscribeMonitor(vm, bsd)(update, fail);
+			}).catch(error => { if (!stopped) fail(String(error)); });
+			return () => { stopped = true; cleanup?.(); };
+		},
+	}), [remote?.actions, vm, branchImage, bsd]);
+	const server = useRef<ReturnType<typeof serveToolbar> | undefined>(undefined);
+	const state = useMemo<ToolbarState>(() => {
+		const { vm: _vm, ...view } = local;
+		return { view, cpus, image: branchImage, diskImage, herdrReady };
+	}, [local, cpus, branchImage, diskImage, herdrReady]);
+	const latest = useRef(state);
+	useLayoutEffect(() => { latest.current = state; server.current?.publish(); }, [state]);
+	useEffect(() => {
+		if (remote || !local.link || typeof BroadcastChannel === "undefined") return;
+		server.current = serveToolbar(local.link, () => latest.current, actions);
+		return () => { server.current?.close(); server.current = undefined; };
+	}, [local.link, remote, actions]);
 	const [monitorOpen, setMonitorOpen] = useState(false);
 	const [graphOpen, setGraphOpen] = useState(false);
 	const createDialog = useRef<HTMLDialogElement>(null);
@@ -173,12 +206,11 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady = true, cfg }: { b
 	useLayoutEffect(() => { if (createOpen) createDialog.current?.showModal(); }, [createOpen]);
 	const [branchBusy, setBranchBusy] = useState(false);
 	const [branchError, setBranchError] = useState("");
-	const branchImage = bsd ? bsdImage : distro.url;
 	async function branch(description: string) {
-		if (!v.vm || !branchImage || branchBusy) return;
+		if (cpus == null || !branchImage || branchBusy) return;
 		setBranchBusy(true);
 		setBranchError("");
-		try { await newBranch(v.vm, bsd ?? "linux", branchImage, currentPty, description); }
+		try { await newBranch(v.instance, actions.capture, description); }
 		catch (e) { setBranchError(e instanceof Error ? e.message : String(e)); }
 		finally { setBranchBusy(false); }
 	}
@@ -214,10 +246,10 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady = true, cfg }: { b
 						{copyButton("try-copy", "Copy SSH", v.ssh, `Copy the ssh command: ${v.ssh}`)}
 						{bsd !== "netbsd" && bsd !== "openbsd" && copyButton("try-copy-rex", "Copy Rex", `ssh://${target}`, `Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`)}
 						{!herdrReady ? <button type="button" disabled title="Waiting for the guest login service">Copy Herdr</button> : copyButton("try-copy-herdr", "Copy Herdr", target, `Copy the Herdr host ${target} (Herdr: Add host over SSH)`)}
-						<button type="button" className="branch-action" disabled={!v.vm || !branchImage || branchBusy} aria-busy={branchBusy} title={bsd ? "Boot a new sandbox from this filesystem" : "Resume a copy of this running sandbox"} aria-haspopup="dialog" onClick={() => setCreateOpen(true)}><BranchIcon add/> New branch</button>
+						<button type="button" className="branch-action" disabled={cpus == null || !branchImage || branchBusy} aria-busy={branchBusy} title={bsd ? "Boot a new sandbox from this filesystem" : "Resume a copy of this running sandbox"} aria-haspopup="dialog" onClick={() => setCreateOpen(true)}><BranchIcon add/> New branch</button>
 						<button type="button" className="branch-action" aria-haspopup="dialog" onClick={() => setGraphOpen(true)}><BranchIcon/> Branches</button>
-						<button type="button" className="branch-action" aria-label="Monitor sandbox" title="Monitor sandbox" aria-haspopup="dialog" disabled={!v.vm} onClick={() => setMonitorOpen(true)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></button>
-						{monitorOpen && v.vm && <Suspense fallback={<span role="status">Opening monitor…</span>}><TryMonitor vm={v.vm} name={v.name} id={v.instance} bsd={bsd} close={() => setMonitorOpen(false)}/></Suspense>}
+						<button type="button" className="branch-action" aria-label="Monitor sandbox" title="Monitor sandbox" aria-haspopup="dialog" disabled={cpus == null} onClick={() => setMonitorOpen(true)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></button>
+						{monitorOpen && cpus != null && <Suspense fallback={<span role="status">Opening monitor…</span>}><TryMonitor subscribe={actions.subscribe} cpus={cpus} name={v.name} id={v.instance} bsd={bsd} close={() => setMonitorOpen(false)}/></Suspense>}
 						{createOpen && <dialog ref={createDialog} className="branch-dialog" aria-labelledby="create-branch-title" onClose={() => setCreateOpen(false)}>
 							<header><h2 id="create-branch-title"><BranchIcon add/> New branch</h2></header>
 							<form className="branch-form" onSubmit={e => {
@@ -248,6 +280,7 @@ export function TryBar({ bsd, bsdImage, diskImage, herdrReady = true, cfg }: { b
 			) : <span role="status" className="dim truncate">{v.phase === "failed" ? v.error ?? "Registration failed" : v.restoring ? "reopening the sandbox…" : "registering with the gateway…"}</span>}
 			{cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
 			{tailnet && <span id="try-tailnet" className="dim truncate sm" title={v.tailnet.state === "running" ? "Private IP address" : "Sandbox network status"}>{tailnet}</span>}
+			{legacy && <span className="dim">Use the hosting tab for monitoring and branching until it reopens on the current version.</span>}
 			{cfg.jit && <span id="try-jit" className="badge" title="kwemu's JIT tier is on">JIT</span>}
 		</div>
 	);

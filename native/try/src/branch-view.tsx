@@ -1,50 +1,40 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { WTerm } from "@wterm/dom";
 import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "./term.ts";
 
-type Chunk = string | Uint8Array;
-const channelName = (link: string) => "kw.try.console." + link;
-const historyLimit = 256 * 1024;
+import { branchByLink } from "./branch-history.ts";
+import { try$ } from "./index.ts";
+import { tryOrigin } from "./registration.ts";
+import { TryBar } from "./TryApp.tsx";
+import { connectToolbar, type ToolbarState, type ToolbarActions } from "./branch-toolbar.ts";
+import type { TryConfig } from "./config.ts";
 
-/** A second tab shares the running shell without mounting its disk twice. */
-export function publishConsole(input: (data: Chunk) => void) {
-	let channel: BroadcastChannel | undefined;
-	let history: Chunk[] = [], bytes = 0;
-	const views = new Set<string>();
-	function close() {
-		channel?.postMessage({ type: "closed" });
-		channel?.close();
-		channel = undefined;
-		views.clear();
-	}
-	addEventListener("pagehide", close);
-	return {
-		register(link: string) {
-			if (channel || !link) return;
-			if (typeof BroadcastChannel === "undefined") return;
-			channel = new BroadcastChannel(channelName(link));
-			channel.onmessage = ({ data }) => {
-				if (data.type === "attach") {
-					views.add(data.view);
-					channel?.postMessage({ type: "history", view: data.view, history, title: document.title });
-				} else if (data.type === "detach") views.delete(data.view);
-				else if (data.type === "input" && views.has(data.view) && (typeof data.text === "string" || data.text instanceof Uint8Array)) input(data.text);
-			};
-		},
-		write(chunk: Chunk) {
-			history.push(chunk);
-			bytes += chunk.length;
-			while (bytes > historyLimit && history.length > 1) bytes -= history.shift()!.length;
-			if (views.size) channel?.postMessage({ type: "output", chunk });
-		},
-		close() { close(); removeEventListener("pagehide", close); history = []; },
-	};
-}
+import { channelName, type Chunk } from "./branch-console.ts";
 
-export function BranchView({ link, name, boot }: { link: string; name: string; boot: () => void }) {
+export function BranchView({ link, cfg, bsd, boot }: { link: string; cfg: TryConfig; bsd?: string; boot: () => void }) {
 	const ref = useRef<HTMLDivElement>(null);
+	const [legacy, setLegacy] = useState(false);
+	const [remote, setRemote] = useState<{state: ToolbarState; actions: ToolbarActions}>();
+	useLayoutEffect(() => {
+		const connection = connectToolbar(link, state => {
+			clearTimeout(timeout);
+			setLegacy(false);
+			setRemote({ state, actions: connection.actions });
+		});
+		const timeout = setTimeout(() => {
+			const node = branchByLink(link);
+			if (!node) return;
+			const host = new URL(tryOrigin()).hostname;
+			setLegacy(true);
+			setRemote({ state: {
+				view: { ...try$.get(), phase: "online", name: node.name, ssh: "ssh " + node.name + "@" + host, host, instance: node.id, link },
+				herdrReady: true,
+			}, actions: connection.actions });
+		}, 1800);
+		return () => { clearTimeout(timeout); connection.close(); };
+	}, [link]);
 	useLayoutEffect(() => {
 		const el = ref.current!;
 		const channel = new BroadcastChannel(channelName(link));
@@ -79,5 +69,5 @@ export function BranchView({ link, name, boot }: { link: string; name: string; b
 			detach(); channel.close(); term.destroy();
 		};
 	}, [link, boot]);
-	return <main id="try"><div id="try-bar">{name}</div><div id="try-terminal-pane"><div id="try-term" ref={ref}/></div></main>;
+	return <main id="try">{remote ? <TryBar cfg={cfg} bsd={bsd} remote={remote} legacy={legacy}/> : <div id="try-bar" role="status">Connecting to sandbox…</div>}<div id="try-terminal-pane"><div id="try-term" ref={ref}/></div></main>;
 }

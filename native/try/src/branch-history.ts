@@ -51,6 +51,10 @@ function readNodes() {
 	return all;
 }
 
+export function branchByLink(link: string) {
+	return [...readNodes().values()].find(node => node.link === link);
+}
+
 export function deletedBranch(link: string | null) {
 	if (!link) return;
 	return [...readNodes().values()].find(node => node.link === link && node.deletion);

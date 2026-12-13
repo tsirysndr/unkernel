@@ -9,14 +9,14 @@ import { WorkerKernel } from "../../../js/core/worker-host.ts";
 
 let parentId: string | undefined;
 let branchDescription: string | undefined;
-type Branch = { system: string; image: string; disk: Blob; ram?: Blob; terminal?: string };
+export type Branch = { system: string; image: string; disk: Blob; ram?: Blob; terminal?: string };
 const ticket = location.hash.match(/^#branch=([a-f0-9-]{36})$/)?.[1];
 export const branching = !!ticket;
 let resumedTerminal: string | undefined;
 export function takeTerminal() { const id = resumedTerminal; resumedTerminal = undefined; return id; }
 export function rememberTerminal(id?: string) { resumedTerminal = id; }
 
-async function capture(vm: KernelHandle, system: string, image: string, terminal?: string): Promise<Branch> {
+export async function capture(vm: KernelHandle, system: string, image: string, terminal?: string): Promise<Branch> {
 	const worker = vm instanceof WorkerKernel ? vm : undefined;
 	const local = vm instanceof KernelInstance ? vm.kernel.block.disks[vm.distro ? 1 : 0] : undefined;
 	if (system !== "linux") {
@@ -39,7 +39,7 @@ async function capture(vm: KernelHandle, system: string, image: string, terminal
 }
 
 /** Only the freshly opened same-origin window can receive this checkpoint. */
-export async function newBranch(vm: KernelHandle, system: string, image: string, terminal?: string, description?: string) {
+export async function newBranch(parent: string, checkpoint: () => Promise<Branch>, description?: string) {
 	const id = crypto.randomUUID();
 	const url = new URL(location.href);
 	url.searchParams.delete("id");
@@ -58,8 +58,8 @@ export async function newBranch(vm: KernelHandle, system: string, image: string,
 			if (event.data.type !== "ready" || sent) return;
 			sent = true;
 			try {
-				const state = await capture(vm, system, image, terminal);
-				child.postMessage({ id, state, parent: try$.get().instance, description }, location.origin);
+				const state = await checkpoint();
+				child.postMessage({ id, state, parent, description }, location.origin);
 			} catch (e) {
 				const error = e instanceof Error ? e : new Error(String(e));
 				child.postMessage({ id, error: error.message }, location.origin);
