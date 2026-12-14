@@ -196,6 +196,8 @@ async fn welcome(headers: HeaderMap) -> Response {
     let body = if html {
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
+<link rel="manifest" href="/app.webmanifest"><meta name="theme-color" content='#080b0d'>
+<link rel="apple-touch-icon" href="/pwa/icon-180.png">
 <link rel="stylesheet" href="/welcome.css?v=space-mono"></head>
 <body><nav class="top"><div class="try-group"><a class="try" href="/try/?try=1" target="_blank" rel="noopener" title="Open a Debian sandbox in a new tab: it runs in your browser and is reachable by ssh">Try in a new tab</a><button type="button" class="try-more" aria-haspopup="menu" aria-expanded="false" aria-controls="try-menu" title="Choose a distro">&#9662;</button>
 <ul id="try-menu" class="try-menu" role="menu" hidden>
@@ -219,6 +221,21 @@ async fn welcome(headers: HeaderMap) -> Response {
 {{
   // The distro menu of the Try button: its arrow opens it; a click elsewhere or Escape closes it.
   const more = document.querySelector("button.try-more"), menu = document.getElementById("try-menu");
+  const standalone = matchMedia("(display-mode: standalone)");
+  function updateTryLinks() {{
+    const inApp = standalone.matches || navigator.standalone === true;
+    const primary = document.querySelector("a.try");
+    primary.textContent = inApp ? "Try a sandbox" : "Try in a new tab";
+    primary.title = inApp ? "Open a Debian sandbox" : "Open a Debian sandbox in a new tab";
+    for (const link of [primary, ...menu.querySelectorAll("a")]) {{
+      link.target = inApp ? "_self" : "_blank";
+    }}
+  }}
+  updateTryLinks();
+  standalone.addEventListener("change", updateTryLinks);
+  if ("serviceWorker" in navigator) {{
+    navigator.serviceWorker.register("/welcome-sw.js").catch(console.warn);
+  }}
   const enabled = () => [...menu.querySelectorAll("a[href]")];
   const show = (on) => {{ menu.hidden = !on; more.setAttribute("aria-expanded", String(on)); }};
   const sync = async () => {{
@@ -335,6 +352,21 @@ async fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:8088").await?;
     let app = Router::new()
         .route("/", get(welcome))
+        .route("/app.webmanifest", get(|| async {
+            ([(header::CONTENT_TYPE, "application/manifest+json")], include_str!("../pwa/app.webmanifest"))
+        }))
+        .route("/welcome-sw.js", get(|| async {
+            ([(header::CONTENT_TYPE, "text/javascript"), (header::CACHE_CONTROL, "no-cache")], include_str!("../pwa/sw.js"))
+        }))
+        .route("/pwa/icon-180.png", get(|| async {
+            ([(header::CONTENT_TYPE, "image/png")], include_bytes!("../pwa/icon-180.png").as_slice())
+        }))
+        .route("/pwa/icon-192.png", get(|| async {
+            ([(header::CONTENT_TYPE, "image/png")], include_bytes!("../pwa/icon-192.png").as_slice())
+        }))
+        .route("/pwa/icon-512.png", get(|| async {
+            ([(header::CONTENT_TYPE, "image/png")], include_bytes!("../pwa/icon-512.png").as_slice())
+        }))
         .route(
             "/welcome.css",
             get(|| async {
