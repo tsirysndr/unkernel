@@ -3,17 +3,16 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Release controller identities after a sandbox has been deleted."""
 import fcntl
-import sqlite3
 import signal
 from urllib.error import HTTPError
 
-from enroll import GATEWAY, STATE, control, controller_user, network_bindings, worker_client
+from enroll import GATEWAY, database, STATE, control, controller_user, network_bindings, worker_client
 
 
 def prune():
     if not (STATE / "identities.sqlite3").exists():
         return
-    with (STATE / "lock").open("a") as lock, sqlite3.connect(GATEWAY, uri=True) as gateway:
+    with (STATE / "lock").open("a") as lock, database(GATEWAY, uri=True) as gateway:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if gateway.execute("SELECT 1 FROM ssh_moves LIMIT 1").fetchone():
             return
@@ -31,7 +30,7 @@ def prune():
         if gateway.execute("SELECT 1 FROM sqlite_master WHERE name='ssh_tabs'").fetchone():
             present.update(i for i, in gateway.execute("SELECT instance FROM ssh_tabs WHERE port IS NOT NULL"))
         nodes = {(n["user"]["name"], n["given_name"]): n for n in control("nodes", "list") or []}
-        with sqlite3.connect(STATE / "identities.sqlite3") as db:
+        with database(STATE / "identities.sqlite3") as db:
             network_bindings(db)
             for instance, owner, name in db.execute("SELECT instance,owner,hostname FROM nodes").fetchall():
                 if instance.startswith("private-"):

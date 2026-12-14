@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 """Convert stopped guest disks between Wasmtime raw files and workerd's SQLite overlay."""
+from contextlib import closing
 import argparse
 import gzip
 import hashlib
@@ -50,7 +51,7 @@ class Base:
 
 
 def export_raw(base, source, output):
-    with sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         meta = db.execute("SELECT base,bytes FROM disk_meta").fetchone()
         if meta != (base.digest, base.size):

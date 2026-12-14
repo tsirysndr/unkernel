@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 """Exercise token redemption and guest ownership with two real SSH keys."""
+from contextlib import closing
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -173,7 +174,7 @@ def check(directory):
             alice, cookie_a, owner = sessions[0]
             bob, cookie_b, _ = sessions[1]
             workspace = alice.rsplit("/", 1)[1]
-            with sqlite3.connect(root / "gateway.sqlite") as db:
+            with closing(sqlite3.connect(root / "gateway.sqlite")) as db, db:
                 db.execute("UPDATE ssh_workspaces SET expires=unixepoch()-1 WHERE id=?", (workspace,))
             assert request(alice + "/session", Cookie=cookie_a)[0] == 401
             nonce = json.loads(request(alice + "/session/challenge", "POST", Origin=ORIGIN)[2])
@@ -195,7 +196,7 @@ def check(directory):
             assert code == 204 and renew(body)[0] == 401
             cookie_a = response["Set-Cookie"].split(";")[0]
             assert request(alice + "/session", Cookie=cookie_a)[0] == 200
-            with sqlite3.connect(root / "gateway.sqlite") as db:
+            with closing(sqlite3.connect(root / "gateway.sqlite")) as db, db:
                 db.execute("INSERT INTO ssh_placements VALUES(?, 'primary')", (owner,))
             assert request(bob + f"/guests/{owner}/monitor", Cookie=cookie_b)[0] == 404
             assert request(alice + f"/guests/{owner}/monitor", Cookie=cookie_b)[0] == 401

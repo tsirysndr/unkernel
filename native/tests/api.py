@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Exercise the release HTTP server, its SQLite registry and a real Linux guest."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import fcntl
 import json
 import os
@@ -137,7 +138,7 @@ def test(root):
     finally:
         server.close(crash=True)
 
-    with sqlite3.connect(db) as connection:
+    with closing(sqlite3.connect(db)) as connection, connection:
         row_id, = connection.execute("SELECT row_id FROM machine_ids WHERE public_id=?", (machine[1:],)).fetchone()
     lock = Path(str(db) + ".workers") / str(row_id)
     with lock.open("rb") as fd:
@@ -159,7 +160,7 @@ def test(root):
     finally:
         server.close()
     assert db.stat().st_mode & 0o777 == 0o600
-    with sqlite3.connect(db) as connection:
+    with closing(sqlite3.connect(db)) as connection, connection:
         assert connection.execute("select count(*) from machines").fetchone() == (0,)
 
 
@@ -168,7 +169,7 @@ def test_inventory(root):
     image = root / "base.img"
     image.write_bytes(bytes(8192))
     spec = {"command":"boot", "args":["--os", "freebsd", "--data", str(image)], "cwd": str(root)}
-    with sqlite3.connect(db) as connection:
+    with closing(sqlite3.connect(db)) as connection, connection:
         connection.execute("CREATE TABLE machines(id INTEGER PRIMARY KEY AUTOINCREMENT, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER)")
         connection.execute("INSERT INTO machines(spec,state) VALUES(?, 'created')", (json.dumps(spec),))
     db.chmod(0o600)
@@ -202,7 +203,7 @@ def test_inventory(root):
 
     # Force a shared prefix and an all-digit short ID to exercise both lookups.
     fixtures = ["abc0" + "0" * 60, "abc1" + "1" * 60, "000000000123" + "f" * 52]
-    with sqlite3.connect(db) as connection:
+    with closing(sqlite3.connect(db)) as connection, connection:
         for machine, public_id in zip(new, fixtures):
             connection.execute("UPDATE machine_ids SET public_id=? WHERE public_id=?", (public_id, machine["id"]))
     server = Server(db)
@@ -313,7 +314,7 @@ def test_delete_ssh_branch(root):
     finally:
         server.close()
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         ids = [conn.execute("SELECT row_id FROM machine_ids WHERE public_id=?", (mid,)).fetchone()[0] for mid in machines]
         for index, mid in enumerate(ids):
             conn.execute("INSERT INTO ssh_accounts(fingerprint,machine_id,guest,disk_bytes,daily_seconds) VALUES(?,?,'alpine',128,60)", (owners[index], mid))

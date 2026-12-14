@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 """Exercise joining a live SSH gateway, durable placement and worker outages."""
+from contextlib import closing
 import argparse
 import json
 import os
@@ -104,7 +105,7 @@ def check(root, template):
             assert len(primary.call("GET")) == 2
             login(root, port, "charlie")
             assert "shell rate limit reached" in ssh(root, edge_port, "charlie").stdout
-            with sqlite3.connect(root / "gateway.sqlite") as db:
+            with closing(sqlite3.connect(root / "gateway.sqlite")) as db, db:
                 assert db.execute("select count(*) from ssh_placements").fetchone() == (3,)
 
                 assert db.execute("select count(*) from ssh_registrations").fetchone() == (3,)
@@ -113,7 +114,7 @@ def check(root, template):
                 assert denied.returncode and "new machine registrations per hour" in denied.stdout
             assert len(primary.call("GET")) == 2
         # Age the rolling window and restart. Two different keys race for one slot.
-        with sqlite3.connect(root / "gateway.sqlite") as db:
+        with closing(sqlite3.connect(root / "gateway.sqlite")) as db, db:
             db.execute("update ssh_registrations set admitted_at=unixepoch()-3601")
         with gateway(primary, root, template, "--coordinator-listen", coord, "--new-machines-per-hour", "1",
                      "--max-registered-machines", "4", cluster_token=secret) as port, gateway(
@@ -126,7 +127,7 @@ def check(root, template):
             assert sum(r.returncode != 0 and "new machine registrations per hour" in r.stdout for r in results) == 1
             loser = "dana" if results[0].returncode else "erin"
             assert len(primary.call("GET")) == 3
-            with sqlite3.connect(root / "gateway.sqlite") as db:
+            with closing(sqlite3.connect(root / "gateway.sqlite")) as db, db:
                 assert db.execute("select count(*) from ssh_placements").fetchone() == (4,)
                 assert db.execute("select count(*) from ssh_registrations").fetchone() == (4,)
                 db.execute("update ssh_registrations set admitted_at=unixepoch()-3601")
@@ -135,13 +136,13 @@ def check(root, template):
             login(root, edge_port, "alice")
         # A pin to the offline worker must neither place a new guest on the
         # primary nor reconnect a key to a guest that lives on the primary.
-        with sqlite3.connect(root / "gateway.sqlite") as db:
+        with closing(sqlite3.connect(root / "gateway.sqlite")) as db, db:
             worker_id, = db.execute("SELECT identity FROM ssh_workers WHERE slot != 'primary'").fetchone()
         with gateway(primary, root, template, "--guest-worker", f"alpine={worker_id}") as port:
             assert "worker is unavailable" in ssh(root, port, "paused").stdout
             assert ssh(root, port, "alice").returncode != 0
             assert len(primary.call("GET")) == 3
-        with sqlite3.connect(root / "gateway.sqlite") as db:
+        with closing(sqlite3.connect(root / "gateway.sqlite")) as db, db:
             primary_id, = db.execute("SELECT identity FROM ssh_workers WHERE slot='primary'").fetchone()
         with gateway(primary, root, template, "--guest-worker", f"alpine={worker_id}",
                      "--guest-worker", f"alpine={primary_id}") as port:
