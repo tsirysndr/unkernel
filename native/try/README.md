@@ -63,14 +63,14 @@ Environment variables (all read at build time, `scripts/kernel.ts`):
 | `KW_WISP=<url>[,<url>]` | the guest's Wisp servers (default `/wisp/` on the page's origin; a path is resolved to `wss://<origin>/path`) |
 
 ```sh
-pnpm install                       # at the repository root (the workspace has native/try)
 cd native/try
+bun install                       # bun manages native/try (its own bun.lock, outside the root's pnpm workspace)
 KW_KERNEL=../../vendor/build/bundle/unkernel.wasm \
 KW_DISTROS=../../vendor/build/distro \
 KW_DISTROS_URL=https://pub-1613244910d040329956b67d54060ae7.r2.dev/ \
 KW_TRY_ORIGIN=https://ssh.tsiry-sandratraina.com \
 KW_TRY_DEBIAN_SHA256=<sha256 of debian.erofs, as distros.json has it> \
-pnpm build                         # → dist/ (base /try/)
+bun run build                         # → dist/ (base /try/)
 ```
 
 `dist/` holds `index.html`, `assets/` (the kernel `.wasm`, the page's and
@@ -85,8 +85,8 @@ The page caches read-only ranges in the browser's CacheStorage for reuse
 after reloads. It caches only content-addressed images and keeps up to
 512 MiB of image data across distributions, with HTTP reads on a miss.
 
-`pnpm dev` runs Vite on port 8081 with the same environment (the kernel is
-served at `/_kernel/unkernel.wasm`); `pnpm typecheck` runs tsc.
+`bun run dev` runs Vite on port 8081 with the same environment (the kernel is
+served at `/_kernel/unkernel.wasm`); `bun run typecheck` runs tsc.
 
 ## Deploy
 
@@ -108,8 +108,8 @@ on the same origin.
 ## Test
 
 ```sh
-pnpm test        # node --test: the tunnel mux and machine API against a fake gateway and a fake kernel handle
-pnpm typecheck
+bun run test        # node --test: the tunnel mux and machine API against a fake gateway and a fake kernel handle
+bun run typecheck
 ```
 
 The tests drive `src/gateway/tunnel.ts`, `src/gateway/api.ts`, `src/gateway/sockets.ts`,

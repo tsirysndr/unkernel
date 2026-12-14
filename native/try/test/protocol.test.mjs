@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-// The tab worker's tunnel and API against a fake gateway (a fake WebSocket) and a fake kernel handle (pnpm test).
+// The tab worker's tunnel and API against a fake gateway (a fake WebSocket) and a fake kernel handle (bun run test).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
-# Publish a Try page build (native/try/dist, `pnpm -C native/try build` with
+# Publish a Try page build (native/try/dist, `bun run --cwd native/try build` with
 # KW_DISTROS_URL pointing at the image CDN; README.md) on the gateway host as
 # a new release directory, then switch the live symlink Caddy serves,
 # atomically:
@@ -16,7 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out="$here/dist"
 target=${1:-root@139.84.249.226:22022}
 host=${target%%:*}; port=${target##*:}; [ "$port" = "$target" ] && port=22
-[ -f "$out/index.html" ] && [ -f "$out/guests.json" ] || { echo "no page build at $out (pnpm -C native/try build; README.md)" >&2; exit 1; }
+[ -f "$out/index.html" ] && [ -f "$out/guests.json" ] || { echo "no page build at $out (bun run --cwd native/try build; README.md)" >&2; exit 1; }
 if ls "$out"/distros/*.erofs >/dev/null 2>&1; then echo "the build carries images in distros/: build with KW_DISTROS_URL so they come from the CDN" >&2; exit 1; fi
 python3 - "$out/guests.json" <<'PY'
 import json
