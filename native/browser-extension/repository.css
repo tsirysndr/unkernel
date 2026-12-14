@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (C) 2026 Tsiry Sandratraina */
+.unkernel-repo-actions, .unkernel-repo-menu {
+    position: fixed; inset: auto 20px 20px auto; z-index: 2147483647;
+    margin: 0; padding: 0; border: 1px solid #00ffd7;
+    background: #101416; color: #ebf6f4; font: 600 13px/1.4 system-ui;
+}
+.unkernel-repo-actions { display: flex; align-items: stretch; }
+.unkernel-repo-actions a, .unkernel-repo-actions button {
+    display: block; padding: 9px 14px; background: transparent; color: inherit;
+    font: inherit; text-decoration: none; cursor: pointer;
+}
+.unkernel-repo-actions button { border: 0; border-left: 1px solid #374644; border-radius: 0; padding-inline: 10px; }
+.unkernel-repo-menu { bottom: 63px; min-width: 130px; }
+.unkernel-repo-actions :is(a,button):is(:hover,:focus-visible) { background: #20302f; color: #00ffd7; }
