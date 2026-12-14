@@ -46,18 +46,35 @@
         pending = controller;
         try {
             if (!(await isPublic(path, controller.signal)) || controller.signal.aborted) return;
-            const link = document.createElement("a");
-            const url = new URL("https://ssh.tsiry-sandratraina.com/try/");
-            url.searchParams.set("distro", "debian");
-            url.searchParams.set("repo", host + "/" + path);
-            link.href = url.href;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            link.textContent = "Open in Sandbox";
-            link.title = "Mount this public repository in a Debian sandbox";
-            link.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#101416;color:#ebf6f4;border:1px solid #00ffd7;padding:9px 14px;font:600 13px/1.4 system-ui;text-decoration:none";
-            button = link;
-            document.body.append(link);
+            const group = document.createElement("div");
+            group.className = "unkernel-repo-actions";
+            function action(label, mode) {
+                const link = document.createElement("a");
+                const url = new URL("https://ssh.tsiry-sandratraina.com/try/");
+                url.searchParams.set("distro", "debian");
+                url.searchParams.set("repo", host + "/" + path);
+                url.searchParams.set("repoMode", mode);
+                link.href = url.href;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.textContent = label;
+                link.title = mode === "clone" ? "Git clone on the Debian sandbox disk" : "Mount with ArtifactFS";
+                return link;
+            }
+            const toggle = document.createElement("button");
+            toggle.type = "button";
+            toggle.textContent = "⋮";
+            toggle.title = "Repository options";
+            toggle.setAttribute("aria-label", toggle.title);
+            const menu = document.createElement("div");
+            menu.popover = "auto";
+            menu.className = "unkernel-repo-menu";
+            menu.append(action("Clone", "clone"), action("Mount", "mount"));
+            menu.addEventListener("click", () => menu.hidePopover());
+            toggle.popoverTargetElement = menu;
+            group.append(action("Open in Sandbox", "clone"), toggle, menu);
+            button = group;
+            document.body.append(group);
         } catch { /* Private repositories and failed anonymous checks have no action. */ }
     }
     void update();

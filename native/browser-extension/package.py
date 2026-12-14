@@ -17,4 +17,5 @@ for browser in ("chrome", "firefox"):
         }
     with ZipFile(output / f"unkernel-{browser}.zip", "w", ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
-        archive.write(source / "repository.js", "repository.js")
+        for asset in ("repository.js", "repository.css"):
+            archive.write(source / asset, asset)
