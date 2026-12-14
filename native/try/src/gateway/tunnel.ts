@@ -354,9 +354,11 @@ export class Tunnel {
         try {
             if (body instanceof ReadableStream) {
                 const reader = body.getReader();
+
                 const cancel = () => {
                     void reader.cancel().catch(() => {});
                 };
+
                 stream.abort.signal.addEventListener("abort", cancel, { once: true });
                 try {
                     for (;;) {

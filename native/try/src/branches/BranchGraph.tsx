@@ -58,7 +58,9 @@ export function BranchGraph({ id, close }: { id: string; close: () => void }) {
 
     useEffect(() => {
         dialog.current?.showModal();
+
         const refresh = () => setRows(family(id));
+
         window.addEventListener("storage", refresh);
         window.addEventListener("try-lineage", refresh);
         return () => {
@@ -93,8 +95,10 @@ export function BranchGraph({ id, close }: { id: string; close: () => void }) {
         totalHeight += height;
         return center;
     });
+
     const x = (i: number) => 18 + lanes[i]! * 16,
         y = (i: number) => centers[i]!;
+
     return (
         <dialog
             ref={dialog}

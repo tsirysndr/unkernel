@@ -24,7 +24,9 @@ const address = (link: string) => "kw.try.toolbar." + link;
 export function serveToolbar(link: string, state: () => ToolbarState, actions: ToolbarActions) {
     const channel = new BroadcastChannel(address(link));
     const monitors = new Map<string, () => void>();
+
     const publish = () => channel.postMessage({ type: "state", state: state() });
+
     let closed = false;
     channel.onmessage = async ({ data }) => {
         if (data.type === "hello") {
@@ -33,9 +35,11 @@ export function serveToolbar(link: string, state: () => ToolbarState, actions: T
         }
         const id = data.id;
         if (typeof id !== "string") return;
+
         const reply = (type: string, value: unknown) => {
             if (!closed) channel.postMessage({ type, id, value });
         };
+
         if (data.type === "capture") {
             const result = new BroadcastChannel(address(link) + "." + id);
             try {
@@ -81,15 +85,18 @@ export function connectToolbar(link: string, update: (state: ToolbarState) => vo
             new Promise((resolve, reject) => {
                 const id = crypto.randomUUID();
                 const result = new BroadcastChannel(address(link) + "." + id);
+
                 function cleanup() {
                     clearTimeout(timer);
                     result.close();
                     cancel.delete(stop);
                 }
+
                 function stop() {
                     cleanup();
                     reject(new Error("The branch checkpoint connection ended"));
                 }
+
                 const timer = setTimeout(stop, 220000);
                 cancel.add(stop);
                 result.onmessage = ({ data }) => {
@@ -101,27 +108,32 @@ export function connectToolbar(link: string, update: (state: ToolbarState) => vo
             }),
         subscribe(update, fail) {
             const id = crypto.randomUUID();
+
             function receive({ data }: MessageEvent) {
                 if (data.id !== id) return;
                 if (data.type === "sample") update(data.value);
                 else if (data.type === "error") fail(data.value);
             }
+
             function stop() {
                 if (!cancel.delete(stop)) return;
                 channel.postMessage({ type: "stop", id });
                 channel.removeEventListener("message", receive);
             }
+
             channel.addEventListener("message", receive);
             cancel.add(stop);
             channel.postMessage({ type: "monitor", id });
             return stop;
         },
     };
+
     function close() {
         for (const stop of cancel) stop();
         channel.close();
         removeEventListener("pagehide", close);
     }
+
     addEventListener("pagehide", close);
     return { actions, close };
 }

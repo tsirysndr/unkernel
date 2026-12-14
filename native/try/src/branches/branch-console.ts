@@ -11,12 +11,14 @@ export function publishConsole(input: (data: Chunk) => void) {
     let history: Chunk[] = [],
         bytes = 0;
     const views = new Set<string>();
+
     function close() {
         channel?.postMessage({ type: "closed" });
         channel?.close();
         channel = undefined;
         views.clear();
     }
+
     addEventListener("pagehide", close);
     return {
         register(link: string) {

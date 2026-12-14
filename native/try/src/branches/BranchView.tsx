@@ -59,12 +59,16 @@ export function BranchView({ link, cfg, bsd, boot }: { link: string; cfg: TryCon
         const view = crypto.randomUUID();
         let attached = false,
             disposed = false;
+
         const input = (text: Chunk) => channel.postMessage({ type: "input", view, text });
+
         setTermFont(el, 16);
         const term = new WTerm(el, { ...TERM_OPTIONS, onData: input, onBinary: input });
         ctrlCInterrupts(el, term);
         let timer: ReturnType<typeof setTimeout>;
+
         const detach = () => channel.postMessage({ type: "detach", view });
+
         addEventListener("pagehide", detach);
         void term.init().then(() => {
             if (disposed) return;

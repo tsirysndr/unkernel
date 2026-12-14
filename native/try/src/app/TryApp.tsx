@@ -62,12 +62,15 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
     let shell: Pty | null = null,
         gone = false,
         booting = true;
+
     /** The kernel, once boot.ts made it (its console takes what is typed while booting). */
     const kernel = () => try$.get().vm ?? undefined;
+
     const input = (d: string | Uint8Array) => {
         if (shell) void shell.write(d).catch(() => {});
         else if (booting) kernel()?.write(d);
     };
+
     const mirror = publishConsole(input);
     const term = new WTerm(el, {
         ...TERM_OPTIONS,
@@ -85,11 +88,13 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
     });
     ctrlCInterrupts(el, term);
     let early: (string | Uint8Array)[] | null = [];
+
     const write = (d: string | Uint8Array) => {
         mirror.write(d);
         if (early) early.push(d);
         else if (!gone) term.write(d);
     };
+
     void term.init().then(() => {
         const q = early ?? [];
         early = null;
@@ -103,6 +108,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
     // The host's lines and the kernel's console while it boots, then the shell.
     const offOutput = onTryBootOutput(write);
     let seen: KernelHandle | null = null;
+
     const onVm = () => {
         mirror.register(try$.get().link);
         const vm = try$.get().vm;
@@ -112,6 +118,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
             if (!gone && seen === vm) void shells(vm);
         });
     };
+
     const offTry = try$.subscribe(onVm);
     onVm();
 
@@ -356,6 +363,7 @@ export function TryBar({
 
     // "name@host" of the ssh command; Rex connects to ssh://name@host, Herdr to name@host.
     const target = v.ssh.replace(/^ssh\s+/, "");
+
     const copyButton = (id: string, label: string, text: string, title: string) => (
         <button
             id={id}
@@ -370,6 +378,7 @@ export function TryBar({
             {copied?.id === id ? copied.word : label}
         </button>
     );
+
     const tailnet =
         v.tailnet.state === "running" ? v.tailnet.ip : v.tailnet.state === "failed" ? "tailnet: not joined" : "";
     return (
