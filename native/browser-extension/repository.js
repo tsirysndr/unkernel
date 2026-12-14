@@ -2,23 +2,26 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 (() => {
     const host = location.hostname;
+    const sourcehut = host === "git.sr.ht";
+    const gitlab = host.startsWith("gitlab.") || host === "invent.kde.org" || host === "salsa.debian.org";
     let previous, button, pending;
 
     function candidate() {
         const path = location.pathname.split("/").filter(Boolean);
         const separator = path.indexOf("-");
-        const parts = host === "gitlab.com"
+        const parts = gitlab
             ? path.slice(0, separator < 0 ? path.length : separator)
             : path.slice(0, 2);
-        if (parts.length < 2 || parts.some(s => !/^[a-z0-9_][a-z0-9_.-]*$/i.test(s))) return;
+        if (parts.length < 2 || parts.some((s, i) => !(sourcehut && i === 0 ? /^~[a-z0-9_][a-z0-9_.-]{0,98}$/i : /^[a-z0-9_][a-z0-9_.-]{0,99}$/i).test(s))) return;
         if (host === "tangled.org" && !parts[0].includes(".")) return;
-        return parts.join("/").replace(/\.git$/, "");
+        const slug = parts.join("/");
+        return sourcehut ? slug : slug.replace(/\.git$/, "");
     }
 
     async function isPublic(path, signal) {
         const root = location.origin + "/" + path;
         const tangled = host === "tangled.org";
-        const response = await fetch(tangled ? root : root + ".git/info/refs?service=git-upload-pack", {
+        const response = await fetch(tangled ? root : root + (sourcehut ? "" : ".git") + "/info/refs?service=git-upload-pack", {
             credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", signal,
         });
         if (!response.ok) return false;

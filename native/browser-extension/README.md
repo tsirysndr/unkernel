@@ -2,7 +2,7 @@
 <!-- Copyright (C) 2026 Tsiry Sandratraina -->
 # Open in Unkernel Sandbox
 
-On a public GitHub, GitLab.com or Tangled repository, click **Open in Sandbox** to clone onto the sandbox disk. Open **⋮** for **Clone** or **Mount**. A new tab boots Debian and opens a terminal in `~/repos/<repo>`. With **Mount**, ArtifactFS serves the repository’s default branch and fetches file contents as you read them. The extension checks public visibility anonymously. Browser login credentials are never passed to the sandbox.
+On a public repository on GitHub, Codeberg, SourceHut, Tangled, GitLab.com, or the GNOME, KDE, freedesktop.org, Debian Salsa and Alpine Linux GitLab instances, click **Open in Sandbox** to clone onto the sandbox disk. Open **⋮** for **Clone** or **Mount**. A new tab boots Debian and opens a terminal in `~/repos/<repo>`. With **Mount**, ArtifactFS serves the repository’s default branch and fetches file contents as you read them. The extension checks public visibility anonymously. Browser login credentials are never passed to the sandbox.
 
 ## Install
 

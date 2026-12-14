@@ -1,12 +1,29 @@
 {
   "manifest_version": 3,
   "name": "Open in Unkernel Sandbox",
-  "version": "0.2.0",
-  "description": "Open a public GitHub, GitLab or Tangled repository in Debian with Git clone or an ArtifactFS mount.",
-  "content_scripts": [{
-    "matches": ["https://github.com/*", "https://gitlab.com/*", "https://tangled.org/*"],
-    "js": ["repository.js"],
-    "css": ["repository.css"],
-    "run_at": "document_idle"
-  }]
+  "version": "0.3.0",
+  "description": "Open a public Git repository in a Debian sandbox with Git clone or an ArtifactFS mount.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://github.com/*",
+        "https://gitlab.com/*",
+        "https://tangled.org/*",
+        "https://codeberg.org/*",
+        "https://git.sr.ht/*",
+        "https://gitlab.gnome.org/*",
+        "https://invent.kde.org/*",
+        "https://gitlab.freedesktop.org/*",
+        "https://salsa.debian.org/*",
+        "https://gitlab.alpinelinux.org/*"
+      ],
+      "js": [
+        "repository.js"
+      ],
+      "css": [
+        "repository.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
 }
