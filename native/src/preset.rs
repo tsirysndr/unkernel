@@ -257,7 +257,7 @@ pub fn describe(argv: Vec<String>, cwd: &Path) -> Option<unkernel_api::GuestMeta
         inspect(&fs::read(path).ok()?).ok().map(|info| info.os)
     };
     let disk = |path: &Path| {
-        let remote = unkernel_disk::is_url(path);
+        let remote = unkernel_disk::is_url(path) || unkernel_disk::is_remote_disk(path);
         let raw = path.to_string_lossy();
         let name = if remote {
             let url = raw.split(['?', '#']).next().unwrap_or("");
@@ -416,7 +416,10 @@ impl Boot {
             };
         }
         ensure!(
-            base_only || rootfs.is_file() || unkernel_disk::is_url(&rootfs),
+            base_only
+                || rootfs.is_file()
+                || unkernel_disk::is_url(&rootfs)
+                || unkernel_disk::is_remote_disk(&rootfs),
             "missing root disk {}",
             rootfs.display()
         );

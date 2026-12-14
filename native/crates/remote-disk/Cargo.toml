@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[package]
+name = "unkernel-remote-disk"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+[dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "rt-multi-thread"] }
+
+[features]
+webtransport = ["dep:wtransport"]
+
+[dependencies.wtransport]
+version = "0.7"
+optional = true
+
+[[bin]]
+name = "unkernel-disk-wt"
+path = "src/bin/wt.rs"
+required-features = ["webtransport"]
+
+[dev-dependencies]
+tempfile.workspace = true

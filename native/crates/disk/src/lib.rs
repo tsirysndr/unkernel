@@ -9,7 +9,12 @@ pub use template::open_data;
 use std::os::unix::fs::FileExt;
 use std::{collections::HashMap, fs::File, io};
 
+pub fn is_remote_disk(path: &std::path::Path) -> bool {
+    path.to_str().is_some_and(|s| s.starts_with("ukdisk://"))
+}
+
 enum Backing {
+    Remote(unkernel_remote_disk::Client),
     File(File),
     Http(http::Remote),
 }
@@ -17,6 +22,7 @@ impl Backing {
     fn read_exact_at(&self, buf: &mut [u8], off: u64) -> io::Result<()> {
         match self {
             Self::File(f) => f.read_exact_at(buf, off),
+            Self::Remote(r) => r.read(off, buf),
             Self::Http(r) => r.read(buf, off),
         }
     }
@@ -35,6 +41,15 @@ impl Disk {
         snapshot: bool,
     ) -> io::Result<Self> {
         let path = path.as_ref();
+        if let Some(authority) = path.to_str().and_then(|s| s.strip_prefix("ukdisk://")) {
+            let remote = unkernel_remote_disk::Client::connect(authority, !readonly && !snapshot)?;
+            return Ok(Self {
+                size: remote.size(),
+                file: Backing::Remote(remote),
+                readonly,
+                overlay: (snapshot && !readonly).then(Default::default),
+            });
+        }
         if is_url(path) {
             let remote = http::Remote::open(path.to_str().unwrap())?;
             return Ok(Self {
@@ -79,6 +94,7 @@ impl Disk {
         } else {
             match &self.file {
                 Backing::File(f) => f.sync_data(),
+                Backing::Remote(r) => r.flush(),
                 Backing::Http(_) => Ok(()),
             }
         }
@@ -124,6 +140,7 @@ impl Disk {
         let Some(pages) = &mut self.overlay else {
             return match &self.file {
                 Backing::File(f) => f.write_all_at(buf, off),
+                Backing::Remote(r) => r.write(off, buf),
                 Backing::Http(_) => Err(io::ErrorKind::PermissionDenied.into()),
             };
         };
@@ -148,30 +165,6 @@ impl Disk {
             done += n;
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snapshot_preserves_backing_across_partial_pages() {
-        let image = tempfile::NamedTempFile::new().unwrap();
-        let original = vec![17; 4200];
-        image.as_file().write_all_at(&original, 0).unwrap();
-        let mut disk = Disk::open(image.path(), false, true).unwrap();
-        disk.write(&[42; 16], 4090).unwrap();
-        disk.write(&[7], 4096).unwrap();
-        disk.flush().unwrap();
-        let mut actual = vec![0; 4200];
-        disk.read(&mut actual, 0).unwrap();
-        let mut expected = original.clone();
-        expected[4090..4106].fill(42);
-        expected[4096] = 7;
-        assert_eq!(actual, expected);
-        assert!(disk.write(&[1; 2], 4199).is_err());
-        assert_eq!(std::fs::read(image.path()).unwrap(), original);
     }
 }
 
@@ -260,5 +253,29 @@ impl Disk {
             pages.insert(index, page);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_preserves_backing_across_partial_pages() {
+        let image = tempfile::NamedTempFile::new().unwrap();
+        let original = vec![17; 4200];
+        image.as_file().write_all_at(&original, 0).unwrap();
+        let mut disk = Disk::open(image.path(), false, true).unwrap();
+        disk.write(&[42; 16], 4090).unwrap();
+        disk.write(&[7], 4096).unwrap();
+        disk.flush().unwrap();
+        let mut actual = vec![0; 4200];
+        disk.read(&mut actual, 0).unwrap();
+        let mut expected = original.clone();
+        expected[4090..4106].fill(42);
+        expected[4096] = 7;
+        assert_eq!(actual, expected);
+        assert!(disk.write(&[1; 2], 4199).is_err());
+        assert_eq!(std::fs::read(image.path()).unwrap(), original);
     }
 }
