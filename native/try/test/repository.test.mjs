@@ -6,7 +6,7 @@ import { openPublicRepository } from "../src/sandbox/repository.ts";
 
 test("reject untrusted hosts and malformed repository paths before guest execution", async () => {
     const vm = { exec: () => assert.fail("unexpected guest command") };
-    for (const path of ["example.com/org/repo", "github.com@localhost/org/repo", "github.com/org/../repo",
+    for (const path of ["gitlab.evil.example/org/repo", "git.sr.ht/missing-tilde/repo", "codeberg.org/a/b/c", "example.com/org/repo", "github.com@localhost/org/repo", "github.com/org/../repo",
         "github.com/org/repo?token=123", "gitlab.com/../../repo", "tangled.org/org/name;touch"]) {
         await assert.rejects(openPublicRepository(vm, path, true, "clone"), /Unsupported public repository/);
     }
@@ -14,6 +14,9 @@ test("reject untrusted hosts and malformed repository paths before guest executi
 
 test("pass canonical clone URLs as guest user arguments, preserving nested GitLab groups", async () => {
     for (const [slug, remote] of [
+        ["git.sr.ht/~example/project", "https://git.sr.ht/~example/project"],
+        ["codeberg.org/example/project", "https://codeberg.org/example/project.git"],
+        ["invent.kde.org/group/subgroup/project", "https://invent.kde.org/group/subgroup/project.git"],
         ["github.com/example/project", "https://github.com/example/project.git"],
         ["gitlab.com/group/subgroup/project", "https://gitlab.com/group/subgroup/project.git"],
         ["tangled.org/example.com/project", "https://tangled.org/example.com/project"],
