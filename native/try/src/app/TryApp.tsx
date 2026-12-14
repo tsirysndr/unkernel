@@ -10,6 +10,7 @@
 // in place) it runs the default user's login shell on a pty below the boot
 // log (vm.spawn(), as the gateway's /terminals), spawned again whenever it
 // exits, until the kernel stops.
+import { mountPublicRepository } from "../sandbox/repository.ts";
 import { publishConsole } from "../branches/branch-console.ts";
 import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "../branches/branch-toolbar.ts";
@@ -165,15 +166,29 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
         void vm.exited.then(() => {
             exited = true;
         });
+        let cwd: string | undefined;
+        if (cfg.repository) {
+            write("\r\n[host] Mounting public repository with ArtifactFS…\r\n");
+            try {
+                cwd = await mountPublicRepository(vm, cfg.repository, !cfg.id);
+            } catch (error) {
+                const message = String(error).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+                write("\r\n[host] " + message + "\r\n");
+            }
+        }
+        if (gone || exited) return;
         write(`\r\n${DIM}[host] Opening the login shell…${OFF}\r\n`);
         term.fit();
         while (!gone && !exited) {
             try {
                 const px = termPixels(el, term);
                 const resumed = takeTerminal();
+                // Enter a FUSE mount as its owner. kwtty applies its cwd option before dropping privileges.
+                const command = cwd ? ["-c", 'cd "$1" || cd "$HOME"; exec /bin/bash -l', "repo-shell", cwd] : [];
                 shell = resumed
                     ? await vm.attach(resumed, { cols: term.cols, rows: term.rows })
-                    : await vm.spawn(undefined, [], {
+                    : await vm.spawn(cwd ? "/bin/sh" : undefined, command, {
+                          ...(cwd && { user: "user" }),
                           detachable: true,
                           env: bannerOnPty(cfg.distro) ? {} : { _kw_neofetch: "1" },
                           cols: term.cols,
