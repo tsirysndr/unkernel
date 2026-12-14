@@ -196,7 +196,7 @@ async fn welcome(headers: HeaderMap) -> Response {
     let body = if html {
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
-<link rel="stylesheet" href="/welcome.css?v=try-menu-white"></head>
+<link rel="stylesheet" href="/welcome.css?v=space-mono"></head>
 <body><nav class="top"><div class="try-group"><a class="try" href="/try/?try=1" target="_blank" rel="noopener" title="Open a Debian sandbox in a new tab: it runs in your browser and is reachable by ssh">Try in a new tab</a><button type="button" class="try-more" aria-haspopup="menu" aria-expanded="false" aria-controls="try-menu" title="Choose a distro">&#9662;</button>
 <ul id="try-menu" class="try-menu" role="menu" hidden>
 <li role="none"><a role="menuitem" href="/try/?try=1&amp;distro=debian" target="_blank" rel="noopener">Debian</a></li>
@@ -320,6 +320,16 @@ setInterval(async () => {{
         .into_response()
 }
 
+fn font(bytes: &'static [u8]) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        bytes,
+    )
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:8088").await?;
@@ -343,15 +353,19 @@ async fn main() -> std::io::Result<()> {
         )
         .route(
             "/fonts/Iosevka-Regular.woff2",
-            get(|| async {
-                (
-                    [
-                        (header::CONTENT_TYPE, "font/woff2"),
-                        (header::CACHE_CONTROL, "public, max-age=86400"),
-                    ],
-                    include_bytes!("../fonts/Iosevka-Regular.woff2").as_slice(),
-                )
-            }),
+            get(|| async { font(include_bytes!("../fonts/Iosevka-Regular.woff2")) }),
+        )
+        .route(
+            "/fonts/SpaceMono-Regular.woff2",
+            get(|| async { font(include_bytes!("../fonts/SpaceMono-Regular.woff2")) }),
+        )
+        .route(
+            "/fonts/SpaceMono-Bold.woff2",
+            get(|| async { font(include_bytes!("../fonts/SpaceMono-Bold.woff2")) }),
+        )
+        .route(
+            "/fonts/SpaceMono-OFL.txt",
+            get(|| async { include_str!("../fonts/SpaceMono-OFL.txt") }),
         )
         .route(
             "/fonts/OFL.txt",
