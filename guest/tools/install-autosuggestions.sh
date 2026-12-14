@@ -40,6 +40,7 @@ rev=d663277e5cb37259f49f69fa7455cc21946f4d39
 get "https://codeload.github.com/wallentx/bash-autosuggestions/tar.gz/$rev" "$rev.tar.gz" 89e503bbeccbb21601fba10690bc6acc53beb6659341343a06dfc2193c25c821
 cd "$work"
 tar xzf "$cache/$rev.tar.gz" --strip-components=1
+patch -p1 < "$root/guest/tools/bash-autosuggestions-redisplay.patch"
 base=https://dl-cdn.alpinelinux.org/alpine/v3.23/main/$arch
 for pkg in bash-dev-5.3.3-r1 readline-dev-8.3.1-r0; do
     sum=$bash_sum

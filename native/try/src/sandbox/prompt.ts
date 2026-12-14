@@ -4,6 +4,8 @@
 // PS1 in a login profile or .bashrc after reading /etc/profile.d.
 import type { KernelHandle } from "../../../../js/core/index.ts";
 
+const suggestionsUrl = new URL("./bash-autosuggestions-aarch64.so", import.meta.url);
+
 export const PROMPT_FILE = "/etc/profile.d/kw-zz-unkernel-prompt.sh";
 /** The prompt and the local history service for browser sandboxes. */
 export const PROMPT_SH =
@@ -21,17 +23,9 @@ const SCRIPT = [
     'tmp=$(mktemp "${f%/*}/.kw-profile.XXXXXX")',
     "trap 'rm -f \"$tmp\"' EXIT",
     'cat > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$f"',
-    // These images install a native Readline hook that can stall a browser PTY.
-    // Retain Gentoo's Bash handoff and let the distro's other startup hooks run.
-    'suggestions="${f%/*}/kw-zz-suggestions.sh"',
-    'if [ -r /etc/os-release ] && [ -f "$suggestions" ]; then',
+    'if [ -f /etc/profile.d/kw-zz-suggestions.sh ] && [ -r /etc/os-release ]; then',
     '  case "$(. /etc/os-release && printf %s "$ID")" in',
-    '    gentoo|fedora|slackware)',
-    '      if grep -q "^[[:space:]]*\\. /usr/local/lib/bash-autosuggestions/bash-autosuggestions.bash$" "$suggestions"; then',
-    '        tmp=$(mktemp "${f%/*}/.kw-readline.XXXXXX")',
-    '        sed "s|^\\([[:space:]]*\\)\\. /usr/local/lib/bash-autosuggestions/bash-autosuggestions.bash$|\\1:|" "$suggestions" > "$tmp"',
-    '        chmod 0755 "$tmp" && mv -f "$tmp" "$suggestions"',
-    '      fi ;;',
+    '    gentoo|fedora|slackware) echo update-readline ;;',
     '  esac',
     'fi',
     'banner="${f%/*}/kw-neofetch.sh"',
@@ -48,6 +42,26 @@ const SCRIPT = [
     '  cat "$banner" >> "$tmp" && chmod 0755 "$tmp" && mv -f "$tmp" "$banner"',
     "fi",
 ].join("\n");
+
+// Upgrade the Readline plugin on existing browser disks before the first PTY opens.
+const INSTALL_SUGGESTIONS = `set -eu
+dir=/usr/local/lib/bash-autosuggestions
+profile=/etc/profile.d/kw-zz-suggestions.sh
+tmp=$(mktemp "$dir/.suggestions.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp"
+if ! cmp -s "$tmp" "$dir/bash-autosuggestions.so"; then
+    chmod 0755 "$tmp"
+    mv -f "$tmp" "$dir/bash-autosuggestions.so"
+fi
+rm -f "$tmp"
+# Earlier Try versions replaced the loader with a colon after the async setting.
+if ! grep -q '^ *\\. /usr/local/lib/bash-autosuggestions/bash-autosuggestions.bash$' "$profile"; then
+    tmp=$(mktemp /etc/profile.d/.kw-suggestions.XXXXXX)
+    sed '/BASH_AUTOSUGGEST_USE_ASYNC/{n;s|^ *:$|            . /usr/local/lib/bash-autosuggestions/bash-autosuggestions.bash|;}' "$profile" > "$tmp"
+    chmod 0755 "$tmp"
+    mv -f "$tmp" "$profile"
+fi`;
 
 const INSTALL_SHELL_HOOK = [
     'marker="# Unkernel Try prompt"',
@@ -76,6 +90,16 @@ export async function installPrompt(vm: KernelHandle, log: (m: string) => void):
         });
         if (result.exitCode !== 0)
             throw new Error(result.stderr.trim() || `system profile exited with ${result.exitCode}`);
+        if (result.stdout.split(/\s+/).includes("update-readline")) {
+            const plugin = await fetch(suggestionsUrl);
+            if (!plugin.ok) throw new Error(`Readline download returned ${plugin.status}`);
+            const update = await vm.exec("/bin/sh", ["-c", INSTALL_SUGGESTIONS], {
+                user: "root",
+                input: new Uint8Array(await plugin.arrayBuffer()),
+                timeout: TIMEOUT_MS,
+            });
+            if (update.exitCode !== 0) throw new Error(update.stderr.trim() || "Readline update failed");
+        }
         const hook = `case $- in *i*) . ${PROMPT_FILE} ;; esac`;
         const shell = await vm.exec("/bin/sh", ["-c", INSTALL_SHELL_HOOK, "kw-prompt", hook], {
             user: "user",
