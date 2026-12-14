@@ -1,0 +1,40 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (C) 2026 Tsiry Sandratraina -->
+
+# Remote disk benchmarks
+
+Measured December 14, 2026 on an Apple M4 running macOS 15.6 with Rust 1.100.0 in release mode. The client, bridge and provider used the same host. The table reports the median of three runs for each metric.
+
+| Path | Operation | Block | IOPS | MiB/s | p50 µs | p95 µs | p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| local | read | 4 KiB | 782,686 | 3,057.4 | 1.0 | 1.8 | 5.9 |
+| local | write | 4 KiB | 467,342 | 1,825.6 | 1.7 | 4.4 | 12.4 |
+| local | read | 128 KiB | 82,046 | 10,255.7 | 10.6 | 16.7 | 21.5 |
+| local | write | 128 KiB | 114,006 | 14,250.7 | 8.2 | 12.5 | 17.3 |
+| local | write+flush | 4 KiB | 209 | 0.8 | 4,962.2 | 5,147.8 | 6,113.4 |
+| tcp | read | 4 KiB | 24,384 | 95.2 | 34.0 | 80.4 | 112.3 |
+| tcp | write | 4 KiB | 33,906 | 132.4 | 28.2 | 41.3 | 88.3 |
+| tcp | read | 128 KiB | 20,601 | 2,575.1 | 46.2 | 63.3 | 109.3 |
+| tcp | write | 128 KiB | 19,811 | 2,476.4 | 48.1 | 59.2 | 103.8 |
+| tcp | write+flush | 4 KiB | 215 | 0.8 | 4,881.0 | 5,789.9 | 6,450.9 |
+| webtransport via bridge | read | 4 KiB | 12,874 | 50.3 | 66.2 | 178.3 | 234.3 |
+| webtransport via bridge | write | 4 KiB | 15,937 | 62.3 | 61.1 | 73.5 | 87.1 |
+| webtransport via bridge | read | 128 KiB | 2,682 | 335.3 | 367.3 | 394.6 | 546.6 |
+| webtransport via bridge | write | 128 KiB | 2,297 | 287.1 | 433.1 | 468.2 | 532.8 |
+| webtransport via bridge | write+flush | 4 KiB | 208 | 0.8 | 4,945.0 | 6,022.3 | 7,321.6 |
+
+## Workload
+
+Each run creates a 16 MiB temporary file, fills it and syncs it before measurement. It runs local positional file I/O, then the native TCP client, then the same client through the authenticated WebTransport bridge. The QUIC benchmark pins an ephemeral certificate and includes encryption and both loopback hops. Setup and TLS negotiation finish before sampling.
+
+Each workload has one outstanding operation, with 32 warm-up operations excluded. The benchmark performs 2,000 deterministic random 4 KiB accesses, 512 sequential 128 KiB accesses wrapping over the file, and 128 random 4 KiB write-plus-flush operations per path. Timing uses the caller’s monotonic clock. A write-plus-flush sample includes both calls and both remote round trips. Sequential throughput measures warm host cache and transport performance. Storage-medium reads, WAN round trips, packet loss and guest filesystem overhead need separate measurements.
+
+## Reproduce
+
+From the repository root, run the following command three times. Each invocation prints its own latency distribution. Omit the feature flag to measure just the local and TCP paths.
+
+```sh
+cargo run --release -p unkernel-remote-disk --features webtransport --example benchmark
+```
+
+The [benchmark source](examples/benchmark.rs) uses the same client and file backend as a native guest attachment.

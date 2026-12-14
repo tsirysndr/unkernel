@@ -46,7 +46,7 @@ disks. For XNU APFS, keep the volume UUID file (`IMAGE.uuid`) and
 
 By default, `boot` and `run` open local disk images read-only on the host.
 Guest writes go into a private memory overlay and disappear when the run exits.
-Use `--persist-disks` to write changes back to writable local images. Disks
+Use `--persist-disks` to write changes back to writable local images or remote disk exports. Disks
 attached with `:ro` stay read-only in the guest. The existing `--snapshot`
 flag explicitly selects the default ephemeral mode.
 
@@ -190,6 +190,8 @@ release image against its `distros.json`. Named BSD disks downloaded from
 a release are unpacked once and retain writes. `UNKERNEL_CACHE_DIR` selects
 the cache and `UNKERNEL_RELEASE_URL` selects the release directory.
 XNU requires a local macOS root disk and its sidecars.
+
+Use `ukdisk://HOST:PORT` for a native remote block device. The Tokio provider serves a raw image or custom backend and also supports authenticated WebTransport through Quinn. [Attach examples and protocol](crates/remote-disk/ARCHITECTURE.md) · [Benchmarks](crates/remote-disk/BENCHMARKS.md).
 
 ## Live checkpoints
 
