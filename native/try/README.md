@@ -7,7 +7,7 @@ open. The page boots unkernel (the Linux kernel compiled to WebAssembly,
 with Debian or another distro image) with kwemu's JIT on and two vCPUs by
 default when the browser supports SMP and has at least four host threads, shows its
 console and then the default user's login shell in a single
-[wterm](https://wterm.dev/) terminal, and registers itself with the SSH
+[wterm](https://wterm.dev/ghostty) terminal powered by libghostty, and registers itself with the SSH
 gateway as a **tab worker** ([PROTOCOL.md](PROTOCOL.md)): the tab opens one
 WebSocket to the gateway and serves the machine API over it, so `ssh
 <name>@ssh.example.com`, Rex, Herdr, `ssh -L` forwards and the dashboard's
