@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
+from contextlib import closing
 import hashlib
 import os
 import sqlite3
@@ -21,18 +22,16 @@ class SnapshotAccess(unittest.IsolatedAsyncioTestCase):
         gateway = Path(temp.name) / "gateway.db"
         self.owner = "a" * 32
         self.other = "b" * 32
-        db = sqlite3.connect(gateway)
-        db.executescript(
-            "CREATE TABLE ssh_tab_links(link_hash, owner, instance); CREATE TABLE ssh_tabs(owner, instance, state);"
-        )
-        for key in (self.owner, self.other):
-            db.execute(
-                "INSERT INTO ssh_tab_links VALUES(?,?,?)",
-                (hashlib.sha256(key.encode()).hexdigest(), key, key),
+        with closing(sqlite3.connect(gateway)) as db, db:
+            db.executescript(
+                "CREATE TABLE ssh_tab_links(link_hash, owner, instance); CREATE TABLE ssh_tabs(owner, instance, state);"
             )
-            db.execute("INSERT INTO ssh_tabs VALUES(?,?,'live')", (key, key))
-        db.commit()
-        db.close()
+            for key in (self.owner, self.other):
+                db.execute(
+                    "INSERT INTO ssh_tab_links VALUES(?,?,?)",
+                    (hashlib.sha256(key.encode()).hexdigest(), key, key),
+                )
+                db.execute("INSERT INTO ssh_tabs VALUES(?,?,'live')", (key, key))
         storage = {}
 
         async def object_io(request):
@@ -137,3 +136,19 @@ class SnapshotAccess(unittest.IsolatedAsyncioTestCase):
         metadata = await (await self.client.get(BASE + "/read", headers=share)).json()
         self.assertEqual(metadata["gzipBytes"], len(payload))
         self.assertEqual(metadata["disk"], 4096)
+
+
+class ShareDatabaseLifetime(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_startup_closes_share_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            share = sqlite3.connect(path / "shares.db")
+            error = sqlite3.OperationalError("gateway unavailable")
+            with patch.dict(os.environ, SHARE_DB=str(path / "shares.db"), GATEWAY_DB=str(path / "missing")), \
+                 patch("server.sqlite3.connect", side_effect=[share, error]):
+                app = create_app()
+                app.freeze()
+                with self.assertRaises(sqlite3.OperationalError):
+                    await app.startup()
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    share.execute("SELECT 1")

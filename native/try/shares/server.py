@@ -2,6 +2,8 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Same-origin browser checkpoint API. Only completed uploads are readable."""
 
+from contextlib import closing
+
 import asyncio
 import hashlib
 import json
@@ -19,12 +21,6 @@ DAY = 86400
 
 
 def create_app():
-    db = sqlite3.connect(os.environ["SHARE_DB"])
-    db.row_factory = sqlite3.Row
-    db.execute("""CREATE TABLE IF NOT EXISTS shares (
-        id TEXT PRIMARY KEY, publisher TEXT, created INTEGER, expires INTEGER,
-        size INTEGER, uploaded INTEGER DEFAULT 0, revoked INTEGER DEFAULT 0, manifest TEXT)""")
-    gateway = sqlite3.connect("file:" + os.environ["GATEWAY_DB"] + "?mode=ro", uri=True)
     locks = [asyncio.Lock() for _ in range(64)]
     transfers = asyncio.Semaphore(8)
 
@@ -189,18 +185,22 @@ def create_app():
         return response
 
     app = web.Application(client_max_size=CHUNK + 1, middlewares=[origin])
-    session = None
+    db = gateway = session = None
 
     async def resources(app):
-        nonlocal session
-        session = ClientSession(
-            headers={"Authorization": "Bearer " + os.environ["STORAGE_SECRET"]},
-            timeout=ClientTimeout(total=120),
-        )
-        yield
-        await session.close()
-        db.close()
-        gateway.close()
+        nonlocal db, gateway, session
+        with closing(sqlite3.connect(os.environ["SHARE_DB"])) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("""CREATE TABLE IF NOT EXISTS shares (
+                id TEXT PRIMARY KEY, publisher TEXT, created INTEGER, expires INTEGER,
+                size INTEGER, uploaded INTEGER DEFAULT 0, revoked INTEGER DEFAULT 0, manifest TEXT)""")
+            uri = "file:" + os.environ["GATEWAY_DB"] + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as gateway:
+                async with ClientSession(
+                    headers={"Authorization": "Bearer " + os.environ["STORAGE_SECRET"]},
+                    timeout=ClientTimeout(total=120),
+                ) as session:
+                    yield
 
     app.cleanup_ctx.append(resources)
     app.add_routes(
