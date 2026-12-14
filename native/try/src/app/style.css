@@ -24,7 +24,7 @@ body,
 }
 body {
     background: #000;
-    color: #c9d1d9;
+    color: var(--chrome-fg, #c9d1d9);
     font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
     -webkit-font-smoothing: antialiased;
 }
@@ -76,7 +76,7 @@ body {
 #try-bar {
     @apply flex h-7 flex-none items-center gap-3 overflow-hidden px-3;
     border-bottom: 1px solid rgb(255 255 255 / 10%);
-    background: #0b0d12;
+    background: var(--chrome-bg, #0b0d12);
     font-size: 12px;
     line-height: 28px;
     color: #c9d1d9;
@@ -90,7 +90,7 @@ body {
     min-width: 0;
 }
 #try-bar .dim {
-    color: #8b949e;
+    color: var(--chrome-muted, #8b949e);
 }
 #try-bar .err {
     color: #ff6166;
@@ -123,7 +123,7 @@ body {
 }
 #try-bar code {
     font: inherit;
-    color: #e6edf3;
+    color: var(--chrome-fg, #e6edf3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -145,10 +145,6 @@ body {
 #try-bar button:hover {
     background: rgb(255 255 255 / 10%);
 }
-#try-bar > button:enabled:hover,
-#try-bar > .group > button:enabled:hover {
-    @apply border-current text-accent;
-}
 #try-bar .badge {
     flex: 0 0 auto;
     border: 1px solid rgb(255 255 255 / 15%);
@@ -157,8 +153,19 @@ body {
     font-size: 9px;
     line-height: 16px;
     letter-spacing: 0.05em;
-    color: #8b949e;
+    color: var(--chrome-muted, #8b949e);
 }
+
+#try-bar > button, #try-bar > .group > button {
+    color: var(--chrome-fg, #c9d1d9);
+    border-color: var(--chrome-hover, rgb(255 255 255 / 15%));
+}
+#try-bar > button:enabled:hover, #try-bar > .group > button:enabled:hover {
+    background: var(--chrome-hover, rgb(255 255 255 / 10%));
+    color: var(--chrome-fg, #00ffd7);
+    border-color: currentColor;
+}
+#try-bar dialog { color: #c9d1d9; }
 
 #try-bar .branch-action {
     display: inline-flex;

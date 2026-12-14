@@ -26,6 +26,7 @@ function mountTabs() {
     };
     syncWindowColor();
     window.addEventListener("pageshow", syncWindowColor);
+    document.addEventListener("sandbox-theme-applied", syncWindowColor);
     const list = strip.querySelector(".sandbox-tab-list");
     const add = strip.querySelector(".sandbox-add");
     const picker = strip.querySelector(".sandbox-picker");
