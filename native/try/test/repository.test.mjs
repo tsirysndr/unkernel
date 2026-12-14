@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mountPublicRepository } from "../src/sandbox/repository.ts";
+import { openPublicRepository } from "../src/sandbox/repository.ts";
 
 test("reject untrusted hosts and malformed repository paths before guest execution", async () => {
     const vm = { exec: () => assert.fail("unexpected guest command") };
     for (const path of ["example.com/org/repo", "github.com@localhost/org/repo", "github.com/org/../repo",
         "github.com/org/repo?token=123", "gitlab.com/../../repo", "tangled.org/org/name;touch"]) {
-        await assert.rejects(mountPublicRepository(vm, path, true), /Unsupported public repository/);
+        await assert.rejects(openPublicRepository(vm, path, true, "clone"), /Unsupported public repository/);
     }
 });
 
@@ -24,6 +24,6 @@ test("pass canonical clone URLs as guest user arguments, preserving nested GitLa
             assert.equal(options.user, "user");
             return { exitCode: 0 };
         }};
-        assert.equal(await mountPublicRepository(vm, slug, false), "/home/user/repos/project");
+        assert.equal(await openPublicRepository(vm, slug, false, "mount"), "/home/user/repos/project");
     }
 });

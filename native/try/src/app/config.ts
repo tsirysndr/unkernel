@@ -34,6 +34,7 @@ export interface TryConfig {
     /** Why it is not the one asked for, or null. */
     distroWhy: string | null;
     repository: string | null;
+    repositoryMode: "clone" | "mount";
     /** The sandbox link the URL names (?id=), or null: a fresh sandbox. */
     id: string | null;
     jit: boolean;
@@ -83,6 +84,8 @@ export function readConfig(search: string = location.search): TryConfig {
         linux,
         distro,
         distroWhy,
+        // Existing links without a mode reopen their ArtifactFS mount.
+        repositoryMode: url.get("repoMode") === "clone" ? "clone" : "mount",
         repository: asked === "debian" ? url.get("repo") : null,
         id: id && LINK_RE.test(id) ? id : null,
         jit: url.get("jit") !== "0",
