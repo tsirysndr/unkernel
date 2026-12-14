@@ -32,10 +32,14 @@ if ! mounted; then
     nohup artifact-fs daemon --root "$root" </dev/null >"$state/daemon.log" 2>&1 &
     daemon=$!
     for i in $(seq 1 60); do
-        mounted && exit 0
+        mounted && break
         kill -0 "$daemon" 2>/dev/null || { tail -c 500 "$state/daemon.log" >&2; exit 1; }
         sleep 1
     done
-    echo "ArtifactFS mount timed out" >&2
-    exit 1
+    mounted || { echo "ArtifactFS mount timed out" >&2; exit 1; }
+fi
+# Warm the first listing while Bash starts. Keep speculative work bounded
+# to the mounted root and detach its streams from the launcher.
+if command -v eza >/dev/null 2>&1; then
+    (cd "$root/$name" && exec timeout 15s eza -l .) </dev/null >/dev/null 2>&1 &
 fi
