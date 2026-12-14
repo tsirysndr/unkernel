@@ -195,7 +195,7 @@ async fn welcome(headers: HeaderMap) -> Response {
     let message = welcome_copy(html);
     let body = if html {
         Html(format!(r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Unkernel Sandbox</title>
 <link rel="manifest" href="/app.webmanifest"><meta name="theme-color" content='#080b0d'>
 <link rel="apple-touch-icon" href="/pwa/icon-180.png">
 <link rel="stylesheet" href="/welcome.css?v=space-mono"></head>
