@@ -89,5 +89,6 @@ printf '%s\n' 'export REX_RUNTIME_DIR=/run/rex' > "$stage/etc/profile.d/unkernel
 install -m 755 "$here/init.sh" "$stage/usr/local/libexec/unkernel-vm-init"
 chmod 1777 "$stage/tmp"
 "$repo/guest/tools/install-artifact-fs.sh" "$stage" x86_64
+"$repo/guest/tools/install-autosuggestions.sh" "$stage" x86_64
 mv -T "$stage" "$output/nixos-vm"
 trap - EXIT
