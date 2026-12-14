@@ -10,30 +10,30 @@
 .sandbox-tabs {
     position: relative; z-index: 2; height: var(--strip-height); display: flex;
     align-items: center; gap: 2px; padding: 0 8px; box-sizing: border-box;
-    color: #c5c9cc; background: #17191c; font: 13px/1.3 system-ui,sans-serif;
+    color: var(--chrome-fg,#c5c9cc); background: var(--chrome-strip,#17191c); font: 13px/1.3 system-ui,sans-serif;
 }
 .sandbox-tabs button { font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; }
 .sandbox-tabs button:focus-visible { outline: 2px solid #00ffd7; outline-offset: -3px; }
 .sandbox-tab-list { display: flex; align-self: stretch; align-items: end; overflow-x: auto; scrollbar-width: none; min-width: 0; }
 .sandbox-tab { display: flex; flex: none; align-items: center; height: 34px; border-radius: 12px 12px 0 0; padding: 0 5px; position: relative; }
-.sandbox-tab:has([aria-selected="true"]) { background: #000; color: #fff; }
-.sandbox-tab:not(:has([aria-selected="true"])):hover { background: #24272b; }
+.sandbox-tab:has([aria-selected="true"]) { background: var(--chrome-bg,#000); color: var(--chrome-fg,#fff); }
+.sandbox-tab:not(:has([aria-selected="true"])):hover { background: var(--chrome-hover,#24272b); }
 .sandbox-tab [role="tab"] { display: flex; align-items: center; gap: 9px; height: 100%; padding: 0 11px; white-space: nowrap; }
-.sandbox-shell-icon { color: #9aa1a5; font: 700 15px/1 monospace; }
-.sandbox-tab [aria-selected="true"] .sandbox-shell-icon { color: #00ffd7; }
+.sandbox-shell-icon { color: var(--chrome-muted,#9aa1a5); font: 700 15px/1 monospace; }
+.sandbox-tab [aria-selected="true"] .sandbox-shell-icon { color: var(--chrome-fg,#00ffd7); }
 .sandbox-tabs .sandbox-add, .sandbox-tabs .sandbox-picker, .sandbox-tabs .sandbox-tab-close {
     display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border-radius: 50%;
 }
 .sandbox-tabs .sandbox-add { margin-left: 4px; font-size: 21px; }
 .sandbox-tabs .sandbox-tab-close { width: 22px; height: 22px; font-size: 16px; }
-.sandbox-tabs :is(.sandbox-add,.sandbox-picker,.sandbox-tab-close):hover { background: #33373b; color: white; }
-.sandbox-os-list { position: absolute; top: calc(100% + 3px); width: min(215px,90vw); max-height: 65dvh; overflow: auto; padding: 6px; box-sizing: border-box; border: 1px solid #363b40; background: #17191c; box-shadow: 0 8px 24px #0009; border-radius: 10px; }
+.sandbox-tabs :is(.sandbox-add,.sandbox-picker,.sandbox-tab-close):hover { background: var(--chrome-hover,#33373b); color: var(--chrome-fg,white); }
+.sandbox-os-list { color:#c5c9cc; position: absolute; top: calc(100% + 3px); width: min(215px,90vw); max-height: 65dvh; overflow: auto; padding: 6px; box-sizing: border-box; border: 1px solid #363b40; background: #17191c; box-shadow: 0 8px 24px #0009; border-radius: 10px; }
 .sandbox-os-list strong { display: block; color: #a1a9ae; font-size: 12px; padding: 7px 10px; }
 .sandbox-options button { display: block; text-align: left; width: 100%; padding: 7px 10px; border-radius: 5px; }
 .sandbox-options button:hover, .sandbox-options button:focus-visible { background: #282c30; color: white; }
 .sandbox-tabs .sandbox-theme-trigger { margin-left:auto; display:grid; place-items:center; flex:none; width:32px; height:32px; border-radius:50%; }
-.sandbox-theme-trigger:hover, .sandbox-theme-trigger[aria-expanded=true] { background:#303439; color:white; }
-.sandbox-themes { position:absolute; top:calc(100% + 3px); right:5px; z-index:1; width:min(325px,calc(100vw - 10px)); padding:10px; box-sizing:border-box; border:1px solid #363b40; background:#17191c; border-radius:10px; box-shadow:0 8px 24px #0009; }
+.sandbox-theme-trigger:hover, .sandbox-theme-trigger[aria-expanded=true] { background:var(--chrome-hover,#303439); color:var(--chrome-fg,white); }
+.sandbox-themes { color:#c5c9cc; position:absolute; top:calc(100% + 3px); right:5px; z-index:1; width:min(325px,calc(100vw - 10px)); padding:10px; box-sizing:border-box; border:1px solid #363b40; background:#17191c; border-radius:10px; box-shadow:0 8px 24px #0009; }
 .sandbox-themes strong { display:block; padding:3px 4px 10px; color:#eee; }
 .sandbox-themes input { width:100%; box-sizing:border-box; padding:8px; border:1px solid #373c42; background:#0e1012; color:white; border-radius:5px; font:inherit; }
 .theme-choices { max-height:min(52dvh,420px); overflow:auto; margin-top:6px; }

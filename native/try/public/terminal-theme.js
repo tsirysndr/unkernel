@@ -12,13 +12,26 @@ try { selected = localStorage.getItem(key) || original; } catch {}
 const style = document.createElement("style");
 document.head.append(style);
 
+// Use an opaque sRGB color for both the strip and the browser theme-color.
+function blend(bg, fg, amount) {
+    const channels = [1, 3, 5].map(i => {
+        const a = parseInt(bg.slice(i, i + 2), 16);
+        const b = parseInt(fg.slice(i, i + 2), 16);
+        return Math.round(a + (b - a) * amount);
+    });
+    return "rgb(" + channels.join(", ") + ")";
+}
+
 function apply(name) {
     selected = Object.hasOwn(palettes, name) ? name : original;
     style.textContent = "";
     if (selected !== original) {
         const [bg, fg, cursor, selection, ...colors] = palettes[selected].split(" ");
         const ansi = colors.map((color, index) => "--term-color-" + index + ":" + color).join(";");
-        style.textContent = `:root #try .wterm {--term-bg:${bg};--term-fg:${fg};--term-cursor:${cursor};--term-selection-bg:${selection};${ansi}}`;
+        style.textContent = `:root {
+            --chrome-bg:${bg}; --chrome-fg:${fg}; --chrome-strip:${blend(bg, fg, 0.12)};
+            --chrome-hover:${blend(bg, fg, 0.20)}; --chrome-muted:${blend(bg, fg, 0.76)};
+        } :root #try .wterm {--term-bg:${bg};--term-fg:${fg};--term-cursor:${cursor};--term-selection-bg:${selection};${ansi}}`;
     }
     document.dispatchEvent(new Event("sandbox-theme-applied"));
 }
