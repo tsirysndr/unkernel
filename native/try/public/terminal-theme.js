@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { fontSettings } from "./terminal-fonts.js";
 import { palettes } from "./terminal-palettes.js";
 
 const key = "unkernel.try.terminal-theme";
@@ -30,7 +31,7 @@ export function addThemePicker(strip) {
     const trigger = document.createElement("button");
     trigger.className = "sandbox-theme-trigger";
     trigger.type = "button";
-    trigger.title = "Terminal themes";
+    trigger.title = "Terminal settings";
     trigger.setAttribute("aria-label", trigger.title);
     trigger.setAttribute("aria-haspopup", "dialog");
     trigger.setAttribute("aria-expanded", "false");
@@ -43,6 +44,23 @@ export function addThemePicker(strip) {
     panel.innerHTML = '<strong>Terminal themes</strong><small class="theme-count"></small><input type="search" aria-label="Filter terminal themes" placeholder="Filter themes…"><div class="theme-choices"></div>';
     const search = panel.querySelector("input"), choices = panel.querySelector(".theme-choices");
     panel.querySelector(".theme-count").textContent = Object.keys(palettes).length.toLocaleString() + " Ghostty presets";
+    const views = document.createElement("div");
+    views.className = "terminal-settings-views";
+    views.innerHTML = '<button type="button" aria-pressed="true">Themes</button><button type="button" aria-pressed="false">Fonts</button>';
+    const [themes, fonts] = views.querySelectorAll("button");
+    const fontView = fontSettings();
+    fontView.hidden = true;
+    panel.prepend(views);
+    panel.append(fontView);
+    themes.onclick = fonts.onclick = event => {
+        const choosingFont = event.currentTarget === fonts;
+        themes.setAttribute("aria-pressed", String(!choosingFont));
+        fonts.setAttribute("aria-pressed", String(choosingFont));
+        for (const el of [panel.querySelector("strong"), panel.querySelector(".theme-count"), search, choices])
+            el.hidden = choosingFont;
+        fontView.hidden = !choosingFont;
+        (choosingFont ? fontView.querySelector("select") : search).focus();
+    };
     strip.append(trigger, panel);
     let limit = 48;
     function close() {
@@ -100,7 +118,7 @@ export function addThemePicker(strip) {
         render();
         panel.hidden = false;
         trigger.setAttribute("aria-expanded", "true");
-        search.focus();
+        (fontView.hidden ? search : fontView.querySelector("select")).focus();
     };
     search.oninput = () => { limit = 48; render(); };
     document.addEventListener("sandbox-theme-applied", () => { if (!panel.hidden) render(); });

@@ -46,3 +46,12 @@
 
 .sandbox-themes strong { display:inline-block; }
 .theme-count { float:right; padding:4px; color:#a1a9ae; }
+
+.sandbox-themes [hidden] { display:none; }
+.terminal-settings-views { display:flex; gap:4px; border-bottom:1px solid #363b40; margin-bottom:10px; }
+.terminal-settings-views button { padding:6px 10px; border-bottom:2px solid transparent; color:#9ca4a9; }
+.terminal-settings-views button[aria-pressed=true] { color:#f3f6f5; border-color:#00ffd7; }
+.terminal-font-settings label { display:grid; gap:7px; color:#c9cfd1; }
+.terminal-font-settings select { width:100%; border:1px solid #373c42; border-radius:5px; background:#0e1012; color:white; padding:8px; font:inherit; }
+.terminal-font-sample { margin:10px 0 0; padding:12px; border-radius:5px; background:#0b0d0f; color:#d6e4df; font-size:15px; line-height:1.6; }
+.terminal-font-settings label { margin-bottom:7px; }
