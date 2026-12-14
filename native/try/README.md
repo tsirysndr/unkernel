@@ -18,6 +18,8 @@ same ssh name and its files: the guest's data disk is per link
 (`kwdata-try-<first 16 hex>`, in OPFS, or IndexedDB where the page is not
 cross-origin isolated), made from the kernel bundle's template on first use.
 
+The terminal strip keeps the original sandbox pinned. Select **+** to start another sandbox with the selected OS, or open the chevron to choose from the published OS catalog. Switching keeps each sandbox running. Closing an added tab ends that sandbox session. The browser address bar belongs to the original sandbox. Open the palette on the right to search the bundled Ghostty themes, preview their colors, or return to Unkernel. The selection applies across terminals and persists in this browser.
+
 FreeBSD, NetBSD and OpenBSD Try tabs also register with the gateway. Copy SSH or Copy Herdr to connect to the running BSD guest. FreeBSD also provides Copy Rex. BSD disk changes are saved per sandbox in this browser.
 
 Choose **New branch**, optionally enter a description, then select **Create** to open an independent sandbox in a new tab. The description appears in the branch graph. Linux copies the data disk and resumes running programs from a RAM checkpoint. BSD syncs the filesystem and boots a fresh kernel from a copy of the changed disk blocks. The parent keeps running. **Branches** shows the sandbox family recorded in this browser, including names, creation dates and the current branch. Click a name to open its terminal in another tab. An open sandbox shares its live shell. A closed sandbox boots from its saved filesystem. Use the trash icon beside a branch name to delete its saved disk in this browser. Confirming ends its sessions and keeps its descendants accessible.
