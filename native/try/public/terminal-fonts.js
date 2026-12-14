@@ -19,6 +19,17 @@ const fonts = {
     "JetBrainsMono Nerd Font Mono": "jetbrains-nerd",
 };
 const key = "unkernel.try.terminal-font";
+const sizeKey = "unkernel.try.terminal-font-size";
+const minSize = 10, maxSize = 32, defaultSize = 16;
+let fontSize = defaultSize;
+function applySize(value) {
+    const px = Number(value);
+    fontSize = Number.isInteger(px) && px >= minSize && px <= maxSize ? px : defaultSize;
+    document.documentElement.style.setProperty("--sandbox-font-size", fontSize + "px");
+    document.documentElement.style.setProperty("--sandbox-row-height", Math.round(fontSize * 1.2) + "px");
+    document.dispatchEvent(new Event("sandbox-font-size-changed"));
+    document.dispatchEvent(new Event("sandbox-font-loaded"));
+}
 const system = "System monospace";
 const fallback = 'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace';
 const symbols = "Try Nerd Symbols";
@@ -44,11 +55,16 @@ function apply(name) {
     else document.fonts.load('16px "Try ' + selected + '"').then(fit, fit);
 }
 let saved;
-try { saved = localStorage.getItem(key); } catch {}
+try { saved = localStorage.getItem(key); applySize(localStorage.getItem(sizeKey)); } catch {}
 apply(saved);
-window.addEventListener("storage", e => { if (e.key === key || e.key === null) apply(e.newValue); });
+window.addEventListener("storage", e => {
+    if (e.key === key || e.key === null) apply(e.newValue);
+    if (e.key === sizeKey || e.key === null) applySize(e.newValue);
+});
 window.addEventListener("message", e => {
-    if (window !== window.top && e.origin === location.origin && e.source === window.parent && Object.hasOwn(fonts, e.data?.terminalFont))
+    if (window === window.top || e.origin !== location.origin || e.source !== window.parent) return;
+    if (e.data?.terminalFontSize !== undefined) applySize(e.data.terminalFontSize);
+    if (Object.hasOwn(fonts, e.data?.terminalFont))
         apply(e.data.terminalFont);
 });
 
@@ -79,6 +95,31 @@ export function fontSettings() {
     sample.className = "terminal-font-sample";
     sample.setAttribute("aria-label", "Font preview");
     sample.textContent = "user@sandbox ~ $ ls\n0O 1Il  {} []  =>  !=\n\uf120  \ue0a0 main  \ue5ff src";
-    section.append(label, select, sample);
+    const sizeLabel = document.createElement("label");
+    sizeLabel.className = "terminal-size-label";
+    sizeLabel.htmlFor = "terminal-font-size";
+    sizeLabel.textContent = "Font size";
+    const output = document.createElement("span");
+    output.setAttribute("aria-hidden", "true");
+    sizeLabel.append(output);
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.id = sizeLabel.htmlFor;
+    slider.min = String(minSize);
+    slider.max = String(maxSize);
+    const syncSize = () => {
+        slider.value = String(fontSize);
+        output.textContent = fontSize + " px";
+        slider.setAttribute("aria-valuetext", fontSize + " pixels");
+    };
+    syncSize();
+    document.addEventListener("sandbox-font-size-changed", syncSize);
+    slider.oninput = () => {
+        applySize(slider.value);
+        try { localStorage.setItem(sizeKey, String(fontSize)); } catch {}
+        for (const frame of document.querySelectorAll("iframe.sandbox-guest-frame"))
+            frame.contentWindow?.postMessage({terminalFontSize:fontSize}, location.origin);
+    };
+    section.append(label, select, sizeLabel, slider, sample);
     return section;
 }
