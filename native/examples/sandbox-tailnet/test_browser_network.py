@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Browser network membership, distinct node keys and tab-scoped cleanup."""
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,22 @@ import enroll
 
 
 class BrowserNetworkTest(unittest.TestCase):
+    def test_database_closes_on_success_and_exception(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.sqlite3"
+            with enroll.database(path) as db:
+                db.execute("CREATE TABLE sample(value)")
+                db.execute("INSERT INTO sample VALUES (1)")
+            with self.assertRaises(sqlite3.ProgrammingError):
+                db.execute("SELECT 1")
+            with self.assertRaises(ValueError), enroll.database(path) as db:
+                db.execute("INSERT INTO sample VALUES (2)")
+                raise ValueError("request failed")
+            with self.assertRaises(sqlite3.ProgrammingError):
+                db.execute("SELECT 1")
+            with enroll.database(path) as db:
+                self.assertEqual(db.execute("SELECT value FROM sample").fetchall(), [(1,)])
+
     def test_registration_and_cleanup(self):
         users, nodes = [], []
 

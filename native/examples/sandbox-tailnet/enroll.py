@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 """Forced SSH command. The authorized key fixes the worker slot."""
+from contextlib import closing, contextmanager
 import base64
 import fcntl
 import hashlib
@@ -20,6 +21,14 @@ CONFIG = Path("/etc/unkernel-headscale")
 STATE = Path("/var/lib/unkernel-sandbox-enrollment")
 GATEWAY = "file:/var/lib/unkernel-gateway/gateway.sqlite3?mode=ro"
 POLICY = {"grants": [{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]}]}
+
+
+@contextmanager
+def database(path, *, uri=False):
+    # The inner context commits or rolls back. The outer one releases the
+    # database and WAL descriptors even if the request raises an exception.
+    with closing(sqlite3.connect(path, uri=uri)) as db, db:
+        yield db
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -52,7 +61,7 @@ def worker_client(api, token, limit=None):
 
 
 def authorize(slot, account, instance):
-    with sqlite3.connect(GATEWAY, uri=True) as db:
+    with database(GATEWAY, uri=True) as db:
         route = db.execute("""
             SELECT coalesce(g.fingerprint,p.fingerprint),w.api,w.token,w.identity
             FROM ssh_placements p JOIN ssh_workers w USING(slot)
@@ -75,7 +84,7 @@ def authorize(slot, account, instance):
 def tab_route(token):
     """The ssh_tabs row whose bearer token matches: a browser tab worker
     (native/examples/try/PROTOCOL.md) reachable on the gateway's loopback."""
-    with sqlite3.connect(GATEWAY, uri=True) as db:
+    with database(GATEWAY, uri=True) as db:
         rows = db.execute("""SELECT owner, instance, port, token, name FROM ssh_tabs
             WHERE port IS NOT NULL AND state IN ('live', 'closed')""").fetchall()
     route = None
@@ -105,7 +114,7 @@ def browser_network(secret):
 
 def authorize_release(slot, account):
     """A worker releasing a node of an account it hosts; the guest may be gone."""
-    with sqlite3.connect(GATEWAY, uri=True) as db:
+    with database(GATEWAY, uri=True) as db:
         route = db.execute("""
             SELECT coalesce(g.fingerprint,p.fingerprint) FROM ssh_placements p JOIN ssh_workers w USING(slot)
             LEFT JOIN ssh_guest_owners g ON g.owner=p.fingerprint WHERE p.fingerprint=? AND p.slot=?
@@ -139,7 +148,7 @@ def unenroll(owner, instance, hostname=None):
         raise ValueError("invalid sandbox hostname")
     username = controller_user(owner)
     STATE.mkdir(mode=0o700, exist_ok=True)
-    with (STATE / "lock").open("a") as lock, sqlite3.connect(STATE / "identities.sqlite3") as db:
+    with (STATE / "lock").open("a") as lock, database(STATE / "identities.sqlite3") as db:
         fcntl.flock(lock, fcntl.LOCK_EX)
         network_bindings(db)
         binding = db.execute("SELECT placement,network FROM tab_networks WHERE instance=?", (instance,)).fetchone()
@@ -174,7 +183,7 @@ def enroll(owner, instance, name, network=None):
     # Full fingerprints become DNS-compatible controller usernames.
     username = controller_user(network or owner)
     STATE.mkdir(mode=0o700, exist_ok=True)
-    with (STATE / "lock").open("a") as lock, sqlite3.connect(STATE / "identities.sqlite3") as db:
+    with (STATE / "lock").open("a") as lock, database(STATE / "identities.sqlite3") as db:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if control("policy", "get") != POLICY:
             raise ValueError("controller owner policy mismatch")
