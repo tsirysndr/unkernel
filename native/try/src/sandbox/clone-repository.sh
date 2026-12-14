@@ -22,5 +22,5 @@ mkdir -p "$HOME"
 cd "$HOME"
 tmp=$(mktemp -d "$root/.clone.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-git clone -- "$remote" "$tmp/repo"
-mv -T "$tmp/repo" "$dest"
+(cd "$tmp" && TERM=dumb git clone --progress -- "$remote" "$name")
+mv -T "$tmp/$name" "$dest"
