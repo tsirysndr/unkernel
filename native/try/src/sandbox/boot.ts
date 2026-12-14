@@ -170,6 +170,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
         backend: { kind: "wisp", servers: cfg.wisp.map(wispUrl) },
         ...(tailscale ? { tailscale } : {}),
     };
+
     const onProgress = (p: BootProgress) => {
         if (p.stage === "memory")
             host(
@@ -177,6 +178,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
             );
         else if (p.stage === "start") host(`Starting Linux: ${p.cmdline}`);
     };
+
     const common: CreateKernelOptions = {
         ...(restored ? { restore: restored } : {}),
         kernel: module,

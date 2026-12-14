@@ -52,7 +52,9 @@ function uploadPart(
     return new Promise<void>((resolve, reject) => {
         signal.throwIfAborted();
         const xhr = new XMLHttpRequest();
+
         const cancel = () => xhr.abort();
+
         xhr.open("PUT", API + "/parts/" + index);
         xhr.setRequestHeader("Authorization", "Bearer " + link);
         xhr.setRequestHeader("X-Share-Id", id);
@@ -133,6 +135,7 @@ export function ShareButton({
         await request("", { method: "DELETE", headers: { ...owner(publisher), ...reader(id) } });
         setLinks((rows) => rows.filter((row) => row.id !== id));
     }
+
     async function publish() {
         if (controller.current) return;
         const ctrl = new AbortController();
@@ -193,6 +196,7 @@ export function ShareButton({
             setBusy(false);
         }
     }
+
     return (
         <>
             <button
@@ -350,6 +354,7 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
             loading(false);
         }
     }
+
     return (
         <main className="shared-landing grid min-h-dvh place-items-center bg-[#090a0c]">
             <section className="image-cache-dialog share-dialog">

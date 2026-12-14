@@ -27,6 +27,7 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
     const [older, setOlder] = useState<string[]>([]);
 
     const key = imageCacheName(image);
+
     async function refresh() {
         setBytes(await cachedImageBytes(image));
         setOlder(await olderImageCaches(image));
@@ -34,6 +35,7 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
         if (quota?.quota !== undefined && quota.usage !== undefined)
             setAvailable(Math.max(0, quota.quota - quota.usage));
     }
+
     async function download() {
         if (job.current) return;
         const ctl = new AbortController();
@@ -63,10 +65,12 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
             }
         }
     }
+
     function pause() {
         localStorage.removeItem(key);
         job.current?.abort();
     }
+
     async function remove(keys: string[]) {
         if (keys.includes(key)) pause();
         setError("");
@@ -94,12 +98,14 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
                 if (mounted && localStorage.getItem(key) === "download") void download();
             })
             .catch((e) => setError(String(e)));
+
         const changed = (event: StorageEvent) => {
             if (event.key === key && !event.newValue) {
                 job.current?.abort();
                 void refresh().catch(() => {});
             }
         };
+
         window.addEventListener("storage", changed);
         return () => {
             mounted = false;

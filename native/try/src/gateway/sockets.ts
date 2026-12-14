@@ -83,6 +83,7 @@ export function handleOpen(box: Machine, sock: TunnelSocket): TunnelReply | null
 function readyOr(box: Machine, sock: TunnelSocket): Promise<KernelHandle> {
     return new Promise((resolve, reject) => {
         const onAbort = () => reject(new Error("connection closed"));
+
         if (sock.signal.aborted) return onAbort();
         sock.signal.addEventListener("abort", onAbort, { once: true });
         void box.ready().then((vm) => {
@@ -281,12 +282,14 @@ function herdr(box: Machine, sock: TunnelSocket, url: URL): TunnelReply | null {
             return { status: 400 };
     }
     if (box.info.system) return openBsdHerdr(sock, readyOr(box, sock), op!, session);
+
     const frame = (stream: 0 | 1, bytes: Uint8Array) => {
         const f = new Uint8Array(bytes.length + 1);
         f[0] = stream;
         f.set(bytes, 1);
         sock.send(f);
     };
+
     const p = piped(box, sock, async (vm) => {
         if (op !== "platform") {
             const found = await vm.exec("/bin/sh", ["-c", LOCATE, "herdr-locate", HERDR], {

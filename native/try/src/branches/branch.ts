@@ -103,12 +103,14 @@ export async function newBranch(parent: string, checkpoint: () => Promise<Branch
     if (!child) throw new Error("Allow pop-ups to open a branch");
     await new Promise<void>((resolve, reject) => {
         let sent = false;
+
         const finish = (error?: Error) => {
             clearInterval(timer);
             window.removeEventListener("message", receive);
             if (error) reject(error);
             else resolve();
         };
+
         const receive = async (event: MessageEvent) => {
             if (event.origin !== location.origin || event.source !== child || event.data?.id !== id) return;
             if (event.data.type === "received" && sent) {
@@ -126,6 +128,7 @@ export async function newBranch(parent: string, checkpoint: () => Promise<Branch
                 finish(error);
             }
         };
+
         window.addEventListener("message", receive);
         const deadline = Date.now() + 240000;
         const timer = setInterval(() => {
@@ -150,6 +153,7 @@ export function receiveBranch(system: string, image: string): Promise<Branch | u
             clearTimeout(timeout);
             window.removeEventListener("message", receive);
         };
+
         const receive = (event: MessageEvent) => {
             if (event.origin !== location.origin || event.source !== parent || event.data?.id !== ticket) return;
             cleanup();
@@ -165,6 +169,7 @@ export function receiveBranch(system: string, image: string): Promise<Branch | u
             window.opener = null;
             resolve(state);
         };
+
         const timeout = setTimeout(() => {
             cleanup();
             reject(new Error("The source sandbox did not send a checkpoint"));

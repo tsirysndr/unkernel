@@ -18,6 +18,7 @@ export function subscribeMonitor(vm: KernelHandle, bsd?: string): Subscribe {
                 const read = bsd
                     ? await (await import("../sandbox/bsdHerdr.ts")).bsdSampler(vm, signal, script)
                     : () => sampleLinux(vm, signal);
+
                 const tick = async () => {
                     if (signal.aborted) return;
                     const lines = await read();
@@ -27,17 +28,20 @@ export function subscribeMonitor(vm: KernelHandle, bsd?: string): Subscribe {
                     update(prev);
                     timer = setTimeout(() => void tick().catch(onError), 2500);
                 };
+
                 await tick();
             } catch (error) {
                 onError(error);
             }
         })();
+
         function onError(error: unknown) {
             if (!signal.aborted) {
                 fail(String(error));
                 controller.abort();
             }
         }
+
         return () => {
             clearTimeout(timer);
             controller.abort();

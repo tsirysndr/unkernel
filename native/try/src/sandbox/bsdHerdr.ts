@@ -8,12 +8,15 @@ import type { TunnelSocket } from "../gateway/tunnel.ts";
 async function login(vm: KernelHandle, lifetime: AbortSignal) {
     const signal = AbortSignal.any([lifetime, AbortSignal.timeout(180000)]);
     const pty = await spawnLoginPty(vm.vsock!, { cols: 240, rows: 30, timeout: 180000, signal });
+
     const close = () => {
         void pty.close().catch(() => {});
     };
+
     signal.addEventListener("abort", close, { once: true });
     const reader = pty.output.getReader();
     let pending: Uint8Array = new Uint8Array();
+
     async function read() {
         const { value, done } = await reader.read();
         if (done) throw new Error("BSD Herdr terminal closed");
@@ -22,6 +25,7 @@ async function login(vm: KernelHandle, lifetime: AbortSignal) {
         next.set(value, pending.length);
         pending = next;
     }
+
     async function until(pattern: RegExp) {
         for (;;) {
             const text = new TextDecoder("latin1").decode(pending);
@@ -34,8 +38,10 @@ async function login(vm: KernelHandle, lifetime: AbortSignal) {
             await read();
         }
     }
+
     try {
         signal.throwIfAborted();
+
         async function prompt() {
             for (;;) {
                 const text = new TextDecoder().decode(pending).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");

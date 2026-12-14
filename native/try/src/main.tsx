@@ -106,6 +106,7 @@ if (share) {
                 </div>
             </main>,
         );
+
     const clean = () => {
         root.render(
             <main id="try">
@@ -124,6 +125,7 @@ if (share) {
             ),
         );
     };
+
     if (removed.deletion === "done") done();
     else clean();
 } else {
