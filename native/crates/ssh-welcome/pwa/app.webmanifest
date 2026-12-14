@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Unkernel SSH",
-  "short_name": "Unkernel SSH",
+  "name": "Unkernel Sandbox",
+  "short_name": "Unkernel Sandbox",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
