@@ -53,7 +53,7 @@
             link.href = url.href;
             link.target = "_blank";
             link.rel = "noopener noreferrer";
-            link.textContent = "Open in Unkernel";
+            link.textContent = "Open in Sandbox";
             link.title = "Mount this public repository in a Debian sandbox";
             link.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#101416;color:#ebf6f4;border:1px solid #00ffd7;padding:9px 14px;font:600 13px/1.4 system-ui;text-decoration:none";
             button = link;
