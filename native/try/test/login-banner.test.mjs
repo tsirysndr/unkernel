@@ -23,7 +23,7 @@ test("Gentoo's exec handoff prints one banner per login on old and new images", 
             if (options.user === "root") {
                 execFileSync(file, [...args.slice(0, -1), join(dir, "kw-prompt.sh")], { input: options.input });
             }
-            return { exitCode: 0 };
+            return { exitCode: 0, stdout: "", stderr: "" };
         },
     };
     try {
