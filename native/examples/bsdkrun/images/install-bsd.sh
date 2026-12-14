@@ -55,9 +55,13 @@ for tool in $tools $uv; do
     fi
 done
 # Pi is part of the base image, so a missing runtime must fail the build.
-install_packages "$@" btop $pi_packages
+install_packages "$@" neovim btop $pi_packages
 btop --version
 clean_packages
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+/bin/sh "${3:-$(dirname "$crush_installer")/../tools/neovim/install.sh}" / bsd "$tmp/neovim-cache"
+nvim --headless '+lua if not (LazyVim and jit) then vim.cmd([[cquit 1]]) end' +qa
 /bin/sh "$crush_installer"
 /usr/local/bin/crush --version
 /bin/sh "$pi_installer"
@@ -67,8 +71,6 @@ command -v curl
 command -v tmux
 command -v perl
 
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 fetch() {
     curl -fLsS --retry 3 --connect-timeout 15 --max-time 120 "$1" -o "$tmp/$2"
     if [ "$(sha256 -q "$tmp/$2")" != "$3" ]; then

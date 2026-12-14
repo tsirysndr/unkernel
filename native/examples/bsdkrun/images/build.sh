@@ -64,6 +64,7 @@ for profile do
     container=
     "$repo/guest/tools/install-artifact-fs.sh" "$stage" x86_64
     "$repo/guest/tools/install-autosuggestions.sh" "$stage" x86_64
+    "$repo/guest/tools/neovim/install.sh" "$stage" x86_64 "$repo/vendor/downloads/neovim"
     mv -T "$stage" "$output/$profile"
     stage=
     exec {profile_lock}>&-
