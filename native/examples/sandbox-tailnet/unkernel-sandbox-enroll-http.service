@@ -8,6 +8,7 @@ Description=Headscale enrollment over HTTPS for Unkernel container workers
 After=network-online.target unkernel-headscale.service
 
 [Service]
+LimitNOFILE=65536:524288
 EnvironmentFile=/etc/unkernel-gateway/secrets.env
 Environment=UNKERNEL_HEADSCALE_PUBLIC_URL=https://ssh.tsiry-sandratraina.com
 ExecStart=/usr/bin/python3 /etc/unkernel-headscale/enroll-http.py

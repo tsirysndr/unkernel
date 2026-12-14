@@ -27,7 +27,7 @@ PATH = re.compile(r"/v1/sandbox-enroll/([a-f0-9]{64})/([a-f0-9]{64})")
 
 
 def worker_slot(token):
-    with sqlite3.connect(enroll.GATEWAY, uri=True) as db:
+    with enroll.database(enroll.GATEWAY, uri=True) as db:
         rows = db.execute("SELECT slot, token FROM ssh_workers WHERE token IS NOT NULL").fetchall()
     slot = None
     for candidate, stored in rows:
@@ -55,9 +55,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not found"})
             return None
         token = auth[7:] if auth.startswith("Bearer ") else None
-        slot = token and worker_slot(token)
-        # A browser tab worker's token selects its ssh_tabs row instead.
-        tab = None if slot or not token else enroll.tab_route(token)
+        try:
+            slot = token and worker_slot(token)
+            # A browser tab worker's token selects its ssh_tabs row instead.
+            tab = None if slot or not token else enroll.tab_route(token)
+        except sqlite3.OperationalError:
+            self.reply(503, {"error": "Enrollment database temporarily unavailable"})
+            return None
         if not slot and not tab:
             self.reply(401, {"error": "worker authentication required"})
             return None
