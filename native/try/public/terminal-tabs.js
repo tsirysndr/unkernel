@@ -21,6 +21,11 @@ function mountTabs() {
       </div>`;
     root.before(strip);
     document.body.classList.add("has-sandbox-tabs");
+    const syncWindowColor = () => {
+        document.querySelector('meta[name="theme-color"]').content = getComputedStyle(strip).backgroundColor;
+    };
+    syncWindowColor();
+    window.addEventListener("pageshow", syncWindowColor);
     const list = strip.querySelector(".sandbox-tab-list");
     const add = strip.querySelector(".sandbox-add");
     const picker = strip.querySelector(".sandbox-picker");
