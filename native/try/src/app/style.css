@@ -72,6 +72,12 @@ body {
     --term-color-15: #ffffff;
 }
 
+/* The input can retain its shell scrollback position when a TUI takes over.
+   Clip the empty scrollback so focusing the caret cannot scroll the grid away. */
+#try[data-guest-family="linux"] .wterm:not(.has-scrollback) {
+    overflow: clip;
+}
+
 /* The bar: one line, 28px, monospace, dark. */
 #try-bar {
     @apply flex h-7 flex-none items-center gap-3 overflow-hidden px-3;

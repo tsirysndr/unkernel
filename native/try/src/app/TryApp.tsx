@@ -626,7 +626,7 @@ export function TryApp({ cfg, core }: { cfg: TryConfig; core: GhosttyCore }) {
     useLayoutEffect(() => runTerminal(ref.current!, cfg, core), [cfg, core]);
 
     return (
-        <div id="try">
+        <div id="try" data-guest-family="linux">
             <TryBar cfg={cfg} />
             <div id="try-terminal-pane">
                 <div id="try-term" ref={ref} />
