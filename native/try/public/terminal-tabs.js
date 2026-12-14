@@ -18,6 +18,12 @@ function mountTabs() {
       </button>
       <div class="sandbox-os-list" role="dialog" aria-label="New sandbox" hidden>
         <strong>New sandbox</strong><div class="sandbox-options"></div>
+      </div>
+      <button class="sandbox-tools-trigger sandbox-picker" type="button" aria-label="AI coding tools" title="AI coding tools" aria-haspopup="dialog" aria-controls="sandbox-tools" aria-expanded="false" hidden>
+        <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="m10 5 2.1 5.9L18 13l-5.9 2.1L10 21l-2.1-5.9L2 13l5.9-2.1zM18 2l1.1 3L22 6l-2.9 1.1L18 10l-1.1-2.9L14 6l2.9-1z"/></svg>
+      </button>
+      <div id="sandbox-tools" class="sandbox-os-list" role="dialog" aria-label="AI coding tools" hidden>
+        <strong>AI coding tools</strong><div class="sandbox-options"></div>
       </div>`;
     root.before(strip);
     document.body.classList.add("has-sandbox-tabs");
@@ -32,12 +38,17 @@ function mountTabs() {
     const picker = strip.querySelector(".sandbox-picker");
     const popup = strip.querySelector(".sandbox-os-list");
     const options = strip.querySelector(".sandbox-options");
+    const toolsButton = strip.querySelector(".sandbox-tools-trigger");
+    const toolsPanel = strip.querySelector("#sandbox-tools");
+    const toolsList = toolsPanel.querySelector(".sandbox-options");
     const titles = {debian:"Debian", alpine:"Alpine", arch:"Arch Linux", fedora:"Fedora", gentoo:"Gentoo", nixos:"NixOS", slackware:"Slackware", ubuntu:"Ubuntu", freebsd:"FreeBSD", netbsd:"NetBSD", openbsd:"OpenBSD", opensuse:"openSUSE"};
     let active, sequence = 0;
     const tabs = [];
     const counts = new Map();
 
     function dismiss() {
+        toolsPanel.hidden = true;
+        toolsButton.setAttribute("aria-expanded", "false");
         popup.hidden = true;
         picker.setAttribute("aria-expanded", "false");
     }
@@ -47,7 +58,10 @@ function mountTabs() {
 
     const guestDocument = pane => pane === root ? document : pane.contentDocument;
     function updateAdd() {
-        add.disabled = guestDocument(active.pane)?.documentElement.dataset.shellTabs !== "ready";
+        const state = guestDocument(active.pane)?.documentElement.dataset;
+        add.disabled = state?.shellTabs !== "ready";
+        toolsButton.hidden = !state?.codingTools;
+        toolsButton.disabled = add.disabled;
     }
     window.addEventListener("sandbox-shell-availability", () => { if (active) updateAdd(); });
 
@@ -76,10 +90,10 @@ function mountTabs() {
         if (focus) tab.button.focus({preventScroll:true});
     }
 
-    function create(os, primary = false, ownerPane = null) {
+    function create(os, primary = false, ownerPane = null, tool = null) {
         const number = (counts.get(os) || 0) + 1;
         counts.set(os, number);
-        const label = (titles[os] || os) + (number > 1 ? " " + number : "");
+        const label = tool || (titles[os] || os) + (number > 1 ? " " + number : "");
         const pane = ownerPane || (primary ? root : document.createElement("iframe"));
         if (!primary && !ownerPane) {
             const url = new URL(location.pathname, location.origin);
@@ -92,6 +106,7 @@ function mountTabs() {
             document.body.append(pane);
         }
         const doc = guestDocument(pane);
+        const sourcePid = (active?.shell || doc?.getElementById("try-term"))?.dataset.shellPid;
         const shell = ownerPane ? doc.createElement("div") : null;
         const lifetime = shell ? new AbortController() : null;
         const id = ++sequence;
@@ -148,15 +163,31 @@ function mountTabs() {
         list.append(group);
         select(tab, !primary);
         if (shell) doc.dispatchEvent(new CustomEvent("sandbox-open-shell", {
-            detail: {element:shell, signal:lifetime.signal},
+            detail: {element:shell, signal:lifetime.signal, tool, sourcePid},
         }));
     }
 
     create(new URLSearchParams(location.search).get("distro") || "debian", true);
     add.onclick = () => create(active.os, false, active.pane);
+    toolsButton.onclick = () => {
+        if (!toolsPanel.hidden) { dismiss(); return; }
+        dismiss();
+        const tools = JSON.parse(guestDocument(active.pane).documentElement.dataset.codingTools);
+        toolsList.replaceChildren(...tools.map(tool => {
+            const item = document.createElement("button");
+            item.type = "button";
+            item.textContent = tool;
+            item.onclick = () => create(active.os, false, active.pane, tool);
+            return item;
+        }));
+        toolsPanel.hidden = false;
+        toolsButton.setAttribute("aria-expanded", "true");
+        toolsList.firstElementChild?.focus();
+    };
     let loaded = false;
     picker.onclick = async () => {
         if (!popup.hidden) { dismiss(); return; }
+        dismiss();
         popup.hidden = false;
         picker.setAttribute("aria-expanded", "true");
         // Align with the chevron even when the tab list overflows on mobile.
@@ -180,8 +211,8 @@ function mountTabs() {
         }
         if (!popup.hidden) options.querySelector("button")?.focus();
     };
-    popup.onkeydown = event => {
-        const items = [...options.querySelectorAll("button")];
+    toolsPanel.onkeydown = popup.onkeydown = event => {
+        const items = [...event.currentTarget.querySelectorAll("button")];
         const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
         if (items.length && step) {
             event.preventDefault();
@@ -189,6 +220,7 @@ function mountTabs() {
         }
     };
     document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !toolsPanel.hidden) { dismiss(); toolsButton.focus(); }
         if (event.key === "Escape" && !popup.hidden) { dismiss(); picker.focus(); }
     });
     document.addEventListener("pointerdown", event => { if (!strip.contains(event.target)) dismiss(); });

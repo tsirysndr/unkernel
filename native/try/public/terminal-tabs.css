@@ -60,3 +60,8 @@
 
 .terminal-font-settings .terminal-size-label { display:flex; align-items:center; justify-content:space-between; margin-top:12px; }
 .terminal-font-settings input[type=number] { width:5em; }
+
+.sandbox-tabs .sandbox-tools-trigger { margin-left:auto; }
+.sandbox-tabs .sandbox-tools-trigger[hidden] { display:none; }
+.sandbox-tools-trigger:not([hidden]) ~ .sandbox-theme-trigger { margin-left:0; }
+#sandbox-tools { right:8px; }
