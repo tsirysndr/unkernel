@@ -7,52 +7,52 @@ import { dataDiskNameFor } from "../gateway/session.ts";
 import { LINK_RE } from "../gateway/registration.ts";
 
 function removeDatabase(name: string) {
-	return new Promise<void>((resolve, reject) => {
-		const req = indexedDB.deleteDatabase(name);
-		const timeout = setTimeout(
-			() => reject(new Error("Close other tabs using this branch, then retry deletion.")),
-			10000,
-		);
-		req.onsuccess = () => {
-			clearTimeout(timeout);
-			resolve();
-		};
-		req.onerror = () => {
-			clearTimeout(timeout);
-			reject(req.error);
-		};
-	});
+    return new Promise<void>((resolve, reject) => {
+        const req = indexedDB.deleteDatabase(name);
+        const timeout = setTimeout(
+            () => reject(new Error("Close other tabs using this branch, then retry deletion.")),
+            10000,
+        );
+        req.onsuccess = () => {
+            clearTimeout(timeout);
+            resolve();
+        };
+        req.onerror = () => {
+            clearTimeout(timeout);
+            reject(req.error);
+        };
+    });
 }
 
 export async function deleteBranch(node: BranchNode, released = false) {
-	const link = node.link;
-	if (!link || !LINK_RE.test(link)) throw new Error("Branch restore link unavailable");
-	markDeletion(node, "pending");
-	if (new URLSearchParams(location.search).get("id") === link && !released) {
-		location.reload();
-		return;
-	}
-	await navigator.locks.request("kw.try.delete." + link, async () => {
-		if (deletedBranch(link)?.deletion === "done") return;
-		const name = dataDiskNameFor(link);
-		const distro = new URLSearchParams(node.search).get("distro");
-		if (distro && ["freebsd", "netbsd", "openbsd"].includes(distro)) {
-			await removeDatabase("kwdisk:" + name + "-" + distro);
-		} else {
-			const disk = name + "-" + DATA_DISK_VERSION;
-			if (typeof navigator.storage?.getDirectory === "function") {
-				for (let attempt = 0; ; attempt++) {
-					try {
-						await removeOpfsDisk(disk);
-						break;
-					} catch (error) {
-						if (attempt >= 20 || !(error instanceof Error && error.name === "DiskInUseError")) throw error;
-						await new Promise((resolve) => setTimeout(resolve, 200));
-					}
-				}
-			}
-			await removeDatabase("kwdisk:" + disk);
-		}
-		markDeletion(node, "done");
-	});
+    const link = node.link;
+    if (!link || !LINK_RE.test(link)) throw new Error("Branch restore link unavailable");
+    markDeletion(node, "pending");
+    if (new URLSearchParams(location.search).get("id") === link && !released) {
+        location.reload();
+        return;
+    }
+    await navigator.locks.request("kw.try.delete." + link, async () => {
+        if (deletedBranch(link)?.deletion === "done") return;
+        const name = dataDiskNameFor(link);
+        const distro = new URLSearchParams(node.search).get("distro");
+        if (distro && ["freebsd", "netbsd", "openbsd"].includes(distro)) {
+            await removeDatabase("kwdisk:" + name + "-" + distro);
+        } else {
+            const disk = name + "-" + DATA_DISK_VERSION;
+            if (typeof navigator.storage?.getDirectory === "function") {
+                for (let attempt = 0; ; attempt++) {
+                    try {
+                        await removeOpfsDisk(disk);
+                        break;
+                    } catch (error) {
+                        if (attempt >= 20 || !(error instanceof Error && error.name === "DiskInUseError")) throw error;
+                        await new Promise((resolve) => setTimeout(resolve, 200));
+                    }
+                }
+            }
+            await removeDatabase("kwdisk:" + disk);
+        }
+        markDeletion(node, "done");
+    });
 }
