@@ -22,7 +22,7 @@ export interface TryDistro {
 
 /** These images draw Neofetch on the serial login as well as on interactive PTYs. */
 export function bannerOnPty(distro: TryDistro): boolean {
-    return ["alpine", "arch", "debian", "fedora", "gentoo", "nixos", "slackware"].includes(distro.name);
+    return ["alpine", "arch", "debian", "fedora", "gentoo", "nixos", "slackware", "ubuntu"].includes(distro.name);
 }
 
 export interface TryConfig {
