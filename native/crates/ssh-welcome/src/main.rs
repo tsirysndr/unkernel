@@ -196,7 +196,7 @@ async fn welcome(headers: HeaderMap) -> Response {
     let body = if html {
         Html(format!(r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>unkernel SSH</title>
-<link rel="manifest" href="/app.webmanifest"><meta name="theme-color" content='#080b0d'>
+<link rel="manifest" href="/app.webmanifest"><meta name="theme-color" content='#17191c'>
 <link rel="apple-touch-icon" href="/pwa/icon-180.png">
 <link rel="stylesheet" href="/welcome.css?v=space-mono"></head>
 <body><nav class="top"><div class="try-group"><a class="try" href="/try/?try=1" target="_blank" rel="noopener" title="Open a Debian sandbox in a new tab: it runs in your browser and is reachable by ssh">Try in a new tab</a><button type="button" class="try-more" aria-haspopup="menu" aria-expanded="false" aria-controls="try-menu" title="Choose a distro">&#9662;</button>
