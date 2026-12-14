@@ -13,8 +13,8 @@ export const APPLE =
 
 /** wterm's font: it takes the row height from --term-row-height, not from the font, so set both, at wterm's own ratio. */
 export function setTermFont(el: HTMLElement, px: number): void {
-    el.style.setProperty("--term-font-size", `${px}px`);
-    el.style.setProperty("--term-row-height", `${Math.round(px * 1.2)}px`);
+    el.style.setProperty("--term-font-size", `var(--sandbox-font-size, ${px}px)`);
+    el.style.setProperty("--term-row-height", `var(--sandbox-row-height, ${Math.round(px * 1.2)}px)`);
 }
 
 /** The options every terminal of the page has. */
@@ -33,7 +33,12 @@ export function bindTerminal(el: HTMLElement, term: WTerm, core: GhosttyCore): (
         const sel = getSelection();
         if (sel?.toString()) sel.removeAllRanges();
     }, { capture: true, signal: events.signal });
-    document.addEventListener("sandbox-font-loaded", () => term.fit(), { signal: events.signal });
+    document.addEventListener("sandbox-font-loaded", () => {
+        // wterm stores its initial measured row height inline. Restore the
+        // configured height before it measures the grid for the new font.
+        el.style.setProperty("--term-row-height", "var(--sandbox-row-height, 19px)");
+        term.fit();
+    }, { signal: events.signal });
     document.addEventListener("sandbox-theme-applied", () => term.setThemeColors(null), { signal: events.signal });
     return () => {
         events.abort();
@@ -45,6 +50,6 @@ export function bindTerminal(el: HTMLElement, term: WTerm, core: GhosttyCore): (
 /** The terminal's size in pixels (wterm's cell variables), for the guest's winsize. */
 export function termPixels(el: HTMLElement, term: WTerm): { x: number; y: number } {
     const cell = parseFloat(el.style.getPropertyValue("--term-cell-width")) || 0,
-        row = parseFloat(el.style.getPropertyValue("--term-row-height")) || 0;
+        row = parseFloat(getComputedStyle(el).getPropertyValue("--term-row-height")) || 0;
     return { x: Math.min(0xffff, Math.round(term.cols * cell)), y: Math.min(0xffff, Math.round(term.rows * row)) };
 }

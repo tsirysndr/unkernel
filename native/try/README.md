@@ -18,7 +18,7 @@ same ssh name and its files: the guest's data disk is per link
 (`kwdata-try-<first 16 hex>`, in OPFS, or IndexedDB where the page is not
 cross-origin isolated), made from the kernel bundle's template on first use.
 
-The terminal strip keeps the original sandbox pinned. Select **+** to start another sandbox with the selected OS, or open the chevron to choose from the published OS catalog. Switching keeps each sandbox running. Closing an added tab ends that sandbox session. The browser address bar belongs to the original sandbox. Open the palette on the right to search the bundled Ghostty themes, preview their colors, or return to Unkernel. Under **Fonts**, select a monospace or Nerd Font and preview its letters and symbols. Theme and font selections apply across terminals and persist in this browser.
+The terminal strip keeps the original sandbox pinned. Select **+** to start another sandbox with the selected OS, or open the chevron to choose from the published OS catalog. Switching keeps each sandbox running. Closing an added tab ends that sandbox session. The browser address bar belongs to the original sandbox. Open the palette on the right to search the bundled Ghostty themes, preview their colors, or return to Unkernel. Under **Fonts**, select a monospace or Nerd Font and preview its letters and symbols. Adjust **Font size** from 10 to 32 pixels to resize the terminal grid. Theme and font selections apply across terminals and persist in this browser.
 
 FreeBSD, NetBSD and OpenBSD Try tabs also register with the gateway. Copy SSH or Copy Herdr to connect to the running BSD guest. FreeBSD also provides Copy Rex. BSD disk changes are saved per sandbox in this browser.
 
