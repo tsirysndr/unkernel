@@ -18,6 +18,8 @@ same ssh name and its files: the guest's data disk is per link
 (`kwdata-try-<first 16 hex>`, in OPFS, or IndexedDB where the page is not
 cross-origin isolated), made from the kernel bundle's template on first use.
 
+The [Chrome and Firefox extensions](../browser-extension/README.md) open a public GitHub, GitLab.com or Tangled repository in a fresh Debian sandbox. The login shell starts in the ArtifactFS mount at `~/repos/<repo>`.
+
 The terminal strip keeps the original sandbox pinned. Select **+** to open an independent login shell in the active sandbox, sharing its files and processes. Use the chevron to boot another sandbox from the published OS catalog. Switching tabs keeps their sessions running. Closing the last tab of an added sandbox ends that sandbox. The browser address bar belongs to the original sandbox. Open the palette on the right to search the bundled Ghostty themes, preview their colors, or return to Unkernel. Under **Fonts**, select a monospace or Nerd Font and preview its letters and symbols. Adjust **Font size** from 10 to 32 pixels to resize the terminal grid. Theme and font selections apply across terminals and persist in this browser.
 
 FreeBSD, NetBSD and OpenBSD Try tabs also register with the gateway. Copy SSH or Copy Herdr to connect to the running BSD guest. FreeBSD also provides Copy Rex. BSD disk changes are saved per sandbox in this browser.

@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && python3 ../browser-extension/package.py dist",
     "preview": "vite preview",
     "typecheck": "tsc -p .",
     "test": "node --import ./test/register.mjs --test test/*.test.mjs",
