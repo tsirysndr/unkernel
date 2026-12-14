@@ -28,529 +28,580 @@ import { ctrlCInterrupts, setTermFont, TERM_OPTIONS, termPixels } from "../sandb
 const TryMonitor = lazy(() => import("../monitoring/TryMonitor.tsx"));
 
 const DIM = "\x1b[90m",
-	RED = "\x1b[31m",
-	OFF = "\x1b[0m";
+    RED = "\x1b[31m",
+    OFF = "\x1b[0m";
 const FONT_PX = 16;
 /** The output pump yields a task every so often, so typing stays responsive (web/src/wterms.ts). */
 const SLICE_MS = 16,
-	SLICE_BYTES = 262144;
+    SLICE_BYTES = 262144;
 const SPAWN_TIMEOUT_MS = 120_000;
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** A task boundary that background tabs do not throttle. */
 const yieldTask = () =>
-	new Promise<void>((resolve) => {
-		const ch = new MessageChannel();
-		ch.port1.onmessage = () => {
-			ch.port1.close();
-			resolve();
-		};
-		ch.port2.postMessage(0);
-	});
+    new Promise<void>((resolve) => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => {
+            ch.port1.close();
+            resolve();
+        };
+        ch.port2.postMessage(0);
+    });
 
 function revealPrompt(el: HTMLElement): void {
-	el.scrollTop = el.scrollHeight;
-	el.querySelector("textarea")?.focus({ preventScroll: true });
+    el.scrollTop = el.scrollHeight;
+    el.querySelector("textarea")?.focus({ preventScroll: true });
 }
 
 /** The terminal: the boot's console, then the shell, spawned again when it exits. */
 let currentPty: string | undefined;
 
 function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
-	setTermFont(el, FONT_PX);
-	let shell: Pty | null = null,
-		gone = false,
-		booting = true;
-	/** The kernel, once boot.ts made it (its console takes what is typed while booting). */
-	const kernel = () => try$.get().vm ?? undefined;
-	const input = (d: string | Uint8Array) => {
-		if (shell) void shell.write(d).catch(() => {});
-		else if (booting) kernel()?.write(d);
-	};
-	const mirror = publishConsole(input);
-	const term = new WTerm(el, {
-		...TERM_OPTIONS,
-		onData: input,
-		onBinary: (d) => {
-			if (shell) void shell.write(d).catch(() => {});
-		},
-		onResize: (cols, rows) => {
-			termSize.cols = cols;
-			termSize.rows = rows;
-			const px = termPixels(el, term);
-			if (shell) shell.resize(cols, rows, px.x, px.y);
-			else kernel()?.resize(cols, rows);
-		},
-	});
-	ctrlCInterrupts(el, term);
-	let early: (string | Uint8Array)[] | null = [];
-	const write = (d: string | Uint8Array) => {
-		mirror.write(d);
-		if (early) early.push(d);
-		else if (!gone) term.write(d);
-	};
-	void term.init().then(() => {
-		const q = early ?? [];
-		early = null;
-		for (const d of q) term.write(d);
-		el.querySelector("textarea")?.setAttribute("enterkeyhint", "enter");
-		termSize.cols = term.cols;
-		termSize.rows = term.rows;
-		if (!cfg.coarse) term.focus();
-	});
+    setTermFont(el, FONT_PX);
+    let shell: Pty | null = null,
+        gone = false,
+        booting = true;
+    /** The kernel, once boot.ts made it (its console takes what is typed while booting). */
+    const kernel = () => try$.get().vm ?? undefined;
+    const input = (d: string | Uint8Array) => {
+        if (shell) void shell.write(d).catch(() => {});
+        else if (booting) kernel()?.write(d);
+    };
+    const mirror = publishConsole(input);
+    const term = new WTerm(el, {
+        ...TERM_OPTIONS,
+        onData: input,
+        onBinary: (d) => {
+            if (shell) void shell.write(d).catch(() => {});
+        },
+        onResize: (cols, rows) => {
+            termSize.cols = cols;
+            termSize.rows = rows;
+            const px = termPixels(el, term);
+            if (shell) shell.resize(cols, rows, px.x, px.y);
+            else kernel()?.resize(cols, rows);
+        },
+    });
+    ctrlCInterrupts(el, term);
+    let early: (string | Uint8Array)[] | null = [];
+    const write = (d: string | Uint8Array) => {
+        mirror.write(d);
+        if (early) early.push(d);
+        else if (!gone) term.write(d);
+    };
+    void term.init().then(() => {
+        const q = early ?? [];
+        early = null;
+        for (const d of q) term.write(d);
+        el.querySelector("textarea")?.setAttribute("enterkeyhint", "enter");
+        termSize.cols = term.cols;
+        termSize.rows = term.rows;
+        if (!cfg.coarse) term.focus();
+    });
 
-	// The host's lines and the kernel's console while it boots, then the shell.
-	const offOutput = onTryBootOutput(write);
-	let seen: KernelHandle | null = null;
-	const onVm = () => {
-		mirror.register(try$.get().link);
-		const vm = try$.get().vm;
-		if (!vm || vm === seen) return;
-		seen = vm;
-		void tryGuestReady(vm).then(() => {
-			if (!gone && seen === vm) void shells(vm);
-		});
-	};
-	const offTry = try$.subscribe(onVm);
-	onVm();
+    // The host's lines and the kernel's console while it boots, then the shell.
+    const offOutput = onTryBootOutput(write);
+    let seen: KernelHandle | null = null;
+    const onVm = () => {
+        mirror.register(try$.get().link);
+        const vm = try$.get().vm;
+        if (!vm || vm === seen) return;
+        seen = vm;
+        void tryGuestReady(vm).then(() => {
+            if (!gone && seen === vm) void shells(vm);
+        });
+    };
+    const offTry = try$.subscribe(onVm);
+    onVm();
 
-	async function pump(s: Pty) {
-		const reader = s.output.getReader();
-		let since = performance.now(),
-			bytes = 0;
-		let first = true;
-		try {
-			for (;;) {
-				const r = await reader.read();
-				if (r.done) return;
-				if (gone) {
-					void reader.cancel();
-					return;
-				}
-				write(r.value);
-				if (first) {
-					first = false;
-					requestAnimationFrame(() => {
-						if (shell !== s || gone) return;
-						el.scrollTop = el.scrollHeight;
-						if (!cfg.coarse) revealPrompt(el);
-					});
-				}
-				bytes += r.value.length;
-				if (bytes >= SLICE_BYTES || performance.now() - since >= SLICE_MS) {
-					await yieldTask();
-					since = performance.now();
-					bytes = 0;
-				}
-			}
-		} catch {
-			/* the session failed: `ended` says why */
-		}
-	}
+    async function pump(s: Pty) {
+        const reader = s.output.getReader();
+        let since = performance.now(),
+            bytes = 0;
+        let first = true;
+        try {
+            for (;;) {
+                const r = await reader.read();
+                if (r.done) return;
+                if (gone) {
+                    void reader.cancel();
+                    return;
+                }
+                write(r.value);
+                if (first) {
+                    first = false;
+                    requestAnimationFrame(() => {
+                        if (shell !== s || gone) return;
+                        el.scrollTop = el.scrollHeight;
+                        if (!cfg.coarse) revealPrompt(el);
+                    });
+                }
+                bytes += r.value.length;
+                if (bytes >= SLICE_BYTES || performance.now() - since >= SLICE_MS) {
+                    await yieldTask();
+                    since = performance.now();
+                    bytes = 0;
+                }
+            }
+        } catch {
+            /* the session failed: `ended` says why */
+        }
+    }
 
-	async function shells(vm: KernelHandle) {
-		booting = false;
-		offOutput();
-		let exited = false;
-		void vm.exited.then(() => {
-			exited = true;
-		});
-		write(`\r\n${DIM}[host] Opening the login shell…${OFF}\r\n`);
-		term.fit();
-		while (!gone && !exited) {
-			try {
-				const px = termPixels(el, term);
-				const resumed = takeTerminal();
-				shell = resumed
-					? await vm.attach(resumed, { cols: term.cols, rows: term.rows })
-					: await vm.spawn(undefined, [], {
-							detachable: true,
-							env: bannerOnPty(cfg.distro) ? {} : { _kw_neofetch: "1" },
-							cols: term.cols,
-							rows: term.rows,
-							xpixel: px.x,
-							ypixel: px.y,
-							timeout: SPAWN_TIMEOUT_MS,
-						});
-			} catch (e) {
-				if (gone || exited) break;
-				write(`\r\n${RED}[host] the shell could not start: ${(e as Error)?.message ?? e}${OFF}\r\n`);
-				await delay(3000);
-				continue;
-			}
-			if (gone) {
-				void shell.close().catch(() => {});
-				break;
-			}
-			el.scrollTop = el.scrollHeight;
-			if (!cfg.coarse) term.focus();
-			currentPty = shell.sessionId;
-			await pump(shell);
-			currentPty = undefined;
-			await shell.ended.catch(() => {});
-			shell = null;
-			if (gone || exited) break;
-			write(`\r\n${DIM}[host] the shell exited; starting a new one${OFF}\r\n`);
-			await delay(400);
-		}
-		if (exited && !gone) write(`\r\n${RED}[host] the machine stopped. Reload the page for a new sandbox.${OFF}\r\n`);
-	}
+    async function shells(vm: KernelHandle) {
+        booting = false;
+        offOutput();
+        let exited = false;
+        void vm.exited.then(() => {
+            exited = true;
+        });
+        write(`\r\n${DIM}[host] Opening the login shell…${OFF}\r\n`);
+        term.fit();
+        while (!gone && !exited) {
+            try {
+                const px = termPixels(el, term);
+                const resumed = takeTerminal();
+                shell = resumed
+                    ? await vm.attach(resumed, { cols: term.cols, rows: term.rows })
+                    : await vm.spawn(undefined, [], {
+                          detachable: true,
+                          env: bannerOnPty(cfg.distro) ? {} : { _kw_neofetch: "1" },
+                          cols: term.cols,
+                          rows: term.rows,
+                          xpixel: px.x,
+                          ypixel: px.y,
+                          timeout: SPAWN_TIMEOUT_MS,
+                      });
+            } catch (e) {
+                if (gone || exited) break;
+                write(`\r\n${RED}[host] the shell could not start: ${(e as Error)?.message ?? e}${OFF}\r\n`);
+                await delay(3000);
+                continue;
+            }
+            if (gone) {
+                void shell.close().catch(() => {});
+                break;
+            }
+            el.scrollTop = el.scrollHeight;
+            if (!cfg.coarse) term.focus();
+            currentPty = shell.sessionId;
+            await pump(shell);
+            currentPty = undefined;
+            await shell.ended.catch(() => {});
+            shell = null;
+            if (gone || exited) break;
+            write(`\r\n${DIM}[host] the shell exited; starting a new one${OFF}\r\n`);
+            await delay(400);
+        }
+        if (exited && !gone)
+            write(`\r\n${RED}[host] the machine stopped. Reload the page for a new sandbox.${OFF}\r\n`);
+    }
 
-	return () => {
-		gone = true;
-		mirror.close();
-		offTry();
-		offOutput();
-		void shell?.close().catch(() => {});
-	};
+    return () => {
+        gone = true;
+        mirror.close();
+        offTry();
+        offOutput();
+        void shell?.close().catch(() => {});
+    };
 }
 
 const DOT: Record<TryPhase, string> = {
-	off: "#555",
-	registering: "#f5a524",
-	connecting: "#f5a524",
-	online: "#45d483",
-	offline: "#ff6166",
-	failed: "#ff6166",
-	expired: "#ff6166",
+    off: "#555",
+    registering: "#f5a524",
+    connecting: "#f5a524",
+    online: "#45d483",
+    offline: "#ff6166",
+    failed: "#ff6166",
+    expired: "#ff6166",
 };
 const WORD: Record<TryPhase, string> = {
-	off: "off",
-	registering: "registering",
-	connecting: "connecting",
-	online: "online",
-	offline: "offline",
-	failed: "failed",
-	expired: "expired",
+    off: "off",
+    registering: "registering",
+    connecting: "connecting",
+    online: "online",
+    offline: "offline",
+    failed: "failed",
+    expired: "expired",
 };
 
 export function TryBar({
-	bsd,
-	bsdImage,
-	diskImage,
-	herdrReady: localHerdrReady = true,
-	cfg,
-	remote,
-	legacy,
+    bsd,
+    bsdImage,
+    diskImage,
+    herdrReady: localHerdrReady = true,
+    cfg,
+    remote,
+    legacy,
 }: {
-	legacy?: boolean;
-	remote?: { state: ToolbarState; actions: ToolbarActions };
-	bsd?: string;
-	bsdImage?: string;
-	diskImage?: CacheImage;
-	herdrReady?: boolean;
-	cfg: TryConfig;
+    legacy?: boolean;
+    remote?: { state: ToolbarState; actions: ToolbarActions };
+    bsd?: string;
+    bsdImage?: string;
+    diskImage?: CacheImage;
+    herdrReady?: boolean;
+    cfg: TryConfig;
 }) {
-	const distro = cfg.distro;
-	const cacheImage = bsd
-		? (remote?.state.diskImage ?? diskImage)
-		: distro?.segmented
-			? { url: new URL(distro.url, location.href).href, size: distro.size }
-			: undefined;
-	const local = useTry((s) => s);
-	const v = remote?.state.view ?? local;
-	const vm = local.vm;
-	const cpus = remote?.state.cpus ?? vm?.stats().cpus;
-	const herdrReady = remote?.state.herdrReady ?? localHerdrReady;
-	const branchImage = remote?.state.image ?? (bsd ? bsdImage : distro.url);
-	const actions = useMemo<ToolbarActions>(
-		() =>
-			remote?.actions ?? {
-				async capture(programs, publishing) {
-					if (!vm || !branchImage) throw new Error("Sandbox is not ready");
-					return capture(vm, bsd ?? "linux", branchImage, currentPty, programs, publishing);
-				},
-				subscribe(update, fail) {
-					let stopped = false,
-						cleanup: (() => void) | undefined;
-					void import("../monitoring/TryMonitor.tsx")
-						.then(({ subscribeMonitor }) => {
-							if (stopped) return;
-							if (!vm) {
-								fail("Sandbox is not ready");
-								return;
-							}
-							cleanup = subscribeMonitor(vm, bsd)(update, fail);
-						})
-						.catch((error) => {
-							if (!stopped) fail(String(error));
-						});
-					return () => {
-						stopped = true;
-						cleanup?.();
-					};
-				},
-			},
-		[remote?.actions, vm, branchImage, bsd],
-	);
-	const server = useRef<ReturnType<typeof serveToolbar> | undefined>(undefined);
-	const state = useMemo<ToolbarState>(() => {
-		const { vm: _vm, ...view } = local;
-		return { view, cpus, image: branchImage, diskImage, herdrReady, publicSnapshots: true };
-	}, [local, cpus, branchImage, diskImage, herdrReady]);
-	const latest = useRef(state);
-	useLayoutEffect(() => {
-		latest.current = state;
-		server.current?.publish();
-	}, [state]);
-	useEffect(() => {
-		if (remote || !local.link || typeof BroadcastChannel === "undefined") return;
-		server.current = serveToolbar(local.link, () => latest.current, actions);
-		return () => {
-			server.current?.close();
-			server.current = undefined;
-		};
-	}, [local.link, remote, actions]);
-	const [forwardOpen, setForwardOpen] = useState(false);
-	const supportsRex = bsd !== "netbsd" && bsd !== "openbsd";
-	const [monitorOpen, setMonitorOpen] = useState(false);
-	const [graphOpen, setGraphOpen] = useState(false);
-	const createDialog = useRef<HTMLDialogElement>(null);
-	const [createOpen, setCreateOpen] = useState(false);
-	useLayoutEffect(() => {
-		if (createOpen) createDialog.current?.showModal();
-	}, [createOpen]);
-	const [branchBusy, setBranchBusy] = useState(false);
-	const [branchError, setBranchError] = useState("");
-	async function branch(description: string) {
-		if (cpus == null || !branchImage || branchBusy) return;
-		setBranchBusy(true);
-		setBranchError("");
-		try {
-			await newBranch(v.instance, actions.capture, description);
-		} catch (e) {
-			setBranchError(e instanceof Error ? e.message : String(e));
-		} finally {
-			setBranchBusy(false);
-		}
-	}
-	// Which button copied last, and what it says for 1.5 s.
-	const [copied, setCopied] = useState<{ id: string; word: "Copied" | "Copy failed" } | null>(null);
-	useEffect(() => {
-		if (!copied) return;
-		const t = setTimeout(() => setCopied(null), 1500);
-		return () => clearTimeout(t);
-	}, [copied]);
-	// "name@host" of the ssh command; Rex connects to ssh://name@host, Herdr to name@host.
-	const target = v.ssh.replace(/^ssh\s+/, "");
-	const copyButton = (id: string, label: string, text: string, title: string) => (
-		<button
-			id={id}
-			type="button"
-			title={title}
-			aria-label={label}
-			onMouseDown={(e) => e.preventDefault()}
-			onClick={() => {
-				void copy(text).then((ok) => setCopied({ id, word: ok ? "Copied" : "Copy failed" }));
-			}}
-		>
-			{copied?.id === id ? copied.word : label}
-		</button>
-	);
-	const tailnet =
-		v.tailnet.state === "running" ? v.tailnet.ip : v.tailnet.state === "failed" ? "tailnet: not joined" : "";
-	return (
-		<div id="try-bar">
-			<span className="group" title={`tunnel ${WORD[v.phase]}${v.error ? `: ${v.error}` : ""}`}>
-				{v.restoring && v.phase === "registering" ? (
-					<span aria-hidden="true" className="restore-spinner" />
-				) : (
-					<span aria-hidden="true" className="dot" style={{ background: DOT[v.phase] }} />
-				)}
-				<span className="dim">{v.restoring && v.phase === "registering" ? "reopening" : WORD[v.phase]}</span>
-			</span>
-			{v.ssh ? (
-				<span className="group">
-					<span id="try-distro" className="dim" title="the image this sandbox boots (?distro=; it is part of the link)">
-						{bsd ?? cfg.distro.name}
-					</span>
-					<code id="try-ssh">{v.ssh}</code>
-					{v.phase === "expired" ? (
-						<button
-							type="button"
-							title={`${v.error ?? "The sandbox is gone"}. Reload the page to get a new name.`}
-							onClick={() => location.reload()}
-						>
-							Reload
-						</button>
-					) : (
-						<>
-							{copyButton("try-copy", "Copy SSH", v.ssh, `Copy the ssh command: ${v.ssh}`)}
-							{supportsRex &&
-								copyButton(
-									"try-copy-rex",
-									"Copy Rex",
-									`ssh://${target}`,
-									`Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`,
-								)}
-							{!herdrReady ? (
-								<button type="button" disabled title="Waiting for the guest login service">
-									Copy Herdr
-								</button>
-							) : (
-								copyButton(
-									"try-copy-herdr",
-									"Copy Herdr",
-									target,
-									`Copy the Herdr host ${target} (Herdr: Add host over SSH)`,
-								)
-							)}
-							<button type="button" aria-haspopup="dialog" onClick={() => setForwardOpen(true)}>
-								Forward port
-							</button>
-							{forwardOpen && <ForwardPort target={target} rex={supportsRex} close={() => setForwardOpen(false)} />}
-							<button
-								type="button"
-								className="branch-action"
-								disabled={cpus == null || !branchImage || branchBusy}
-								aria-busy={branchBusy}
-								title={bsd ? "Boot a new sandbox from this filesystem" : "Resume a copy of this running sandbox"}
-								aria-haspopup="dialog"
-								onClick={() => setCreateOpen(true)}
-							>
-								<BranchIcon add /> New branch
-							</button>
-							<button type="button" className="branch-action" aria-haspopup="dialog" onClick={() => setGraphOpen(true)}>
-								<BranchIcon /> Branches
-							</button>
-							<button
-								type="button"
-								className="branch-action"
-								aria-label="Monitor sandbox"
-								title="Monitor sandbox"
-								aria-haspopup="dialog"
-								disabled={cpus == null}
-								onClick={() => setMonitorOpen(true)}
-							>
-								<svg
-									aria-hidden="true"
-									width="16"
-									height="16"
-									viewBox="0 0 24 24"
-									fill="none"
-									stroke="currentColor"
-									strokeWidth="1.7"
-								>
-									<path d="M2 12h5l3-8 4 16 3-8h5" />
-								</svg>
-							</button>
-							{monitorOpen && cpus != null && (
-								<Suspense fallback={<span role="status">Opening monitor…</span>}>
-									<TryMonitor
-										subscribe={actions.subscribe}
-										cpus={cpus}
-										name={v.name}
-										id={v.instance}
-										bsd={bsd}
-										close={() => setMonitorOpen(false)}
-									/>
-								</Suspense>
-							)}
-							{createOpen && (
-								<dialog
-									ref={createDialog}
-									className="branch-dialog"
-									aria-labelledby="create-branch-title"
-									onClose={() => setCreateOpen(false)}
-								>
-									<header>
-										<h2 id="create-branch-title">
-											<BranchIcon add /> New branch
-										</h2>
-									</header>
-									<form
-										className="branch-form"
-										onSubmit={(e) => {
-											e.preventDefault();
-											const description = String(new FormData(e.currentTarget).get("description") ?? "").trim();
-											createDialog.current?.close();
-											void branch(description);
-										}}
-									>
-										<label htmlFor="branch-description">
-											Description <span>(optional)</span>
-										</label>
-										<textarea autoFocus id="branch-description" name="description" rows={3} />
-										<footer>
-											<button type="button" onClick={() => createDialog.current?.close()}>
-												Cancel
-											</button>
-											<button type="submit">Create</button>
-										</footer>
-									</form>
-								</dialog>
-							)}
-							{graphOpen && <BranchGraph id={v.instance} close={() => setGraphOpen(false)} />}
-							{branchBusy && <span role="status">Copying sandbox…</span>}
-							{branchError && (
-								<span role="alert" className="err">
-									{branchError}
-								</span>
-							)}
-							{v.link && (
-								<ShareButton
-									publisher={v.link}
-									distro={bsd ?? distro.name}
-									linux={!bsd}
-									capture={actions.capture}
-									ready={!legacy && (!remote || !!remote.state.publicSnapshots) && cpus != null && !!branchImage}
-								/>
-							)}
-						</>
-					)}
-				</span>
-			) : v.stillOpen ? (
-				<span className="group">
-					<span className="err truncate" title={v.error}>
-						{v.error ?? "that sandbox is still open"}
-					</span>
-					<button id="try-reload" type="button" title="Retry opening this sandbox" onClick={() => location.reload()}>
-						Reload
-					</button>
-				</span>
-			) : (
-				<span role="status" className="dim truncate">
-					{v.phase === "failed"
-						? (v.error ?? "Registration failed")
-						: v.restoring
-							? "reopening the sandbox…"
-							: "registering with the gateway…"}
-				</span>
-			)}
-			{cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
-			{tailnet && (
-				<span
-					id="try-tailnet"
-					className="dim hidden truncate sm:inline"
-					title={v.tailnet.state === "running" ? "Private IP address" : "Sandbox network status"}
-				>
-					{tailnet}
-				</span>
-			)}
-			{legacy && (
-				<span className="dim">
-					Use the hosting tab for monitoring and branching until it reopens on the current version.
-				</span>
-			)}
-			{cfg.jit && (
-				<span id="try-jit" className="badge" title="kwemu's JIT tier is on">
-					JIT
-				</span>
-			)}
-		</div>
-	);
+    const distro = cfg.distro;
+    const cacheImage = bsd
+        ? (remote?.state.diskImage ?? diskImage)
+        : distro?.segmented
+          ? { url: new URL(distro.url, location.href).href, size: distro.size }
+          : undefined;
+
+    const local = useTry((s) => s);
+
+    const v = remote?.state.view ?? local;
+    const vm = local.vm;
+    const cpus = remote?.state.cpus ?? vm?.stats().cpus;
+    const herdrReady = remote?.state.herdrReady ?? localHerdrReady;
+    const branchImage = remote?.state.image ?? (bsd ? bsdImage : distro.url);
+
+    const actions = useMemo<ToolbarActions>(
+        () =>
+            remote?.actions ?? {
+                async capture(programs, publishing) {
+                    if (!vm || !branchImage) throw new Error("Sandbox is not ready");
+                    return capture(vm, bsd ?? "linux", branchImage, currentPty, programs, publishing);
+                },
+                subscribe(update, fail) {
+                    let stopped = false,
+                        cleanup: (() => void) | undefined;
+                    void import("../monitoring/TryMonitor.tsx")
+                        .then(({ subscribeMonitor }) => {
+                            if (stopped) return;
+                            if (!vm) {
+                                fail("Sandbox is not ready");
+                                return;
+                            }
+                            cleanup = subscribeMonitor(vm, bsd)(update, fail);
+                        })
+                        .catch((error) => {
+                            if (!stopped) fail(String(error));
+                        });
+                    return () => {
+                        stopped = true;
+                        cleanup?.();
+                    };
+                },
+            },
+        [remote?.actions, vm, branchImage, bsd],
+    );
+
+    const server = useRef<ReturnType<typeof serveToolbar> | undefined>(undefined);
+
+    const state = useMemo<ToolbarState>(() => {
+        const { vm: _vm, ...view } = local;
+        return { view, cpus, image: branchImage, diskImage, herdrReady, publicSnapshots: true };
+    }, [local, cpus, branchImage, diskImage, herdrReady]);
+
+    const latest = useRef(state);
+
+    useLayoutEffect(() => {
+        latest.current = state;
+        server.current?.publish();
+    }, [state]);
+
+    useEffect(() => {
+        if (remote || !local.link || typeof BroadcastChannel === "undefined") return;
+        server.current = serveToolbar(local.link, () => latest.current, actions);
+        return () => {
+            server.current?.close();
+            server.current = undefined;
+        };
+    }, [local.link, remote, actions]);
+
+    const [forwardOpen, setForwardOpen] = useState(false);
+
+    const supportsRex = bsd !== "netbsd" && bsd !== "openbsd";
+
+    const [monitorOpen, setMonitorOpen] = useState(false);
+
+    const [graphOpen, setGraphOpen] = useState(false);
+
+    const createDialog = useRef<HTMLDialogElement>(null);
+
+    const [createOpen, setCreateOpen] = useState(false);
+
+    useLayoutEffect(() => {
+        if (createOpen) createDialog.current?.showModal();
+    }, [createOpen]);
+
+    const [branchBusy, setBranchBusy] = useState(false);
+
+    const [branchError, setBranchError] = useState("");
+
+    async function branch(description: string) {
+        if (cpus == null || !branchImage || branchBusy) return;
+        setBranchBusy(true);
+        setBranchError("");
+        try {
+            await newBranch(v.instance, actions.capture, description);
+        } catch (e) {
+            setBranchError(e instanceof Error ? e.message : String(e));
+        } finally {
+            setBranchBusy(false);
+        }
+    }
+
+    // Which button copied last, and what it says for 1.5 s.
+    const [copied, setCopied] = useState<{ id: string; word: "Copied" | "Copy failed" } | null>(null);
+
+    useEffect(() => {
+        if (!copied) return;
+        const t = setTimeout(() => setCopied(null), 1500);
+        return () => clearTimeout(t);
+    }, [copied]);
+
+    // "name@host" of the ssh command; Rex connects to ssh://name@host, Herdr to name@host.
+    const target = v.ssh.replace(/^ssh\s+/, "");
+    const copyButton = (id: string, label: string, text: string, title: string) => (
+        <button
+            id={id}
+            type="button"
+            title={title}
+            aria-label={label}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+                void copy(text).then((ok) => setCopied({ id, word: ok ? "Copied" : "Copy failed" }));
+            }}
+        >
+            {copied?.id === id ? copied.word : label}
+        </button>
+    );
+    const tailnet =
+        v.tailnet.state === "running" ? v.tailnet.ip : v.tailnet.state === "failed" ? "tailnet: not joined" : "";
+    return (
+        <div id="try-bar">
+            <span className="group" title={`tunnel ${WORD[v.phase]}${v.error ? `: ${v.error}` : ""}`}>
+                {v.restoring && v.phase === "registering" ? (
+                    <span aria-hidden="true" className="restore-spinner" />
+                ) : (
+                    <span aria-hidden="true" className="dot" style={{ background: DOT[v.phase] }} />
+                )}
+                <span className="dim">{v.restoring && v.phase === "registering" ? "reopening" : WORD[v.phase]}</span>
+            </span>
+            {v.ssh ? (
+                <span className="group">
+                    <span
+                        id="try-distro"
+                        className="dim"
+                        title="the image this sandbox boots (?distro=; it is part of the link)"
+                    >
+                        {bsd ?? cfg.distro.name}
+                    </span>
+                    <code id="try-ssh">{v.ssh}</code>
+                    {v.phase === "expired" ? (
+                        <button
+                            type="button"
+                            title={`${v.error ?? "The sandbox is gone"}. Reload the page to get a new name.`}
+                            onClick={() => location.reload()}
+                        >
+                            Reload
+                        </button>
+                    ) : (
+                        <>
+                            {copyButton("try-copy", "Copy SSH", v.ssh, `Copy the ssh command: ${v.ssh}`)}
+                            {supportsRex &&
+                                copyButton(
+                                    "try-copy-rex",
+                                    "Copy Rex",
+                                    `ssh://${target}`,
+                                    `Copy the Rex server address ssh://${target} (Rex: Connect to server, or rex -S ssh://${target})`,
+                                )}
+                            {!herdrReady ? (
+                                <button type="button" disabled title="Waiting for the guest login service">
+                                    Copy Herdr
+                                </button>
+                            ) : (
+                                copyButton(
+                                    "try-copy-herdr",
+                                    "Copy Herdr",
+                                    target,
+                                    `Copy the Herdr host ${target} (Herdr: Add host over SSH)`,
+                                )
+                            )}
+                            <button type="button" aria-haspopup="dialog" onClick={() => setForwardOpen(true)}>
+                                Forward port
+                            </button>
+                            {forwardOpen && (
+                                <ForwardPort target={target} rex={supportsRex} close={() => setForwardOpen(false)} />
+                            )}
+                            <button
+                                type="button"
+                                className="branch-action"
+                                disabled={cpus == null || !branchImage || branchBusy}
+                                aria-busy={branchBusy}
+                                title={
+                                    bsd
+                                        ? "Boot a new sandbox from this filesystem"
+                                        : "Resume a copy of this running sandbox"
+                                }
+                                aria-haspopup="dialog"
+                                onClick={() => setCreateOpen(true)}
+                            >
+                                <BranchIcon add /> New branch
+                            </button>
+                            <button
+                                type="button"
+                                className="branch-action"
+                                aria-haspopup="dialog"
+                                onClick={() => setGraphOpen(true)}
+                            >
+                                <BranchIcon /> Branches
+                            </button>
+                            <button
+                                type="button"
+                                className="branch-action"
+                                aria-label="Monitor sandbox"
+                                title="Monitor sandbox"
+                                aria-haspopup="dialog"
+                                disabled={cpus == null}
+                                onClick={() => setMonitorOpen(true)}
+                            >
+                                <svg
+                                    aria-hidden="true"
+                                    width="16"
+                                    height="16"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="1.7"
+                                >
+                                    <path d="M2 12h5l3-8 4 16 3-8h5" />
+                                </svg>
+                            </button>
+                            {monitorOpen && cpus != null && (
+                                <Suspense fallback={<span role="status">Opening monitor…</span>}>
+                                    <TryMonitor
+                                        subscribe={actions.subscribe}
+                                        cpus={cpus}
+                                        name={v.name}
+                                        id={v.instance}
+                                        bsd={bsd}
+                                        close={() => setMonitorOpen(false)}
+                                    />
+                                </Suspense>
+                            )}
+                            {createOpen && (
+                                <dialog
+                                    ref={createDialog}
+                                    className="branch-dialog"
+                                    aria-labelledby="create-branch-title"
+                                    onClose={() => setCreateOpen(false)}
+                                >
+                                    <header>
+                                        <h2 id="create-branch-title">
+                                            <BranchIcon add /> New branch
+                                        </h2>
+                                    </header>
+                                    <form
+                                        className="branch-form"
+                                        onSubmit={(e) => {
+                                            e.preventDefault();
+                                            const description = String(
+                                                new FormData(e.currentTarget).get("description") ?? "",
+                                            ).trim();
+                                            createDialog.current?.close();
+                                            void branch(description);
+                                        }}
+                                    >
+                                        <label htmlFor="branch-description">
+                                            Description <span>(optional)</span>
+                                        </label>
+                                        <textarea autoFocus id="branch-description" name="description" rows={3} />
+                                        <footer>
+                                            <button type="button" onClick={() => createDialog.current?.close()}>
+                                                Cancel
+                                            </button>
+                                            <button type="submit">Create</button>
+                                        </footer>
+                                    </form>
+                                </dialog>
+                            )}
+                            {graphOpen && <BranchGraph id={v.instance} close={() => setGraphOpen(false)} />}
+                            {branchBusy && <span role="status">Copying sandbox…</span>}
+                            {branchError && (
+                                <span role="alert" className="err">
+                                    {branchError}
+                                </span>
+                            )}
+                            {v.link && (
+                                <ShareButton
+                                    publisher={v.link}
+                                    distro={bsd ?? distro.name}
+                                    linux={!bsd}
+                                    capture={actions.capture}
+                                    ready={
+                                        !legacy &&
+                                        (!remote || !!remote.state.publicSnapshots) &&
+                                        cpus != null &&
+                                        !!branchImage
+                                    }
+                                />
+                            )}
+                        </>
+                    )}
+                </span>
+            ) : v.stillOpen ? (
+                <span className="group">
+                    <span className="err truncate" title={v.error}>
+                        {v.error ?? "that sandbox is still open"}
+                    </span>
+                    <button
+                        id="try-reload"
+                        type="button"
+                        title="Retry opening this sandbox"
+                        onClick={() => location.reload()}
+                    >
+                        Reload
+                    </button>
+                </span>
+            ) : (
+                <span role="status" className="dim truncate">
+                    {v.phase === "failed"
+                        ? (v.error ?? "Registration failed")
+                        : v.restoring
+                          ? "reopening the sandbox…"
+                          : "registering with the gateway…"}
+                </span>
+            )}
+            {cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
+            {tailnet && (
+                <span
+                    id="try-tailnet"
+                    className="dim hidden truncate sm:inline"
+                    title={v.tailnet.state === "running" ? "Private IP address" : "Sandbox network status"}
+                >
+                    {tailnet}
+                </span>
+            )}
+            {legacy && (
+                <span className="dim">
+                    Use the hosting tab for monitoring and branching until it reopens on the current version.
+                </span>
+            )}
+            {cfg.jit && (
+                <span id="try-jit" className="badge" title="kwemu's JIT tier is on">
+                    JIT
+                </span>
+            )}
+        </div>
+    );
 }
 
 export function TryApp({ cfg }: { cfg: TryConfig }) {
-	const ref = useRef<HTMLDivElement>(null);
-	useLayoutEffect(() => runTerminal(ref.current!, cfg), [cfg]);
-	return (
-		<div id="try">
-			<TryBar cfg={cfg} />
-			<div id="try-terminal-pane">
-				<div id="try-term" ref={ref} />
-			</div>
-		</div>
-	);
+    const ref = useRef<HTMLDivElement>(null);
+
+    useLayoutEffect(() => runTerminal(ref.current!, cfg), [cfg]);
+
+    return (
+        <div id="try">
+            <TryBar cfg={cfg} />
+            <div id="try-terminal-pane">
+                <div id="try-term" ref={ref} />
+            </div>
+        </div>
+    );
 }

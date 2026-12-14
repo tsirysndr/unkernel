@@ -13,145 +13,152 @@ import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "../sandbox/term.ts";
 import { warmHerdr } from "../sandbox/bsdHerdr.ts";
 import { TryBar } from "./TryApp.tsx";
 import {
-	try$,
-	startTry,
-	attachTry,
-	tryDataDiskName,
-	tryTailscaleSpec,
-	onTryTailscaleEvent,
+    try$,
+    startTry,
+    attachTry,
+    tryDataDiskName,
+    tryTailscaleSpec,
+    onTryTailscaleEvent,
 } from "../gateway/session.ts";
 
 const guests = {
-	freebsd: { label: "FreeBSD", memoryMiB: 1024, cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },
-	openbsd: { label: "OpenBSD", memoryMiB: 1024, cmdline: "" },
-	netbsd: { label: "NetBSD", memoryMiB: 512, cmdline: "root=ld0a" },
+    freebsd: { label: "FreeBSD", memoryMiB: 1024, cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },
+    openbsd: { label: "OpenBSD", memoryMiB: 1024, cmdline: "" },
+    netbsd: { label: "NetBSD", memoryMiB: 512, cmdline: "root=ld0a" },
 };
 
 type BsdGuest = keyof typeof guests;
 
 interface ConsoleImage {
-	kernel: string;
-	disk: string;
-	size: number;
-	segmented?: boolean;
+    kernel: string;
+    disk: string;
+    size: number;
+    segmented?: boolean;
 }
 
 async function consoleImage(name: BsdGuest, signal: AbortSignal): Promise<ConsoleImage> {
-	const response = await fetch(import.meta.env.BASE_URL + "guests.json", { signal, cache: "no-cache" });
-	if (response.ok) {
-		const entries = (await response.json()) as Partial<Record<BsdGuest, ConsoleImage>>;
-		const image = entries[name];
-		if (typeof image?.kernel === "string" && typeof image.disk === "string") return image;
-	}
-	throw new Error(guests[name].label + " is unavailable in this release.");
+    const response = await fetch(import.meta.env.BASE_URL + "guests.json", { signal, cache: "no-cache" });
+    if (response.ok) {
+        const entries = (await response.json()) as Partial<Record<BsdGuest, ConsoleImage>>;
+        const image = entries[name];
+        if (typeof image?.kernel === "string" && typeof image.disk === "string") return image;
+    }
+    throw new Error(guests[name].label + " is unavailable in this release.");
 }
 
 export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
-	const terminal = useRef<HTMLDivElement>(null);
-	const guest = guests[name];
-	const [imageUrl, setImageUrl] = useState<string>();
-	const [diskImage, setDiskImage] = useState<{ url: string; size: number }>();
-	const [herdrReady, setHerdrReady] = useState(false);
-	useLayoutEffect(() => {
-		const el = terminal.current!;
-		const lifetime = new AbortController();
-		let vm: KernelHandle | undefined;
-		const mirror = publishConsole((data) => vm?.write(data));
-		setTermFont(el, 16);
-		const term = new WTerm(el, {
-			...TERM_OPTIONS,
-			onData: (data) => vm?.write(data),
-			onBinary: (data) => vm?.write(data),
-			onResize: (cols, rows) => vm?.resize(cols, rows),
-		});
-		ctrlCInterrupts(el, term);
-		void (async () => {
-			await term.init();
-			if (lifetime.signal.aborted) return;
-			term.write("[host] Opening the " + guest.label + " console…\r\n");
-			if (!cfg.coarse) term.focus();
-			const { kernel, disk, segmented, size } = await consoleImage(name, lifetime.signal);
-			if (lifetime.signal.aborted) return;
-			setImageUrl(disk);
-			if (segmented) setDiskImage({ url: disk, size });
-			// FreeBSD history workers can stall on SMP, blocking the login shell.
-			const cpus = name === "freebsd" ? 1 : cfg.cpus;
-			startTry({ ...cfg, cpus }, { system: name, memoryMiB: guest.memoryMiB, diskBytes: size });
-			const servers = cfg.wisp.map((server) => {
-				const url = new URL(server, location.href);
-				if (url.protocol === "https:") url.protocol = "wss:";
-				else if (url.protocol === "http:") url.protocol = "ws:";
-				return url.href;
-			});
-			const branch = await receiveBranch(name, disk);
-			const diskName = await tryDataDiskName();
-			if (branch && !diskName) throw new Error("A new persistent disk is required to restore this copy");
-			const persist = diskName + "-" + name;
-			mirror.register(try$.get().link);
-			const tailscale = await tryTailscaleSpec();
-			vm = await createKernelOn(webPlatform(new URL(kernel)), {
-				worker: cfg.worker,
-				cpus,
-				jit: cfg.jit,
-				kernel,
-				initrd: null,
-				cmdline: guest.cmdline,
-				memoryMiB: guest.memoryMiB,
-				disks: [
-					{
-						kind: "http",
-						url: disk,
-						persist,
-						writeThrough: true,
-						onMismatch: "refuse",
-						overlay: branch?.disk,
-						segmentedSize: segmented ? size : undefined,
-						cacheRanges: true,
-						parallelRanges: 4,
-					},
-				],
-				vsock: true,
-				net: {
-					kind: "net",
-					backend: { kind: "wisp", servers },
-					...(tailscale && { tailscale: { ...tailscale, guestAddress: false } }),
-				},
-				onTailscale: onTryTailscaleEvent,
-				consoleSize: { cols: term.cols, rows: term.rows },
-				onOutput: (bytes) => {
-					mirror.write(bytes);
-					term.write(bytes);
-				},
-				signal: lifetime.signal,
-			});
-			branchStarted();
-			attachTry(vm);
-			void warmHerdr(vm, lifetime.signal)?.then(
-				() => {
-					if (!lifetime.signal.aborted) setHerdrReady(true);
-				},
-				() => {
-					if (!lifetime.signal.aborted) setHerdrReady(true);
-				},
-			);
-			vm.resize(term.cols, term.rows);
-			await vm.exited;
-			if (!lifetime.signal.aborted) term.write("\r\n[host] The guest stopped. Reload to start a new console.\r\n");
-		})().catch((error: unknown) => {
-			if (!lifetime.signal.aborted) term.write("\r\n[host] " + String(error) + "\r\n");
-		});
-		return () => {
-			mirror.close();
-			lifetime.abort();
-			term.destroy();
-		};
-	}, [cfg, guest, name]);
-	return (
-		<div id="try">
-			<TryBar cfg={cfg} bsd={name} bsdImage={imageUrl} diskImage={diskImage} herdrReady={herdrReady} />
-			<div id="try-terminal-pane">
-				<div id="try-term" ref={terminal} />
-			</div>
-		</div>
-	);
+    const terminal = useRef<HTMLDivElement>(null);
+
+    const guest = guests[name];
+
+    const [imageUrl, setImageUrl] = useState<string>();
+
+    const [diskImage, setDiskImage] = useState<{ url: string; size: number }>();
+
+    const [herdrReady, setHerdrReady] = useState(false);
+
+    useLayoutEffect(() => {
+        const el = terminal.current!;
+        const lifetime = new AbortController();
+        let vm: KernelHandle | undefined;
+        const mirror = publishConsole((data) => vm?.write(data));
+        setTermFont(el, 16);
+        const term = new WTerm(el, {
+            ...TERM_OPTIONS,
+            onData: (data) => vm?.write(data),
+            onBinary: (data) => vm?.write(data),
+            onResize: (cols, rows) => vm?.resize(cols, rows),
+        });
+        ctrlCInterrupts(el, term);
+        void (async () => {
+            await term.init();
+            if (lifetime.signal.aborted) return;
+            term.write("[host] Opening the " + guest.label + " console…\r\n");
+            if (!cfg.coarse) term.focus();
+            const { kernel, disk, segmented, size } = await consoleImage(name, lifetime.signal);
+            if (lifetime.signal.aborted) return;
+            setImageUrl(disk);
+            if (segmented) setDiskImage({ url: disk, size });
+            // FreeBSD history workers can stall on SMP, blocking the login shell.
+            const cpus = name === "freebsd" ? 1 : cfg.cpus;
+            startTry({ ...cfg, cpus }, { system: name, memoryMiB: guest.memoryMiB, diskBytes: size });
+            const servers = cfg.wisp.map((server) => {
+                const url = new URL(server, location.href);
+                if (url.protocol === "https:") url.protocol = "wss:";
+                else if (url.protocol === "http:") url.protocol = "ws:";
+                return url.href;
+            });
+            const branch = await receiveBranch(name, disk);
+            const diskName = await tryDataDiskName();
+            if (branch && !diskName) throw new Error("A new persistent disk is required to restore this copy");
+            const persist = diskName + "-" + name;
+            mirror.register(try$.get().link);
+            const tailscale = await tryTailscaleSpec();
+            vm = await createKernelOn(webPlatform(new URL(kernel)), {
+                worker: cfg.worker,
+                cpus,
+                jit: cfg.jit,
+                kernel,
+                initrd: null,
+                cmdline: guest.cmdline,
+                memoryMiB: guest.memoryMiB,
+                disks: [
+                    {
+                        kind: "http",
+                        url: disk,
+                        persist,
+                        writeThrough: true,
+                        onMismatch: "refuse",
+                        overlay: branch?.disk,
+                        segmentedSize: segmented ? size : undefined,
+                        cacheRanges: true,
+                        parallelRanges: 4,
+                    },
+                ],
+                vsock: true,
+                net: {
+                    kind: "net",
+                    backend: { kind: "wisp", servers },
+                    ...(tailscale && { tailscale: { ...tailscale, guestAddress: false } }),
+                },
+                onTailscale: onTryTailscaleEvent,
+                consoleSize: { cols: term.cols, rows: term.rows },
+                onOutput: (bytes) => {
+                    mirror.write(bytes);
+                    term.write(bytes);
+                },
+                signal: lifetime.signal,
+            });
+            branchStarted();
+            attachTry(vm);
+            void warmHerdr(vm, lifetime.signal)?.then(
+                () => {
+                    if (!lifetime.signal.aborted) setHerdrReady(true);
+                },
+                () => {
+                    if (!lifetime.signal.aborted) setHerdrReady(true);
+                },
+            );
+            vm.resize(term.cols, term.rows);
+            await vm.exited;
+            if (!lifetime.signal.aborted)
+                term.write("\r\n[host] The guest stopped. Reload to start a new console.\r\n");
+        })().catch((error: unknown) => {
+            if (!lifetime.signal.aborted) term.write("\r\n[host] " + String(error) + "\r\n");
+        });
+        return () => {
+            mirror.close();
+            lifetime.abort();
+            term.destroy();
+        };
+    }, [cfg, guest, name]);
+
+    return (
+        <div id="try">
+            <TryBar cfg={cfg} bsd={name} bsdImage={imageUrl} diskImage={diskImage} herdrReady={herdrReady} />
+            <div id="try-terminal-pane">
+                <div id="try-term" ref={terminal} />
+            </div>
+        </div>
+    );
 }

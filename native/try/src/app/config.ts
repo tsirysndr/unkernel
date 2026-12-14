@@ -12,85 +12,85 @@ import { autoMemoryMiB } from "../../../../js/web/memory.ts";
 import { distros as DISTROS, kernelUrl, kernelSmpUrl, linux } from "virtual:try-kernel";
 
 export interface TryDistro {
-	name: string;
-	url: string;
-	size: number;
-	sha256: string;
-	segmented?: boolean;
-	imageId?: string;
+    name: string;
+    url: string;
+    size: number;
+    sha256: string;
+    segmented?: boolean;
+    imageId?: string;
 }
 
 /** These images draw Neofetch on the serial login as well as on interactive PTYs. */
 export function bannerOnPty(distro: TryDistro): boolean {
-	return ["alpine", "arch", "debian", "fedora", "gentoo", "nixos", "slackware"].includes(distro.name);
+    return ["alpine", "arch", "debian", "fedora", "gentoo", "nixos", "slackware"].includes(distro.name);
 }
 
 export interface TryConfig {
-	kernelUrl: URL;
-	kernelSmpUrl: URL | null;
-	linux: string;
-	/** The image this load boots. */
-	distro: TryDistro;
-	/** Why it is not the one asked for, or null. */
-	distroWhy: string | null;
-	/** The sandbox link the URL names (?id=), or null: a fresh sandbox. */
-	id: string | null;
-	jit: boolean;
-	cpus: number;
-	memMiB: number;
-	memWhy: string;
-	/** The data disk's size in GiB (the template's 4 GiB). */
-	dataSizeGiB: number;
-	/** Where the data disk is kept: OPFS in worker mode (cross-origin isolated pages), else IndexedDB. */
-	worker: boolean;
-	wisp: string[];
-	/** A coarse primary pointer (touch): the page focuses nothing by itself (the on-screen keyboard). */
-	coarse: boolean;
-	mobile: boolean;
+    kernelUrl: URL;
+    kernelSmpUrl: URL | null;
+    linux: string;
+    /** The image this load boots. */
+    distro: TryDistro;
+    /** Why it is not the one asked for, or null. */
+    distroWhy: string | null;
+    /** The sandbox link the URL names (?id=), or null: a fresh sandbox. */
+    id: string | null;
+    jit: boolean;
+    cpus: number;
+    memMiB: number;
+    memWhy: string;
+    /** The data disk's size in GiB (the template's 4 GiB). */
+    dataSizeGiB: number;
+    /** Where the data disk is kept: OPFS in worker mode (cross-origin isolated pages), else IndexedDB. */
+    worker: boolean;
+    wisp: string[];
+    /** A coarse primary pointer (touch): the page focuses nothing by itself (the on-screen keyboard). */
+    coarse: boolean;
+    mobile: boolean;
 }
 
 export const DISTROS_OFFERED: readonly TryDistro[] = DISTROS;
 const LINK_RE = /^[0-9a-f]{32}$/;
 
 export function readConfig(search: string = location.search): TryConfig {
-	const url = new URLSearchParams(search);
-	const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
-	const mobile = coarse || /Mobi|Android|iPhone|iPad/.test(navigator.userAgent);
-	const asked = url.get("distro") || "debian";
-	let distro = DISTROS_OFFERED.find((d) => d.name === asked),
-		distroWhy: string | null = null;
-	if (!distro) {
-		distro = DISTROS_OFFERED.find((d) => d.name === "debian") ?? DISTROS_OFFERED[0];
-		if (!distro) throw new Error("this build has no distro image");
-		distroWhy = `Distro ${asked} is unavailable. Choose an available image from the Try menu.`;
-	}
-	const memParam = Number(url.get("mem"));
-	const auto = autoMemoryMiB({ mobile });
-	const id = url.get("id");
-	const worker = url.get("worker") !== "0" && typeof Worker === "function" && crossOriginIsolated === true;
-	const hardware = navigator.hardwareConcurrency || 1;
-	const askedCpus = url.has("cpus")
-		? Math.floor(Number(url.get("cpus"))) || 1
-		: Math.max(1, Math.min(2, Math.floor(hardware / 2)));
-	const cpus =
-		worker && kernelSmpUrl && !webCpuBlocker({ worker: true })
-			? Math.max(1, Math.min(MAX_CPUS, hardware, askedCpus))
-			: 1;
-	return {
-		kernelUrl,
-		kernelSmpUrl,
-		linux,
-		distro,
-		distroWhy,
-		id: id && LINK_RE.test(id) ? id : null,
-		jit: url.get("jit") !== "0",
-		cpus,
-		memMiB: memParam > 0 ? memParam : auto.mib,
-		memWhy: memParam > 0 ? `set to ${memParam} MiB` : auto.why,
-		dataSizeGiB: 4,
-		worker,
-		wisp: [...__KW_WISP__],
-		coarse,
-		mobile,
-	};
+    const url = new URLSearchParams(search);
+    const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+    const mobile = coarse || /Mobi|Android|iPhone|iPad/.test(navigator.userAgent);
+    const asked = url.get("distro") || "debian";
+    let distro = DISTROS_OFFERED.find((d) => d.name === asked),
+        distroWhy: string | null = null;
+    if (!distro) {
+        distro = DISTROS_OFFERED.find((d) => d.name === "debian") ?? DISTROS_OFFERED[0];
+        if (!distro) throw new Error("this build has no distro image");
+        distroWhy = `Distro ${asked} is unavailable. Choose an available image from the Try menu.`;
+    }
+    const memParam = Number(url.get("mem"));
+    const auto = autoMemoryMiB({ mobile });
+    const id = url.get("id");
+    const worker = url.get("worker") !== "0" && typeof Worker === "function" && crossOriginIsolated === true;
+    const hardware = navigator.hardwareConcurrency || 1;
+    const askedCpus = url.has("cpus")
+        ? Math.floor(Number(url.get("cpus"))) || 1
+        : Math.max(1, Math.min(2, Math.floor(hardware / 2)));
+    const cpus =
+        worker && kernelSmpUrl && !webCpuBlocker({ worker: true })
+            ? Math.max(1, Math.min(MAX_CPUS, hardware, askedCpus))
+            : 1;
+    return {
+        kernelUrl,
+        kernelSmpUrl,
+        linux,
+        distro,
+        distroWhy,
+        id: id && LINK_RE.test(id) ? id : null,
+        jit: url.get("jit") !== "0",
+        cpus,
+        memMiB: memParam > 0 ? memParam : auto.mib,
+        memWhy: memParam > 0 ? `set to ${memParam} MiB` : auto.why,
+        dataSizeGiB: 4,
+        worker,
+        wisp: [...__KW_WISP__],
+        coarse,
+        mobile,
+    };
 }
