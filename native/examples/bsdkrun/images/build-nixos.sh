@@ -90,5 +90,6 @@ install -m 755 "$here/init.sh" "$stage/usr/local/libexec/unkernel-vm-init"
 chmod 1777 "$stage/tmp"
 "$repo/guest/tools/install-artifact-fs.sh" "$stage" x86_64
 "$repo/guest/tools/install-autosuggestions.sh" "$stage" x86_64
+"$repo/guest/tools/neovim/install.sh" "$stage" x86_64 "$repo/vendor/downloads/neovim"
 mv -T "$stage" "$output/nixos-vm"
 trap - EXIT

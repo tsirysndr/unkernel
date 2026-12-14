@@ -71,6 +71,7 @@ chmod 755 "$tmp/packages/console/usr/local/bin/ping"
 "$root/guest/tools/install-rex.sh" "$tmp/packages/console" linux-arm64
 "$root/guest/tools/install-blesh.sh" "$tmp/packages/console"
 "$root/guest/tools/install-autosuggestions.sh" "$tmp/packages/console" aarch64
+"$root/guest/tools/neovim/install.sh" "$tmp/packages/console" aarch64 "$root/vendor/downloads/neovim"
 install -d "$tmp/packages/console/usr/local/sbin"
 install -m 755 "$here/ifconfig" "$tmp/packages/console/usr/local/sbin/ifconfig"
 printf 'export PATH="/usr/local/sbin:$PATH:/usr/sbin"\n' > "$tmp/packages/console/etc/profile.d/starnix-network-tools.sh"

@@ -291,6 +291,7 @@ RC
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
 	"$root/guest/bsd/install-herder.sh" "$stage" openbsd
 	"$root/guest/tools/install-autosuggestions.sh" "$stage" zsh
+	"$root/guest/tools/neovim/install.sh" "$stage" bsd "$root/vendor/downloads/neovim"
 	"$root/guest/bsd/install-crush.sh" "$stage" openbsd arm64
 	"$root/guest/bsd/install-pi.sh" "$stage" openbsd
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
@@ -305,7 +306,7 @@ RC
 # Install the unflavored sudo package and optional IMAGE_PKGS in the guest.
 IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
-	local packages="btop sudo-- atuin eza ripgrep fzf zsh git github-cli tig node $IMAGE_PKGS"
+	local packages="neovim btop sudo-- atuin eza ripgrep fzf zsh git github-cli tig node $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing $packages with pkg_add in a boot of openbsd.img ($log)"
 	(cd "$root" && node --experimental-wasm-jspi --stack-trace-limit=40 js/cli.ts \

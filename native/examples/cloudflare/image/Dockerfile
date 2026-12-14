@@ -17,6 +17,9 @@ COPY native/examples/cloudflare/image/install-tools.sh /tmp/kw/
 RUN /tmp/kw/install-tools.sh
 
 # Coding agents and agent tools: the guest images' installers, for x86_64.
+COPY guest/tools/neovim /tmp/kw/guest/tools/neovim
+RUN --mount=type=cache,target=/var/cache/unkernel-neovim /tmp/kw/guest/tools/neovim/install.sh / x86_64 /var/cache/unkernel-neovim
+
 COPY kernel/tools/env.sh /tmp/kw/kernel/tools/
 COPY guest/tools/install-coding-agents.sh guest/tools/install-agent-tools.sh guest/tools/install-artifact-fs.sh /tmp/kw/guest/tools/
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/root/go/pkg/mod /tmp/kw/guest/tools/install-artifact-fs.sh / x86_64 \
@@ -58,6 +61,9 @@ RUN mkdir -p /home/linuxbrew/.linuxbrew/bin \
     && rm -rf /home/user/.cache
 
 # ble.sh line editing in interactive bash.
+COPY guest/tools/neovim /tmp/kw/guest/tools/neovim
+RUN --mount=type=cache,target=/var/cache/unkernel-neovim /tmp/kw/guest/tools/neovim/install.sh / x86_64 /var/cache/unkernel-neovim
+
 COPY kernel/tools/env.sh /tmp/kw/kernel/tools/
 COPY guest/tools/install-blesh.sh /tmp/kw/guest/tools/
 COPY native/examples/cloudflare/image/setup-shell.sh native/examples/cloudflare/image/warm-blesh.sh /tmp/kw/setup/

@@ -42,7 +42,8 @@ the directory holding the PVH build of libkrun. Use the bsdkrun amd64
 agent-enabled base images. Run `images/install-bsd.sh` as root inside a
 disposable guest for each OS. If you copy the provisioner out of the
 checkout, copy `guest/bsd/install-crush.sh` and `guest/bsd/install-pi.sh`
-together and pass the path to `install-crush.sh` as the first argument.
+and the `guest/tools/neovim/` directory. Pass the paths to `install-crush.sh`,
+`install-pi.sh` and `neovim/install.sh` as the three arguments.
 Shut the guest down cleanly, then copy its disk to
 `$UNKERNEL_BSDKRUN_ROOTS/freebsd-vm.img` or
 `$UNKERNEL_BSDKRUN_ROOTS/netbsd-vm.img`. FreeBSD includes Rex. NetBSD

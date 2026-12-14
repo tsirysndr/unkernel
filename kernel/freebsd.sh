@@ -211,6 +211,7 @@ FSTAB
 	printf '%s\n' "alias neofetch=/usr/libexec/kw-neofetch" >> "$stage/root/.profile"
 	"$root/guest/bsd/install-herder.sh" "$stage" freebsd
 	"$root/guest/tools/install-autosuggestions.sh" "$stage" zsh
+	"$root/guest/tools/neovim/install.sh" "$stage" bsd "$root/vendor/downloads/neovim"
 	"$root/guest/bsd/install-crush.sh" "$stage" freebsd arm64
 	"$root/guest/bsd/install-pi.sh" "$stage" freebsd
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
@@ -266,7 +267,7 @@ IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
 	local limit=$1 status=0
 	shift
-	local packages="btop sudo atuin eza ripgrep fzf zoxide zsh git gh tig tmux perl5 uv node24 $IMAGE_PKGS"
+	local packages="neovim btop sudo atuin eza ripgrep fzf zoxide zsh git gh tig tmux perl5 uv node24 $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	# The default tools all live in ports. Custom package lists may also
 	# select modules from the separate kmods repository.

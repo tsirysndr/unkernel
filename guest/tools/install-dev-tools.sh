@@ -76,6 +76,7 @@ ln -sfn bun "$bin/bunx"
 if [[ $platform == linux || $platform == linux-musl || $platform == linux-nixos ]]; then
     "$(dirname "$0")/install-artifact-fs.sh" "$dest" aarch64
     "$(dirname "$0")/install-autosuggestions.sh" "$dest" aarch64
+    "$(dirname "$0")/neovim/install.sh" "$dest" aarch64 "$vendor/downloads/neovim"
     "$(dirname "$0")/install-agent-tools.sh" "$dest" aarch64 "$vendor/downloads"
     agents_platform=glibc
     case "$platform" in

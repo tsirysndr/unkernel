@@ -286,6 +286,7 @@ CONF
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
 	"$root/guest/bsd/install-herder.sh" "$stage" netbsd
 	"$root/guest/tools/install-autosuggestions.sh" "$stage" zsh
+	"$root/guest/tools/neovim/install.sh" "$stage" bsd "$root/vendor/downloads/neovim"
 	"$root/guest/bsd/install-crush.sh" "$stage" netbsd arm64
 	"$root/guest/bsd/build-crush-netbsd.sh" "$stage/usr/local/bin/crush"
 	"$root/guest/bsd/install-pi.sh" "$stage" netbsd
@@ -344,7 +345,7 @@ IMAGE_PKGS=${IMAGE_PKGS-neofetch}
 install_pkgs() {
 	local limit=$1 status=0
 	shift
-	local packages="btop sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux nodejs $IMAGE_PKGS"
+	local packages="neovim btop sudo zoxide eza ripgrep fzf zsh git-base gh tig tmux nodejs $IMAGE_PKGS"
 	local log=$out/pkgs.log
 	echo "image: installing pkgin with pkg_add, then $packages with pkgin, in a boot of netbsd.img ($log)"
 	(cd "$root" && python3 kernel/tools/bsd-pkg-watch.py "$log" 300 "$limit" \

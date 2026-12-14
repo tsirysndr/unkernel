@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+18ffca76091d2b709ca2cd641d7b7dbb1a04d0151095a1e7618c6e504986ccce https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/unibilium-2.1.1-r1.apk
+206f3131d91b00fa96ec604a48dffcb0a238e0028153ce6ff2d4c16ecbd26060 https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/libluv-1.51.0.1-r0.apk
+291a89bbb0e511e9875ff7aa9d6d07dc9a2fec8bf94c2a686d1a9153b8c58903 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libintl-0.24.1-r1.apk
+2fb8be9f07405b5a2e449da5a1a80c86abc3c198b17613114dd8d7f054de8a69 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libuv-1.52.1-r0.apk
+3386f696609e76005715126e5386bf03882d542d971cd5c53b48f30ede42bea1 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/lua5.1-libs-5.1.5-r13.apk
+4539d45c70f9d383438fcab7a6f6437d64459c8936aa8d9b6c8687561829a757 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/luajit-2.1_p20240815-r1.apk
+59de6103befa52f178150d0030d14a0b5497e2a0b1ab83727200c780a6f8983e https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/tree-sitter-vimdoc-4.0.0-r0.apk
+648df52b71025de730fc2a890f7ec7a334e7a1a017879b5b7cc053fa4a541e30 https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/utf8proc-2.10.0-r0.apk
+7bc0370d901d5e3c225e8e09ca87518efbee1731f794b16ea26c436bd18aeb0a https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/tree-sitter-0.25.10-r0.apk
+ba86c1bbfe4ca6d45af148dc9210f1a3fe3342df88854b4010b21eeb718c5376 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/lua5.1-5.1.5-r13.apk
+c2405de5a066d0d0b0469ddeb7d313177189a0b40ae37cbe243bcad4ae599113 https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/lua5.1-lpeg-1.1.0-r0.apk
+d7043c549029c98d438e9bc94213b006e5c88540eb58d1f5b0f0d1d56dbf9c98 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/musl-1.2.5-r24.apk
+eaaafda78fde1c904e1741680ddea91649f051e29a343152c8a4327605704b0f https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libgcc-15.2.0-r2.apk
+fe2e2aecdc6ddbb2244d00934d25426c94b4bb6c0f66555d4087ed5c8115f467 https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/neovim-0.11.7-r0.apk
