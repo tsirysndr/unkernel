@@ -98,28 +98,25 @@ export function fontSettings() {
     const sizeLabel = document.createElement("label");
     sizeLabel.className = "terminal-size-label";
     sizeLabel.htmlFor = "terminal-font-size";
-    sizeLabel.textContent = "Font size";
-    const output = document.createElement("span");
-    output.setAttribute("aria-hidden", "true");
-    sizeLabel.append(output);
-    const slider = document.createElement("input");
-    slider.type = "range";
-    slider.id = sizeLabel.htmlFor;
-    slider.min = String(minSize);
-    slider.max = String(maxSize);
-    const syncSize = () => {
-        slider.value = String(fontSize);
-        output.textContent = fontSize + " px";
-        slider.setAttribute("aria-valuetext", fontSize + " pixels");
-    };
+    sizeLabel.textContent = "Font size (px)";
+    const sizeInput = document.createElement("input");
+    sizeInput.type = "number";
+    sizeInput.id = sizeLabel.htmlFor;
+    sizeInput.min = String(minSize);
+    sizeInput.max = String(maxSize);
+    sizeInput.required = true;
+    const syncSize = () => { sizeInput.value = String(fontSize); };
     syncSize();
     document.addEventListener("sandbox-font-size-changed", syncSize);
-    slider.oninput = () => {
-        applySize(slider.value);
+    sizeInput.onblur = syncSize;
+    sizeInput.oninput = () => {
+        if (!sizeInput.validity.valid) return;
+        applySize(sizeInput.valueAsNumber);
         try { localStorage.setItem(sizeKey, String(fontSize)); } catch {}
         for (const frame of document.querySelectorAll("iframe.sandbox-guest-frame"))
             frame.contentWindow?.postMessage({terminalFontSize:fontSize}, location.origin);
     };
-    section.append(label, select, sizeLabel, slider, sample);
+    sizeLabel.append(sizeInput);
+    section.append(label, select, sizeLabel, sample);
     return section;
 }
