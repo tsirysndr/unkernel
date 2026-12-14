@@ -117,6 +117,9 @@ export function fontSettings() {
             frame.contentWindow?.postMessage({terminalFontSize:fontSize}, location.origin);
     };
     sizeLabel.append(sizeInput);
-    section.append(label, select, sizeLabel, sample);
+    const selectWrap = document.createElement("div");
+    selectWrap.className = "terminal-font-select";
+    selectWrap.append(select);
+    section.append(label, selectWrap, sizeLabel, sample);
     return section;
 }
