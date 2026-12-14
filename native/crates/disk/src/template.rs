@@ -19,7 +19,7 @@ pub fn open_data(
 ) -> Result<Disk> {
     match Disk::open(path, false, snapshot) {
         Ok(disk) => return Ok(disk),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !crate::is_remote_disk(path) => {}
         Err(e) => return Err(e.into()),
     }
 

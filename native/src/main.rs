@@ -146,10 +146,10 @@ pub struct SessionOptions {
     /// Keep guest disk writes in memory until exit (default).
     #[arg(long)]
     pub snapshot: bool,
-    /// Write guest changes back to writable local disk images.
+    /// Write guest changes back to writable local images or remote disk exports.
     #[arg(long, conflicts_with_all = ["snapshot", "save", "restore"])]
     pub persist_disks: bool,
-    /// Attach a data image, seeded from a template if missing.
+    /// Attach a local data image or a ukdisk://host:port export. Missing local images are seeded from a template.
     #[arg(long)]
     pub data: Option<PathBuf>,
     /// Sparse image template to use when creating the data disk.
