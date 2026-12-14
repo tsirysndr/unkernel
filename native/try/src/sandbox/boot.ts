@@ -32,7 +32,7 @@ import {
     type KernelHandle,
     type NetSpec,
 } from "../../../../js/core/index.ts";
-import { createKernelOn } from "../../../../js/core/instance.ts";
+import { createKernelOn } from "../../../../js/core/create-kernel.ts";
 import { openDataDisk, openDistroDisk } from "../../../../js/web/disk.ts";
 import { DEFAULT_MEMORY_FALLBACK_MIB } from "../../../../js/web/memory.ts";
 import { webPlatform } from "../../../../js/web/platform.ts";

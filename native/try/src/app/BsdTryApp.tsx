@@ -2,13 +2,15 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import "@wterm/dom/src/terminal.css";
 import { publishConsole } from "../branches/branch-console.ts";
+import type { GhosttyCore } from "@wterm/ghostty";
 import { WTerm } from "@wterm/dom";
 import { useLayoutEffect, useRef, useState } from "react";
 import { branchStarted, receiveBranch } from "../branches/branch.ts";
-import { createKernelOn, type KernelHandle } from "../../../../js/core/instance.ts";
+import { createKernelOn } from "../../../../js/core/create-kernel.ts";
+import { type KernelHandle } from "../../../../js/core/instance.ts";
 import { webPlatform } from "../../../../js/web/platform.ts";
 import type { TryConfig } from "./config.ts";
-import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "../sandbox/term.ts";
+import { bindTerminal, setTermFont, TERM_OPTIONS } from "../sandbox/term.ts";
 
 import { warmHerdr } from "../sandbox/bsdHerdr.ts";
 import { TryBar } from "./TryApp.tsx";
@@ -46,7 +48,7 @@ async function consoleImage(name: BsdGuest, signal: AbortSignal): Promise<Consol
     throw new Error(guests[name].label + " is unavailable in this release.");
 }
 
-export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
+export function BsdTryApp({ name, cfg, core }: { name: BsdGuest; cfg: TryConfig; core: GhosttyCore }) {
     const terminal = useRef<HTMLDivElement>(null);
 
     const guest = guests[name];
@@ -64,12 +66,12 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
         const mirror = publishConsole((data) => vm?.write(data));
         setTermFont(el, 16);
         const term = new WTerm(el, {
-            ...TERM_OPTIONS,
+            ...TERM_OPTIONS, core,
             onData: (data) => vm?.write(data),
             onBinary: (data) => vm?.write(data),
             onResize: (cols, rows) => vm?.resize(cols, rows),
         });
-        ctrlCInterrupts(el, term);
+        const dispose = bindTerminal(el, term, core);
         void (async () => {
             await term.init();
             if (lifetime.signal.aborted) return;
@@ -149,9 +151,9 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
         return () => {
             mirror.close();
             lifetime.abort();
-            term.destroy();
+            dispose();
         };
-    }, [cfg, guest, name]);
+    }, [cfg, guest, name, core]);
 
     return (
         <div id="try">

@@ -18,12 +18,13 @@ import { ShareButton } from "../branches/Share.tsx";
 import { capture, newBranch, takeTerminal } from "../branches/branch.ts";
 import { ImageCache } from "../images/ImageCache.tsx";
 import type { CacheImage } from "../../../../js/web/image-cache.ts";
+import type { GhosttyCore } from "@wterm/ghostty";
 import { WTerm } from "@wterm/dom";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KernelHandle, Pty } from "../../../../js/core/index.ts";
 import { bannerOnPty, type TryConfig } from "./config.ts";
 import { copy, onTryBootOutput, termSize, try$, tryGuestReady, useTry, type TryPhase } from "../gateway/session.ts";
-import { ctrlCInterrupts, setTermFont, TERM_OPTIONS, termPixels } from "../sandbox/term.ts";
+import { bindTerminal, setTermFont, TERM_OPTIONS, termPixels } from "../sandbox/term.ts";
 
 const TryMonitor = lazy(() => import("../monitoring/TryMonitor.tsx"));
 
@@ -57,7 +58,7 @@ function revealPrompt(el: HTMLElement): void {
 /** The terminal: the boot's console, then the shell, spawned again when it exits. */
 let currentPty: string | undefined;
 
-function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
+function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => void {
     setTermFont(el, FONT_PX);
     let shell: Pty | null = null,
         gone = false,
@@ -73,7 +74,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 
     const mirror = publishConsole(input);
     const term = new WTerm(el, {
-        ...TERM_OPTIONS,
+        ...TERM_OPTIONS, core,
         onData: input,
         onBinary: (d) => {
             if (shell) void shell.write(d).catch(() => {});
@@ -86,7 +87,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
             else kernel()?.resize(cols, rows);
         },
     });
-    ctrlCInterrupts(el, term);
+    const dispose = bindTerminal(el, term, core);
     let early: (string | Uint8Array)[] | null = [];
 
     const write = (d: string | Uint8Array) => {
@@ -96,6 +97,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
     };
 
     void term.init().then(() => {
+        if (gone) return;
         const q = early ?? [];
         early = null;
         for (const d of q) term.write(d);
@@ -207,6 +209,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig): () => void {
 
     return () => {
         gone = true;
+        dispose();
         mirror.close();
         offTry();
         offOutput();
@@ -600,10 +603,10 @@ export function TryBar({
     );
 }
 
-export function TryApp({ cfg }: { cfg: TryConfig }) {
+export function TryApp({ cfg, core }: { cfg: TryConfig; core: GhosttyCore }) {
     const ref = useRef<HTMLDivElement>(null);
 
-    useLayoutEffect(() => runTerminal(ref.current!, cfg), [cfg]);
+    useLayoutEffect(() => runTerminal(ref.current!, cfg, core), [cfg, core]);
 
     return (
         <div id="try">

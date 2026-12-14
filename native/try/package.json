@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@wterm/dom": "0.5.10",
+    "@wterm/ghostty": "0.5.10",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

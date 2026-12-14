@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useLayoutEffect, useRef, useState } from "react";
+import type { GhosttyCore } from "@wterm/ghostty";
 import { WTerm } from "@wterm/dom";
-import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "../sandbox/term.ts";
+import { bindTerminal, setTermFont, TERM_OPTIONS } from "../sandbox/term.ts";
 
 import { branchByLink } from "./branch-history.ts";
 import { try$ } from "../gateway/session.ts";
@@ -13,7 +14,7 @@ import type { TryConfig } from "../app/config.ts";
 
 import { channelName, type Chunk } from "./branch-console.ts";
 
-export function BranchView({ link, cfg, bsd, boot }: { link: string; cfg: TryConfig; bsd?: string; boot: () => void }) {
+export function BranchView({ link, cfg, bsd, boot, core }: { core: GhosttyCore; link: string; cfg: TryConfig; bsd?: string; boot: () => void }) {
     const ref = useRef<HTMLDivElement>(null);
 
     const [legacy, setLegacy] = useState(false);
@@ -63,8 +64,8 @@ export function BranchView({ link, cfg, bsd, boot }: { link: string; cfg: TryCon
         const input = (text: Chunk) => channel.postMessage({ type: "input", view, text });
 
         setTermFont(el, 16);
-        const term = new WTerm(el, { ...TERM_OPTIONS, onData: input, onBinary: input });
-        ctrlCInterrupts(el, term);
+        const term = new WTerm(el, { ...TERM_OPTIONS, core, onData: input, onBinary: input });
+        const dispose = bindTerminal(el, term, core);
         let timer: ReturnType<typeof setTimeout>;
 
         const detach = () => channel.postMessage({ type: "detach", view });
@@ -91,9 +92,9 @@ export function BranchView({ link, cfg, bsd, boot }: { link: string; cfg: TryCon
             removeEventListener("pagehide", detach);
             detach();
             channel.close();
-            term.destroy();
+            dispose();
         };
-    }, [link, boot]);
+    }, [link, boot, core]);
 
     return (
         <main id="try">

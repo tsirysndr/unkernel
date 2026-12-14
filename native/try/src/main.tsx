@@ -5,6 +5,7 @@
 // browser is checked (the SDK's checkSupport(): JSPI) and the kernel boots
 // (boot.ts). A browser without JSPI gets the reason in the terminal.
 import "@wterm/dom/src/terminal.css";
+import { GhosttyCore } from "@wterm/ghostty";
 import "./app/style.css";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -28,11 +29,22 @@ function requestedBsd() {
     return name === "freebsd" || name === "openbsd" || name === "netbsd" ? name : null;
 }
 
+async function loadTerminalCore() {
+    try {
+        return await GhosttyCore.load();
+    } catch (error) {
+        root.render(<main role="alert">Could not load the terminal engine. {String(error)} <button onClick={() => location.reload()}>Retry</button></main>);
+        return null;
+    }
+}
+
 async function openSandbox() {
     const cfg = readConfig();
     const bsdName = requestedBsd();
     const bsd = bsdName ? await import("./app/BsdTryApp.tsx") : undefined;
     const unavailable = bsdName ? null : cfg.distroWhy;
+    const core = unavailable ? null : await loadTerminalCore();
+    if (!unavailable && !core) return;
     flushSync(() =>
         root.render(
             unavailable ? (
@@ -42,9 +54,9 @@ async function openSandbox() {
                     </div>
                 </main>
             ) : bsd && bsdName ? (
-                <bsd.BsdTryApp name={bsdName} cfg={cfg} />
+                <bsd.BsdTryApp name={bsdName} cfg={cfg} core={core!} />
             ) : (
-                <TryApp cfg={cfg} />
+                <TryApp cfg={cfg} core={core!} />
             ),
         ),
     );
@@ -135,6 +147,8 @@ if (share) {
             location.reload();
     });
     if (location.hash === "#view" && link && LINK_RE.test(link) && typeof BroadcastChannel !== "undefined") {
-        root.render(<BranchView link={link} cfg={readConfig()} bsd={requestedBsd() ?? undefined} boot={openSandbox} />);
+        void loadTerminalCore().then(core => {
+            if (core) root.render(<BranchView core={core} link={link} cfg={readConfig()} bsd={requestedBsd() ?? undefined} boot={openSandbox} />);
+        });
     } else openSandbox();
 }
