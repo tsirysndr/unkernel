@@ -4,17 +4,16 @@
 import json
 import re
 import signal
-import sqlite3
 import sys
 
 sys.path.insert(0, "/etc/unkernel-headscale")
-from enroll import GATEWAY, enroll, worker_client
+from enroll import GATEWAY, database, enroll, worker_client
 
 def main(slot, cmd):
     if not re.fullmatch("private-[a-f0-9]{32}", slot):
         raise ValueError("invalid worker")
     account, instance = re.fullmatch(r"enroll ([a-f0-9]{64}) ([a-f0-9]{64})", cmd).groups()
-    with sqlite3.connect(GATEWAY, uri=True) as db:
+    with database(GATEWAY, uri=True) as db:
         owner, port, token, identity = db.execute("""
             SELECT w.owner,w.port,w.token,w.identity FROM ssh_private_workers w
             JOIN ssh_placements p ON p.slot=w.slot JOIN ssh_guest_owners g ON g.owner=p.fingerprint

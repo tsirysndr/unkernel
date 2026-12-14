@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Move a real SSH guest between two workers after a capacity refusal."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import argparse
 import fcntl
 import time
@@ -32,29 +33,29 @@ def check(root, template):
             src.wait("/"+id, lambda m:m["state"]=="exited")
             subprocess.run([RUNNER,"join",dst.url.removesuffix("/v1/machines"),"--config",root/"gateway.toml"],
                 env=dict(os.environ,UNKERNEL_API_TOKEN=src.token,UNKERNEL_WORKER_TOKEN=dst.token),check=True)
-            with sqlite3.connect(src_db) as db:
+            with closing(sqlite3.connect(src_db)) as db, db:
                 owner, daily, day, used = db.execute("select fingerprint,daily_seconds,day,used from ssh_accounts").fetchone()
                 # Reserve every source CPU without booting unrelated guests in this test.
                 db.execute("insert into ssh_relocations(transfer,owner,phase,manifest,path) values('fixture','fixture','receiving',?,'')",
                            (json.dumps({"cpus":4096}),))
-            with sqlite3.connect(dst_db) as db:
+            with closing(sqlite3.connect(dst_db)) as db, db:
                 db.execute("insert into ssh_relocations(transfer,owner,phase,manifest,path) values('fixture','fixture','receiving',?,'')",
                            (json.dumps({"cpus":4096}),))
             denied=ssh(root,port,"owner")
             assert denied.returncode==1 and "no worker can start alpine right now (2 at capacity)" in denied.stdout,denied.stdout
-            with sqlite3.connect(dst_db) as db:
+            with closing(sqlite3.connect(dst_db)) as db, db:
                 db.execute("delete from ssh_relocations where transfer='fixture'")
             # Leave one verified block on the destination, exactly as a gateway
             # interrupted between chunks would. A fresh connection must resume.
             move=secrets.token_hex(32)
             def request(server, dbpath, op, **kwargs):
-                with sqlite3.connect(dbpath) as db:
+                with closing(sqlite3.connect(dbpath)) as db, db:
                     node,=db.execute("select id from ssh_node").fetchone()
                 url=server.url.replace("/v1/machines",f"/v1/ssh-relocations/{owner}/{move}/{op}")
                 req=urllib.request.Request(url, data=json.dumps(dict(node=node,**kwargs)).encode(),
                     headers={"Authorization":"Bearer "+server.token,"Content-Type":"application/json"})
                 with urllib.request.urlopen(req,timeout=30) as reply: return json.load(reply)
-            with sqlite3.connect(root/"gateway.sqlite") as db:
+            with closing(sqlite3.connect(root/"gateway.sqlite")) as db, db:
                 dest,=db.execute("select slot from ssh_workers where slot!='primary'").fetchone()
                 db.execute("insert into ssh_moves values(?,?,?,?)",(owner,move,"primary",dest))
             manifest=request(src,src_db,"export")
@@ -76,10 +77,10 @@ def check(root, template):
             migrated, = dst.call("GET")
             assert (migrated["id"],migrated["name"]) == (id,original["name"])
             assert not src.call("GET")
-            with sqlite3.connect(dst_db) as db:
+            with closing(sqlite3.connect(dst_db)) as db, db:
                 key, seconds, migrated_day, charged = db.execute("select fingerprint,daily_seconds,day,used from ssh_accounts").fetchone()
                 assert (key,seconds,migrated_day)==(owner,daily,day) and charged>=used
-            with sqlite3.connect(root/"gateway.sqlite") as db:
+            with closing(sqlite3.connect(root/"gateway.sqlite")) as db, db:
                 assert db.execute("select count(*) from ssh_registrations").fetchone()==(1,)
                 assert db.execute("select count(*) from ssh_moves").fetchone()==(0,)
     finally:

@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import subprocess
 import tempfile
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -83,7 +83,7 @@ def main():
         dashboard, cookie, key = key_for(temp, "owner", ssh_port, admin)
         other_dashboard, other_cookie, stranger_key = key_for(temp, "stranger", ssh_port, admin)
         reject(404, lambda: call(other_dashboard + "/api-keys/" + key["id"], "DELETE", Cookie=other_cookie))
-        with sqlite3.connect(temp / "gateway.sqlite") as db:
+        with closing(sqlite3.connect(temp / "gateway.sqlite")) as db, db:
             digest, = db.execute("SELECT digest FROM ssh_sdk_keys WHERE id=?", (key["id"],)).fetchone()
         assert digest == hashlib.sha256(key["token"].encode()).digest()
         owner = Client(key["token"], base_url=admin)

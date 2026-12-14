@@ -5,6 +5,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from contextlib import closing
 import http.client
 import json
 import os
@@ -63,7 +64,7 @@ def guest_status(worker, key):
 
 
 def main():
-    with sqlite3.connect("file:/var/lib/unkernel-gateway/gateway.sqlite3?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect("file:/var/lib/unkernel-gateway/gateway.sqlite3?mode=ro", uri=True)) as db:
         workers = db.execute("SELECT api,identity,token FROM ssh_workers").fetchall()
     hosts = {urlsplit(worker[0]).hostname for worker in workers}
     if not hosts:

@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 """Run the release SSH gateway against OpenSSH, SQLite and real guest machines."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import argparse
 import json
 import os
@@ -77,7 +77,7 @@ def check_preauth(server, root, template):
 
         with connect(port) as idle:
             assert idle.recv(256).startswith(b"SSH-")
-            with sqlite3.connect(root / "gateway.sqlite") as db:
+            with closing(sqlite3.connect(root / "gateway.sqlite")) as db, db:
                 bucket = "SELECT next_ms FROM ssh_rate_limits WHERE scope='ip'"
                 before = db.execute(bucket).fetchone()
                 assert before is not None
@@ -189,13 +189,13 @@ def check(root, template):
             assert server.call("GET", "/" + machine["id"])["state"] == "running"
             result = ssh(root, port, "charlie")
             assert result.returncode and "daily running time" in result.stdout, result.stdout
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             assert conn.execute("SELECT COUNT(*), COUNT(DISTINCT machine_id) FROM ssh_accounts").fetchone() == (3, 3)
     finally:
         server.close()
 
     # Simulate the next UTC day without waiting for the host clock.
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         row, = conn.execute("SELECT machine_id FROM ssh_accounts WHERE daily_seconds=2").fetchone()
         conn.execute("UPDATE ssh_accounts SET day=day-1 WHERE machine_id=?", (row,))
     server = Server(db)
@@ -220,7 +220,7 @@ def check_gateway(root, template):
             assert probe.returncode == 0, probe.stdout
             refused = ssh(isolated, port, "alice", remote_command=("exit 0",))
             assert refused.returncode == 255 and "exec request failed" in refused.stdout
-            with sqlite3.connect(isolated / "gateway.sqlite") as db:
+            with closing(sqlite3.connect(isolated / "gateway.sqlite")) as db, db:
                 assert db.execute("SELECT COUNT(*) FROM ssh_placements").fetchone() == (0,)
             with ThreadPoolExecutor(2) as pool:
                 attempts = list(pool.map(lambda _: ssh(isolated, port, "alice", "echo PRIVATE_'OUTPUT'; exit\n"), range(2)))
@@ -229,7 +229,7 @@ def check_gateway(root, template):
         with gateway(server, isolated, template, *limits) as port:
             assert "shell rate limit reached" in ssh(isolated, port, "alice").stdout
             assert ssh(isolated, port, "bob", "exit\n").returncode == 0
-        with sqlite3.connect(isolated / "gateway.sqlite") as db:
+        with closing(sqlite3.connect(isolated / "gateway.sqlite")) as db, db:
             events = db.execute("SELECT event,reason,fingerprint,machine_id FROM ssh_events").fetchall()
             assert any(r[:2] == ("rate_limited", "public_key") and r[2] for r in events)
             assert any(r[0] == "shell_opened" and r[2] and r[3] for r in events)
@@ -248,7 +248,7 @@ def check_gateway(root, template):
             with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
                 assert conn.recv(256) == b""
             # Expire the consumed token and confirm that connections work again.
-            with sqlite3.connect(ip / "gateway.sqlite") as db:
+            with closing(sqlite3.connect(ip / "gateway.sqlite")) as db, db:
                 assert db.execute("SELECT COUNT(*) FROM ssh_events WHERE reason='peer_ip'").fetchone() == (1,)
                 db.execute("UPDATE ssh_rate_limits SET next_ms=0 WHERE scope='ip'")
             with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
