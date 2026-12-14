@@ -15,7 +15,9 @@ export function subscribeMonitor(vm: KernelHandle, bsd?: string): Subscribe {
 		let prev: ReturnType<typeof sample> | undefined;
 		void (async () => {
 			try {
-				const read = bsd ? await (await import("../sandbox/bsdHerdr.ts")).bsdSampler(vm, signal, script) : () => sampleLinux(vm, signal);
+				const read = bsd
+					? await (await import("../sandbox/bsdHerdr.ts")).bsdSampler(vm, signal, script)
+					: () => sampleLinux(vm, signal);
 				const tick = async () => {
 					if (signal.aborted) return;
 					const lines = await read();
@@ -26,17 +28,44 @@ export function subscribeMonitor(vm: KernelHandle, bsd?: string): Subscribe {
 					timer = setTimeout(() => void tick().catch(onError), 2500);
 				};
 				await tick();
-			} catch (error) { onError(error); }
+			} catch (error) {
+				onError(error);
+			}
 		})();
 		function onError(error: unknown) {
-			if (!signal.aborted) { fail(String(error)); controller.abort(); }
+			if (!signal.aborted) {
+				fail(String(error));
+				controller.abort();
+			}
 		}
-		return () => { clearTimeout(timer); controller.abort(); };
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
 	};
 }
 
-export default function TryMonitor({ subscribe, cpus, name, id, bsd, close }: {
-	subscribe: Subscribe; cpus?: number; name: string; id: string; bsd?: string; close: () => void;
+export default function TryMonitor({
+	subscribe,
+	cpus,
+	name,
+	id,
+	bsd,
+	close,
+}: {
+	subscribe: Subscribe;
+	cpus?: number;
+	name: string;
+	id: string;
+	bsd?: string;
+	close: () => void;
 }) {
-	return createPortal(<MonitorDialog machine={{ id, name, metadata: { os: bsd ?? "Linux", cpus } }} close={close} subscribe={subscribe}/>, document.body);
+	return createPortal(
+		<MonitorDialog
+			machine={{ id, name, metadata: { os: bsd ?? "Linux", cpus } }}
+			close={close}
+			subscribe={subscribe}
+		/>,
+		document.body,
+	);
 }

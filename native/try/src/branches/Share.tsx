@@ -6,6 +6,7 @@ import type { ToolbarActions } from "./branch-toolbar.ts";
 
 const API = "/v1/try-shares";
 const PART = 8 * 1024 * 1024;
+
 type Meta = {
 	distro: string;
 	system: string;
@@ -18,11 +19,17 @@ type Meta = {
 	mem: number;
 	expires: number;
 };
+
 type Link = { id: string; expires: number };
+
 const size = (bytes: number) => (bytes / 1048576).toFixed(1) + " MiB";
+
 const address = (id: string) => location.origin + location.pathname + "#share=" + id;
+
 const owner = (link: string) => ({ Authorization: "Bearer " + link });
+
 const reader = (id: string) => ({ "X-Share-Id": id });
+
 async function request(path: string, init: RequestInit) {
 	const res = await fetch(API + path, { cache: "no-store", ...init });
 	if (!res.ok)
@@ -31,6 +38,7 @@ async function request(path: string, init: RequestInit) {
 		);
 	return res;
 }
+
 function uploadPart(
 	link: string,
 	id: string,
@@ -56,6 +64,7 @@ function uploadPart(
 		xhr.send(data);
 	});
 }
+
 function Transfer({ label, done, total }: { label: string; done: number; total: number }) {
 	return (
 		<div role="status">
@@ -66,6 +75,7 @@ function Transfer({ label, done, total }: { label: string; done: number; total: 
 		</div>
 	);
 }
+
 export function ShareButton({
 	publisher,
 	distro,
@@ -129,7 +139,9 @@ export function ShareButton({
 			ctrl.signal.throwIfAborted();
 			const raw = new Blob(state.ram ? [state.disk, state.ram] : [state.disk]);
 			setPreparing("Compressing snapshot…");
-			const compressed = await new Response(raw.stream().pipeThrough(new CompressionStream("gzip"), { signal: ctrl.signal })).blob();
+			const compressed = await new Response(
+				raw.stream().pipeThrough(new CompressionStream("gzip"), { signal: ctrl.signal }),
+			).blob();
 			ctrl.signal.throwIfAborted();
 			const payload = compressed.size < raw.size ? compressed : raw;
 			const response = await request("", {
@@ -275,7 +287,7 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
 		fail("");
 		progress(0);
 		try {
-			const length = m.gzipBytes ?? (m.disk + m.ram),
+			const length = m.gzipBytes ?? m.disk + m.ram,
 				parts: Blob[] = [];
 			for (let offset = 0; offset < length; offset += PART) {
 				const response = await request("/parts/" + offset / PART, { headers: reader(id) });
@@ -298,7 +310,9 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
 						if (expanded !== expected) throw new Error("Incomplete compressed snapshot");
 					},
 				});
-				data = await new Response(data.stream().pipeThrough(new DecompressionStream("gzip")).pipeThrough(bounded)).blob();
+				data = await new Response(
+					data.stream().pipeThrough(new DecompressionStream("gzip")).pipeThrough(bounded),
+				).blob();
 			}
 			await start(m, {
 				system: m.system,
@@ -319,7 +333,8 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
 				{m ? (
 					<>
 						<p>
-							{m.distro} · {size(m.gzipBytes ?? (m.disk + m.ram))} download · {m.ram ? "Files and running programs" : "Files only"}
+							{m.distro} · {size(m.gzipBytes ?? m.disk + m.ram)} download ·{" "}
+							{m.ram ? "Files and running programs" : "Files only"}
 						</p>
 						{m.ram > 0 && (
 							<p>
@@ -329,7 +344,7 @@ export function SharedLanding({ id, start }: { id: string; start: (m: Meta, stat
 						<p>Link expires {new Date(m.expires * 1000).toLocaleString()}.</p>
 						<p>Start an independent copy in this browser. Only open snapshots from people you trust.</p>
 						{busy ? (
-							<Transfer label="Restoring changes" done={done} total={m.gzipBytes ?? (m.disk + m.ram)} />
+							<Transfer label="Restoring changes" done={done} total={m.gzipBytes ?? m.disk + m.ram} />
 						) : (
 							<button onClick={restore}>Start my copy</button>
 						)}

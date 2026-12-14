@@ -15,7 +15,9 @@ import { monitorStream } from "../monitoring/monitor.ts";
 import { bodyText, type TunnelReply, type TunnelRequest } from "./tunnel.ts";
 
 const JSON_H = { "content-type": "application/json" };
+
 export const json = (status: number, v: unknown): TunnelReply => ({ status, headers: JSON_H, body: JSON.stringify(v) });
+
 export const failure = (status: number, error: string): TunnelReply => json(status, { error });
 
 /** The request carries the machine's bearer token. */
@@ -37,12 +39,20 @@ export async function handleRequest(box: Machine, req: TunnelRequest): Promise<T
 	const usage = /^\/v1\/ssh-machines\/([a-f0-9]{64})$/.exec(path);
 	if (path === "/v1/ssh-node/resources" && method === "GET") {
 		const i = box.info;
-		return json(200, { cpus: i.cpus, cpu_overcommit: false, memory_bytes: i.memoryMiB * 1048576, disk_bytes: i.diskBytes });
+		return json(200, {
+			cpus: i.cpus,
+			cpu_overcommit: false,
+			memory_bytes: i.memoryMiB * 1048576,
+			disk_bytes: i.diskBytes,
+		});
 	}
-	if (path === "/v1/ssh-node" && method === "GET") return json(200, { id: box.info.node, keys: [box.info.owner], relocation: 0 });
+	if (path === "/v1/ssh-node" && method === "GET")
+		return json(200, { id: box.info.node, keys: [box.info.owner], relocation: 0 });
 	if ((path === "/v1/ssh-node" && method === "POST") || (usage && method === "PUT")) {
 		let spec: unknown = null;
-		try { spec = JSON.parse(bodyText(await req.body())); } catch {}
+		try {
+			spec = JSON.parse(bodyText(await req.body()));
+		} catch {}
 		if (!spec || typeof spec !== "object") return failure(400, "missing machine configuration");
 		if (!usage) return json(200, box.info.node);
 		if (usage[1] !== box.info.owner) return failure(429, "this tab serves one machine");
@@ -55,19 +65,36 @@ export async function handleRequest(box: Machine, req: TunnelRequest): Promise<T
 	if (path === "/v1/events" && method === "GET") {
 		const id = url.searchParams.get("monitor");
 		if (!id || !isMachine(box, id)) return failure(404, "unknown instance");
-		return { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-store" }, body: monitorStream(box, req.signal) };
+		return {
+			status: 200,
+			headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+			body: monitorStream(box, req.signal),
+		};
 	}
 	const target = /^\/v1\/machines\/([a-f0-9]{32}|[a-f0-9]{64})(?:\/(herder|logs|start|stop|restart))?$/.exec(path);
 	if (target) {
 		const [, key, op] = target;
 		if (!isMachine(box, key!)) return failure(404, "unknown instance");
 		if (method === "GET" && !op) return json(200, box.status());
-		if (method === "POST" && op === "herder") return { status: 501, headers: JSON_H, body: JSON.stringify({ error: "Herder is not available on a tab worker" }) };
+		if (method === "POST" && op === "herder")
+			return {
+				status: 501,
+				headers: JSON_H,
+				body: JSON.stringify({ error: "Herder is not available on a tab worker" }),
+			};
 		if (method === "POST" && op === "stop") return { status: 204 };
 		if (method === "POST" && (op === "start" || op === "restart")) return json(200, { started: true });
 		if (method === "GET" && op === "logs") {
-			const l = await box.logs(url.searchParams.get("run"), url.searchParams.get("offset"), url.searchParams.has("follow"));
-			return { status: 200, headers: { "content-type": "application/octet-stream", "x-log-run": l.run, "x-log-offset": String(l.offset) }, body: l.bytes };
+			const l = await box.logs(
+				url.searchParams.get("run"),
+				url.searchParams.get("offset"),
+				url.searchParams.has("follow"),
+			);
+			return {
+				status: 200,
+				headers: { "content-type": "application/octet-stream", "x-log-run": l.run, "x-log-offset": String(l.offset) },
+				body: l.bytes,
+			};
 		}
 	}
 	return failure(404, "unknown worker endpoint");

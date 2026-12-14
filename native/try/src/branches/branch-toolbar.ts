@@ -27,7 +27,10 @@ export function serveToolbar(link: string, state: () => ToolbarState, actions: T
 	const publish = () => channel.postMessage({ type: "state", state: state() });
 	let closed = false;
 	channel.onmessage = async ({ data }) => {
-		if (data.type === "hello") { publish(); return; }
+		if (data.type === "hello") {
+			publish();
+			return;
+		}
 		const id = data.id;
 		if (typeof id !== "string") return;
 		const reply = (type: string, value: unknown) => {
@@ -35,51 +38,67 @@ export function serveToolbar(link: string, state: () => ToolbarState, actions: T
 		};
 		if (data.type === "capture") {
 			const result = new BroadcastChannel(address(link) + "." + id);
-			try { result.postMessage({ state: await actions.capture(data.programs, data.publishing) }); }
-			catch (error) { result.postMessage({ error: String(error) }); }
-			finally { result.close(); }
+			try {
+				result.postMessage({ state: await actions.capture(data.programs, data.publishing) });
+			} catch (error) {
+				result.postMessage({ error: String(error) });
+			} finally {
+				result.close();
+			}
 		} else if (data.type === "monitor" && !monitors.has(id)) {
-			monitors.set(id, actions.subscribe(sample => reply("sample", sample), error => reply("error", error)));
+			monitors.set(
+				id,
+				actions.subscribe(
+					(sample) => reply("sample", sample),
+					(error) => reply("error", error),
+				),
+			);
 		} else if (data.type === "stop") {
 			monitors.get(id)?.();
 			monitors.delete(id);
 		}
 	};
 	publish();
-	return { publish, close() {
-		closed = true;
-		for (const stop of monitors.values()) stop();
-		channel.close();
-	} };
+	return {
+		publish,
+		close() {
+			closed = true;
+			for (const stop of monitors.values()) stop();
+			channel.close();
+		},
+	};
 }
 
 export function connectToolbar(link: string, update: (state: ToolbarState) => void) {
 	const channel = new BroadcastChannel(address(link));
 	const cancel = new Set<() => void>();
-	channel.onmessage = ({ data }) => { if (data.type === "state") update(data.state); };
+	channel.onmessage = ({ data }) => {
+		if (data.type === "state") update(data.state);
+	};
 	channel.postMessage({ type: "hello" });
 	const actions: ToolbarActions = {
-		capture: (programs, publishing) => new Promise((resolve, reject) => {
-			const id = crypto.randomUUID();
-			const result = new BroadcastChannel(address(link) + "." + id);
-			function cleanup() {
-				clearTimeout(timer);
-				result.close();
-				cancel.delete(stop);
-			}
-			function stop() {
-				cleanup();
-				reject(new Error("The branch checkpoint connection ended"));
-			}
-			const timer = setTimeout(stop, 220000);
-			cancel.add(stop);
-			result.onmessage = ({ data }) => {
-				cleanup();
-				if (data.error) reject(new Error(data.error));
-				else resolve(data.state);
-			};
-			channel.postMessage({ type: "capture", id, programs, publishing });
-		}),
+		capture: (programs, publishing) =>
+			new Promise((resolve, reject) => {
+				const id = crypto.randomUUID();
+				const result = new BroadcastChannel(address(link) + "." + id);
+				function cleanup() {
+					clearTimeout(timer);
+					result.close();
+					cancel.delete(stop);
+				}
+				function stop() {
+					cleanup();
+					reject(new Error("The branch checkpoint connection ended"));
+				}
+				const timer = setTimeout(stop, 220000);
+				cancel.add(stop);
+				result.onmessage = ({ data }) => {
+					cleanup();
+					if (data.error) reject(new Error(data.error));
+					else resolve(data.state);
+				};
+				channel.postMessage({ type: "capture", id, programs, publishing });
+			}),
 		subscribe(update, fail) {
 			const id = crypto.randomUUID();
 			function receive({ data }: MessageEvent) {

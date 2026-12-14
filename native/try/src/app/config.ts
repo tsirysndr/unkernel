@@ -11,7 +11,14 @@ import { webCpuBlocker } from "../../../../js/web/cpu.ts";
 import { autoMemoryMiB } from "../../../../js/web/memory.ts";
 import { distros as DISTROS, kernelUrl, kernelSmpUrl, linux } from "virtual:try-kernel";
 
-export interface TryDistro { name: string; url: string; size: number; sha256: string; segmented?: boolean; imageId?: string }
+export interface TryDistro {
+	name: string;
+	url: string;
+	size: number;
+	sha256: string;
+	segmented?: boolean;
+	imageId?: string;
+}
 
 /** These images draw Neofetch on the serial login as well as on interactive PTYs. */
 export function bannerOnPty(distro: TryDistro): boolean {
@@ -50,7 +57,8 @@ export function readConfig(search: string = location.search): TryConfig {
 	const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 	const mobile = coarse || /Mobi|Android|iPhone|iPad/.test(navigator.userAgent);
 	const asked = url.get("distro") || "debian";
-	let distro = DISTROS_OFFERED.find((d) => d.name === asked), distroWhy: string | null = null;
+	let distro = DISTROS_OFFERED.find((d) => d.name === asked),
+		distroWhy: string | null = null;
 	if (!distro) {
 		distro = DISTROS_OFFERED.find((d) => d.name === "debian") ?? DISTROS_OFFERED[0];
 		if (!distro) throw new Error("this build has no distro image");
@@ -61,10 +69,19 @@ export function readConfig(search: string = location.search): TryConfig {
 	const id = url.get("id");
 	const worker = url.get("worker") !== "0" && typeof Worker === "function" && crossOriginIsolated === true;
 	const hardware = navigator.hardwareConcurrency || 1;
-	const askedCpus = url.has("cpus") ? Math.floor(Number(url.get("cpus"))) || 1 : Math.max(1, Math.min(2, Math.floor(hardware / 2)));
-	const cpus = worker && kernelSmpUrl && !webCpuBlocker({ worker: true }) ? Math.max(1, Math.min(MAX_CPUS, hardware, askedCpus)) : 1;
+	const askedCpus = url.has("cpus")
+		? Math.floor(Number(url.get("cpus"))) || 1
+		: Math.max(1, Math.min(2, Math.floor(hardware / 2)));
+	const cpus =
+		worker && kernelSmpUrl && !webCpuBlocker({ worker: true })
+			? Math.max(1, Math.min(MAX_CPUS, hardware, askedCpus))
+			: 1;
 	return {
-		kernelUrl, kernelSmpUrl, linux, distro, distroWhy,
+		kernelUrl,
+		kernelSmpUrl,
+		linux,
+		distro,
+		distroWhy,
 		id: id && LINK_RE.test(id) ? id : null,
 		jit: url.get("jit") !== "0",
 		cpus,
@@ -73,6 +90,7 @@ export function readConfig(search: string = location.search): TryConfig {
 		dataSizeGiB: 4,
 		worker,
 		wisp: [...__KW_WISP__],
-		coarse, mobile,
+		coarse,
+		mobile,
 	};
 }

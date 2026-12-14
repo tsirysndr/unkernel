@@ -12,7 +12,14 @@ import { ctrlCInterrupts, setTermFont, TERM_OPTIONS } from "../sandbox/term.ts";
 
 import { warmHerdr } from "../sandbox/bsdHerdr.ts";
 import { TryBar } from "./TryApp.tsx";
-import { try$, startTry, attachTry, tryDataDiskName, tryTailscaleSpec, onTryTailscaleEvent } from "../gateway/session.ts";
+import {
+	try$,
+	startTry,
+	attachTry,
+	tryDataDiskName,
+	tryTailscaleSpec,
+	onTryTailscaleEvent,
+} from "../gateway/session.ts";
 
 const guests = {
 	freebsd: { label: "FreeBSD", memoryMiB: 1024, cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },
@@ -32,7 +39,7 @@ interface ConsoleImage {
 async function consoleImage(name: BsdGuest, signal: AbortSignal): Promise<ConsoleImage> {
 	const response = await fetch(import.meta.env.BASE_URL + "guests.json", { signal, cache: "no-cache" });
 	if (response.ok) {
-		const entries = await response.json() as Partial<Record<BsdGuest, ConsoleImage>>;
+		const entries = (await response.json()) as Partial<Record<BsdGuest, ConsoleImage>>;
 		const image = entries[name];
 		if (typeof image?.kernel === "string" && typeof image.disk === "string") return image;
 	}
@@ -49,7 +56,7 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 		const el = terminal.current!;
 		const lifetime = new AbortController();
 		let vm: KernelHandle | undefined;
-		const mirror = publishConsole(data => vm?.write(data));
+		const mirror = publishConsole((data) => vm?.write(data));
 		setTermFont(el, 16);
 		const term = new WTerm(el, {
 			...TERM_OPTIONS,
@@ -90,17 +97,43 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 				initrd: null,
 				cmdline: guest.cmdline,
 				memoryMiB: guest.memoryMiB,
-				disks: [{ kind: "http", url: disk, persist, writeThrough: true, onMismatch: "refuse", overlay: branch?.disk, segmentedSize: segmented ? size : undefined, cacheRanges: true, parallelRanges: 4 }],
+				disks: [
+					{
+						kind: "http",
+						url: disk,
+						persist,
+						writeThrough: true,
+						onMismatch: "refuse",
+						overlay: branch?.disk,
+						segmentedSize: segmented ? size : undefined,
+						cacheRanges: true,
+						parallelRanges: 4,
+					},
+				],
 				vsock: true,
-				net: { kind: "net", backend: { kind: "wisp", servers }, ...(tailscale && { tailscale: { ...tailscale, guestAddress: false } }) },
+				net: {
+					kind: "net",
+					backend: { kind: "wisp", servers },
+					...(tailscale && { tailscale: { ...tailscale, guestAddress: false } }),
+				},
 				onTailscale: onTryTailscaleEvent,
 				consoleSize: { cols: term.cols, rows: term.rows },
-				onOutput: (bytes) => { mirror.write(bytes); term.write(bytes); },
+				onOutput: (bytes) => {
+					mirror.write(bytes);
+					term.write(bytes);
+				},
 				signal: lifetime.signal,
 			});
 			branchStarted();
 			attachTry(vm);
-			void warmHerdr(vm, lifetime.signal)?.then(() => { if (!lifetime.signal.aborted) setHerdrReady(true); }, () => { if (!lifetime.signal.aborted) setHerdrReady(true); });
+			void warmHerdr(vm, lifetime.signal)?.then(
+				() => {
+					if (!lifetime.signal.aborted) setHerdrReady(true);
+				},
+				() => {
+					if (!lifetime.signal.aborted) setHerdrReady(true);
+				},
+			);
 			vm.resize(term.cols, term.rows);
 			await vm.exited;
 			if (!lifetime.signal.aborted) term.write("\r\n[host] The guest stopped. Reload to start a new console.\r\n");
@@ -116,7 +149,9 @@ export function BsdTryApp({ name, cfg }: { name: BsdGuest; cfg: TryConfig }) {
 	return (
 		<div id="try">
 			<TryBar cfg={cfg} bsd={name} bsdImage={imageUrl} diskImage={diskImage} herdrReady={herdrReady} />
-			<div id="try-terminal-pane"><div id="try-term" ref={terminal} /></div>
+			<div id="try-terminal-pane">
+				<div id="try-term" ref={terminal} />
+			</div>
 		</div>
 	);
 }
