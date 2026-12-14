@@ -10,7 +10,7 @@
 // in place) it runs the default user's login shell on a pty below the boot
 // log (vm.spawn(), as the gateway's /terminals), spawned again whenever it
 // exits, until the kernel stops.
-import { mountPublicRepository } from "../sandbox/repository.ts";
+import { openPublicRepository } from "../sandbox/repository.ts";
 import { publishConsole } from "../branches/branch-console.ts";
 import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "../branches/branch-toolbar.ts";
@@ -168,9 +168,9 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
         });
         let cwd: string | undefined;
         if (cfg.repository) {
-            write("\r\n[host] Mounting public repository with ArtifactFS…\r\n");
+            write(cfg.repositoryMode === "clone" ? "\r\n[host] Cloning public repository…\r\n" : "\r\n[host] Mounting public repository with ArtifactFS…\r\n");
             try {
-                cwd = await mountPublicRepository(vm, cfg.repository, !cfg.id);
+                cwd = await openPublicRepository(vm, cfg.repository, !cfg.id, cfg.repositoryMode);
             } catch (error) {
                 const message = String(error).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
                 write("\r\n[host] " + message + "\r\n");
