@@ -4,15 +4,21 @@
   --spacing: 0.25rem;
 }
 @font-face {
-  font-family: Iosevka;
-  src: url("/fonts/Iosevka-Regular.woff2") format("woff2");
+  font-family: "Space Mono";
+  src: url("/fonts/SpaceMono-Regular.woff2") format("woff2");
   font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Mono";
+  src: url("/fonts/SpaceMono-Bold.woff2") format("woff2");
+  font-weight: 700;
   font-display: swap;
 }
 :root { @apply bg-canvas text-[#dee2e4]; color-scheme: dark; }
 body {
   @apply m-0 box-border flex h-dvh flex-col;
-  font: 1rem/1.55 Iosevka, ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font: 1rem/1.55 "Space Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
 }
 main { @apply min-h-0 flex-1 overflow-auto p-[clamp(1rem,4vw,3rem)]; }
 pre { @apply m-0 whitespace-pre-wrap wrap-anywhere; font: inherit; }
@@ -76,4 +82,68 @@ footer {
   .mode::after { border-block-width: 10px; }
   #stats { @apply px-[2px]; }
   .stat { @apply px-[4px]; }
+}
+/* The Try button (native/examples/try): a square dark button on the panel
+   colour with a teal border; its arrow segment opens the distro menu. */
+nav.top {
+  position: fixed;
+  top: 0.75rem;
+  right: 1rem;
+  z-index: 1;
+}
+.try-group {
+  position: relative;
+  display: flex;
+}
+nav.top a.try,
+nav.top a.try:visited,
+nav.top .try-more {
+  display: inline-block;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--color-accent);
+  background-color: var(--color-panel);
+  color: var(--color-accent);
+  font: inherit;
+  font-weight: 700;
+  letter-spacing: .06em;
+  line-height: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+nav.top .try-more {
+  padding-inline: 0.5rem;
+  border-left: 0;
+}
+nav.top a.try:hover,
+nav.top a.try:focus-visible,
+nav.top .try-more:hover,
+nav.top .try-more:focus-visible,
+nav.top .try-more[aria-expanded="true"] {
+  background-color: var(--color-accent);
+  color: #08201b;
+}
+.try-menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin: 0.25rem 0 0;
+  padding: 0.25rem 0;
+  min-width: 12rem;
+  list-style: none;
+  border: 1px solid var(--color-accent);
+  background-color: var(--color-panel);
+}
+.try-menu a {
+  display: block;
+  padding: 0.2rem 0.75rem;
+  color: #fff;
+  text-decoration: none;
+}
+.try-menu a[href]:hover,
+.try-menu a[href]:focus-visible {
+  background-color: rgb(255 255 255 / 4%);
+  outline: none;
+}
+.try-menu a[aria-disabled] {
+  cursor: not-allowed;
 }

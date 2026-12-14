@@ -8,9 +8,15 @@
   --color-hover: #202a2d;
 }
 @font-face {
-  font-family: Iosevka;
-  src: url("/fonts/Iosevka-Regular.woff2") format("woff2");
+  font-family: "Space Mono";
+  src: url("/fonts/SpaceMono-Regular.woff2") format("woff2");
   font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Mono";
+  src: url("/fonts/SpaceMono-Bold.woff2") format("woff2");
+  font-weight: 700;
   font-display: swap;
 }
 :root {
@@ -24,7 +30,7 @@ body {
   display: flex;
   height: 100dvh;
   flex-direction: column;
-  font: 1rem/1.55 Iosevka, ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font: 1rem/1.55 "Space Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
 }
 main {
   min-height: 0px;
@@ -180,25 +186,6 @@ footer {
     padding-inline: 4px;
   }
 }
-@property --tw-leading {
-  syntax: "*";
-  inherits: false;
-}
-@property --tw-tracking {
-  syntax: "*";
-  inherits: false;
-}
-@layer properties {
-  @supports ((-webkit-hyphens: none) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color:rgb(from red r g b)))) {
-    *, ::before, ::after, ::backdrop {
-      --tw-leading: initial;
-      --tw-tracking: initial;
-    }
-  }
-}
-
-/* The Try button (native/examples/try): a square dark button on the panel
-   colour with a teal border; its arrow segment opens the distro menu. */
 nav.top {
   position: fixed;
   top: 0.75rem;
@@ -209,9 +196,7 @@ nav.top {
   position: relative;
   display: flex;
 }
-nav.top a.try,
-nav.top a.try:visited,
-nav.top .try-more {
+nav.top a.try, nav.top a.try:visited, nav.top .try-more {
   display: inline-block;
   padding: 0.25rem 0.75rem;
   border: 1px solid var(--color-accent);
@@ -228,11 +213,7 @@ nav.top .try-more {
   padding-inline: 0.5rem;
   border-left: 0;
 }
-nav.top a.try:hover,
-nav.top a.try:focus-visible,
-nav.top .try-more:hover,
-nav.top .try-more:focus-visible,
-nav.top .try-more[aria-expanded="true"] {
+nav.top a.try:hover, nav.top a.try:focus-visible, nav.top .try-more:hover, nav.top .try-more:focus-visible, nav.top .try-more[aria-expanded="true"] {
   background-color: var(--color-accent);
   color: #08201b;
 }
@@ -253,11 +234,26 @@ nav.top .try-more[aria-expanded="true"] {
   color: #fff;
   text-decoration: none;
 }
-.try-menu a[href]:hover,
-.try-menu a[href]:focus-visible {
+.try-menu a[href]:hover, .try-menu a[href]:focus-visible {
   background-color: rgb(255 255 255 / 4%);
   outline: none;
 }
 .try-menu a[aria-disabled] {
   cursor: not-allowed;
+}
+@property --tw-leading {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-tracking {
+  syntax: "*";
+  inherits: false;
+}
+@layer properties {
+  @supports ((-webkit-hyphens: none) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color:rgb(from red r g b)))) {
+    *, ::before, ::after, ::backdrop {
+      --tw-leading: initial;
+      --tw-tracking: initial;
+    }
+  }
 }
