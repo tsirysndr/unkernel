@@ -9,9 +9,18 @@ import { LINK_RE } from "../gateway/registration.ts";
 function removeDatabase(name: string) {
 	return new Promise<void>((resolve, reject) => {
 		const req = indexedDB.deleteDatabase(name);
-		const timeout = setTimeout(() => reject(new Error("Close other tabs using this branch, then retry deletion.")), 10000);
-		req.onsuccess = () => { clearTimeout(timeout); resolve(); };
-		req.onerror = () => { clearTimeout(timeout); reject(req.error); };
+		const timeout = setTimeout(
+			() => reject(new Error("Close other tabs using this branch, then retry deletion.")),
+			10000,
+		);
+		req.onsuccess = () => {
+			clearTimeout(timeout);
+			resolve();
+		};
+		req.onerror = () => {
+			clearTimeout(timeout);
+			reject(req.error);
+		};
 	});
 }
 
@@ -33,10 +42,12 @@ export async function deleteBranch(node: BranchNode, released = false) {
 			const disk = name + "-" + DATA_DISK_VERSION;
 			if (typeof navigator.storage?.getDirectory === "function") {
 				for (let attempt = 0; ; attempt++) {
-					try { await removeOpfsDisk(disk); break; }
-					catch (error) {
+					try {
+						await removeOpfsDisk(disk);
+						break;
+					} catch (error) {
 						if (attempt >= 20 || !(error instanceof Error && error.name === "DiskInUseError")) throw error;
-						await new Promise(resolve => setTimeout(resolve, 200));
+						await new Promise((resolve) => setTimeout(resolve, 200));
 					}
 				}
 			}

@@ -11,7 +11,14 @@ declare const __KW_WISP__: readonly string[];
 declare module "virtual:try-kernel" {
 	export const kernelUrl: URL;
 	export const kernelSmpUrl: URL | null;
-	export const distros: { name: string; url: string; size: number; sha256: string; segmented?: boolean; imageId?: string }[];
+	export const distros: {
+		name: string;
+		url: string;
+		size: number;
+		sha256: string;
+		segmented?: boolean;
+		imageId?: string;
+	}[];
 	export const linux: string;
 	export const kernelSha256: string;
 }

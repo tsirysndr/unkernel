@@ -6,7 +6,8 @@ import type { KernelHandle } from "../../../../js/core/index.ts";
 
 export const PROMPT_FILE = "/etc/profile.d/kw-zz-unkernel-prompt.sh";
 /** The prompt and the local history service for browser sandboxes. */
-export const PROMPT_SH = "PS1='\\[\\e[38;2;123;110;248m\\]\\u@sandbox\\[\\e[0m\\]:\\w\\$ '\n" +
+export const PROMPT_SH =
+	"PS1='\\[\\e[38;2;123;110;248m\\]\\u@sandbox\\[\\e[0m\\]:\\w\\$ '\n" +
 	'export ATUIN_DAEMON__ENABLED="${ATUIN_DAEMON__ENABLED:-true}"\n' +
 	'export ATUIN_DAEMON__AUTOSTART="${ATUIN_DAEMON__AUTOSTART:-true}"\n';
 
@@ -14,17 +15,17 @@ export const PROMPT_SH = "PS1='\\[\\e[38;2;123;110;248m\\]\\u@sandbox\\[\\e[0m\\
 // Older images run the Neofetch profile every time Bash sources it.
 const SCRIPT = [
 	"set -eu",
-	"f=\"$1\"",
+	'f="$1"',
 	"umask 022",
-	"mkdir -p \"${f%/*}\"",
-	"tmp=$(mktemp \"${f%/*}/.kw-profile.XXXXXX\")",
+	'mkdir -p "${f%/*}"',
+	'tmp=$(mktemp "${f%/*}/.kw-profile.XXXXXX")',
 	"trap 'rm -f \"$tmp\"' EXIT",
-	"cat > \"$tmp\" && chmod 0644 \"$tmp\" && mv -f \"$tmp\" \"$f\"",
-	"banner=\"${f%/*}/kw-neofetch.sh\"",
-	"if [ -f \"$banner\" ] && ! grep -q _kw_neofetch \"$banner\"; then",
-	"  tmp=$(mktemp \"${f%/*}/.kw-profile.XXXXXX\")",
+	'cat > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$f"',
+	'banner="${f%/*}/kw-neofetch.sh"',
+	'if [ -f "$banner" ] && ! grep -q _kw_neofetch "$banner"; then',
+	'  tmp=$(mktemp "${f%/*}/.kw-profile.XXXXXX")',
 	"  printf '%s\\n' 'case $- in *i*) [ -t 1 ] && { [ -z \"${_kw_neofetch-}\" ] || return 0; _kw_neofetch=1; } ;; esac' > \"$tmp\"",
-	"  cat \"$banner\" >> \"$tmp\" && chmod 0755 \"$tmp\" && mv -f \"$tmp\" \"$banner\"",
+	'  cat "$banner" >> "$tmp" && chmod 0755 "$tmp" && mv -f "$tmp" "$banner"',
 	"fi",
 ].join("\n");
 
@@ -33,12 +34,12 @@ const INSTALL_SHELL_HOOK = [
 	'profile="$HOME/.bash_profile"',
 	'for candidate in "$profile" "$HOME/.bash_login" "$HOME/.profile"; do',
 	'  if [ -f "$candidate" ]; then profile="$candidate"; break; fi',
-	'done',
+	"done",
 	'for rc in "$HOME/.bashrc" "$profile"; do',
 	'  if ! grep -qFx "$1" "$rc" 2>/dev/null; then',
 	'    printf "\n%s\n%s\n" "$marker" "$1" >> "$rc" || exit 1',
-	'  fi',
-	'done',
+	"  fi",
+	"done",
 ].join("\n");
 
 /** How long to wait for the guest's kwtty and the command (the guest may still boot). */
@@ -48,12 +49,17 @@ const TIMEOUT_MS = 120_000;
 export async function installPrompt(vm: KernelHandle, log: (m: string) => void): Promise<void> {
 	try {
 		const result = await vm.exec("/bin/sh", ["-c", SCRIPT, "kw-prompt", PROMPT_FILE], {
-			user: "root", input: PROMPT_SH, timeout: TIMEOUT_MS, signal: AbortSignal.timeout(TIMEOUT_MS),
+			user: "root",
+			input: PROMPT_SH,
+			timeout: TIMEOUT_MS,
+			signal: AbortSignal.timeout(TIMEOUT_MS),
 		});
 		if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `system profile exited with ${result.exitCode}`);
 		const hook = `case $- in *i*) . ${PROMPT_FILE} ;; esac`;
 		const shell = await vm.exec("/bin/sh", ["-c", INSTALL_SHELL_HOOK, "kw-prompt", hook], {
-			user: "user", timeout: TIMEOUT_MS, signal: AbortSignal.timeout(TIMEOUT_MS),
+			user: "user",
+			timeout: TIMEOUT_MS,
+			signal: AbortSignal.timeout(TIMEOUT_MS),
 		});
 		if (shell.exitCode !== 0) throw new Error(shell.stderr.trim() || `user profile exited with ${shell.exitCode}`);
 		log(`[try] prompt: ${PROMPT_FILE} written`);

@@ -24,18 +24,34 @@
 // never share one disk. The view (try$, useTry()) drives the page's bar
 // (TryApp.tsx): the ssh command, the tunnel's state, the tailnet name and
 // address, the link; its terminal takes the kernel from `vm`.
-import { loadTailscale, type KernelHandle, type TailscaleEvent, type TailscaleSpec } from "../../../../js/core/index.ts";
+import {
+	loadTailscale,
+	type KernelHandle,
+	type TailscaleEvent,
+	type TailscaleSpec,
+} from "../../../../js/core/index.ts";
 import type { TryConfig } from "../app/config.ts";
 import { createStore, useStoreValue } from "../app/store.ts";
 import { handleRequest } from "./api.ts";
 import { Machine } from "./machine.ts";
 import { recordBranch } from "../branches/branch-history.ts";
 import { installPrompt } from "../sandbox/prompt.ts";
-import { discoKeyFor, enroll, GatewayError, LINK_RE, register, saveDiscoKey, SandboxBusy, type Enrollment, type Registration } from "./registration.ts";
+import {
+	discoKeyFor,
+	enroll,
+	GatewayError,
+	LINK_RE,
+	register,
+	saveDiscoKey,
+	SandboxBusy,
+	type Enrollment,
+	type Registration,
+} from "./registration.ts";
 import { handleOpen } from "./sockets.ts";
 import { Tunnel } from "./tunnel.ts";
 
 export type TryPhase = "off" | "registering" | "connecting" | "online" | "offline" | "failed" | "expired";
+
 export type TailnetPhase = "waiting" | "enrolling" | "joining" | "running" | "failed" | "off";
 
 export interface TryView {
@@ -62,7 +78,19 @@ export interface TryView {
 	stillOpen: boolean;
 }
 
-export const try$ = createStore<TryView>({ phase: "off", name: "", ssh: "", host: "", instance: "", tailnet: { state: "waiting", hostname: "", ip: "" }, vm: null, link: "", restored: false, restoring: false, stillOpen: false });
+export const try$ = createStore<TryView>({
+	phase: "off",
+	name: "",
+	ssh: "",
+	host: "",
+	instance: "",
+	tailnet: { state: "waiting", hostname: "", ip: "" },
+	vm: null,
+	link: "",
+	restored: false,
+	restoring: false,
+	stillOpen: false,
+});
 
 /** A field of the try view; the component re-renders when it changes. */
 export function useTry<U>(select: (v: TryView) => U): U {
@@ -73,17 +101,25 @@ export function useTry<U>(select: (v: TryView) => U): U {
 export const termSize = { cols: 80, rows: 24 };
 
 const set = (p: Partial<TryView>) => try$.set(p);
+
 const setTailnet = (p: Partial<TryView["tailnet"]>) => try$.set((v) => ({ tailnet: { ...v.tailnet, ...p } }));
+
 /** The host log: the browser console (the terminal shows what matters through bootLine()). */
-export const log = (m: string): void => { if (!m.startsWith("[tailscale]")) console.log(m); };
+export const log = (m: string): void => {
+	if (!m.startsWith("[tailscale]")) console.log(m);
+};
 
 // React mounts the terminal before boot.ts starts the kernel. Use the boot
 // callback so chunks emitted before the kernel handle is ready still reach it.
 let bootOutput: ((bytes: Uint8Array) => void) | undefined;
+
 export function onTryBootOutput(write: (bytes: Uint8Array) => void): () => void {
 	bootOutput = write;
-	return () => { if (bootOutput === write) bootOutput = undefined; };
+	return () => {
+		if (bootOutput === write) bootOutput = undefined;
+	};
 }
+
 export function writeTryBootOutput(bytes: Uint8Array): void {
 	bootOutput?.(bytes);
 }
@@ -100,6 +136,7 @@ const REGISTER_BACKOFF_MS = [2000, 5000, 10000, 20000, 30000];
 // (120-second pending ticket plus the 10-second reaper interval).
 const RESTORE_TIMEOUT_MS = 135_000;
 const RESTORE_BACKOFF_MS = [750, 2000, 5000, 10_000];
+
 /** The data disk of a sandbox: a store of its own, named by the link (js/web/disk.ts: kwdisk/<name>-v1, kwdisk:<name>-v1). */
 export const dataDiskNameFor = (link: string): string => `kwdata-try-${link.slice(0, 16)}`;
 const PRIVKEY = /^privkey:[0-9a-f]{64}$/i;
@@ -110,6 +147,7 @@ let reg: Registration | null = null;
 let box: Machine | null = null;
 let tunnel: Tunnel | null = null;
 let pendingVm: KernelHandle | null = null;
+
 type BsdFacts = { system: "freebsd" | "netbsd" | "openbsd"; memoryMiB: number; diskBytes: number };
 let bsdGuest = false;
 let machineFacts = { cpus: 1, memoryMiB: 0, diskBytes: 0 };
@@ -123,11 +161,17 @@ const enrolled = deferred<{ reg: Registration; e: Enrollment } | null>();
 
 function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; done: boolean } {
 	const d = { done: false } as { promise: Promise<T>; resolve: (v: T) => void; done: boolean };
-	d.promise = new Promise<T>((r) => { d.resolve = (v) => { d.done = true; r(v); }; });
+	d.promise = new Promise<T>((r) => {
+		d.resolve = (v) => {
+			d.done = true;
+			r(v);
+		};
+	});
 	return d;
 }
 
 const hostOf = (ssh: string) => ssh.split("@")[1]?.trim() ?? "";
+
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** The sandbox link in this page's URL (?id=), or null. */
@@ -167,7 +211,9 @@ export function startTry(cfg: TryConfig, bsd?: BsdFacts): void {
 	started = true;
 	bsdGuest = !!bsd;
 	if (cfg.distroWhy) log(`[try] ${cfg.distroWhy}`);
-	machineFacts = bsd ? { cpus: cfg.cpus, ...bsd } : { cpus: cfg.cpus, memoryMiB: cfg.memMiB, diskBytes: cfg.dataSizeGiB * 1073741824 };
+	machineFacts = bsd
+		? { cpus: cfg.cpus, ...bsd }
+		: { cpus: cfg.cpus, memoryMiB: cfg.memMiB, diskBytes: cfg.dataSizeGiB * 1073741824 };
 	// A deliberate close lets the gateway release this slot promptly. The link survives.
 	addEventListener("pagehide", () => {
 		pageClosed.resolve();
@@ -183,14 +229,25 @@ export function startTry(cfg: TryConfig, bsd?: BsdFacts): void {
 			return;
 		}
 		setUrlLink(r.link, bsd?.system ?? cfg.distro.name);
-		if (!location.hash.startsWith("#branch=")) recordBranch({ id: r.instance, name: r.name, link: r.link, search: location.search, created: restored ? null : Date.now() });
+		if (!location.hash.startsWith("#branch="))
+			recordBranch({
+				id: r.instance,
+				name: r.name,
+				link: r.link,
+				search: location.search,
+				created: restored ? null : Date.now(),
+			});
 		set({ link: r.link, restored, restoring: false });
 		linkReady.resolve(r.link);
 		const disk = `${dataDiskNameFor(r.link)} (${cfg.worker ? "OPFS" : "IndexedDB"})`;
 		if (bsd) bootLine(`[host] Sandbox ${r.name}; its changed disk blocks are saved in this browser`);
 		else if (restored) bootLine(`[host] Reopening sandbox ${r.name} and its disk ${disk}: your files are back`);
-		else if (id) bootLine(`[host] The link named no sandbox the gateway knows: a new sandbox, ${r.name}, with a new disk ${disk}`);
-		else bootLine(`[host] New sandbox ${r.name}; its disk is ${disk}. The address bar is its link: open it later for the same name and files`);
+		else if (id)
+			bootLine(`[host] The link named no sandbox the gateway knows: a new sandbox, ${r.name}, with a new disk ${disk}`);
+		else
+			bootLine(
+				`[host] New sandbox ${r.name}; its disk is ${disk}. The address bar is its link: open it later for the same name and files`,
+			);
 		serve(r);
 		void enrollLoop();
 	})();
@@ -203,14 +260,20 @@ async function obtainRegistration(restore: string | null): Promise<Registration>
 	for (let attempt = 0; ; attempt++) {
 		try {
 			const r = await register(restore ? { restore } : {});
-			log(`[try] registered as ${r.name} (${r.ssh}; link ${r.link}${restore ? r.link === restore ? ", restored" : ", the link was unknown" : ""})`);
+			log(
+				`[try] registered as ${r.name} (${r.ssh}; link ${r.link}${restore ? (r.link === restore ? ", restored" : ", the link was unknown") : ""})`,
+			);
 			set({ stillOpen: false });
 			return r;
 		} catch (e) {
 			if (restore && (e instanceof SandboxBusy || (e instanceof GatewayError && e.status === 409))) {
 				const remaining = RESTORE_TIMEOUT_MS - (Date.now() - since);
 				if (remaining <= 0) {
-					set({ phase: "failed", error: "Sandbox is still busy. Close any other tab using it, then retry.", stillOpen: true });
+					set({
+						phase: "failed",
+						error: "Sandbox is still busy. Close any other tab using it, then retry.",
+						stillOpen: true,
+					});
 					return new Promise<Registration>(() => {});
 				}
 				set({ phase: "registering", error: undefined, stillOpen: false });
@@ -221,7 +284,9 @@ async function obtainRegistration(restore: string | null): Promise<Registration>
 			const backoff = REGISTER_BACKOFF_MS[Math.min(attempt, REGISTER_BACKOFF_MS.length - 1)]!;
 			const limited = e instanceof GatewayError && e.status === 429;
 			const wait = limited ? Math.max(backoff, e.retryAfterMs ?? 60_000) : backoff;
-			const why = limited ? `Too many registrations. Retrying in ${Math.ceil(wait / 1000)} seconds.` : (e as Error)?.message ?? String(e);
+			const why = limited
+				? `Too many registrations. Retrying in ${Math.ceil(wait / 1000)} seconds.`
+				: ((e as Error)?.message ?? String(e));
 			log(limited ? `[try] ${why}` : `[try] registering failed: ${why}; again in ${wait / 1000} s`);
 			set({ phase: "failed", error: limited ? why : `Registration failed: ${why}` });
 			await delay(wait);
@@ -238,11 +303,23 @@ function serve(r: Registration): void {
 		box = new Machine(info);
 		if (pendingVm) box.attach(pendingVm, tryGuestReady(pendingVm));
 	}
-	set({ phase: "connecting", name: r.name, ssh: r.ssh, host: hostOf(r.ssh), instance: r.instance, error: undefined, offlineSince: undefined });
+	set({
+		phase: "connecting",
+		name: r.name,
+		ssh: r.ssh,
+		host: hostOf(r.ssh),
+		instance: r.instance,
+		error: undefined,
+		offlineSince: undefined,
+	});
 	const b = box;
 	const url = new URL(r.tunnel);
 	url.searchParams.set("ticket", r.ticket);
-	const t = new Tunnel(url.href, { request: (req) => handleRequest(b, req), open: (sock) => handleOpen(b, sock) }, { log, onState: (s, d) => onTunnel(t, s, d) });
+	const t = new Tunnel(
+		url.href,
+		{ request: (req) => handleRequest(b, req), open: (sock) => handleOpen(b, sock) },
+		{ log, onState: (s, d) => onTunnel(t, s, d) },
+	);
 	tunnel = t;
 	t.start();
 }
@@ -261,7 +338,11 @@ function onTunnel(t: Tunnel, state: "connecting" | "online" | "offline", d: { re
 		return;
 	}
 	const since = try$.get().offlineSince ?? Date.now();
-	set({ phase: "offline", offlineSince: since, error: d.refused ? "the gateway refused the tunnel" : "the tunnel closed; reconnecting" });
+	set({
+		phase: "offline",
+		offlineSince: since,
+		error: d.refused ? "the gateway refused the tunnel" : "the tunnel closed; reconnecting",
+	});
 	if (d.refused && Date.now() - since >= GRACE_MS) {
 		tunnel = null;
 		t.stop(1000, "registration unavailable");
@@ -309,13 +390,15 @@ export async function tryTailscaleSpec(): Promise<TailscaleSpec | null> {
 	const { reg: r, e } = got;
 	// The disco key per sandbox link (localStorage), so a restored sandbox's node keeps its paths.
 	let discoKey = discoKeyFor(r.link);
-	if (!discoKey) saveDiscoKey(r.link, discoKey = newPrivKey());
+	if (!discoKey) saveDiscoKey(r.link, (discoKey = newPrivKey()));
 	const server = (r.tailnet.server || e.server).replace(/\/+$/, "");
 	const keyed = PRIVKEY.test(e.machineKey) && PRIVKEY.test(e.nodeKey);
 	setTailnet({ state: "joining" });
 	return {
 		controlURL: server,
-		...(r.tailnet.controlPublicKey && MKEY.test(r.tailnet.controlPublicKey) ? { controlPublicKey: r.tailnet.controlPublicKey } : {}),
+		...(r.tailnet.controlPublicKey && MKEY.test(r.tailnet.controlPublicKey)
+			? { controlPublicKey: r.tailnet.controlPublicKey }
+			: {}),
 		authKey: e.authKey,
 		hostname: e.hostname,
 		...(keyed ? { state: { machineKey: e.machineKey, nodeKey: e.nodeKey, discoKey, controlURL: server } } : {}),
@@ -328,9 +411,15 @@ export function onTryTailscaleEvent(e: TailscaleEvent): void {
 	const st = e.status;
 	const ip = st.addresses.find((a) => !a.includes(":")) ?? st.addresses[0] ?? "";
 	switch (st.state) {
-		case "running": setTailnet({ state: "running", hostname: st.name.replace(/\.$/, ""), ip: ip.split("/")[0]!, error: undefined }); break;
-		case "stopped": case "logged-out": setTailnet({ state: "off", error: st.error }); break;
-		default: setTailnet({ state: "joining", ...(st.error ? { error: st.error } : {}) });
+		case "running":
+			setTailnet({ state: "running", hostname: st.name.replace(/\.$/, ""), ip: ip.split("/")[0]!, error: undefined });
+			break;
+		case "stopped":
+		case "logged-out":
+			setTailnet({ state: "off", error: st.error });
+			break;
+		default:
+			setTailnet({ state: "joining", ...(st.error ? { error: st.error } : {}) });
 	}
 }
 
@@ -344,7 +433,7 @@ const prepared = new WeakMap<KernelHandle, Promise<KernelHandle>>();
 export function tryGuestReady(vm: KernelHandle): Promise<KernelHandle> {
 	if (bsdGuest) return Promise.resolve(vm);
 	let p = prepared.get(vm);
-	if (!p) prepared.set(vm, p = installPrompt(vm, log).then(() => vm));
+	if (!p) prepared.set(vm, (p = installPrompt(vm, log).then(() => vm)));
 	return p;
 }
 
@@ -357,15 +446,23 @@ export function attachTry(vm: KernelHandle): void {
 		if (!vm.tailscale) setTailnet({ state: "failed", error: "the SDK started no Tailscale node" });
 	} else {
 		// Still enrolling when the kernel came up: the node was not part of this boot.
-		void enrolled.promise.then((got) => { if (got && !vm.tailscale) setTailnet({ state: "failed", error: "enrolled after the boot: reboot to join the tailnet" }); });
+		void enrolled.promise.then((got) => {
+			if (got && !vm.tailscale)
+				setTailnet({ state: "failed", error: "enrolled after the boot: reboot to join the tailnet" });
+		});
 	}
-	void vm.exited.then(() => { if (try$.get().tailnet.state === "running") setTailnet({ state: "off" }); });
+	void vm.exited.then(() => {
+		if (try$.get().tailnet.state === "running") setTailnet({ state: "off" });
+	});
 }
 
 /** Put `text` on the clipboard (the Clipboard API, secure contexts); false where the page cannot. */
 export async function copy(text: string): Promise<boolean> {
 	try {
-		if (navigator.clipboard?.writeText && isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+		if (navigator.clipboard?.writeText && isSecureContext) {
+			await navigator.clipboard.writeText(text);
+			return true;
+		}
 	} catch {}
 	return false;
 }

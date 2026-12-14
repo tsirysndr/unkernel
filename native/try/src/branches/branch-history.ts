@@ -30,7 +30,9 @@ export function recordBranch(node: BranchNode) {
 		if (existing && JSON.parse(existing).deletion) return;
 		if (existing && !node.parent) node = { ...node, ...JSON.parse(existing), link: node.link, search: node.search };
 		localStorage.setItem(key, JSON.stringify(node));
-	} catch { /* A private tab can still show its current node. */ }
+	} catch {
+		/* A private tab can still show its current node. */
+	}
 	nodes.set(node.id, node);
 	window.dispatchEvent(new Event("try-lineage"));
 }
@@ -52,17 +54,18 @@ function readNodes() {
 }
 
 export function branchByLink(link: string) {
-	return [...readNodes().values()].find(node => node.link === link);
+	return [...readNodes().values()].find((node) => node.link === link);
 }
 
 export function deletedBranch(link: string | null) {
 	if (!link) return;
-	return [...readNodes().values()].find(node => node.link === link && node.deletion);
+	return [...readNodes().values()].find((node) => node.link === link && node.deletion);
 }
 
 export function markDeletion(node: BranchNode, deletion: "pending" | "done") {
 	const stored = readNodes().get(node.id);
-	if (!stored?.parent || stored.link !== node.link || !branchUrl(stored)) throw new Error("Branch restore link unavailable");
+	if (!stored?.parent || stored.link !== node.link || !branchUrl(stored))
+		throw new Error("Branch restore link unavailable");
 	if (stored.deletion === "done") return;
 	const next = { ...stored, deletion };
 	localStorage.setItem(prefix + node.id, JSON.stringify(next));
@@ -92,17 +95,25 @@ export function family(id: string): BranchNode[] {
 		root = all.get(root.parent)!;
 	}
 	const children = new Map<string, BranchNode[]>();
-	for (const node of all.values()) if (node.parent) {
-		const siblings = children.get(node.parent) ?? [];
-		siblings.push(node); children.set(node.parent, siblings);
-	}
-	const result: BranchNode[] = [], seen = new Set<string>();
+	for (const node of all.values())
+		if (node.parent) {
+			const siblings = children.get(node.parent) ?? [];
+			siblings.push(node);
+			children.set(node.parent, siblings);
+		}
+	const result: BranchNode[] = [],
+		seen = new Set<string>();
 	const queue = [root];
 	for (let i = 0; i < queue.length; i++) {
 		const node = queue[i]!;
 		if (seen.has(node.id)) continue;
-		seen.add(node.id); result.push(node);
-		queue.push(...(children.get(node.id) ?? []).sort((a, b) => (a.created ?? 0) - (b.created ?? 0) || a.name.localeCompare(b.name)));
+		seen.add(node.id);
+		result.push(node);
+		queue.push(
+			...(children.get(node.id) ?? []).sort(
+				(a, b) => (a.created ?? 0) - (b.created ?? 0) || a.name.localeCompare(b.name),
+			),
+		);
 	}
 	return result;
 }

@@ -77,7 +77,17 @@ const REFUSED_MS = 5000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-interface Control { type: string; id?: number; method?: string; path?: string; headers?: Record<string, string>; status?: number; data?: string; code?: number; reason?: string }
+interface Control {
+	type: string;
+	id?: number;
+	method?: string;
+	path?: string;
+	headers?: Record<string, string>;
+	status?: number;
+	data?: string;
+	code?: number;
+	reason?: string;
+}
 
 interface HttpStream {
 	kind: "http";
@@ -85,7 +95,11 @@ interface HttpStream {
 	end: (b: Uint8Array) => void;
 	abort: AbortController;
 }
-interface WsStream { kind: "ws"; sock: SocketImpl }
+
+interface WsStream {
+	kind: "ws";
+	sock: SocketImpl;
+}
 
 const lower = (h: Record<string, unknown> | undefined): Record<string, string> => {
 	const out: Record<string, string> = {};
@@ -111,7 +125,9 @@ export class Tunnel {
 		this.#opts = opts;
 	}
 
-	get state(): TunnelState { return this.#state; }
+	get state(): TunnelState {
+		return this.#state;
+	}
 
 	start(): void {
 		this.#stopped = false;
@@ -126,7 +142,9 @@ export class Tunnel {
 		const ws = this.#ws;
 		this.#ws = null;
 		this.#dropStreams();
-		try { ws?.close(code, reason); } catch {}
+		try {
+			ws?.close(code, reason);
+		} catch {}
 		this.#setState("offline", false);
 	}
 
@@ -158,7 +176,9 @@ export class Tunnel {
 			this.#armPing();
 			this.#setState("online", false);
 		};
-		ws.onmessage = (e) => { if (this.#ws === ws) this.#onMessage(e.data as string | ArrayBuffer); };
+		ws.onmessage = (e) => {
+			if (this.#ws === ws) this.#onMessage(e.data as string | ArrayBuffer);
+		};
 		ws.onclose = (e) => {
 			if (this.#ws !== ws) return;
 			this.#ws = null;
@@ -167,7 +187,9 @@ export class Tunnel {
 			this.#opts.log?.(`[try] tunnel closed (${e.code}${e.reason ? ` ${e.reason}` : ""})`);
 			this.#retry(!opened && Date.now() - since < REFUSED_MS);
 		};
-		ws.onerror = () => { /* onclose follows */ };
+		ws.onerror = () => {
+			/* onclose follows */
+		};
 	}
 
 	#retry(refused: boolean): void {
@@ -186,7 +208,9 @@ export class Tunnel {
 			const ws = this.#ws;
 			this.#ws = null;
 			this.#dropStreams();
-			try { ws?.close(4000, "ping timeout"); } catch {}
+			try {
+				ws?.close(4000, "ping timeout");
+			} catch {}
 			this.#retry(false);
 		}, PING_TIMEOUT_MS);
 	}
@@ -222,7 +246,8 @@ export class Tunnel {
 
 	/** Wait while the socket has too much buffered (a streaming body). */
 	async #drain(signal: AbortSignal): Promise<void> {
-		while (this.#ws && this.#ws.bufferedAmount > HIGH_WATER && !signal.aborted) await new Promise((r) => setTimeout(r, 20));
+		while (this.#ws && this.#ws.bufferedAmount > HIGH_WATER && !signal.aborted)
+			await new Promise((r) => setTimeout(r, 20));
 	}
 
 	#onMessage(data: string | ArrayBuffer): void {
@@ -238,11 +263,21 @@ export class Tunnel {
 			return;
 		}
 		let c: Control;
-		try { c = JSON.parse(data) as Control; } catch { return; }
+		try {
+			c = JSON.parse(data) as Control;
+		} catch {
+			return;
+		}
 		switch (c.type) {
-			case "ping": this.#armPing(); this.#sendControl({ type: "pong" }); return;
-			case "pong": return;
-			case "request": if (typeof c.id === "number") this.#onRequest(c.id, c); return;
+			case "ping":
+				this.#armPing();
+				this.#sendControl({ type: "pong" });
+				return;
+			case "pong":
+				return;
+			case "request":
+				if (typeof c.id === "number") this.#onRequest(c.id, c);
+				return;
 			case "end": {
 				const s = typeof c.id === "number" ? this.#streams.get(c.id) : undefined;
 				if (s?.kind === "http") s.end(concat(s.chunks));
@@ -256,7 +291,9 @@ export class Tunnel {
 				else s.sock.gone(1006, "aborted");
 				return;
 			}
-			case "open": if (typeof c.id === "number") this.#onOpen(c.id, c); return;
+			case "open":
+				if (typeof c.id === "number") this.#onOpen(c.id, c);
+				return;
 			case "text": {
 				const s = typeof c.id === "number" ? this.#streams.get(c.id) : undefined;
 				if (s?.kind === "ws" && typeof c.data === "string") s.sock.deliver(c.data);
@@ -270,7 +307,8 @@ export class Tunnel {
 				}
 				return;
 			}
-			default: return;
+			default:
+				return;
 		}
 	}
 
@@ -279,11 +317,19 @@ export class Tunnel {
 	#onRequest(id: number, c: Control): void {
 		const abort = new AbortController();
 		let end: (b: Uint8Array) => void = () => {};
-		const body = new Promise<Uint8Array>((resolve) => { end = resolve; });
+		const body = new Promise<Uint8Array>((resolve) => {
+			end = resolve;
+		});
 		abort.signal.addEventListener("abort", () => end(new Uint8Array()), { once: true });
 		const stream: HttpStream = { kind: "http", chunks: [], end, abort };
 		this.#streams.set(id, stream);
-		const req: TunnelRequest = { method: String(c.method ?? "GET").toUpperCase(), path: String(c.path ?? "/"), headers: lower(c.headers), body: () => body, signal: abort.signal };
+		const req: TunnelRequest = {
+			method: String(c.method ?? "GET").toUpperCase(),
+			path: String(c.path ?? "/"),
+			headers: lower(c.headers),
+			body: () => body,
+			signal: abort.signal,
+		};
 		void this.#answer(id, stream, req);
 	}
 
@@ -293,17 +339,24 @@ export class Tunnel {
 			reply = await this.#handlers.request(req);
 		} catch (e) {
 			this.#opts.log?.(`[try] ${req.method} ${req.path}: ${(e as Error)?.message ?? e}`);
-			reply = { status: 500, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "tab worker error" }) };
+			reply = {
+				status: 500,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ error: "tab worker error" }),
+			};
 		}
 		if (stream.abort.signal.aborted || this.#streams.get(id) !== stream) return;
 		const body = reply.body;
 		const headers = { ...(reply.headers ?? {}) };
-		if (typeof body === "string" && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) headers["content-type"] = "text/plain; charset=utf-8";
+		if (typeof body === "string" && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type"))
+			headers["content-type"] = "text/plain; charset=utf-8";
 		this.#sendControl({ type: "response", id, status: reply.status, headers });
 		try {
 			if (body instanceof ReadableStream) {
 				const reader = body.getReader();
-				const cancel = () => { void reader.cancel().catch(() => {}); };
+				const cancel = () => {
+					void reader.cancel().catch(() => {});
+				};
 				stream.abort.signal.addEventListener("abort", cancel, { once: true });
 				try {
 					for (;;) {
@@ -354,7 +407,8 @@ export class Tunnel {
 			sock.gone(1006, "refused");
 			const body = refuse.body;
 			this.#sendControl({ type: "response", id, status: refuse.status, headers: refuse.headers ?? {} });
-			if (body && !(body instanceof ReadableStream)) this.#sendPayload(id, typeof body === "string" ? encoder.encode(body) : body);
+			if (body && !(body instanceof ReadableStream))
+				this.#sendPayload(id, typeof body === "string" ? encoder.encode(body) : body);
 			this.#sendControl({ type: "end", id });
 			return;
 		}
@@ -363,7 +417,10 @@ export class Tunnel {
 }
 
 /** How a socket reaches the tunnel's frames. */
-interface SocketIo { send(data: Uint8Array | string): void; close(code: number, reason: string): void }
+interface SocketIo {
+	send(data: Uint8Array | string): void;
+	close(code: number, reason: string): void;
+}
 
 class SocketImpl implements TunnelSocket {
 	readonly id: number;
@@ -381,28 +438,42 @@ class SocketImpl implements TunnelSocket {
 		this.headers = headers;
 		this.#io = io;
 	}
-	get signal(): AbortSignal { return this.#abort.signal; }
-	get closed(): boolean { return this.#closed; }
+
+	get signal(): AbortSignal {
+		return this.#abort.signal;
+	}
+
+	get closed(): boolean {
+		return this.#closed;
+	}
+
 	send(data: Uint8Array | string): void {
 		if (this.#closed) return;
 		this.#io.send(data);
 	}
+
 	close(code = 1000, reason = ""): void {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.#io.close(code, reason);
 		this.#abort.abort(new Error(`closed (${code})`));
 	}
+
 	/** The gateway's side went (its close, an abort, the tunnel). */
 	gone(code: number, reason: string): void {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.#abort.abort(new Error(`closed by the gateway (${code})`));
-		try { this.onClose?.(code, reason); } catch {}
+		try {
+			this.onClose?.(code, reason);
+		} catch {}
 	}
+
 	deliver(data: Uint8Array | string): void {
 		if (this.#closed) return;
-		try { this.onMessage?.(data); } catch {}
+		try {
+			this.onMessage?.(data);
+		} catch {}
 	}
 }
 
@@ -412,7 +483,10 @@ function concat(chunks: Uint8Array[]): Uint8Array {
 	for (const c of chunks) n += c.length;
 	const out = new Uint8Array(n);
 	let off = 0;
-	for (const c of chunks) { out.set(c, off); off += c.length; }
+	for (const c of chunks) {
+		out.set(c, off);
+		off += c.length;
+	}
 	return out;
 }
 

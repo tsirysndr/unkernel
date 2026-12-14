@@ -22,69 +22,117 @@ import { SharedLanding } from "./branches/Share.tsx";
 import { importShare } from "./branches/branch.ts";
 // Rendered at once, so the terminal exists before the first host line.
 const root = createRoot(document.getElementById("root")!);
+
 function requestedBsd() {
 	const name = new URLSearchParams(location.search).get("distro");
 	return name === "freebsd" || name === "openbsd" || name === "netbsd" ? name : null;
 }
+
 async function openSandbox() {
 	const cfg = readConfig();
 	const bsdName = requestedBsd();
 	const bsd = bsdName ? await import("./app/BsdTryApp.tsx") : undefined;
 	const unavailable = bsdName ? null : cfg.distroWhy;
-	flushSync(() => root.render(unavailable
-		? <main id="try"><div id="try-bar" role="status">{unavailable}</div></main>
-		: bsd && bsdName ? <bsd.BsdTryApp name={bsdName} cfg={cfg} /> : <TryApp cfg={cfg} />));
+	flushSync(() =>
+		root.render(
+			unavailable ? (
+				<main id="try">
+					<div id="try-bar" role="status">
+						{unavailable}
+					</div>
+				</main>
+			) : bsd && bsdName ? (
+				<bsd.BsdTryApp name={bsdName} cfg={cfg} />
+			) : (
+				<TryApp cfg={cfg} />
+			),
+		),
+	);
 
-	if (!bsdName && !unavailable) void (async () => {
-		startTry(cfg);
-		const s = await checkSupport();
-		if (!s.wasm || !s.bigint || !s.jspi) {
-			host(`this browser cannot run the sandbox: ${s.problems.join("; ") || "no WebAssembly with JSPI"}. Use a current Chrome, Edge or Firefox.`, "err");
-			return;
-		}
-		try {
-			await boot(cfg);
-		} catch (e) {
-			host(`the boot failed: ${(e as Error)?.message ?? e}`, "err");
-			console.error(e);
-		}
-	})();
+	if (!bsdName && !unavailable)
+		void (async () => {
+			startTry(cfg);
+			const s = await checkSupport();
+			if (!s.wasm || !s.bigint || !s.jspi) {
+				host(
+					`this browser cannot run the sandbox: ${s.problems.join("; ") || "no WebAssembly with JSPI"}. Use a current Chrome, Edge or Firefox.`,
+					"err",
+				);
+				return;
+			}
+			try {
+				await boot(cfg);
+			} catch (e) {
+				host(`the boot failed: ${(e as Error)?.message ?? e}`, "err");
+				console.error(e);
+			}
+		})();
 }
 const params = new URLSearchParams(location.search);
 const link = params.get("id");
 const removed = deletedBranch(link);
 const share = location.hash.match(/^#share=([a-f0-9]{64})$/)?.[1];
 if (share) {
-	root.render(<SharedLanding id={share} start={async (m,state) => {
-		const url = new URL(location.pathname,location.origin);
-		url.searchParams.set("distro",m.distro);
-		url.searchParams.set("shared-copy","1");
-		if (m.ram) {
-			url.searchParams.set("cpus",String(m.cpus));
-			url.searchParams.set("mem",String(m.mem));
-		}
-		if (m.system === "linux") {
-			const target = readConfig(url.search);
-			if (target.distroWhy || target.distro.url !== m.image) throw new Error("This snapshot's base image is unavailable.");
-			if (m.ram && target.cpus !== m.cpus) throw new Error("This browser cannot resume the snapshot's CPU configuration.");
-		}
-		importShare(state);
-		history.replaceState(null,"",url);
-		await openSandbox();
-	}}/>);
+	root.render(
+		<SharedLanding
+			id={share}
+			start={async (m, state) => {
+				const url = new URL(location.pathname, location.origin);
+				url.searchParams.set("distro", m.distro);
+				url.searchParams.set("shared-copy", "1");
+				if (m.ram) {
+					url.searchParams.set("cpus", String(m.cpus));
+					url.searchParams.set("mem", String(m.mem));
+				}
+				if (m.system === "linux") {
+					const target = readConfig(url.search);
+					if (target.distroWhy || target.distro.url !== m.image)
+						throw new Error("This snapshot's base image is unavailable.");
+					if (m.ram && target.cpus !== m.cpus)
+						throw new Error("This browser cannot resume the snapshot's CPU configuration.");
+				}
+				importShare(state);
+				history.replaceState(null, "", url);
+				await openSandbox();
+			}}
+		/>,
+	);
 } else if (removed) {
-	const done = () => root.render(<main id="try"><div id="try-bar" role="status">Branch {removed.name} deleted.</div></main>);
+	const done = () =>
+		root.render(
+			<main id="try">
+				<div id="try-bar" role="status">
+					Branch {removed.name} deleted.
+				</div>
+			</main>,
+		);
 	const clean = () => {
-		root.render(<main id="try"><div id="try-bar" role="status">Deleting {removed.name}…</div></main>);
-		void deleteBranch(removed, true).then(done, error => root.render(<main id="try"><div id="try-bar" role="alert">{String(error)} <button onClick={clean}>Retry deletion</button></div></main>));
+		root.render(
+			<main id="try">
+				<div id="try-bar" role="status">
+					Deleting {removed.name}…
+				</div>
+			</main>,
+		);
+		void deleteBranch(removed, true).then(done, (error) =>
+			root.render(
+				<main id="try">
+					<div id="try-bar" role="alert">
+						{String(error)} <button onClick={clean}>Retry deletion</button>
+					</div>
+				</main>,
+			),
+		);
 	};
-	if (removed.deletion === "done") done(); else clean();
+	if (removed.deletion === "done") done();
+	else clean();
 } else {
 	// A new sandbox receives its id after registration, so read the current URL.
-	window.addEventListener("storage", event => {
-		if (event.key?.startsWith("kw.try.lineage.") && deletedBranch(new URLSearchParams(location.search).get("id"))) location.reload();
+	window.addEventListener("storage", (event) => {
+		if (event.key?.startsWith("kw.try.lineage.") && deletedBranch(new URLSearchParams(location.search).get("id")))
+			location.reload();
 	});
 	if (location.hash === "#view" && link && LINK_RE.test(link) && typeof BroadcastChannel !== "undefined") {
-		root.render(<BranchView link={link} cfg={readConfig()} bsd={requestedBsd() ?? undefined} boot={openSandbox}/>);
+		root.render(<BranchView link={link} cfg={readConfig()} bsd={requestedBsd() ?? undefined} boot={openSandbox} />);
 	} else openSandbox();
 }

@@ -6,7 +6,9 @@
 import type { WTerm } from "@wterm/dom";
 
 /** An Apple device (Ctrl-C is never copy there; ⌘C is). */
-export const APPLE = /Mac|iPhone|iPad|iPod/.test(navigator.platform) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+export const APPLE =
+	/Mac|iPhone|iPad|iPod/.test(navigator.platform) ||
+	(/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 /** wterm's font: it takes the row height from --term-row-height, not from the font, so set both, at wterm's own ratio. */
 export function setTermFont(el: HTMLElement, px: number): void {
@@ -24,16 +26,21 @@ export const TERM_OPTIONS = { scrollbackLines: 5000, cursorBlink: true } as cons
  */
 export function ctrlCInterrupts(el: HTMLElement, term: WTerm): void {
 	if (!APPLE) return;
-	el.addEventListener("keydown", (e) => {
-		if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.isComposing || e.key.toLowerCase() !== "c") return;
-		term.clearSelection();
-		const sel = getSelection();
-		if (sel?.toString()) sel.removeAllRanges(); // any selection on the page stops wterm, not just its own
-	}, true);
+	el.addEventListener(
+		"keydown",
+		(e) => {
+			if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.isComposing || e.key.toLowerCase() !== "c") return;
+			term.clearSelection();
+			const sel = getSelection();
+			if (sel?.toString()) sel.removeAllRanges(); // any selection on the page stops wterm, not just its own
+		},
+		true,
+	);
 }
 
 /** The terminal's size in pixels (wterm's cell variables), for the guest's winsize. */
 export function termPixels(el: HTMLElement, term: WTerm): { x: number; y: number } {
-	const cell = parseFloat(el.style.getPropertyValue("--term-cell-width")) || 0, row = parseFloat(el.style.getPropertyValue("--term-row-height")) || 0;
+	const cell = parseFloat(el.style.getPropertyValue("--term-cell-width")) || 0,
+		row = parseFloat(el.style.getPropertyValue("--term-row-height")) || 0;
 	return { x: Math.min(0xffff, Math.round(term.cols * cell)), y: Math.min(0xffff, Math.round(term.rows * row)) };
 }

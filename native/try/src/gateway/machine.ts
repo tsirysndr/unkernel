@@ -67,16 +67,27 @@ export class Machine {
 
 	constructor(info: MachineInfo) {
 		this.info = info;
-		this.#ready = new Promise<KernelHandle>((r) => { this.#resolveReady = r; });
+		this.#ready = new Promise<KernelHandle>((r) => {
+			this.#resolveReady = r;
+		});
 	}
 
 	/** The registration's part of the info (a re-registration changes it). */
 	static infoFrom(r: Registration, machine: { cpus: number; memoryMiB: number; diskBytes: number }): MachineInfo {
-		return { instance: r.instance, owner: r.owner, name: r.name, node: r.slot.replace(/^tab-/, "").padEnd(32, "0").slice(0, 32), token: r.token, ...machine };
+		return {
+			instance: r.instance,
+			owner: r.owner,
+			name: r.name,
+			node: r.slot.replace(/^tab-/, "").padEnd(32, "0").slice(0, 32),
+			token: r.token,
+			...machine,
+		};
 	}
 
 	/** The kernel handle, once boot.ts has one; rejects never (the gateway's requests time out on their own). */
-	ready(): Promise<KernelHandle> { return this.#ready; }
+	ready(): Promise<KernelHandle> {
+		return this.#ready;
+	}
 
 	/** boot.ts: the kernel runs; `prepared` (the guest's setup, prompt.ts) settles before terminals are spawned. */
 	attach(vm: KernelHandle, prepared: Promise<unknown> = Promise.resolve()): void {
@@ -89,7 +100,10 @@ export class Machine {
 			this.exited = true;
 			this.note = `kernel stopped (${r.reason ?? `code ${r.code}`})`;
 		});
-		void prepared.then(() => this.#resolveReady(vm), () => this.#resolveReady(vm));
+		void prepared.then(
+			() => this.#resolveReady(vm),
+			() => this.#resolveReady(vm),
+		);
 	}
 
 	#log(bytes: Uint8Array): void {
@@ -118,11 +132,22 @@ export class Machine {
 			const stats = this.vm?.stats();
 			jit = stats?.jit ?? null;
 			cpus = stats?.cpus ?? cpus;
-		} catch { /* The guest may still be starting. */ }
+		} catch {
+			/* The guest may still be starting. */
+		}
 		return {
-			id: i.instance, parent_id: null, name: i.name, cpus, memory_mib: i.memoryMiB, network: this.network(),
-			state: this.exited ? "exited" : "running", jit,
-			can_share: false, can_branch: false, disk_bytes: i.diskBytes, remaining_seconds: REMAINING_S,
+			id: i.instance,
+			parent_id: null,
+			name: i.name,
+			cpus,
+			memory_mib: i.memoryMiB,
+			network: this.network(),
+			state: this.exited ? "exited" : "running",
+			jit,
+			can_share: false,
+			can_branch: false,
+			disk_bytes: i.diskBytes,
+			remaining_seconds: REMAINING_S,
 		};
 	}
 
@@ -130,9 +155,14 @@ export class Machine {
 	 * The log as sandbox.js serves it: from `offset` of run `run` (else the
 	 * whole buffer); with `follow` and nothing new, after a 500 ms wait.
 	 */
-	async logs(run: string | null, offsetParam: string | null, follow: boolean): Promise<{ bytes: Uint8Array; run: string; offset: number }> {
+	async logs(
+		run: string | null,
+		offsetParam: string | null,
+		follow: boolean,
+	): Promise<{ bytes: Uint8Array; run: string; offset: number }> {
 		let offset = Number(offsetParam);
-		if (run !== String(this.run) || !Number.isSafeInteger(offset) || offset > this.offset) offset = this.offset - this.output.length;
+		if (run !== String(this.run) || !Number.isSafeInteger(offset) || offset > this.offset)
+			offset = this.offset - this.output.length;
 		if (follow && offset === this.offset) await new Promise((r) => setTimeout(r, 500));
 		offset = Math.max(this.offset - this.output.length, offset);
 		return { bytes: this.output.slice(offset - (this.offset - this.output.length)), run: String(this.run), offset };

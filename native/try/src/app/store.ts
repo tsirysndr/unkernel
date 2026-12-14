@@ -28,7 +28,9 @@ export function createStore<T extends object>(init: T): Store<T> {
 		},
 		subscribe(listener) {
 			listeners.add(listener);
-			return () => { listeners.delete(listener); };
+			return () => {
+				listeners.delete(listener);
+			};
 		},
 	};
 }

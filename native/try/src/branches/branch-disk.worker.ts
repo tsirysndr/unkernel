@@ -13,8 +13,11 @@ self.onmessage = async ({ data: { name, disk, opfs } }) => {
 			if (!copy.seeded || !copy.persistent) throw new Error("Branch disk was not initialized");
 			state = copy.snapshotState();
 		} finally {
-			if (copy instanceof OpfsDisk) copy.close(); else await copy.store?.close?.();
+			if (copy instanceof OpfsDisk) copy.close();
+			else await copy.store?.close?.();
 		}
 		self.postMessage({ state });
-	} catch (error) { self.postMessage({ error: String(error) }); }
+	} catch (error) {
+		self.postMessage({ error: String(error) });
+	}
 };
