@@ -170,7 +170,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
         if (cfg.repository) {
             write(cfg.repositoryMode === "clone" ? "\r\n[host] Cloning public repository…\r\n" : "\r\n[host] Mounting public repository with ArtifactFS…\r\n");
             try {
-                cwd = await openPublicRepository(vm, cfg.repository, !cfg.id, cfg.repositoryMode);
+                cwd = await openPublicRepository(vm, cfg.repository, !cfg.id, cfg.repositoryMode, write);
             } catch (error) {
                 const message = String(error).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
                 write("\r\n[host] " + message + "\r\n");

@@ -27,3 +27,19 @@ test("pass canonical clone URLs as guest user arguments, preserving nested GitLa
         assert.equal(await openPublicRepository(vm, slug, false, "mount"), "/home/user/repos/project");
     }
 });
+
+test("stream Git progress before clone completes and preserve carriage returns", async () => {
+    let stream, finish;
+    const session = {
+        output: new ReadableStream({ start(controller) { stream = controller; } }),
+        ended: new Promise(resolve => { finish = resolve; }),
+        close: async () => {},
+    };
+    const { promise: firstWrite, resolve: observe } = Promise.withResolvers();
+    const setup = openPublicRepository({ spawn: async () => session }, "github.com/example/project", true, "clone", observe);
+    stream.enqueue(new TextEncoder().encode("Receiving objects: 42%\r"));
+    assert.equal(await firstWrite, "Receiving objects: 42%\r");
+    stream.close();
+    finish({ type: "exit", code: 0 });
+    assert.equal(await setup, "/home/user/repos/project");
+});
