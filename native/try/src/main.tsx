@@ -10,6 +10,7 @@ import "./app/style.css";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { checkSupport } from "../../../js/core/index.ts";
+import { enableTerminalSessions } from "./sandbox/terminal-sessions.ts";
 import { boot, host } from "./sandbox/boot.ts";
 import { deletedBranch } from "./branches/branch-history.ts";
 import { deleteBranch } from "./branches/delete-branch.ts";
@@ -60,6 +61,8 @@ async function openSandbox() {
             ),
         ),
     );
+
+    if (!unavailable) enableTerminalSessions(Boolean(bsdName));
 
     if (!bsdName && !unavailable)
         void (async () => {

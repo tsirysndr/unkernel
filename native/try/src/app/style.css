@@ -35,7 +35,7 @@ body {
 #try-terminal-pane {
     @apply relative min-h-0 min-w-0 flex-auto;
 }
-#try-term {
+#try-term, .sandbox-shell {
     @apply absolute inset-0;
 }
 
