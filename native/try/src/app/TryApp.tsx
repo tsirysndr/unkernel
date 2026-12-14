@@ -210,7 +210,9 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
             el.scrollTop = el.scrollHeight;
             if (!cfg.coarse) term.focus();
             currentPty = shell.sessionId;
+            el.dataset.shellPid = String(shell.pid);
             await pump(shell);
+            delete el.dataset.shellPid;
             currentPty = undefined;
             await shell.ended.catch(() => {});
             shell = null;

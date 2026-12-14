@@ -7,8 +7,15 @@ import type { KernelHandle, Pty } from "../../../../js/core/index.ts";
 import { try$, tryGuestReady } from "../gateway/session.ts";
 import { bindTerminal, setTermFont, TERM_OPTIONS, termPixels } from "./term.ts";
 
+const codingTools = new Map([
+    ["Claude", "claude"], ["Codex", "codex"], ["Antigravity", "agy"], ["Pi", "pi"],
+    ["Crush", "crush"], ["fx", "fx"], ["Kiro", "kiro-cli"], ["Amp", "amp"],
+    ["OpenCode", "opencode"], ["Devin", "devin"],
+]);
+
 /** The tab strip lives in the parent document. Each guest owns its PTYs and renderer. */
 export function enableTerminalSessions(bsd: boolean) {
+    if (!bsd) document.documentElement.dataset.codingTools = JSON.stringify([...codingTools.keys()]);
     let vm: KernelHandle | null = null;
     const update = () => {
         const next = try$.get().vm;
@@ -25,12 +32,16 @@ export function enableTerminalSessions(bsd: boolean) {
     try$.subscribe(update);
     update();
     document.addEventListener("sandbox-open-shell", event => {
-        const { element, signal } = (event as CustomEvent<{element: HTMLElement; signal: AbortSignal}>).detail;
-        if (vm) void openShell(element, signal, vm, bsd);
+        const { element, signal, tool, sourcePid } = (event as CustomEvent<{
+            element: HTMLElement; signal: AbortSignal; tool?: string; sourcePid?: string;
+        }>).detail;
+        const command = tool && !bsd ? codingTools.get(tool) : undefined;
+        if (tool && !command) return;
+        if (vm) void openShell(element, signal, vm, bsd, command, sourcePid);
     });
 }
 
-async function openShell(el: HTMLElement, signal: AbortSignal, vm: KernelHandle, bsd: boolean) {
+async function openShell(el: HTMLElement, signal: AbortSignal, vm: KernelHandle, bsd: boolean, command?: string, sourcePid?: string) {
     let session: Pty | undefined;
     let dispose: (() => void) | undefined;
     const close = () => {
@@ -57,12 +68,20 @@ async function openShell(el: HTMLElement, signal: AbortSignal, vm: KernelHandle,
         await tryGuestReady(vm);
         if (signal.aborted) return;
         const options = { cols: term.cols, rows: term.rows, timeout: 120000, signal };
-        session = bsd ? await spawnLoginPty(vm.vsock!, options) : await vm.spawn(undefined, [], options);
+        if (command) {
+            const launch = 'if [ -n "$2" ]; then cd "/proc/$2/cwd" 2>/dev/null || cd "$HOME"; else cd "$HOME"; fi; exec "$1"';
+            const pid = sourcePid && /^\d+$/.test(sourcePid) ? sourcePid : "";
+            session = await vm.spawn("/bin/sh", ["-c", launch, "coding-tool", command, pid], {
+                ...options, env: { _kw_neofetch: "1" },
+            });
+        } else session = bsd ? await spawnLoginPty(vm.vsock!, options) : await vm.spawn(undefined, [], options);
         if (signal.aborted) { await session.close(); return; }
+        el.dataset.shellPid = String(session.pid);
         const px = termPixels(el, term);
         session.resize(term.cols, term.rows, px.x, px.y);
         if (!el.closest("[inert]") && !window.frameElement?.closest("[inert]")) term.focus();
         await session.output.pipeTo(new WritableStream({ write: chunk => term.write(chunk) }), { signal });
+        delete el.dataset.shellPid;
         if (!signal.aborted) term.write("\r\n[host] Shell exited. Close this tab or open another terminal.\r\n");
     } catch (error) {
         if (!signal.aborted) {
