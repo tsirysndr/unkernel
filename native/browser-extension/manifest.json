@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Open in Unkernel Sandbox",
+  "version": "0.1.0",
+  "description": "Open a public GitHub, GitLab or Tangled repository in a Debian terminal with ArtifactFS.",
+  "content_scripts": [{
+    "matches": ["https://github.com/*", "https://gitlab.com/*", "https://tangled.org/*"],
+    "js": ["repository.js"],
+    "run_at": "document_idle"
+  }]
+}

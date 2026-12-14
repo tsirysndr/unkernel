@@ -1,0 +1,12 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (C) 2026 Tsiry Sandratraina -->
+# Open in Unkernel Sandbox
+
+On a public GitHub, GitLab.com or Tangled repository, click **Open in Unkernel**. A new tab boots Debian and opens a terminal in `~/repos/<repo>`. ArtifactFS serves the repository’s default branch and fetches file contents as you read them. The extension checks public visibility anonymously. Browser login credentials are never passed to the sandbox.
+
+## Install
+
+- **Chrome** — Extract [the Chrome ZIP](https://ssh.tsiry-sandratraina.com/try/unkernel-chrome.zip). In `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the extracted directory.
+- **Firefox** — Download [the Firefox ZIP](https://ssh.tsiry-sandratraina.com/try/unkernel-firefox.zip). In `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and select the ZIP. Temporary installation lasts until Firefox restarts.
+
+Reload any repository tabs that were open during installation. To build both archives locally, run `python3 native/browser-extension/package.py /tmp/unkernel-extensions` from the repository root.
