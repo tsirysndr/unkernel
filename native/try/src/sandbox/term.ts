@@ -33,6 +33,7 @@ export function bindTerminal(el: HTMLElement, term: WTerm, core: GhosttyCore): (
         const sel = getSelection();
         if (sel?.toString()) sel.removeAllRanges();
     }, { capture: true, signal: events.signal });
+    document.addEventListener("sandbox-font-loaded", () => term.fit(), { signal: events.signal });
     document.addEventListener("sandbox-theme-applied", () => term.setThemeColors(null), { signal: events.signal });
     return () => {
         events.abort();
