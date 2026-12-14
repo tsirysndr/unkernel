@@ -59,6 +59,7 @@ fi
 if (( $+commands[zoxide] )); then
     eval "$(zoxide init zsh)"
 fi
+. /usr/local/share/zsh-autosuggestions/zsh-autosuggestions.zsh
 PROMPT='%F{#7B6EF8}%n@sandbox%f:%~ ⇒ '
 ZSHRC
 # Validate the complete policy before replacing the installed file.

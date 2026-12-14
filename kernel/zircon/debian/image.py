@@ -92,6 +92,7 @@ if [[ $- == *i* && -t 0 && -t 1 ]]; then
     export LANG=${LANG:-C.UTF-8}
     eval "$(atuin init bash)"
     eval "$(zoxide init bash)"
+    . /etc/profile.d/kw-zz-suggestions.sh
 fi
 """
     records = dict(line.split() for line in path.read_text().splitlines())

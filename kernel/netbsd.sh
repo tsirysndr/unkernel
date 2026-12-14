@@ -285,6 +285,7 @@ CONF
 	echo "$PKGIN_URL" > "$stage/usr/pkg/etc/pkgin/repositories.conf"
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
 	"$root/guest/bsd/install-herder.sh" "$stage" netbsd
+	"$root/guest/tools/install-autosuggestions.sh" "$stage" zsh
 	"$root/guest/bsd/install-crush.sh" "$stage" netbsd arm64
 	"$root/guest/bsd/build-crush-netbsd.sh" "$stage/usr/local/bin/crush"
 	"$root/guest/bsd/install-pi.sh" "$stage" netbsd

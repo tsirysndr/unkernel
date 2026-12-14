@@ -22,6 +22,9 @@ libgcc_version=14.2.0-19
 
 case "$arch" in
     aarch64)
+        glow_arch=arm64
+        glow_sum=909b02376eafd60480e19b2549aded0ee7e5533c438aa0bdabafcb144bc16991
+        leaf_sum=f07a87be4c6ccbabd2864bc61c1d72aa249d832cf1b2a01bed980529b19ef125
         upstream=arm64
         agy_arch=arm
         opencode_arch=arm64
@@ -42,6 +45,9 @@ case "$arch" in
         libgcc_sum=1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851
         gcc_base_sum=34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594 ;;
     x86_64)
+        glow_arch=x86_64
+        glow_sum=cd7d25a9dda31e658b543b22628838f84fb4752d531ddbef882c3ef8133096d7
+        leaf_sum=4037cbe69a24820921ad56f2c43595c52563ec57ffce80e9b9cf53d2e2c40cf7
         upstream=x64
         agy_arch=x64
         opencode_arch=x64-baseline
@@ -115,7 +121,7 @@ put() {
     local cmd=$1
     test -s "$temp/tool"
     if [[ $platform == nixos && ( $cmd == opencode || $cmd == claude ) ]] ||
-       [[ $platform != glibc && $cmd == amp ]]; then
+       [[ $platform != glibc && ( $cmd == amp || $cmd == leaf ) ]]; then
         install -m 755 "$temp/tool" "$dest$private/$cmd"
         cat >"$temp/wrapper" <<SH
 #!/bin/sh
@@ -127,6 +133,20 @@ SH
     fi
     rm "$temp/tool"
 }
+
+glow=glow_3.1.0_Linux_$glow_arch
+get "$glow.tar.gz" "https://github.com/charmbracelet/glow/releases/download/v3.1.0/$glow.tar.gz" "$glow_sum"
+tar -xzOf "$archive" "$glow/glow" >"$temp/tool"
+put glow
+mkdir -p "$dest/usr/local/share/doc/glow"
+tar -xzOf "$archive" "$glow/LICENSE" >"$dest/usr/local/share/doc/glow/LICENSE"
+get "leaf-1.29.3-linux-$glow_arch" "https://github.com/RivoLink/leaf/releases/download/1.29.3/leaf-linux-$glow_arch" "$leaf_sum"
+cp "$archive" "$temp/tool"
+put leaf
+get leaf-1.29.3.LICENSE https://raw.githubusercontent.com/RivoLink/leaf/1.29.3/LICENSE \
+    98c9cd0ac4bcc0b30d8cbb7c09a311196dea27b158c65d6caadfb073c090af71
+mkdir -p "$dest/usr/local/share/doc/leaf"
+install -m 644 "$archive" "$dest/usr/local/share/doc/leaf/LICENSE"
 
 asset=amp-linux-$upstream.gz
 get "amp-$amp_version-$upstream.gz" "https://static.ampcode.com/cli/$amp_version/$asset" "$amp_sum"
