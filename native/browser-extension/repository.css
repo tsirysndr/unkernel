@@ -13,3 +13,9 @@
 .unkernel-repo-actions button { border: 0; border-left: 1px solid #374644; border-radius: 0; padding-inline: 10px; }
 .unkernel-repo-menu { bottom: 63px; min-width: 130px; }
 .unkernel-repo-actions :is(a,button):is(:hover,:focus-visible) { background: #20302f; color: #00ffd7; }
+
+.unkernel-repo-menu a { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.unkernel-repo-menu svg {
+    width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+    stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}

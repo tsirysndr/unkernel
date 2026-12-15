@@ -34,6 +34,21 @@
         return html.includes('<meta name="vcs:clone" content="' + root + '"');
     }
 
+    function menuIcon(mode) {
+        const ns = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(ns, "svg");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("focusable", "false");
+        const path = document.createElementNS(ns, "path");
+        // Git branch and hard drive, drawn on the same 24px grid.
+        path.setAttribute("d", mode === "clone"
+            ? "M6 8v8m0 0c0-6 12-2 12-8 M8.5 5.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z M8.5 18.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z M20.5 5.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z"
+            : "M3 14l3-9h12l3 9 M3 14h18v5H3z M16 16.5h2");
+        svg.append(path);
+        return svg;
+    }
+
     async function update() {
         const path = candidate();
         if (previous === path) {
@@ -72,7 +87,11 @@
             const menu = document.createElement("div");
             menu.popover = "auto";
             menu.className = "unkernel-repo-menu";
-            menu.append(action("Clone", "clone"), action("Mount", "mount"));
+            for (const [label, mode] of [["Clone a local copy", "clone"], ["Mount files on demand", "mount"]]) {
+                const item = action(label, mode);
+                item.prepend(menuIcon(mode));
+                menu.append(item);
+            }
             menu.addEventListener("click", () => menu.hidePopover());
             toggle.popoverTargetElement = menu;
             group.append(action("Open in Sandbox", "clone"), toggle, menu);
