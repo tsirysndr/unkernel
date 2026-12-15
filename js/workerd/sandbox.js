@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { RemoteDisk } from "./remote-disk.js";
 import { savedBsdBase } from "./bsd-base.js";
 import kernelModule from "kernel.wasm";
 import { herdrSocket } from "./herdr.js";
@@ -29,6 +30,19 @@ export class Sandbox {
 		this.run = Date.now();
 	}
 	async start() {
+		const attachments = [];
+		const close = () => Promise.all(attachments.map(async disk => {
+			await disk.tail;
+			await disk.close();
+		}));
+		try {
+			await this.boot(attachments, close);
+		} catch (error) {
+			await close();
+			throw error;
+		}
+	}
+	async boot(attachments, close) {
 		const spec = await this.ctx.storage.get("spec");
 		const image = savedBsdBase(this.env.CATALOG[spec.guest ?? "alpine"], this.ctx.storage.sql);
 		if (!image) throw new Error("guest root image is unavailable");
@@ -37,7 +51,17 @@ export class Sandbox {
 		const cpus = Number(this.env.CPUS);
 		let { cmdline, initrd, datadisk } = bundledBoot(kernelModule);
 		const disks = [];
+		const openRemote = async (uri, writable) => {
+			const disk = await RemoteDisk.open(this.env.DISK_NET, uri, writable);
+			attachments.push(disk);
+			return disk;
+		};
 		const openImage = async descriptor => {
+			if (descriptor.uri) {
+				const disk = await openRemote(descriptor.uri, false);
+				disk.identity = descriptor.digest;
+				return disk;
+			}
 			const base = await HttpBase.open("http://images/" + descriptor.path, {
 				fetch: (url, options) => this.env.IMAGES.fetch(url, { headers: options.headers }),
 				strict: true, prefetch: false
@@ -82,6 +106,9 @@ export class Sandbox {
 			this.diskBytes = disk.size;
 			this.rootDisk = disk;
 			if (image.kexts) disks.push(new BaseDisk(await openImage(image.kexts)));
+			const writable = this.env.WRITABLE_DISKS?.[spec.instance];
+			this.extraDisk = writable ? (await openRemote(writable, true)).asWritableDevice() : undefined;
+			if (this.extraDisk) disks.push(this.extraDisk);
 		}
 		if (await this.ctx.storage.get("diskBytes") !== this.diskBytes)
 			await this.ctx.storage.put("diskBytes", this.diskBytes);
@@ -117,6 +144,7 @@ export class Sandbox {
 				this.host.shutdown();
 				for (const socket of this.serial) socket.close(1001, "guest exited");
 				this.serial.clear();
+				return close();
 			});
 		this.ctx.waitUntil(this.finished);
 		if (this.system === "linux" && !restore) {
@@ -174,7 +202,7 @@ export class Sandbox {
 		if (url.pathname === "/cold-import") return importDisk(this, await request.json());
 		if (url.pathname.startsWith("/import/")) return importCheckpoint(storage, url.pathname, request);
 		if (url.pathname.startsWith("/fork/")) {
-			if (!this.kernel || this.error || !this.kernel.exports?.kw_resume || this.system === "zircon")
+			if (this.extraDisk || !this.kernel || this.error || !this.kernel.exports?.kw_resume || this.system === "zircon")
 				return new Response("running guest does not support a live checkpoint", { status: 409 });
 			const child = this.env.SANDBOX.get(this.env.SANDBOX.idFromName(url.pathname.slice(6)));
 			try {
@@ -196,7 +224,7 @@ export class Sandbox {
 				if (this.finished) await this.finished;
 				const source = await storage.get("spec");
 				const capture = operation === "capture-disk";
-				if (!source || (capture ? source.checkpoint : !source.checkpoint) ||
+				if (!source || this.env.WRITABLE_DISKS?.[source.instance] || (capture ? source.checkpoint : !source.checkpoint) ||
 					this.env.CATALOG[source.guest]?.system === "zircon")
 					return new Response("disk checkpoint unavailable", { status: 409 });
 				const identity = await request.json();
@@ -236,13 +264,14 @@ export class Sandbox {
 		}
 		if (url.pathname === "/status") {
 			const lease = await this.ctx.storage.get("lease");
+			const external = this.env.WRITABLE_DISKS?.[(await storage.get("spec"))?.instance];
 			const remaining = lease && lease.day === Math.floor(Date.now() / 86400000)
 				? Math.max(0, Math.ceil((lease.deadline - Date.now()) / 1000)) : (lease?.seconds ?? (await storage.get("spec"))?.seconds);
 			const net = this.tunnel?.status();
 			return Response.json({ network: net?.addresses?.length ? { hostname: net.name, ip: net.addresses[0].split("/")[0] } : null,
 				state: this.kernel && !this.error ? "running" : "exited",
 				jit: this.kernel?.jitStatsPerCpu(),
-				can_share: (!this.kernel || !!this.error) && storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='disk_meta'").toArray().length > 0, can_branch: this.system !== "zircon" && !!this.kernel?.exports?.kw_resume && !this.error, disk_bytes: this.diskBytes ?? await storage.get("diskBytes"), remaining_seconds: remaining });
+				can_share: !external && (!this.kernel || !!this.error) && storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='disk_meta'").toArray().length > 0, can_branch: !external && this.system !== "zircon" && !!this.kernel?.exports?.kw_resume && !this.error, disk_bytes: this.diskBytes ?? await storage.get("diskBytes"), remaining_seconds: remaining });
 		}
 		if (!this.kernel || this.error) return new Response(this.error || "kernel stopped", { status: 503 });
 		if (/\/(exec|files)$/.test(url.pathname)) return sdkOperation(this, request, url);

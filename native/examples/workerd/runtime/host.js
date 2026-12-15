@@ -11,6 +11,30 @@ function exec(file, args, options) {
 	return new Promise((resolve, reject) => execFile(file, args, options, (error, stdout) => error ? reject(error) : resolve(stdout)));
 }
 async function indexImages(directory, destination, system) {
+	const config = process.env.UNKERNEL_WORKERD_REMOTE_DISKS
+		? await Bun.file(process.env.UNKERNEL_WORKERD_REMOTE_DISKS).json() : {};
+	const { images = {}, writable = {} } = config;
+	const used = new Set();
+	function endpoint(uri) {
+		if (typeof uri !== "string" || !/^ukdisk:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:]+\]):[0-9]+$/i.test(uri))
+			throw Error("expected ukdisk://HOST:PORT");
+		const url = new URL(uri);
+		if (!Number(url.port) || Number(url.port) > 65535) throw Error("invalid remote disk port");
+		return "ukdisk://" + url.hostname.toLowerCase() + ":" + Number(url.port);
+	}
+	for (const descriptor of Object.values(images)) {
+		if (system === "zircon" || !/^[a-f0-9]{64}$/.test(descriptor.digest))
+			throw Error("remote block image requires a SHA-256 digest and a disk-based guest");
+		descriptor.uri = endpoint(descriptor.uri);
+		used.add(descriptor.uri);
+	}
+	for (const [instance, uri] of Object.entries(writable)) {
+		const address = endpoint(uri);
+		if (system === "zircon" || !/^[a-f0-9]{64}$/.test(instance) || used.has(address))
+			throw Error("writable export requires a unique endpoint and sandbox instance ID");
+		writable[instance] = address;
+		used.add(address);
+	}
 	async function image(path) {
 		const hash = createHash("sha256");
 		for await (const part of createReadStream(join(directory, path))) hash.update(part);
@@ -19,6 +43,10 @@ async function indexImages(directory, destination, system) {
 	const catalog = {};
 	if (system === "linux") {
 		for (const guest of "alpine debian nixos ubuntu fedora alma rocky arch gentoo opensuse slackware codex claude opencode kiro hermes openclaw".split(" ")) {
+			if (Object.hasOwn(images, guest)) {
+				catalog[guest] = { system, digest: images[guest].digest, uri: images[guest].uri };
+				continue;
+			}
 			for (const path of [guest + ".erofs", "profiles/" + guest + ".erofs"]) {
 				if (await Bun.file(join(directory, path)).exists()) {
 					catalog[guest] = {...await image(path), system};
@@ -28,13 +56,17 @@ async function indexImages(directory, destination, system) {
 		}
 	} else {
 		const root = {xnu: "root-apfs.img", zircon: "debian.zbi"}[system] ?? system + ".img";
-		catalog[system] = {...await image(root), system};
+		catalog[system] = Object.hasOwn(images, system)
+			? {system, uri: images[system].uri, digest: images[system].digest}
+			: {...await image(root), system};
 		if (system === "xnu") {
 			const uuid = (await Bun.file(join(directory, root + ".uuid")).text()).trim().toUpperCase();
 			if (!/^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(uuid)) throw Error("invalid XNU UUID");
 			Object.assign(catalog.xnu, {uuid, kexts: await image("kexts.kwkc")});
 		}
 	}
+	if (Object.keys(images).some(name => !Object.hasOwn(catalog, name))) throw Error("unknown remote image profile");
+	await writeFile(join(dirname(destination), "writable-disks.json"), JSON.stringify(writable));
 	if (!Object.keys(catalog).length) throw Error("No installed guest images in " + directory);
 	await writeFile(destination, JSON.stringify(catalog));
 }

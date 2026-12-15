@@ -129,13 +129,22 @@ async function loginShell(box, signal) {
 export async function syncGuest(box) {
 	// The Starnix boot image has no persistent writable disk.
 	if (box.system === "zircon") return true;
-	if (box.system === "linux") return box.kernel.requestSync();
+	if (box.system === "linux") {
+		const sync = box.kernel.requestSync();
+		// Older kernels only issue the sync IRQ's flush for mounted filesystems.
+		// An attached raw disk also needs to acknowledge the host's barrier.
+		if (box.extraDisk) await box.extraDisk.flush();
+		if (!await sync) return false;
+		if (box.extraDisk) await box.extraDisk.flush();
+		return true;
+	}
 	// The BSD kernels do not service the Linux host-sync IRQ.
 	const login = await loginShell(box, AbortSignal.timeout(30000));
 	try {
 		await login.pty.write("sync && echo UKSYNC_''DONE\r");
 		await login.waitFor(/(?:^|\n)UKSYNC_DONE\n/);
 		await box.rootDisk.flush();
+		if (box.extraDisk) await box.extraDisk.flush();
 		return true;
 	} finally {
 		login.close();
