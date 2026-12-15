@@ -14,3 +14,5 @@ tmp/
 /purescript/.spago/
 /purescript/output/
 /target/
+
+.DS_Store
