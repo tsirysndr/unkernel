@@ -67,7 +67,7 @@ function mountTabs() {
     help.setAttribute("aria-label", help.title);
     help.setAttribute("aria-haspopup", "dialog");
     help.setAttribute("aria-controls", "sandbox-shortcuts");
-    help.innerHTML = '<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M8 8h8v8H8z M8 8H5a3 3 0 1 1 3-3z M16 8V5a3 3 0 1 1 3 3z M16 16h3a3 3 0 1 1-3 3z M8 16v3a3 3 0 1 1-3-3z"/></svg>';
+    help.innerHTML = '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M8 8h8v8H8z M8 8H5a3 3 0 1 1 3-3z M16 8V5a3 3 0 1 1 3 3z M16 16h3a3 3 0 1 1-3 3z M8 16v3a3 3 0 1 1-3-3z"/></svg>';
     const dialog = document.createElement("dialog");
     dialog.id = "sandbox-shortcuts";
     dialog.setAttribute("aria-labelledby", "sandbox-shortcuts-title");
