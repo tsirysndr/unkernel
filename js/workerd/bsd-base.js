@@ -6,7 +6,7 @@ export function bsdBase(image, digest) {
 	if (!image || !["freebsd", "netbsd", "openbsd"].includes(image.system) || !digest || image.digest === digest)
 		return image;
 	if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("invalid saved BSD base digest");
-	return { ...image, path: image.system + "-" + digest + ".img", digest };
+	return { ...image, uri: undefined, path: image.system + "-" + digest + ".img", digest };
 }
 
 export function savedBsdBase(image, sql) {

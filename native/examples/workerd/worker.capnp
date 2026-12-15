@@ -19,6 +19,8 @@ const config :Workerd.Config = (
         (name = "CONTROL", service = "control"),
         (name = "IMPORTS", service = "imports"),
         (name = "IMAGES", service = "images"),
+        (name = "DISK_NET", service = "disk-net"),
+        (name = "WRITABLE_DISKS", json = embed "writable-disks.json"),
         (name = "CATALOG", json = embed "images.json"),
         (name = "MONITOR", text = embed "monitor.sh"),
         (name = "HERDER_SETUP", text = embed "herder-setup.sh"),
@@ -36,6 +38,7 @@ const config :Workerd.Config = (
     (name = "capacity", external = (address = "unix:capacity.sock", http = ())),
     (name = "enroll", external = (address = "unix:enroll.sock", http = ())),
     (name = "control", network = (allow = ["private","public"], tlsOptions = (trustBrowserCas = true))),
+    (name = "disk-net", network = (allow = ["local","private","public"])),
     (name = "imports", disk = (path = "imports")),
     (name = "images", disk = (path = "images")),
     (name = "do-storage", disk = (path = "state", writable = true))

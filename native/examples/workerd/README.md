@@ -48,6 +48,42 @@ ssh -p 2222 alpine@127.0.0.1
 
 For a separate coordinator, bind the worker on a private encrypted network with `serve.sh --socket-addr=api=PRIVATE_IP:7781`. Set `UNKERNEL_WORKER_TOKEN` on the coordinator to this worker's API token. Use the coordinator's existing gateway config and run `unkernel-gateway join --config PATH http://PRIVATE_IP:7781`. Every gateway that handles the profile needs a route to this address. The worker accepts installed profiles that match its configured CPU count and memory size. Set the gateway profile to `network = true` to enable the guest network.
 
+## Remote block disks
+
+A self-hosted worker can boot from an immutable image served by the Rust remote disk provider. It can also attach a writable export to an existing sandbox instance. Both use lazy byte-range I/O over a persistent TCP connection.
+
+For example, start a provider for Alpine and another for an existing raw data disk in separate terminals.
+
+```sh
+cargo build --release -p unkernel-remote-disk
+target/release/unkernel-remote-disk vendor/build/distro/alpine.erofs --listen 127.0.0.1:10809
+target/release/unkernel-remote-disk /path/to/volume.raw --write --listen 127.0.0.1:10810
+```
+
+Set `UNKERNEL_WORKERD_REMOTE_DISKS` to a JSON file before running `serve.sh`. Either section can be omitted. Replace the placeholders with the SHA-256 of the exported image and the 64-character instance ID returned by the worker API.
+
+```json
+{
+  "images": {
+    "alpine": {
+      "uri": "ukdisk://127.0.0.1:10809",
+      "digest": "<sha256-of-alpine.erofs>"
+    }
+  },
+  "writable": {
+    "<sandbox-instance-id>": "ukdisk://127.0.0.1:10810"
+  }
+}
+```
+
+For remote-only Linux images, point `UNKERNEL_WORKERD_IMAGES` at an existing empty directory. Local profiles can coexist with remote ones. Keep the contents of each base export immutable for the lifetime of its digest. BSD sandboxes pinned to a retired base still use the retained local image. XNU additionally reads its local UUID and kexts. Zircon uses a ZBI and has no block disk attachment.
+
+On Linux the remote data disk appears as `/dev/wdc`, after the distro and SQLite-backed system disks. Guest writes and flushes go to the assigned provider. Stop the sandbox before changing its disk assignment and restart the worker to reload the file. Manage the volume's backups and lifetime at the provider. Branching and disk sharing are disabled for instances with an assigned writable export because SQLite checkpoints exclude this external volume.
+
+Use loopback or a private encrypted route for raw TCP. The provider also offers an authenticated WebTransport bridge that exposes a local TCP endpoint. See the [remote disk architecture](../../crates/remote-disk/ARCHITECTURE.md).
+
+With the provider binary, local Alpine test image, Bun and workerd available, run `python3 test/workerd/remote-disk.py` from the repository root to exercise a guest write, flush, clean stop and cold readback.
+
 ## S3-backed failover for a compatible group of workers
 
 The experimental workerd cluster can recover a sandbox's committed SQLite state on a second host. Set `WORKERD_CLUSTER_UPLOAD_KIB_PER_SEC` to the minimum sustained snapshot upload rate in KiB/s on workers with limited upstream bandwidth. The default is 1024. Each member needs the same kernel, image contents, profile settings, API token and worker JavaScript bundle. Build the bundle once and distribute it to the members. Keep each member's state directory on its own persistent local disk.

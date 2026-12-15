@@ -3,11 +3,13 @@
 
 # Native remote disk
 
-A guest sees an ordinary Unkernel block device. Its native runner sends byte-range requests to a fixed-size export. Only requested bytes cross the network. One provider process serves one image or one implementation of the Rust `Backend` trait.
+A guest sees an ordinary Unkernel block device. Its host sends byte-range requests to a fixed-size export. Only requested bytes cross the network. One provider process serves one image or one implementation of the Rust `Backend` trait.
 
 ```mermaid
 flowchart LR
     Guest["Guest filesystem / kwblk"] --> Disk["Native Disk"]
+    Guest --> Workerd["workerd block adapter"]
+    Workerd --> TCP
     Disk -->|ukdisk://host:port| TCP["Persistent TCP"]
     Disk -->|ukdisk://127.0.0.1:port| Bridge["Local bridge"]
     Bridge -->|Authenticated HTTP/3, one reliable stream| WT["WebTransport / Quinn"]
@@ -17,6 +19,8 @@ flowchart LR
     Backend --> File["FileBackend: positional I/O, sync_data"]
     Backend --> Custom["Application backend"]
 ```
+
+For self-hosted workerd, see [remote block disks](../../examples/workerd/README.md#remote-block-disks).
 
 ## Attach a disk
 

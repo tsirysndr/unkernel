@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import { RemoteDisk } from "./remote-disk.js";
 import { bsdBase } from "./bsd-base.js";
 import kernelModule from "kernel.wasm";
 import { readKwsparse } from "../core/kwsparse.ts";
@@ -96,6 +97,10 @@ export async function importDisk(box, machine) {
 			if (image.system === "linux") {
 				const data = bundledBoot(kernelModule).datadisk;
 				box.coldBase = { digest: await sha256(data), size: (await readKwsparse(data)).size };
+			} else if (image.uri) {
+				const disk = await RemoteDisk.open(box.env.DISK_NET, image.uri);
+				try { box.coldBase = { digest: image.digest, size: disk.size }; }
+				finally { await disk.close(); }
 			} else {
 				const head = await box.env.IMAGES.fetch("http://images/" + image.path, { method: "HEAD" });
 				if (!head.ok) return bad("base image unavailable");
