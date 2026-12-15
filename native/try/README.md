@@ -37,7 +37,7 @@ from (`src/sandbox/term.ts`, `src/app/store.ts`, parts of `src/sandbox/boot.ts`)
 
 ## Terminal keyboard shortcuts
 
-Press **Ctrl+Shift+Space** (**⌘K** on Mac) in a terminal, release the keys, then press an action below. For example, follow the combination with **T** for a new terminal in the current sandbox. On Mac, the prefix waits silently for 2.5 seconds. Press **H** after **⌘K** for help, or **Esc** to cancel the sequence. You can also open the keyboard icon or use the action keys directly on a focused tab-bar button.
+Press **Ctrl+Shift+Space** (**⌘K** on Mac) in a terminal, release the keys, then press an action below. For example, follow the combination with **T** for a new terminal in the current sandbox. On Mac, the prefix waits silently for 2.5 seconds. Press **H** after **⌘K** for help, or **Esc** to cancel the sequence. You can also click the **⌘** button to open shortcut help or use the action keys directly on a focused tab-bar button.
 
 | Key | Action |
 | --- | --- |
