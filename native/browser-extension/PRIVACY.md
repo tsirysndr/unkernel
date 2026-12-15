@@ -8,4 +8,4 @@ When you choose **Open in Sandbox**, **Clone a local copy**, or **Mount files on
 
 The extension has no analytics, advertising, or extension-managed history. It does not send Git credentials to Unkernel. Removing the extension stops its automatic repository checks.
 
-For questions about the extension, contact the maintainer through the [Unkernel project](https://github.com/tsirysndr/unkernel).
+For questions about the extension, contact the maintainer at [tsiry.sndr@rocksky.app](mailto:tsiry.sndr@rocksky.app).
