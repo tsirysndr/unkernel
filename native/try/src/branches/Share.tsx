@@ -200,6 +200,7 @@ export function ShareButton({
     return (
         <>
             <button
+                id="try-share"
                 disabled={!ready}
                 onClick={() => {
                     setLinks([]);

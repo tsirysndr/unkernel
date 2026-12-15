@@ -451,7 +451,7 @@ export function TryBar({
                                     `Copy the Herdr host ${target} (Herdr: Add host over SSH)`,
                                 )
                             )}
-                            <button type="button" aria-haspopup="dialog" onClick={() => setForwardOpen(true)}>
+                            <button id="try-forward" type="button" aria-haspopup="dialog" onClick={() => setForwardOpen(true)}>
                                 Forward port
                             </button>
                             {forwardOpen && (
@@ -459,6 +459,7 @@ export function TryBar({
                             )}
                             <button
                                 type="button"
+                                id="try-new-branch"
                                 className="branch-action"
                                 disabled={cpus == null || !branchImage || branchBusy}
                                 aria-busy={branchBusy}
@@ -474,6 +475,7 @@ export function TryBar({
                             </button>
                             <button
                                 type="button"
+                                id="try-branches"
                                 className="branch-action"
                                 aria-haspopup="dialog"
                                 onClick={() => setGraphOpen(true)}
@@ -484,7 +486,8 @@ export function TryBar({
                                 type="button"
                                 className="branch-action"
                                 aria-label="Monitor sandbox"
-                                title="Monitor sandbox"
+                                title="Monitor sandbox (M in tab bar)"
+                                data-monitor-shortcut=""
                                 aria-haspopup="dialog"
                                 disabled={cpus == null}
                                 onClick={() => setMonitorOpen(true)}
