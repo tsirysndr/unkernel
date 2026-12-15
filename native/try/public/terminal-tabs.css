@@ -65,3 +65,25 @@
 .sandbox-tabs .sandbox-tools-trigger[hidden] { display:none; }
 .sandbox-tools-trigger:not([hidden]) ~ .sandbox-theme-trigger { margin-left:0; }
 #sandbox-tools { right:8px; }
+
+#sandbox-shortcuts {
+    width: min(47rem, calc(100vw - 24px)); max-height: 85dvh; overflow: auto; box-sizing: border-box;
+    margin: auto; padding: 0; color: var(--chrome-fg,#e0e4e6); background: var(--chrome-strip,#17191c);
+    border: 1px solid var(--chrome-hover,#3b4046); box-shadow: 0 12px 40px #0006;
+}
+#sandbox-shortcuts::backdrop { background: #0009; }
+#sandbox-shortcuts header, #sandbox-shortcuts .shortcut-columns { padding: 12px 18px; }
+#sandbox-shortcuts .shortcut-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; }
+#sandbox-shortcuts h3 { margin: 4px 0 12px; font-size: 13px; }
+@media (max-width: 600px) { #sandbox-shortcuts .shortcut-columns { grid-template-columns: 1fr; } }
+#sandbox-shortcuts header { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--chrome-hover,#33373b); }
+#sandbox-shortcuts h2 { margin: 0; font: 600 16px/1.4 system-ui,sans-serif; }
+#sandbox-shortcuts header button { font-size: 20px; width: 32px; height: 32px; }
+#sandbox-shortcuts dl { margin: 0; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; }
+#sandbox-shortcuts dd { display: flex; justify-content: end; gap: 4px; margin: 0; }
+#sandbox-shortcuts p { margin: 12px 18px 0; color: var(--chrome-muted,#abb2b8); }
+#sandbox-shortcuts kbd { display: inline-flex; font: 600 13px ui-monospace,monospace; }
+#sandbox-shortcuts .key-edge { fill: var(--chrome-hover,#3d4249); fill-opacity: 0.5; }
+#sandbox-shortcuts .key-face { fill: var(--chrome-bg,#22262b); stroke: var(--chrome-muted,#79818a); stroke-opacity: 0.5; }
+
+#sandbox-shortcuts .shortcut-prefix { display: inline-flex; gap: 8px; margin-inline-end: 4px; vertical-align: middle; }

@@ -35,6 +35,26 @@ A separate React + Vite + TypeScript project: the SDK is imported from
 helpers it shares with the desktop page are copied with a note saying where
 from (`src/sandbox/term.ts`, `src/app/store.ts`, parts of `src/sandbox/boot.ts`).
 
+## Terminal keyboard shortcuts
+
+Press **Ctrl+Shift+Space** (**⌘K** on Mac) in a terminal, release the keys, then press an action below. For example, follow the combination with **T** for a new terminal in the current sandbox. On Mac, the prefix waits silently for 2.5 seconds. Press **H** after **⌘K** for help, or **Esc** to cancel the sequence. You can also open the keyboard icon or use the action keys directly on a focused tab-bar button.
+
+| Key | Action |
+| --- | --- |
+| H | Show keyboard shortcuts |
+| T | Open another terminal in the current sandbox |
+| ← / → | Switch to the previous or next terminal tab |
+| O | Choose an operating system for a new sandbox |
+| A | Choose an AI coding tool on a supported Linux guest |
+| S | Open terminal settings |
+| M | Open the active sandbox’s monitor |
+| B / G | Create a branch / open the branch graph |
+| L / C | Open sharing / open the image cache |
+| Y / R / D | Copy the SSH command / Rex address / Herdr host |
+| F | Open port forwarding |
+
+Shell and monitor shortcuts become available with their corresponding buttons. In a focused tab strip, Left, Right, Home, and End also navigate the tabs.
+
 ## Layout
 
 See the [architecture diagram](ARCHITECTURE.md) for the boot sequence, remote terminal path and storage lifetimes.

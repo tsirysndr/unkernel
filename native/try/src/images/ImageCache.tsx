@@ -120,6 +120,7 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
         <>
             <button
                 type="button"
+                id="try-cache"
                 className="image-cache-trigger"
                 onClick={() => {
                     dialog.current?.showModal();

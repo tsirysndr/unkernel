@@ -56,6 +56,155 @@ function mountTabs() {
     strip.addEventListener("dismiss-os-picker", dismiss);
     addThemePicker(strip);
 
+    const settings = strip.querySelector(".sandbox-theme-trigger");
+    const platform = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent;
+    const mac = /Mac|iPhone|iPad|iPod|iOS/i.test(platform);
+    const prefix = mac ? "⌘K" : "Ctrl+Shift+Space";
+    const help = document.createElement("button");
+    help.type = "button";
+    help.className = "sandbox-picker sandbox-shortcuts-trigger";
+    help.title = "Keyboard shortcuts";
+    help.setAttribute("aria-label", help.title);
+    help.setAttribute("aria-haspopup", "dialog");
+    help.setAttribute("aria-controls", "sandbox-shortcuts");
+    help.innerHTML = '<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8"/></svg>';
+    const dialog = document.createElement("dialog");
+    dialog.id = "sandbox-shortcuts";
+    dialog.setAttribute("aria-labelledby", "sandbox-shortcuts-title");
+    dialog.innerHTML = `<header><h2 id="sandbox-shortcuts-title">Keyboard shortcuts</h2>
+        <button type="button" autofocus aria-label="Close keyboard shortcuts">×</button></header><p><span class="shortcut-prefix" aria-label="${mac ? "Command K" : "Control Shift Space"}"></span> then press an action key.</p>
+        <div class="shortcut-columns"><section><h3>Terminal</h3><dl></dl></section>
+        <section><h3>Sandbox and connections</h3><dl></dl></section></div>`;
+    strip.append(help, dialog);
+    const [terminalRows, sandboxRows] = dialog.querySelectorAll("dl");
+    function keycap(key) {
+        const cap = document.createElement("kbd");
+        const paths = {
+            Space: "M9 12v4h16v-4",
+            Command: "M13 10h8v8h-8z M13 10h-3a3 3 0 1 1 3-3z M21 10V7a3 3 0 1 1 3 3z M21 18h3a3 3 0 1 1-3 3z M13 18v3a3 3 0 1 1-3-3z",
+            ArrowLeft: "M23 14H12m5-5-5 5 5 5",
+            ArrowRight: "M11 14h11m-5-5 5 5-5 5",
+        };
+        const legend = ({ Escape: mac ? "esc" : "Esc", Control: "Ctrl" })[key] || key;
+        cap.setAttribute("aria-label", key);
+        // A square face with a little extra clearance around the Command loops.
+        const scale = key === "Command" ? 0.70 : 0.90;
+        cap.innerHTML = `<svg aria-hidden="true" viewBox="0 0 36 36" width="36" height="36">
+            <rect class="key-edge" x="1" y="2" width="34" height="33" rx="2"/>
+            <rect class="key-face" x="1" y="1" width="34" height="32" rx="2"/>
+            ${paths[key] ? `<path transform="translate(18 17) scale(${scale}) translate(-17 -14)" d="${paths[key]}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`
+                : `<text x="18" y="17" dominant-baseline="central" text-anchor="middle" font-size="${legend.length > 3 ? 10 : 13}" fill="currentColor">${legend}</text>`}
+        </svg>`;
+        cap.title = key;
+        return cap;
+    }
+    dialog.querySelector(".shortcut-prefix").append(...(mac ? ["Command", "K"] : ["Control", "Shift", "Space"]).map(keycap));
+    function row(label, key, rows = terminalRows) {
+        const name = document.createElement("dt");
+        name.textContent = label;
+        const binding = document.createElement("dd");
+        binding.append(keycap(key));
+        rows.append(name, binding);
+    }
+    help.onclick = () => {
+        dismiss();
+        if (settings.getAttribute("aria-expanded") === "true") settings.click();
+        dialog.showModal();
+    };
+    dialog.querySelector("button").onclick = () => dialog.close();
+    const commands = new Map();
+    function bind(key, label, resolve, rows = terminalRows) {
+        commands.set(key, resolve);
+        row(label, key, rows);
+    }
+    function bindButton(key, label, control) {
+        bind(key, label, () => control);
+        control.setAttribute("aria-keyshortcuts", key);
+        control.title += " (" + prefix + ", then " + key + ")";
+    }
+    bindButton("T", "New terminal tab in this sandbox", add);
+    for (const [key, label, step] of [
+        ["ArrowLeft", "Previous terminal tab", -1], ["ArrowRight", "Next terminal tab", 1],
+    ]) {
+        bind(key, label, () => tabs.length > 1
+            ? tabs[(tabs.indexOf(active) + step + tabs.length) % tabs.length].button : null);
+    }
+    bindButton("O", "Choose an operating system", picker);
+    bindButton("A", "Choose an AI coding tool (Linux)", toolsButton);
+    bindButton("S", "Terminal settings", settings);
+    bind("M", "Monitor sandbox", () => guestDocument(active.pane)?.querySelector("[data-monitor-shortcut]"));
+    bindButton("H", "Show keyboard shortcuts", help);
+    row("Close this dialog", "Escape");
+    for (const [key, label, id] of [
+        ["B", "New branch", "try-new-branch"],
+        ["G", "Branch graph", "try-branches"],
+        ["L", "Share sandbox", "try-share"],
+        ["C", "Image cache", "try-cache"],
+        ["Y", "Copy SSH command", "try-copy"],
+        ["R", "Copy Rex address", "try-copy-rex"],
+        ["D", "Copy Herdr host", "try-copy-herdr"],
+        ["F", "Forward port", "try-forward"],
+    ]) {
+        bind(key, label, () => guestDocument(active.pane)?.getElementById(id), sandboxRows);
+    }
+    help.setAttribute("aria-keyshortcuts", mac ? "H" : "Control+Shift+Space H");
+    help.title = "Keyboard shortcuts (" + prefix + (mac ? ", then H)" : ")");
+    let pending;
+    function cancelPrefix() {
+        clearTimeout(pending);
+        pending = undefined;
+    }
+    function handleShortcut(event) {
+        const matches = mac
+            ? event.key.toLowerCase() === "k" && event.metaKey && !event.ctrlKey && !event.shiftKey
+            : event.code === "Space" && event.ctrlKey && event.shiftKey && !event.metaKey;
+        if (!matches && pending === undefined) return;
+        if (event.altKey || event.isComposing || event.defaultPrevented || event.getModifierState("AltGraph")) {
+            cancelPrefix();
+            return;
+        }
+        const doc = guestDocument(active.pane);
+        if ((event.currentTarget !== document && event.currentTarget !== doc) ||
+            document.querySelector("dialog[open]") || doc?.querySelector("dialog[open]") ||
+            (event.target.closest?.("input,textarea,select,[contenteditable=true]") &&
+             !event.target.closest("#try-term,.sandbox-shell"))) {
+            cancelPrefix();
+            return;
+        }
+        if (matches) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (event.repeat) return;
+            cancelPrefix();
+            if (mac) pending = setTimeout(cancelPrefix, 2500);
+            else help.click();
+            return;
+        }
+        cancelPrefix();
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+        const key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+        const control = commands.get(key)?.();
+        if (!control && key !== "Escape") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat && control && !control.hidden && !control.disabled) control.click();
+    }
+    document.addEventListener("keydown", handleShortcut, true);
+    window.addEventListener("blur", cancelPrefix);
+
+    strip.addEventListener("keydown", event => {
+        if (event.altKey || event.shiftKey || event.ctrlKey || event.metaKey ||
+            event.isComposing || event.defaultPrevented || event.getModifierState("AltGraph")) return;
+        if (!dialog.open && (!event.target.closest("button") || event.target.closest("[role=dialog]"))) return;
+        const key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+        const control = commands.get(key)?.();
+        if (!control || control.disabled || control.hidden || (control === help && dialog.open)) return;
+        event.preventDefault();
+        if (event.repeat) return;
+        if (dialog.open) dialog.close();
+        control.click();
+    });
+
     const guestDocument = pane => pane === root ? document : pane.contentDocument;
     function updateAdd() {
         const state = guestDocument(active.pane)?.documentElement.dataset;
@@ -66,6 +215,7 @@ function mountTabs() {
     window.addEventListener("sandbox-shell-availability", () => { if (active) updateAdd(); });
 
     function select(tab, focus) {
+        cancelPrefix();
         active = tab;
         for (const item of tabs) {
             const selected = item === tab;
@@ -102,6 +252,10 @@ function mountTabs() {
             pane.className = "sandbox-guest-frame";
             pane.title = label + " terminal";
             pane.allow = "cross-origin-isolated; clipboard-write; fullscreen";
+            pane.addEventListener("load", () => {
+                pane.contentDocument?.addEventListener("keydown", handleShortcut, true);
+                if (active?.pane === pane) updateAdd();
+            });
             pane.src = url.href;
             document.body.append(pane);
         }
@@ -120,6 +274,7 @@ function mountTabs() {
         const button = document.createElement("button");
         button.type = "button";
         button.setAttribute("role", "tab");
+        button.title = label + " (← / → in tab bar)";
         button.id = "sandbox-tab-" + id;
         if (!pane.id) pane.id = "sandbox-pane-" + id;
         button.setAttribute("aria-controls", shell && pane === root ? shell.id : pane.id);
@@ -135,9 +290,10 @@ function mountTabs() {
         button.onclick = () => {
             select(tab, false);
             const terminal = shell || guestDocument(pane)?.getElementById("try-term");
-            terminal?.querySelector("textarea")?.focus({preventScroll:true});
+            (terminal?.querySelector("textarea, [contenteditable=true], .wterm[tabindex]") || button).focus({preventScroll:true});
         };
         button.onkeydown = event => {
+            if (event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing) return;
             const i = tabs.indexOf(tab);
             const next = {ArrowLeft:(i+tabs.length-1)%tabs.length, ArrowRight:(i+1)%tabs.length, Home:0, End:tabs.length-1}[event.key];
             if (next !== undefined) { event.preventDefault(); select(tabs[next], true); }
