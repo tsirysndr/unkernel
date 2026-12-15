@@ -13,9 +13,14 @@ for browser in ("chrome", "firefox"):
     manifest = json.loads((source / "manifest.json").read_text())
     if browser == "firefox":
         manifest["browser_specific_settings"] = {
-            "gecko": {"id": "open-in-unkernel@tsiry-sandratraina.com"}
+            "gecko": {
+                "id": "open-in-unkernel@tsiry-sandratraina.com",
+                "strict_min_version": "140.0",
+                "data_collection_permissions": {"required": ["browsingActivity"]},
+            },
+            "gecko_android": {"strict_min_version": "142.0"},
         }
     with ZipFile(output / f"unkernel-{browser}.zip", "w", ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
-        for asset in ("repository.js", "repository.css"):
+        for asset in ("repository.js", "repository.css", *manifest["icons"].values()):
             archive.write(source / asset, asset)
