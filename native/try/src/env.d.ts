@@ -5,6 +5,7 @@
 /** KW_TRY_ORIGIN: the SSH gateway's origin (registration.ts); "" for the page's own origin. */
 declare const __KW_TRY_ORIGIN__: string;
 /** KW_WISP, split at commas: the Wisp servers the guest's network uses (default ["/wisp/"], on the page's origin). */
+declare const __KW_REPO_LAYER__: string;
 declare const __KW_WISP__: readonly string[];
 
 /** The page's kernel and images (scripts/kernel.ts tryKernelPlugin()). */

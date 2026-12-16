@@ -25,6 +25,7 @@
 // Checks: KW_TRY_DEBIAN_SHA256=<64 hex>, when set, must equal the debian
 // entry's sha256 (and it is required when KW_TRY_ORIGIN is set: a gateway
 // build ships the image that was boot-tested).
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
@@ -143,7 +144,9 @@ export function tryDefines(): Record<string, string> {
 	const origin = (process.env.KW_TRY_ORIGIN ?? "").trim().replace(/\/+$/, "");
 	if (origin && !/^https?:\/\/[^/]+$/.test(origin)) throw new Error(`KW_TRY_ORIGIN=${origin}: not an http(s) origin`);
 	const wisp = (process.env.KW_WISP ?? "/wisp/").split(",").map((s) => s.trim()).filter(Boolean);
-	return { __KW_TRY_ORIGIN__: JSON.stringify(origin), __KW_WISP__: JSON.stringify(wisp) };
+	const repoLayer = execFileSync("python3", [path.join(ROOT, "guest/tools/mkcpio.py"),
+		path.join(ROOT, "native/try/repo-initramfs"), "/dev/stdout"]);
+	return { __KW_REPO_LAYER__: JSON.stringify(repoLayer.toString("base64")), __KW_TRY_ORIGIN__: JSON.stringify(origin), __KW_WISP__: JSON.stringify(wisp) };
 }
 
 /** The virtual module "virtual:try-kernel" (src/env.d.ts declares it), and the dev server's kernel file. */

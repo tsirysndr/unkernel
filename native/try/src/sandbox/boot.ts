@@ -125,6 +125,18 @@ function serialBootLog(): (bytes: Uint8Array) => void {
     };
 }
 
+// Linux accepts concatenated initramfs archives, with a four-byte aligned newc header.
+// The extra lower layer is present before the first serial login and never touches the data disk.
+function repositoryInitrd(base: Uint8Array | undefined) {
+    if (!base) throw new Error("Repository launch requires the bundled initramfs.");
+    const layer = atob(__KW_REPO_LAYER__);
+    const offset = Math.ceil(base.byteLength / 4) * 4;
+    const combined = new Uint8Array(offset + layer.length);
+    combined.set(base);
+    for (let i = 0; i < layer.length; i++) combined[offset + i] = layer.charCodeAt(i);
+    return combined;
+}
+
 /** Boot the sandbox's machine; resolves with the kernel once it runs (user space comes later: TryApp.tsx waits for the shell). */
 export async function boot(cfg: TryConfig): Promise<KernelHandle> {
     if (cfg.distroWhy) host(cfg.distroWhy);
@@ -182,6 +194,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
     const common: CreateKernelOptions = {
         ...(restored ? { restore: restored } : {}),
         kernel: module,
+        ...(cfg.repository && !restored ? { initrd: repositoryInitrd(bundle.initrd) } : {}),
         ...(bundle.cmdline ? { cmdline: bundle.cmdline } : {}),
         memoryMiB: cfg.memMiB,
         memoryFallbackMiB: [...DEFAULT_MEMORY_FALLBACK_MIB],
@@ -229,7 +242,8 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
             vm = await bootInline(
                 cfg,
                 platform,
-                { ...common, kernel: up, cpus: 1, cmdline: upBundle.cmdline },
+                { ...common, kernel: up, cpus: 1, cmdline: upBundle.cmdline,
+                    ...(cfg.repository && !restored ? { initrd: repositoryInitrd(upBundle.initrd) } : {}) },
                 upBundle.datadisk,
                 name,
                 net,
