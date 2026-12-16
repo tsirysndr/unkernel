@@ -24,7 +24,10 @@ function mountTabs() {
       </button>
       <div id="sandbox-tools" class="sandbox-os-list" role="dialog" aria-label="AI coding tools" hidden>
         <strong>AI coding tools</strong><div class="sandbox-options"></div>
-      </div>`;
+      </div>
+      <button type="button" class="sandbox-picker sandbox-repos" aria-haspopup="dialog" aria-label="Recent repositories" title="Recent repositories">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M5 3h14v18H7a2 2 0 0 1-2-2V3Zm0 15a2 2 0 0 1 2-2h12M9 3v7l2-1.5 2 1.5V3"/></svg>
+      </button>`;
     root.before(strip);
     document.body.classList.add("has-sandbox-tabs");
     const syncWindowColor = () => {
@@ -54,6 +57,11 @@ function mountTabs() {
     }
 
     strip.addEventListener("dismiss-os-picker", dismiss);
+    strip.querySelector(".sandbox-repos").onclick = () => {
+        dismiss();
+        document.dispatchEvent(new Event("try-repositories"));
+    };
+    document.addEventListener("try-launch-repository", ({detail}) => create(detail.distro, false, null, null, detail));
     addThemePicker(strip);
 
     const settings = strip.querySelector(".sandbox-theme-trigger");
@@ -240,15 +248,19 @@ function mountTabs() {
         if (focus) tab.button.focus({preventScroll:true});
     }
 
-    function create(os, primary = false, ownerPane = null, tool = null) {
+    function create(os, primary = false, ownerPane = null, tool = null, repository = null) {
         const number = (counts.get(os) || 0) + 1;
         counts.set(os, number);
-        const label = tool || (titles[os] || os) + (number > 1 ? " " + number : "");
+        const label = repository?.slug.split("/").at(-1) || tool || (titles[os] || os) + (number > 1 ? " " + number : "");
         const pane = ownerPane || (primary ? root : document.createElement("iframe"));
         if (!primary && !ownerPane) {
             const url = new URL(location.pathname, location.origin);
             url.searchParams.set("try", "1");
             url.searchParams.set("distro", os);
+            if (repository) {
+                url.searchParams.set("repo", repository.slug);
+                url.searchParams.set("repoMode", repository.mode);
+            }
             pane.className = "sandbox-guest-frame";
             pane.title = label + " terminal";
             pane.allow = "cross-origin-isolated; clipboard-write; fullscreen";
@@ -289,7 +301,7 @@ function mountTabs() {
         tabs.push(tab);
         button.onclick = () => {
             select(tab, false);
-            const terminal = shell || guestDocument(pane)?.getElementById("try-term");
+            const terminal = tab.shell || guestDocument(pane)?.getElementById("try-term");
             (terminal?.querySelector("textarea, [contenteditable=true], .wterm[tabindex]") || button).focus({preventScroll:true});
         };
         button.onkeydown = event => {
@@ -322,6 +334,18 @@ function mountTabs() {
             detail: {element:shell, signal:lifetime.signal, tool, sourcePid},
         }));
     }
+
+    document.addEventListener("sandbox-reset-terminals", event => {
+        const group = tabs.filter(tab => guestDocument(tab.pane) === event.detail);
+        const main = group.find(tab => !tab.shell);
+        if (!main && group.length) {
+            // A user may have closed the original tab while an extra PTY kept its frame alive.
+            group[0].shell = null;
+            group[0].button.setAttribute("aria-controls", group[0].pane.id);
+        }
+        if (group.includes(active)) select(main || group[0], false);
+        for (const tab of group.filter(tab => tab.shell)) tab.button.parentElement.querySelector(".sandbox-tab-close")?.click();
+    });
 
     create(new URLSearchParams(location.search).get("distro") || "debian", true);
     add.onclick = () => create(active.os, false, active.pane);

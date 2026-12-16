@@ -86,7 +86,7 @@ export function readConfig(search: string = location.search): TryConfig {
         distroWhy,
         // Existing links without a mode reopen their ArtifactFS mount.
         repositoryMode: url.get("repoMode") === "clone" ? "clone" : "mount",
-        repository: asked === "debian" ? url.get("repo") : null,
+        repository: (asked === "debian" || asked === "nixos") ? url.get("repo") : null,
         id: id && LINK_RE.test(id) ? id : null,
         jit: url.get("jit") !== "0",
         cpus,

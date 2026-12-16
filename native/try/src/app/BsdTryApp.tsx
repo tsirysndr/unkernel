@@ -48,7 +48,7 @@ async function consoleImage(name: BsdGuest, signal: AbortSignal): Promise<Consol
     throw new Error(guests[name].label + " is unavailable in this release.");
 }
 
-export function BsdTryApp({ name, cfg, core }: { name: BsdGuest; cfg: TryConfig; core: GhosttyCore }) {
+export function BsdTryApp({ name, cfg, core, bootResult }: { name: BsdGuest; cfg: TryConfig; core: GhosttyCore; bootResult?: PromiseWithResolvers<void> }) {
     const terminal = useRef<HTMLDivElement>(null);
 
     const guest = guests[name];
@@ -133,6 +133,7 @@ export function BsdTryApp({ name, cfg, core }: { name: BsdGuest; cfg: TryConfig;
             });
             branchStarted();
             attachTry(vm);
+            bootResult?.resolve();
             void warmHerdr(vm, lifetime.signal)?.then(
                 () => {
                     if (!lifetime.signal.aborted) setHerdrReady(true);
@@ -146,6 +147,7 @@ export function BsdTryApp({ name, cfg, core }: { name: BsdGuest; cfg: TryConfig;
             if (!lifetime.signal.aborted)
                 term.write("\r\n[host] The guest stopped. Reload to start a new console.\r\n");
         })().catch((error: unknown) => {
+            bootResult?.reject(error);
             if (!lifetime.signal.aborted) term.write("\r\n[host] " + String(error) + "\r\n");
         });
         return () => {
@@ -153,7 +155,7 @@ export function BsdTryApp({ name, cfg, core }: { name: BsdGuest; cfg: TryConfig;
             lifetime.abort();
             dispose();
         };
-    }, [cfg, guest, name, core]);
+    }, [cfg, guest, name, core, bootResult]);
 
     return (
         <div id="try">

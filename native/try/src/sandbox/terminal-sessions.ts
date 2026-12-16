@@ -8,7 +8,7 @@ import { try$, tryGuestReady } from "../gateway/session.ts";
 import { bindTerminal, setTermFont, TERM_OPTIONS, termPixels } from "./term.ts";
 
 const codingTools = new Map([
-    ["Claude", "claude"], ["Codex", "codex"], ["Antigravity", "agy"], ["Pi", "pi"],
+    ["Claude", "claude"], ["Codex", "codex"], ["Grok", "grok"], ["Antigravity", "agy"], ["Pi", "pi"],
     ["Crush", "crush"], ["fx", "fx"], ["Kiro", "kiro-cli"], ["Amp", "amp"],
     ["OpenCode", "opencode"], ["Devin", "devin"],
 ]);

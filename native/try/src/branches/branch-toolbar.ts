@@ -15,6 +15,7 @@ export interface ToolbarState {
 }
 
 export interface ToolbarActions {
+    restoreSnapshot(): Promise<void>;
     capture(programs?: boolean, publishing?: boolean): Promise<Branch>;
     subscribe: Subscribe;
 }
@@ -40,10 +41,14 @@ export function serveToolbar(link: string, state: () => ToolbarState, actions: T
             if (!closed) channel.postMessage({ type, id, value });
         };
 
-        if (data.type === "capture") {
+        if (data.type === "capture" || data.type === "restore-snapshot") {
             const result = new BroadcastChannel(address(link) + "." + id);
             try {
-                result.postMessage({ state: await actions.capture(data.programs, data.publishing) });
+                const state =
+                    data.type === "capture"
+                        ? await actions.capture(data.programs, data.publishing)
+                        : await actions.restoreSnapshot();
+                result.postMessage({ state });
             } catch (error) {
                 result.postMessage({ error: String(error) });
             } finally {
@@ -80,32 +85,35 @@ export function connectToolbar(link: string, update: (state: ToolbarState) => vo
         if (data.type === "state") update(data.state);
     };
     channel.postMessage({ type: "hello" });
+    function request<T>(type: "capture" | "restore-snapshot", programs?: boolean, publishing?: boolean) {
+        return new Promise<T>((resolve, reject) => {
+            const id = crypto.randomUUID();
+            const result = new BroadcastChannel(address(link) + "." + id);
+
+            function cleanup() {
+                clearTimeout(timer);
+                result.close();
+                cancel.delete(stop);
+            }
+
+            function stop() {
+                cleanup();
+                reject(new Error("The branch checkpoint connection ended"));
+            }
+
+            const timer = setTimeout(stop, 220000);
+            cancel.add(stop);
+            result.onmessage = ({ data }) => {
+                cleanup();
+                if (data.error) reject(new Error(data.error));
+                else resolve(data.state);
+            };
+            channel.postMessage({ type, id, programs, publishing });
+        });
+    }
     const actions: ToolbarActions = {
-        capture: (programs, publishing) =>
-            new Promise((resolve, reject) => {
-                const id = crypto.randomUUID();
-                const result = new BroadcastChannel(address(link) + "." + id);
-
-                function cleanup() {
-                    clearTimeout(timer);
-                    result.close();
-                    cancel.delete(stop);
-                }
-
-                function stop() {
-                    cleanup();
-                    reject(new Error("The branch checkpoint connection ended"));
-                }
-
-                const timer = setTimeout(stop, 220000);
-                cancel.add(stop);
-                result.onmessage = ({ data }) => {
-                    cleanup();
-                    if (data.error) reject(new Error(data.error));
-                    else resolve(data.state);
-                };
-                channel.postMessage({ type: "capture", id, programs, publishing });
-            }),
+        capture: (programs, publishing) => request<Branch>("capture", programs, publishing),
+        restoreSnapshot: () => request<void>("restore-snapshot"),
         subscribe(update, fail) {
             const id = crypto.randomUUID();
 

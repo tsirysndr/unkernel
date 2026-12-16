@@ -46,3 +46,22 @@ test("stream Git progress before clone completes and preserve carriage returns",
     finish({ type: "exit", code: 0 });
     assert.equal(await setup, "/home/user/repos/project");
 });
+
+test("repository history merges prior sandbox links with recent successful checkouts", async () => {
+    const { rememberRepository, repositoryHistory } = await import("../src/sandbox/repository-history.ts");
+    const values = {
+        "kw.try.lineage.old": JSON.stringify({search:"?repo=github.com/org/app&distro=debian", created:1}),
+        "kw.try.lineage.bad": JSON.stringify({search:"?repo=evil.example/org/app", created:1}),
+    };
+    Object.defineProperties(values, {
+        getItem: {value: key => values[key] ?? null},
+        setItem: {value: (key, value) => { values[key] = value; }},
+    });
+    globalThis.localStorage = values;
+    try {
+        assert.equal(repositoryHistory()[0].slug, "github.com/org/app");
+        const visit = {slug:"github.com/org/app", distro:"nixos", mode:"clone", time:10};
+        rememberRepository(visit);
+        assert.deepEqual(repositoryHistory(), [visit]);
+    } finally { delete globalThis.localStorage; }
+});
