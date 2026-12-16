@@ -52,6 +52,12 @@ export function RepositoryPicker() {
                 <input
                     ref={input}
                     type="search"
+                    name="repository-filter"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    {...{ writingsuggestions: "false" }}
                     role="combobox"
                     aria-label="Filter recent repositories"
                     placeholder="Find a repository…"

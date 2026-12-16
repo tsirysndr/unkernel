@@ -408,6 +408,8 @@ body > .machine-monitor::backdrop {
 .repo-picker::backdrop { background: #0008; }
 .repo-search { display: flex; gap: .75rem; align-items: center; padding: .9rem 1rem; border-bottom: 1px solid #333; }
 .repo-search input { flex: 1; min-width: 0; background: transparent; color: inherit; border: 0; outline: none; }
+.repo-search input::-webkit-contacts-auto-fill-button,
+.repo-search input::-webkit-credentials-auto-fill-button { display: none; }
 .repo-search button { padding: .1rem .4rem; border: 1px solid #444; color: inherit; background: transparent; cursor: pointer; }
 .repo-picker ul { list-style: none; margin: 0; padding: .35rem; overflow-y: auto; max-height: min(48vh, 24rem); }
 .repo-picker li { padding: .5rem .7rem; cursor: pointer; }
