@@ -8,11 +8,11 @@ From the repository root, build both archives with `python3 native/browser-exten
 
 **Name** — Open in Unkernel Sandbox
 
-**Summary** — Open a public Git repository in a Debian browser sandbox. Clone a local copy or mount files on demand with ArtifactFS.
+**Summary** — Open a public Git repository in a Debian or NixOS browser sandbox. Clone a local copy or mount files on demand with ArtifactFS.
 
 **Description**
 
-Open a public repository and click **Open in Sandbox** to start a Debian terminal in a new tab. Your checkout opens in `~/repos/<repo>`.
+Open a public repository and click **Open in Sandbox** to start a Linux terminal (NixOS for repositories with a root `flake.nix`, Debian otherwise) in a new tab. Your checkout opens in `~/repos/<repo>`.
 
 Choose **Clone a local copy** for a regular Git working tree on the sandbox disk. Choose **Mount files on demand** to browse the repository’s default branch through ArtifactFS and fetch file contents as you read them.
 
@@ -24,7 +24,7 @@ Works on GitHub, GitLab.com, Codeberg, SourceHut, Tangled, and the GitLab instan
 
 ## Privacy and permissions
 
-**Single purpose** — Open the selected public repository in an Unkernel Debian sandbox.
+**Single purpose** — Open the selected public repository in an Unkernel Linux sandbox.
 
 **Site access** — The content script checks public visibility on ten named Git hosts and adds the repository actions to matching pages. The automatic check goes to the current Git host. Selecting an action sends the repository host, path, and mode to Unkernel.
 
@@ -37,6 +37,6 @@ Publish the [privacy policy](../PRIVACY.md) at a publicly accessible URL before 
 ## Reviewer instructions
 
 1. Open https://github.com/tsirysndr/unkernel while signed out. Look for **Open in Sandbox** at the bottom right.
-2. Click the main button. A new tab opens the Debian sandbox and clones the repository. Once ready, run `pwd` and `git remote -v` in the terminal.
+2. Click the main button. A new tab opens the selected Linux sandbox and clones the repository. Once ready, run `pwd` and `git remote -v` in the terminal.
 3. Return to the GitHub page. Click **⋮**, then **Mount files on demand**. A new tab opens the ArtifactFS mount. Run `pwd` and `ls` to inspect the repository.
 4. The menu’s **Clone a local copy** action performs the same operation as the main button. Each sandbox requires its browser tab to remain open during the test.
