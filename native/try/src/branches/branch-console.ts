@@ -3,6 +3,8 @@
 export type Chunk = string | Uint8Array;
 
 export const channelName = (link: string) => "kw.try.console." + link;
+let resetting = false;
+export function resettingConsole(value: boolean) { resetting = value; }
 const historyLimit = 256 * 1024;
 
 /** A second tab shares the running shell without mounting its disk twice. */
@@ -13,7 +15,7 @@ export function publishConsole(input: (data: Chunk) => void) {
     const views = new Set<string>();
 
     function close() {
-        channel?.postMessage({ type: "closed" });
+        channel?.postMessage({ type: resetting ? "restarting" : "closed" });
         channel?.close();
         channel = undefined;
         views.clear();
@@ -25,6 +27,7 @@ export function publishConsole(input: (data: Chunk) => void) {
             if (channel || !link) return;
             if (typeof BroadcastChannel === "undefined") return;
             channel = new BroadcastChannel(channelName(link));
+            channel.postMessage({ type: "available" });
             channel.onmessage = ({ data }) => {
                 if (data.type === "attach") {
                     views.add(data.view);

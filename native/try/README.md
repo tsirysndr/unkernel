@@ -18,7 +18,9 @@ same ssh name and its files: the guest's data disk is per link
 (`kwdata-try-<first 16 hex>`, in OPFS, or IndexedDB where the page is not
 cross-origin isolated), made from the kernel bundle's template on first use.
 
-The [Chrome and Firefox extensions](../browser-extension/README.md) open a public repository from a supported Git host in a fresh Debian sandbox. The default action clones the repository to disk. The extension’s **⋮ → Mount** option uses ArtifactFS. Both open the shell at `~/repos/<repo>`.
+The [Chrome and Firefox extensions](../browser-extension/README.md) open a public repository from a supported Git host in a fresh NixOS (root `flake.nix`) or Debian sandbox. The default action clones the repository to disk. The extension’s **⋮ → Mount** option uses ArtifactFS. Both open the shell at `~/repos/<repo>`. Use **Recent repositories** in the tab strip to filter previously opened URLs and reopen a checkout in a new sandbox tab.
+
+**Snapshot** saves one local restore point per sandbox. Restoring it keeps the sandbox link and replaces later changes. Linux resumes saved programs and files. BSD boots from the saved filesystem.
 
 The terminal strip keeps the original sandbox pinned. Select **+** to open an independent login shell in the active sandbox, sharing its files and processes. Use the chevron to boot another sandbox from the published OS catalog. Switching tabs keeps their sessions running. Closing the last tab of an added sandbox ends that sandbox. The browser address bar belongs to the original sandbox. On Linux, select the stars beside the palette and choose a coding tool to launch it in its own terminal in the current sandbox. Open the palette on the right to search the bundled Ghostty themes, preview their colors, or return to Unkernel. Under **Fonts**, select a monospace or Nerd Font and preview its letters and symbols. Adjust **Font size** from 10 to 32 pixels to resize the terminal grid. Theme and font selections apply across terminals and persist in this browser.
 

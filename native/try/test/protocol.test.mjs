@@ -425,3 +425,17 @@ test("the disco key is kept per link in localStorage, the newest 20", () => {
 	assert.equal(discoKeyFor(LINK), null, "the oldest went");
 	assert.equal(discoKeyFor("24".padStart(32, "0")), "privkey:" + "b".repeat(64));
 });
+
+test("rollback routes waiting gateway terminals to the replacement kernel", async () => {
+    const box = new Machine(Machine.infoFrom(reg, { cpus: 1, memoryMiB: 512, diskBytes: 0 }));
+    const original = fakeVm();
+    const next = fakeVm();
+    const preparing = Promise.withResolvers();
+    box.attach(original, preparing.promise);
+    box.detach();
+    const waiting = box.ready();
+    preparing.resolve();
+    box.attach(next);
+    assert.equal(await waiting, next);
+    assert.equal(await box.ready(), next);
+});

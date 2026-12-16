@@ -80,6 +80,12 @@ export function BranchView({ link, cfg, bsd, boot, core }: { core: GhosttyCore; 
                     clearTimeout(timer);
                     for (const chunk of data.history) term.write(chunk);
                     term.focus();
+                } else if (data.type === "restarting") {
+                    attached = false;
+                    clearTimeout(timer);
+                    term.write("\x1bcRestoring snapshot…\r\n");
+                } else if (data.type === "available" && !attached) {
+                    channel.postMessage({ type: "attach", view });
                 } else if (data.type === "output" && attached) term.write(data.chunk);
                 else if (data.type === "closed" && attached) boot();
             };

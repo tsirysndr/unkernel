@@ -4,18 +4,12 @@ import type { KernelHandle } from "../../../../js/core/index.ts";
 import mountScript from "./mount-repository.sh?raw";
 import cloneScript from "./clone-repository.sh?raw";
 
-import extension from "../../../browser-extension/manifest.json" with { type: "json" };
-
-const hosts = new Set(extension.content_scripts[0]!.matches.map(pattern => new URL(pattern).hostname));
+import { validRepository } from "./repository-address.ts";
 
 export async function openPublicRepository(vm: KernelHandle, slug: string, fresh: boolean, mode: "clone" | "mount", write: (text: string) => void) {
     const [host, ...parts] = slug.split("/");
     const sourcehut = host === "git.sr.ht";
-    const gitlab = host?.startsWith("gitlab.") || host === "invent.kde.org" || host === "salsa.debian.org";
-    if (!host || !hosts.has(host) || parts.length < 2 || (!gitlab && parts.length !== 2) ||
-        slug.length > 512 || parts.some((part, i) => !(sourcehut && i === 0
-            ? /^~[a-z0-9_][a-z0-9_.-]{0,98}$/i : /^[a-z0-9_][a-z0-9_.-]{0,99}$/i).test(part)))
-        throw new Error("Unsupported public repository address");
+    if (!validRepository(slug)) throw new Error("Unsupported public repository address");
     const name = parts.at(-1)!;
     const remote = "https://" + slug + (sourcehut || host === "tangled.org" ? "" : ".git");
     const args = ["-c", mode === "clone" ? cloneScript : mountScript, "open-repo", remote, name, fresh ? "new" : "resume"];

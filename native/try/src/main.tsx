@@ -13,17 +13,26 @@ import { checkSupport } from "../../../js/core/index.ts";
 import { enableTerminalSessions } from "./sandbox/terminal-sessions.ts";
 import { boot, host } from "./sandbox/boot.ts";
 import { deletedBranch } from "./branches/branch-history.ts";
-import { deleteBranch } from "./branches/delete-branch.ts";
+import { deleteBranch, removeSandboxDisk } from "./branches/delete-branch.ts";
 import { BranchView } from "./branches/BranchView.tsx";
 import { LINK_RE } from "./gateway/registration.ts";
 import { readConfig } from "./app/config.ts";
-import { startTry } from "./gateway/session.ts";
+import { dataDiskNameFor, detachTry, startTry, try$ } from "./gateway/session.ts";
+import { RepositoryPicker } from "./app/RepositoryPicker.tsx";
 import { TryApp } from "./app/TryApp.tsx";
 
 import { SharedLanding } from "./branches/Share.tsx";
-import { importShare } from "./branches/branch.ts";
+import { resettingConsole } from "./branches/branch-console.ts";
+import { activeSlot, beginSlot, RestartFromSnapshot, slotKey } from "./branches/local-snapshot.ts";
+import { importShare, type Branch } from "./branches/branch.ts";
 // Rendered at once, so the terminal exists before the first host line.
 const root = createRoot(document.getElementById("root")!);
+
+if (window === window.top) {
+    const picker = document.createElement("div");
+    document.body.append(picker);
+    createRoot(picker).render(<RepositoryPicker />);
+}
 
 function requestedBsd() {
     const name = new URLSearchParams(location.search).get("distro");
@@ -34,54 +43,100 @@ async function loadTerminalCore() {
     try {
         return await GhosttyCore.load();
     } catch (error) {
-        root.render(<main role="alert">Could not load the terminal engine. {String(error)} <button onClick={() => location.reload()}>Retry</button></main>);
+        root.render(
+            <main role="alert">
+                Could not load the terminal engine. {String(error)}{" "}
+                <button onClick={() => location.reload()}>Retry</button>
+            </main>,
+        );
         return null;
     }
 }
 
-async function openSandbox() {
+let installedTerminalActions = false;
+let rollingBack = false;
+async function rollback(link: string, state: Branch) {
+    const vm = try$.get().vm;
+    if (!vm || try$.get().link !== link || rollingBack) throw new Error("Sandbox is unavailable for restore.");
+    rollingBack = true;
+    try {
+        const distro = requestedBsd() ?? readConfig().distro.name;
+        const previousSlot = activeSlot(link);
+        const next = previousSlot === "-a" ? "b" : "a";
+        // Check storage access before stopping the guest. Keep its current disk
+        // selected on reload until the replacement kernel successfully attaches.
+        localStorage.setItem(slotKey(link), previousSlot.slice(1));
+        await removeSandboxDisk(dataDiskNameFor(link) + "-" + next, distro);
+        resettingConsole(true);
+        await vm.stop();
+        window.parent.document.dispatchEvent(new CustomEvent("sandbox-reset-terminals", { detail: document }));
+        flushSync(() => root.render(null));
+        detachTry();
+        beginSlot(link, next);
+        importShare(state);
+        await openSandbox(state);
+    } finally {
+        resettingConsole(false);
+        rollingBack = false;
+    }
+}
+
+async function openSandbox(state?: Branch) {
     const cfg = readConfig();
+    if (state?.ram) {
+        cfg.cpus = state.cpus ?? cfg.cpus;
+        cfg.memMiB = state.mem ?? cfg.memMiB;
+    }
     const bsdName = requestedBsd();
     const bsd = bsdName ? await import("./app/BsdTryApp.tsx") : undefined;
     const unavailable = bsdName ? null : cfg.distroWhy;
     const core = unavailable ? null : await loadTerminalCore();
-    if (!unavailable && !core) return;
+    if (!unavailable && !core) {
+        if (state) throw new Error("Could not reopen the terminal engine.");
+        return;
+    }
+    const bsdBoot = bsd && state ? Promise.withResolvers<void>() : undefined;
     flushSync(() =>
         root.render(
-            unavailable ? (
-                <main id="try">
-                    <div id="try-bar" role="status">
-                        {unavailable}
-                    </div>
-                </main>
-            ) : bsd && bsdName ? (
-                <bsd.BsdTryApp name={bsdName} cfg={cfg} core={core!} />
-            ) : (
-                <TryApp cfg={cfg} core={core!} />
-            ),
+            <RestartFromSnapshot.Provider value={rollback}>
+                {unavailable ? (
+                    <main id="try">
+                        <div id="try-bar" role="status">
+                            {unavailable}
+                        </div>
+                    </main>
+                ) : bsd && bsdName ? (
+                    <bsd.BsdTryApp name={bsdName} cfg={cfg} core={core!} bootResult={bsdBoot} />
+                ) : (
+                    <TryApp cfg={cfg} core={core!} />
+                )}
+            </RestartFromSnapshot.Provider>,
         ),
     );
 
-    if (!unavailable) enableTerminalSessions(Boolean(bsdName));
+    if (!unavailable && !installedTerminalActions) {
+        installedTerminalActions = true;
+        enableTerminalSessions(Boolean(bsdName));
+    }
 
-    if (!bsdName && !unavailable)
-        void (async () => {
-            startTry(cfg);
-            const s = await checkSupport();
-            if (!s.wasm || !s.bigint || !s.jspi) {
-                host(
-                    `this browser cannot run the sandbox: ${s.problems.join("; ") || "no WebAssembly with JSPI"}. Use a current Chrome, Edge or Firefox.`,
-                    "err",
-                );
-                return;
-            }
-            try {
-                await boot(cfg);
-            } catch (e) {
-                host(`the boot failed: ${(e as Error)?.message ?? e}`, "err");
-                console.error(e);
-            }
-        })();
+    if (bsdBoot) await bsdBoot.promise;
+    if (bsdName || unavailable) return;
+    startTry(cfg);
+    const support = await checkSupport();
+    if (!support.wasm || !support.bigint || !support.jspi) {
+        host(
+            `this browser cannot run the sandbox: ${support.problems.join("; ")}. Use a current Chrome, Edge or Firefox.`,
+            "err",
+        );
+        return;
+    }
+    try {
+        await boot(cfg);
+    } catch (error) {
+        host(`the boot failed: ${(error as Error).message ?? error}`, "err");
+        console.error(error);
+        if (state) throw error;
+    }
 }
 const params = new URLSearchParams(location.search);
 const link = params.get("id");
@@ -150,8 +205,17 @@ if (share) {
             location.reload();
     });
     if (location.hash === "#view" && link && LINK_RE.test(link) && typeof BroadcastChannel !== "undefined") {
-        void loadTerminalCore().then(core => {
-            if (core) root.render(<BranchView core={core} link={link} cfg={readConfig()} bsd={requestedBsd() ?? undefined} boot={openSandbox} />);
+        void loadTerminalCore().then((core) => {
+            if (core)
+                root.render(
+                    <BranchView
+                        core={core}
+                        link={link}
+                        cfg={readConfig()}
+                        bsd={requestedBsd() ?? undefined}
+                        boot={openSandbox}
+                    />,
+                );
         });
     } else openSandbox();
 }

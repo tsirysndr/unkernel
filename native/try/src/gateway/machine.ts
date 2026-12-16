@@ -89,6 +89,17 @@ export class Machine {
         return this.#ready;
     }
 
+    detach(): void {
+        this.#offOutput?.();
+        this.#offOutput = null;
+        this.vm = null;
+        this.exited = false;
+        this.note = "restoring snapshot";
+        this.output = new Uint8Array();
+        this.offset = 0;
+        this.#ready = new Promise(resolve => { this.#resolveReady = resolve; });
+    }
+
     /** boot.ts: the kernel runs; `prepared` (the guest's setup, prompt.ts) settles before terminals are spawned. */
     attach(vm: KernelHandle, prepared: Promise<unknown> = Promise.resolve()): void {
         this.vm = vm;
@@ -101,8 +112,8 @@ export class Machine {
             this.note = `kernel stopped (${r.reason ?? `code ${r.code}`})`;
         });
         void prepared.then(
-            () => this.#resolveReady(vm),
-            () => this.#resolveReady(vm),
+            () => { if (this.vm === vm) this.#resolveReady(vm); },
+            () => { if (this.vm === vm) this.#resolveReady(vm); },
         );
     }
 

@@ -34,6 +34,7 @@ import type { TryConfig } from "../app/config.ts";
 import { createStore, useStoreValue } from "../app/store.ts";
 import { handleRequest } from "./api.ts";
 import { Machine } from "./machine.ts";
+import { bootSlot, commitSlot } from "../branches/local-snapshot.ts";
 import { recordBranch } from "../branches/branch-history.ts";
 import { installPrompt } from "../sandbox/prompt.ts";
 import {
@@ -202,7 +203,7 @@ function bootLine(m: string): void {
 
 /** boot.ts: the data disk's store name for this sandbox, once the link is known (never the page's kwdata disk). */
 export function tryDataDiskName(): Promise<string> {
-    return linkReady.promise.then(dataDiskNameFor);
+    return linkReady.promise.then(link => dataDiskNameFor(link) + bootSlot(link));
 }
 
 /** main.tsx: register, open the tunnel and serve (once). */
@@ -456,6 +457,7 @@ export function attachTry(vm: KernelHandle): void {
         if (!vm.tailscale) setTailnet({ state: "failed", error: "the SDK started no Tailscale node" });
     } else {
         // Still enrolling when the kernel came up: the node was not part of this boot.
+    commitSlot(try$.get().link);
         void enrolled.promise.then((got) => {
             if (got && !vm.tailscale)
                 setTailnet({ state: "failed", error: "enrolled after the boot: reboot to join the tailnet" });
@@ -475,4 +477,10 @@ export async function copy(text: string): Promise<boolean> {
         }
     } catch {}
     return false;
+}
+
+export function detachTry() {
+    pendingVm = null;
+    box?.detach();
+    set({ vm: null });
 }

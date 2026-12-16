@@ -10,6 +10,9 @@
 // in place) it runs the default user's login shell on a pty below the boot
 // log (vm.spawn(), as the gateway's /terminals), spawned again whenever it
 // exits, until the kernel stops.
+import { loadSnapshot, RestartFromSnapshot } from "../branches/local-snapshot.ts";
+import { Snapshots } from "../branches/Snapshots.tsx";
+import { rememberRepository } from "../sandbox/repository-history.ts";
 import { openPublicRepository } from "../sandbox/repository.ts";
 import { publishConsole } from "../branches/branch-console.ts";
 import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
@@ -21,7 +24,7 @@ import { ImageCache } from "../images/ImageCache.tsx";
 import type { CacheImage } from "../../../../js/web/image-cache.ts";
 import type { GhosttyCore } from "@wterm/ghostty";
 import { WTerm } from "@wterm/dom";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KernelHandle, Pty } from "../../../../js/core/index.ts";
 import { bannerOnPty, type TryConfig } from "./config.ts";
 import { copy, onTryBootOutput, termSize, try$, tryGuestReady, useTry, type TryPhase } from "../gateway/session.ts";
@@ -172,6 +175,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
             try {
                 cwd = await openPublicRepository(vm, cfg.repository, !cfg.id, cfg.repositoryMode, write);
             } catch (error) {
+                rememberRepository({ slug: cfg.repository, distro: cfg.distro.name === "nixos" ? "nixos" : "debian", mode: cfg.repositoryMode, time: Date.now() });
                 const message = String(error).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
                 write("\r\n[host] " + message + "\r\n");
             }
@@ -286,9 +290,17 @@ export function TryBar({
     const branchImage = remote?.state.image ?? (bsd ? bsdImage : distro.url);
 
     const actions = useMemo<ToolbarActions>(
+    const restart = useContext(RestartFromSnapshot);
         () =>
             remote?.actions ?? {
                 async capture(programs, publishing) {
+                async restoreSnapshot() {
+                    const state = await loadSnapshot(v.link);
+                    if (!state || state.image !== branchImage || state.system !== (bsd ?? "linux"))
+                        throw new Error("This snapshot requires its original base image.");
+                    if (!restart) throw new Error("Restore is unavailable in this tab.");
+                    await restart(v.link, state);
+                },
                     if (!vm || !branchImage) throw new Error("Sandbox is not ready");
                     return capture(vm, bsd ?? "linux", branchImage, currentPty, programs, publishing);
                 },
@@ -313,7 +325,7 @@ export function TryBar({
                     };
                 },
             },
-        [remote?.actions, vm, branchImage, bsd],
+        [remote?.actions, vm, branchImage, bsd, restart, v.link],
     );
 
     const server = useRef<ReturnType<typeof serveToolbar> | undefined>(undefined);
@@ -347,6 +359,7 @@ export function TryBar({
 
     const [graphOpen, setGraphOpen] = useState(false);
 
+    const [snapshotsOpen, setSnapshotsOpen] = useState(false);
     const createDialog = useRef<HTMLDialogElement>(null);
 
     const [createOpen, setCreateOpen] = useState(false);
@@ -497,6 +510,10 @@ export function TryBar({
                                     width="16"
                                     height="16"
                                     viewBox="0 0 24 24"
+                            <button type="button" disabled={!v.link || !branchImage || cpus == null} aria-haspopup="dialog"
+                                onClick={() => setSnapshotsOpen(true)}>Snapshot</button>
+                            {snapshotsOpen && branchImage && <Snapshots link={v.link} system={bsd ?? "linux"}
+                                restoreSnapshot={actions.restoreSnapshot} capture={actions.capture} close={() => setSnapshotsOpen(false)} />}
                                     fill="none"
                                     stroke="currentColor"
                                     strokeWidth="1.7"

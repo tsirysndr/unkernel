@@ -399,3 +399,18 @@ body > .machine-monitor::backdrop {
     background: #19191c;
     padding: 8px;
 }
+
+.repo-picker {
+    margin: min(15vh, 7rem) auto auto; padding: 0; width: min(34rem, 94vw);
+    color: var(--chrome-fg, #eee); background: var(--chrome-bg, #101112);
+    border: 1px solid #45464a; box-shadow: 0 18px 64px #0009; font: 14px/1.45 system-ui,sans-serif;
+}
+.repo-picker::backdrop { background: #0008; }
+.repo-search { display: flex; gap: .75rem; align-items: center; padding: .9rem 1rem; border-bottom: 1px solid #333; }
+.repo-search input { flex: 1; min-width: 0; background: transparent; color: inherit; border: 0; outline: none; }
+.repo-search button { padding: .1rem .4rem; border: 1px solid #444; color: inherit; background: transparent; cursor: pointer; }
+.repo-picker ul { list-style: none; margin: 0; padding: .35rem; overflow-y: auto; max-height: min(48vh, 24rem); }
+.repo-picker li { padding: .5rem .7rem; cursor: pointer; }
+.repo-picker li[aria-selected="true"] { background: var(--chrome-hover, #262729); }
+.repo-picker li span { display: block; color: var(--chrome-muted, #aaa); overflow-wrap: anywhere; }
+.repo-picker p { padding: .75rem 1rem 1rem; }
