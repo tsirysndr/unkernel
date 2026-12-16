@@ -58,3 +58,29 @@ test("resume missing immutable parts and read across their boundary offline from
 	await assert.rejects((await read()).arrayBuffer(), /offline/);
 	assert.equal(await (await store.match("https://example.org/user-file", { cacheName: "writable-test-sentinel" }))?.text(), "user data");
 });
+
+test("two boot readers promote the same missing part and the background saver reuses it", async () => {
+	const image = { url: "https://cdn.example/distros/debian-0123456789abcdef.erofs", size: PART + 3 };
+	const store = memoryStore(), started = Promise.withResolvers<void>(), unblock = Promise.withResolvers<void>();
+	const calls: string[] = [];
+	const transport: typeof fetch = async (input, init) => {
+		assert.equal(new Headers(init?.headers).has("range"), false);
+		const url = String(input);
+		calls.push(url);
+		const length = url.endsWith("/0.bin") ? PART : 3;
+		if (length === PART) { started.resolve(); await unblock.promise; }
+		return new Response(new Uint8Array(length).fill(42), { headers: { "content-length": String(length) } });
+	};
+	const saving = saveImage(image, new AbortController().signal, () => {}, store, transport, "background");
+	try {
+		await started.promise;
+		const requests = [0, 1].map(i => savedPartFetch(image, transport, store)(image.url + ".parts/1.bin", {
+			headers: { range: `bytes=${i}-${i}` },
+		}));
+		for (const res of await Promise.all(requests)) {
+			assert.equal(res.status, 206);
+			assert.deepEqual(new Uint8Array(await res.arrayBuffer()), Uint8Array.of(42));
+		}
+	} finally { unblock.resolve(); await saving; }
+	assert.deepEqual(calls, [image.url + ".parts/0.bin", image.url + ".parts/1.bin"]);
+});
