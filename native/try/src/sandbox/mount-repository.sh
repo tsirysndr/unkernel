@@ -40,6 +40,6 @@ if ! mounted; then
 fi
 # Warm the first listing while Bash starts. Keep speculative work bounded
 # to the mounted root and detach its streams from the launcher.
-if command -v eza >/dev/null 2>&1; then
+if [ ! -f /etc/debian_version ] && command -v eza >/dev/null 2>&1; then
     (cd "$root/$name" && exec timeout 15s eza -l .) </dev/null >/dev/null 2>&1 &
 fi

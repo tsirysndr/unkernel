@@ -6,5 +6,6 @@ case $- in *i*) ;; *) return ;; esac
 [ "${_kw_repo_extras_pid-}" != "$BASHPID" ] || return
 _kw_repo_extras_pid=$BASHPID
 unset _kw_neofetch _kw_shell_tools
+[ ! -f /etc/debian_version ] || . /run/kw-lower/kw/distro/etc/profile.d/kw-eza.sh
 . /run/kw-lower/kw/distro/etc/profile.d/kw-zz-shell-tools.sh
 . /run/kw-lower/kw/distro/etc/profile.d/kw-neofetch.sh
