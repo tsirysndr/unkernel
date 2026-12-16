@@ -4,6 +4,8 @@
 
 On a public repository on GitHub, Codeberg, SourceHut, Tangled, GitLab.com, or the GNOME, KDE, freedesktop.org, Debian Salsa and Alpine Linux GitLab instances, click **Open in Sandbox** to clone onto the sandbox disk. Open **⋮** for **Clone a local copy** or **Mount files on demand**. A new tab boots NixOS when the default branch contains a root `flake.nix`, or Debian otherwise, and opens a terminal in `~/repos/<repo>`. With **Mount files on demand**, ArtifactFS serves the repository’s default branch and fetches file contents as you read them. The extension checks public visibility anonymously. Browser login credentials are never passed to the sandbox.
 
+Repository sandboxes start Bash with Neofetch, zoxide and Atuin disabled. Run `source /etc/unkernel-extras.bash` to enable all three for the current shell. Debian and NixOS reuse their usual cached disk images.
+
 ## Install
 
 - **Chrome** — Extract [the Chrome ZIP](https://ssh.tsiry-sandratraina.com/try/unkernel-chrome.zip). In `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the extracted directory.

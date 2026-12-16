@@ -29,7 +29,7 @@ const SCRIPT = [
     '  esac',
     'fi',
     'banner="${f%/*}/kw-neofetch.sh"',
-    'if [ -f "$banner" ] && ! grep -q _kw_neofetch_pid "$banner"; then',
+    'if [ ! -f /etc/unkernel-extras.bash ] && [ -f "$banner" ] && ! grep -q _kw_neofetch_pid "$banner"; then',
     '  tmp=$(mktemp "${f%/*}/.kw-profile.XXXXXX")',
     "  cat > \"$tmp\" <<'KW_BANNER'",
     'case $- in *i*)',

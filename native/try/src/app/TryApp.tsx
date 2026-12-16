@@ -171,6 +171,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
         });
         let cwd: string | undefined;
         if (cfg.repository) {
+            write("\r\n[host] Enable Neofetch, zoxide and Atuin in this shell with: source /etc/unkernel-extras.bash\r\n");
             write(cfg.repositoryMode === "clone" ? "\r\n[host] Cloning public repository…\r\n" : "\r\n[host] Mounting public repository with ArtifactFS…\r\n");
             try {
                 cwd = await openPublicRepository(vm, cfg.repository, !cfg.id, cfg.repositoryMode, write);
