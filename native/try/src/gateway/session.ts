@@ -38,6 +38,7 @@ import { bootSlot, commitSlot } from "../branches/local-snapshot.ts";
 import { recordBranch } from "../branches/branch-history.ts";
 import { installPrompt } from "../sandbox/prompt.ts";
 import {
+    deviceCommand,
     discoKeyFor,
     enroll,
     GatewayError,
@@ -145,6 +146,12 @@ const MKEY = /^mkey:[0-9a-f]{64}$/i;
 
 let started = false;
 let reg: Registration | null = null;
+
+export async function networkCommand() {
+    if (!reg) throw new Error("Waiting for sandbox registration");
+    return deviceCommand(reg);
+}
+
 let box: Machine | null = null;
 let tunnel: Tunnel | null = null;
 let pendingVm: KernelHandle | null = null;

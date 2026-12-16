@@ -39,6 +39,9 @@ class BrowserNetworkTest(unittest.TestCase):
                 users.append(dict(id=len(users) + 1, name=args[2]))
                 return users[-1]
             if op == ("preauthkeys", "create"):
+                if "--ephemeral" in args:
+                    self.assertEqual(args[2:], ("--user", args[3], "--expiration", "5m", "--ephemeral"))
+                    return {"key": "device-" + args[3]}
                 return {"key": args[3]}
             if op == ("nodes", "list"):
                 return nodes.copy()
@@ -61,6 +64,12 @@ class BrowserNetworkTest(unittest.TestCase):
             first = register(a, "fox", shared)
             second = register(b, "ibis", shared)
             third = register(c, "wren", other)
+            for owner, instance, network in [(a, a, other), (c, a, shared), (a, "missing", shared)]:
+                with self.assertRaises(ValueError):
+                    enroll.device_invitation(owner, instance, network)
+            self.assertEqual(enroll.device_invitation(a, a, shared), {"authKey": "device-" + first["authKey"]})
+            with self.assertRaises(enroll.InvitationPending):
+                enroll.device_invitation(b, b, shared)
             self.assertNotEqual(legacy["machineKey"], first["machineKey"])
             self.assertEqual(first["authKey"], second["authKey"])
             self.assertNotEqual(first["nodeKey"], second["nodeKey"])

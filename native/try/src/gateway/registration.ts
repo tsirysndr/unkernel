@@ -228,6 +228,29 @@ export function browserNetwork(slot = "membership"): Promise<string> {
 /** The enrollment's retry schedule: these waits, then the last one again, until `deadline`. */
 const ENROLL_BACKOFF_MS = [1000, 2000, 3000, 5000, 8000];
 
+function membership(r: Registration) {
+    const isolated = "kw.try.isolated." + r.link;
+    if (new URLSearchParams(location.search).has("shared-copy")) localStorage.setItem(isolated, "1");
+    return browserNetwork(localStorage.getItem(isolated) ? isolated : "membership");
+}
+
+export async function deviceCommand(r: Registration): Promise<string> {
+    const origin = new URL(tryOrigin(), location.href).origin;
+    if (!/^https:\/\/[a-z0-9.-]+(:[0-9]+)?$/i.test(origin)) throw new Error("HTTPS is required");
+    const response = await fetch(origin + "/v1/sandbox-enroll/" + r.owner + "/" + r.instance + "/device", {
+        method: "POST", cache: "no-store", signal: AbortSignal.timeout(15000),
+        headers: { authorization: "Bearer " + r.token, "X-Unkernel-Browser-Network": await membership(r) },
+    });
+    if (response.status === 429) throw new Error("Wait 30 seconds before generating another command.");
+    if (!response.ok) throw new Error("Could not authorize this device. Check the sandbox network and retry.");
+    const { authKey, server } = await response.json();
+    if (typeof authKey !== "string" || !/^[a-zA-Z0-9_-]+$/.test(authKey) || server !== origin)
+        throw new Error("Invalid device invitation");
+    // The outer pipeline also parses in Fish, which has no POSIX here-documents.
+    // Pass the key on stdin. Keep it out of the helper process arguments.
+    return `printf '%s\\n' '${server}' '${authKey}' | sh -c 'export UNKERNEL_CALLER="$(ps -p "$PPID" -o comm=)"; exec 3<&0; curl -fsSL "$1" 3<&- | sh' sh '${origin}/try/join-network.sh'`;
+}
+
 /**
  * Enroll the machine on the sandbox tailnet. The gateway answers 403 (or
  * 5xx) until it sees the machine running through the tunnel: retried with
@@ -239,9 +262,7 @@ export async function enroll(
     opts: { signal?: AbortSignal; deadline: number; onRetry?: (why: string, nextMs: number) => void },
 ): Promise<Enrollment> {
     const url = `${tryOrigin()}/v1/sandbox-enroll/${r.owner}/${r.instance}`;
-    const isolated = "kw.try.isolated." + r.link;
-    if (new URLSearchParams(location.search).has("shared-copy")) localStorage.setItem(isolated, "1");
-    const network = await browserNetwork(localStorage.getItem(isolated) ? isolated : "membership");
+    const network = await membership(r);
     for (let attempt = 0; ; attempt++) {
         let why: string;
         try {

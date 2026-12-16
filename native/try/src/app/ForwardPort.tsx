@@ -7,7 +7,7 @@ function validPort(value: string) {
     return /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535;
 }
 
-function Command({ label, command }: { label: string; command: string }) {
+export function Command({ label, command }: { label: string; command: string }) {
     const [result, setResult] = useState("");
 
     return (

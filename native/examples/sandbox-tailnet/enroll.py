@@ -177,6 +177,31 @@ def unenroll(owner, instance, hostname=None):
         return removed
 
 
+class InvitationPending(Exception):
+    pass
+
+
+def device_invitation(owner, instance, network):
+    """Issue a separate device identity for an already enrolled browser network."""
+    with (STATE / "lock").open("a") as lock, database(STATE / "identities.sqlite3") as db:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        network_bindings(db)
+        binding = db.execute("SELECT placement,network FROM tab_networks WHERE instance=?", (instance,)).fetchone()
+        if not network or binding != (owner, network):
+            raise ValueError("browser network mismatch")
+        db.execute("CREATE TABLE IF NOT EXISTS device_invites(network TEXT PRIMARY KEY, issued INTEGER)")
+        db.execute("DELETE FROM device_invites WHERE issued <= unixepoch()-30")
+        if db.execute("SELECT 1 FROM device_invites WHERE network=?", (network,)).fetchone():
+            raise InvitationPending()
+        if control("policy", "get") != POLICY:
+            raise ValueError("controller owner policy mismatch")
+        username = controller_user(network)
+        user = next(u for u in control("users", "list") if u["name"] == username)
+        key = control("preauthkeys", "create", "--user", str(user["id"]), "--expiration", "5m", "--ephemeral")
+        db.execute("INSERT INTO device_invites VALUES(?, unixepoch())", (network,))
+        return {"authKey": key["key"]}
+
+
 def enroll(owner, instance, name, network=None):
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or len(name) > 48:
         raise ValueError("invalid sandbox hostname")
