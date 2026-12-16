@@ -13,7 +13,7 @@ function onBackdrop(event: MouseEvent<HTMLDialogElement>) {
 export function RepositoryPicker() {
     const dialog = useRef<HTMLDialogElement>(null);
     const pressedBackdrop = useRef(false);
-    const input = useRef<HTMLInputElement>(null);
+    const input = useRef<HTMLDivElement>(null);
     const [rows, setRows] = useState<RepositoryVisit[]>([]);
     const [query, setQuery] = useState("");
     const [active, select] = useState(0);
@@ -28,6 +28,7 @@ export function RepositoryPicker() {
     useEffect(() => {
         function open() {
             setRows(repositoryHistory());
+            if (input.current) input.current.textContent = "";
             setQuery("");
             select(0);
             dialog.current?.showModal();
@@ -66,33 +67,47 @@ export function RepositoryPicker() {
                     <circle cx="10" cy="10" r="6.5" />
                     <path d="m15 15 5 5" />
                 </svg>
-                <input
+                <div
                     ref={input}
-                    type="search"
-                    name="repository-filter"
-                    autoComplete="off"
+                    className="repo-filter"
+                    contentEditable="plaintext-only"
+                    inputMode="search"
+                    enterKeyHint="search"
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
                     {...{ writingsuggestions: "false" }}
                     role="combobox"
                     aria-label="Filter recent repositories"
-                    placeholder="Find a repository…"
+                    aria-placeholder="Find a repository…"
+                    data-empty={query.length === 0}
                     aria-controls="repo-results"
                     aria-expanded="true"
                     aria-autocomplete="list"
                     aria-activedescendant={results[active] ? "repo-" + active : undefined}
-                    value={query}
-                    onChange={(e) => {
-                        setQuery(e.target.value);
+                    onInput={(e) => {
+                        const field = e.currentTarget;
+                        const text = field.innerText.replace(/[\r\n]+/g, " ").trimEnd();
+                        if (/[\r\n]/.test(field.innerText)) {
+                            field.textContent = text;
+                            const range = document.createRange();
+                            range.selectNodeContents(field);
+                            range.collapse(false);
+                            const selection = window.getSelection();
+                            selection?.removeAllRanges();
+                            selection?.addRange(range);
+                        }
+                        setQuery(text);
                         select(0);
                     }}
                     onKeyDown={(e) => {
-                        if (!results.length || e.nativeEvent.isComposing) return;
+                        if (e.nativeEvent.isComposing) return;
                         if (e.key === "Enter") {
                             e.preventDefault();
-                            launch(results[active]!);
+                            if (results[active]) launch(results[active]);
+                            return;
                         }
+                        if (!results.length) return;
                         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                             e.preventDefault();
                             select((active + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length);
