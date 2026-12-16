@@ -34,6 +34,26 @@
         return html.includes('<meta name="vcs:clone" content="' + root + '"');
     }
 
+    async function hasRootFlake(path, signal) {
+        const root = location.origin + "/" + path;
+        const opts = { credentials: "omit", referrerPolicy: "no-referrer", redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) };
+        try {
+            if (gitlab) {
+                const file = await fetch(location.origin + "/api/v4/projects/" + encodeURIComponent(path) +
+                    "/repository/files/flake.nix?ref=HEAD", { ...opts, method: "HEAD" });
+                return file.ok && file.headers.get("X-Gitlab-File-Path") === "flake.nix";
+            }
+            if (host === "codeberg.org") {
+                const file = await fetch(location.origin + "/api/v1/repos/" + path + "/contents/flake.nix", opts);
+                return file.ok && (await file.json()).type === "file";
+            }
+            // GitHub, Tangled and SourceHut all resolve HEAD on their blob endpoint.
+            const file = await fetch(root + "/blob/HEAD/flake.nix", { ...opts, method: "HEAD" });
+            return file.ok;
+        } catch { return false; }
+    }
+
     function menuIcon(mode) {
         const ns = "http://www.w3.org/2000/svg";
         const svg = document.createElementNS(ns, "svg");
@@ -64,19 +84,21 @@
         pending = controller;
         try {
             if (!(await isPublic(path, controller.signal)) || controller.signal.aborted) return;
+            const distro = await hasRootFlake(path, controller.signal) ? "nixos" : "debian";
+            if (controller.signal.aborted) return;
             const group = document.createElement("div");
             group.className = "unkernel-repo-actions";
             function action(label, mode) {
                 const link = document.createElement("a");
                 const url = new URL("https://ssh.tsiry-sandratraina.com/try/");
-                url.searchParams.set("distro", "debian");
+                url.searchParams.set("distro", distro);
                 url.searchParams.set("repo", host + "/" + path);
                 url.searchParams.set("repoMode", mode);
                 link.href = url.href;
                 link.target = "_blank";
                 link.rel = "noopener noreferrer";
                 link.textContent = label;
-                link.title = mode === "clone" ? "Git clone on the Debian sandbox disk" : "Mount with ArtifactFS";
+                link.title = mode === "clone" ? "Git clone on the " + (distro === "nixos" ? "NixOS" : "Debian") + " sandbox disk" : "Mount with ArtifactFS";
                 return link;
             }
             const toggle = document.createElement("button");

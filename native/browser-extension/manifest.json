@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Open in Unkernel Sandbox",
-  "version": "0.1.0",
-  "description": "Open a public Git repository in a Debian sandbox with Git clone or an ArtifactFS mount.",
+  "version": "0.2.0",
+  "description": "Open a public Git repository in a NixOS or Debian sandbox with Git clone or an ArtifactFS mount.",
   "content_scripts": [
     {
       "matches": [
