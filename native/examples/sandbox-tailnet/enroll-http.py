@@ -47,9 +47,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def route(self):
+    def route(self, device=False):
         """The (slot, tab, account, instance) a request addresses, or None after replying."""
-        match = PATH.fullmatch(self.path)
+        match = PATH.fullmatch(self.path.removesuffix("/device") if device else self.path)
         auth = self.headers.get("Authorization", "")
         if not match:
             self.reply(404, {"error": "not found"})
@@ -68,12 +68,15 @@ class Handler(BaseHTTPRequestHandler):
         return (slot, tab, *match.groups())
 
     def do_POST(self):
-        route = self.route()
+        device = self.path.endswith("/device")
+        route = self.route(device)
         if route is None:
             return
         slot, tab, account, instance = route
         try:
             network = None
+            if device and not tab:
+                raise ValueError("browser authentication required")
             if tab:
                 owner, name = enroll.authorize_tab(tab, account, instance)
                 secret = self.headers.get("X-Unkernel-Browser-Network")
@@ -81,7 +84,10 @@ class Handler(BaseHTTPRequestHandler):
                     network = enroll.browser_network(secret)
             else:
                 owner, name = enroll.authorize(slot, account, instance)
-            keys = enroll.enroll(owner, instance, name, network)
+            keys = (enroll.device_invitation(owner, instance, network) if device
+                    else enroll.enroll(owner, instance, name, network))
+        except enroll.InvitationPending:
+            return self.reply(429, {"error": "Wait 30 seconds before generating another command"})
         except Exception as exc:
             return self.reply(403, {"error": "Enrollment refused (" + type(exc).__name__ + ")"})
         self.reply(200, {**keys, "server": PUBLIC})

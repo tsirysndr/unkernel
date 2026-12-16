@@ -17,6 +17,7 @@ import { openPublicRepository } from "../sandbox/repository.ts";
 import { publishConsole } from "../branches/branch-console.ts";
 import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "../branches/branch-toolbar.ts";
+import { Network } from "./Network.tsx";
 import { ForwardPort } from "./ForwardPort.tsx";
 import { ShareButton } from "../branches/Share.tsx";
 import { capture, newBranch, takeTerminal } from "../branches/branch.ts";
@@ -352,6 +353,7 @@ export function TryBar({
         };
     }, [local.link, remote, actions]);
 
+    const [networkOpen, setNetworkOpen] = useState(false);
     const [forwardOpen, setForwardOpen] = useState(false);
 
     const supportsRex = bsd !== "netbsd" && bsd !== "openbsd";
@@ -465,6 +467,19 @@ export function TryBar({
                                     `Copy the Herdr host ${target} (Herdr: Add host over SSH)`,
                                 )
                             )}
+                            <button
+                                id="try-network"
+                                type="button"
+                                className="shrink-0"
+                                aria-haspopup="dialog"
+                                disabled={!!remote || v.tailnet.state !== "running"}
+                                title={remote ? "Open Network in the hosting sandbox tab" :
+                                    v.tailnet.state === "running" ? "Join this sandbox’s private network" : "Waiting for the sandbox network"}
+                                onClick={() => setNetworkOpen(true)}
+                            >
+                                Network
+                            </button>
+                            {networkOpen && <Network ip={v.tailnet.ip} close={() => setNetworkOpen(false)} />}
                             <button id="try-forward" type="button" aria-haspopup="dialog" onClick={() => setForwardOpen(true)}>
                                 Forward port
                             </button>
@@ -622,7 +637,7 @@ export function TryBar({
                 <span
                     id="try-tailnet"
                     className="dim hidden truncate sm:inline"
-                    title={v.tailnet.state === "running" ? "Private IP address" : "Sandbox network status"}
+                    title={v.tailnet.state === "running" ? `Private IP address: ${v.tailnet.ip}` : "Sandbox network status"}
                 >
                     {tailnet}
                 </span>
