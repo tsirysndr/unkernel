@@ -30,7 +30,7 @@ Choose **New branch**, optionally enter a description, then select **Create** to
 
 Choose **Share** to upload an immutable snapshot. The browser compresses the snapshot with gzip when it reduces the transfer size. The progress bar shows the bytes being transferred. Keep the tab open until the upload finishes, then copy the link. Visitors select **Start my copy** to restore their own sandbox. Files are included by default. Linux can also include running programs and their memory. Links expire after one or seven days. Revoking a link prevents future restores and preserves copies already made. Restoring requires a compatible base image and, for running programs, the same kernel build.
 
-Choose **Cache this distro** to save the selected read-only disk in this browser. Downloads resume after a reload, or manually after pausing. Tabs share saved parts by image version. The cache dialog can remove the current image or its older versions while preserving writable sandbox disks.
+On boot, Try downloads missing read-only disk parts in the background, one at a time, while the sandbox starts. Automatic downloads respect Data Saver and leave at least 256 MiB of browser quota available. Open the cache button to see progress, pause, or resume manually. Pausing or removing an image disables automatic downloads for that image version. Tabs share saved parts by image version. The cache dialog can remove the current image or its older versions while preserving writable sandbox disks.
 
 A separate React + Vite + TypeScript project: the SDK is imported from
 `../../js/core` and `../../js/web` (sources), nothing from `web/`. The few

@@ -38,7 +38,7 @@ export async function cachedImageBytes(image: CacheImage, store = caches) {
 }
 
 /** Caller serializes writes and removal across tabs with a per-image Web Lock. */
-export async function saveImage(image: CacheImage, signal: AbortSignal, progress: (n: number) => void, store = caches, transport = fetch) {
+export async function saveImage(image: CacheImage, signal: AbortSignal, progress: (n: number) => void, store = caches, transport = fetch, priority: "background" | "normal" = "normal") {
 	let { bytes, missing } = await inventory(image, store);
 	progress(bytes);
 	if (!missing.length) return;
@@ -51,7 +51,7 @@ export async function saveImage(image: CacheImage, signal: AbortSignal, progress
 			cancel.throwIfAborted();
 			const i = missing[next++]!, length = partLength(image, i);
 			const url = partUrl(image, i);
-			const res = await transport(url, { signal: cancel, credentials: "omit", cache: "no-store" });
+			const res = await transport(url, { signal: cancel, credentials: "omit", cache: "no-store", priority: priority === "background" ? "low" : "auto" });
 			if (res.status !== 200 || Number(res.headers.get("content-length")) !== length) {
 				await res.body?.cancel();
 				throw new Error("Incomplete CDN response for disk part " + (i + 1));
@@ -64,7 +64,7 @@ export async function saveImage(image: CacheImage, signal: AbortSignal, progress
 			progress(bytes);
 		}
 	}
-	const tasks = Array.from({ length: Math.min(3, missing.length) }, download);
+	const tasks = Array.from({ length: Math.min(priority === "background" ? 1 : 3, missing.length) }, download);
 	try { await Promise.all(tasks); }
 	finally { stop.abort(); await Promise.allSettled(tasks); }
 }

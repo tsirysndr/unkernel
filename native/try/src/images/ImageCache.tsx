@@ -36,17 +36,31 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
             setAvailable(Math.max(0, quota.quota - quota.usage));
     }
 
-    async function download() {
+    async function download(automatic = false) {
         if (job.current) return;
         const ctl = new AbortController();
         job.current = ctl;
         setBusy(true);
         setError("");
         try {
-            localStorage.setItem(key, "download");
+            if (!automatic) localStorage.setItem(key, "download");
             await navigator.locks.request(key, { signal: ctl.signal }, async () => {
-                if (localStorage.getItem(key) !== "download") return;
-                await saveImage(image, ctl.signal, setBytes);
+                const preference = localStorage.getItem(key);
+                if (preference === "paused" || (!automatic && preference !== "download")) return;
+                if (automatic) {
+                    const cached = await cachedImageBytes(image);
+                    setBytes(cached);
+                    if (cached === image.size) return;
+                    const estimate = await navigator.storage?.estimate?.();
+                    // Leave the writable guest disk and snapshots room to grow.
+                    if (
+                        estimate?.quota === undefined ||
+                        estimate.usage === undefined ||
+                        estimate.quota - estimate.usage < image.size - cached + 256 * 2 ** 20
+                    )
+                        return;
+                }
+                await saveImage(image, ctl.signal, setBytes, undefined, undefined, automatic ? "background" : "normal");
                 localStorage.removeItem(key);
             });
         } catch (e) {
@@ -67,7 +81,7 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
     }
 
     function pause() {
-        localStorage.removeItem(key);
+        localStorage.setItem(key, "paused");
         job.current?.abort();
     }
 
@@ -76,7 +90,7 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
         setError("");
         try {
             for (const target of keys) {
-                localStorage.removeItem(target);
+                localStorage.setItem(target, "paused");
                 await navigator.locks.request(target, async () => {
                     await caches.delete(target);
                 });
@@ -95,12 +109,19 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
         let mounted = true;
         void refresh()
             .then(() => {
-                if (mounted && localStorage.getItem(key) === "download") void download();
+                if (!mounted) return;
+                const preference = localStorage.getItem(key);
+                if (preference === "download") void download();
+                else if (
+                    preference !== "paused" &&
+                    !(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
+                )
+                    void download(true);
             })
             .catch((e) => setError(String(e)));
 
         const changed = (event: StorageEvent) => {
-            if (event.key === key && !event.newValue) {
+            if (event.key === key && (!event.newValue || event.newValue === "paused")) {
                 job.current?.abort();
                 void refresh().catch(() => {});
             }
