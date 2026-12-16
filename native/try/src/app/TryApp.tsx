@@ -174,8 +174,8 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
             write(cfg.repositoryMode === "clone" ? "\r\n[host] Cloning public repository…\r\n" : "\r\n[host] Mounting public repository with ArtifactFS…\r\n");
             try {
                 cwd = await openPublicRepository(vm, cfg.repository, !cfg.id, cfg.repositoryMode, write);
-            } catch (error) {
                 rememberRepository({ slug: cfg.repository, distro: cfg.distro.name === "nixos" ? "nixos" : "debian", mode: cfg.repositoryMode, time: Date.now() });
+            } catch (error) {
                 const message = String(error).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
                 write("\r\n[host] " + message + "\r\n");
             }
@@ -289,11 +289,10 @@ export function TryBar({
     const herdrReady = remote?.state.herdrReady ?? localHerdrReady;
     const branchImage = remote?.state.image ?? (bsd ? bsdImage : distro.url);
 
-    const actions = useMemo<ToolbarActions>(
     const restart = useContext(RestartFromSnapshot);
+    const actions = useMemo<ToolbarActions>(
         () =>
             remote?.actions ?? {
-                async capture(programs, publishing) {
                 async restoreSnapshot() {
                     const state = await loadSnapshot(v.link);
                     if (!state || state.image !== branchImage || state.system !== (bsd ?? "linux"))
@@ -301,6 +300,7 @@ export function TryBar({
                     if (!restart) throw new Error("Restore is unavailable in this tab.");
                     await restart(v.link, state);
                 },
+                async capture(programs, publishing) {
                     if (!vm || !branchImage) throw new Error("Sandbox is not ready");
                     return capture(vm, bsd ?? "linux", branchImage, currentPty, programs, publishing);
                 },
@@ -357,9 +357,9 @@ export function TryBar({
 
     const [monitorOpen, setMonitorOpen] = useState(false);
 
+    const [snapshotsOpen, setSnapshotsOpen] = useState(false);
     const [graphOpen, setGraphOpen] = useState(false);
 
-    const [snapshotsOpen, setSnapshotsOpen] = useState(false);
     const createDialog = useRef<HTMLDialogElement>(null);
 
     const [createOpen, setCreateOpen] = useState(false);
@@ -495,6 +495,10 @@ export function TryBar({
                             >
                                 <BranchIcon /> Branches
                             </button>
+                            <button type="button" disabled={!v.link || !branchImage || cpus == null} aria-haspopup="dialog"
+                                onClick={() => setSnapshotsOpen(true)}>Snapshot</button>
+                            {snapshotsOpen && branchImage && <Snapshots link={v.link} system={bsd ?? "linux"}
+                                restoreSnapshot={actions.restoreSnapshot} capture={actions.capture} close={() => setSnapshotsOpen(false)} />}
                             <button
                                 type="button"
                                 className="branch-action"
@@ -510,10 +514,6 @@ export function TryBar({
                                     width="16"
                                     height="16"
                                     viewBox="0 0 24 24"
-                            <button type="button" disabled={!v.link || !branchImage || cpus == null} aria-haspopup="dialog"
-                                onClick={() => setSnapshotsOpen(true)}>Snapshot</button>
-                            {snapshotsOpen && branchImage && <Snapshots link={v.link} system={bsd ?? "linux"}
-                                restoreSnapshot={actions.restoreSnapshot} capture={actions.capture} close={() => setSnapshotsOpen(false)} />}
                                     fill="none"
                                     stroke="currentColor"
                                     strokeWidth="1.7"

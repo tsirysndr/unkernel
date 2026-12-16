@@ -450,6 +450,7 @@ export function tryGuestReady(vm: KernelHandle): Promise<KernelHandle> {
 
 /** boot.ts: the kernel runs (the gateway's waiting terminals get their shells once the guest is set up). */
 export function attachTry(vm: KernelHandle): void {
+    commitSlot(try$.get().link);
     pendingVm = vm;
     set({ vm });
     box?.attach(vm, tryGuestReady(vm));
@@ -457,7 +458,6 @@ export function attachTry(vm: KernelHandle): void {
         if (!vm.tailscale) setTailnet({ state: "failed", error: "the SDK started no Tailscale node" });
     } else {
         // Still enrolling when the kernel came up: the node was not part of this boot.
-    commitSlot(try$.get().link);
         void enrolled.promise.then((got) => {
             if (got && !vm.tailscale)
                 setTailnet({ state: "failed", error: "enrolled after the boot: reboot to join the tailnet" });
