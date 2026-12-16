@@ -20,7 +20,7 @@ cross-origin isolated), made from the kernel bundle's template on first use.
 
 The [Chrome and Firefox extensions](../browser-extension/README.md) open a public repository from a supported Git host in a fresh NixOS (root `flake.nix`) or Debian sandbox. The default action clones the repository to disk. The extension’s **⋮ → Mount** option uses ArtifactFS. Both open the shell at `~/repos/<repo>`. Use **Recent repositories** in the tab strip to filter previously opened URLs and reopen a checkout in a new sandbox tab.
 
-Repository sandboxes start Bash with Neofetch, zoxide and Atuin disabled. Run `source /etc/unkernel-extras.bash` to enable all three for the current shell. Debian and NixOS reuse their usual cached disk images.
+Repository sandboxes start Bash with Neofetch, zoxide and Atuin disabled. Run `source /etc/unkernel-extras.bash` to enable all three for the current shell. Debian repository shells also use plain `ls` until you source the extras file to enable `ls='eza -l'`. Debian and NixOS reuse their usual cached disk images.
 
 **Snapshot** saves one local restore point per sandbox. Restoring it keeps the sandbox link and replaces later changes. Linux resumes saved programs and files. BSD boots from the saved filesystem.
 
