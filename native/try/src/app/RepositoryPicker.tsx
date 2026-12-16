@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { repositoryHistory, type RepositoryVisit } from "../sandbox/repository-history.ts";
+
+function onBackdrop(event: MouseEvent<HTMLDialogElement>) {
+    if (event.target !== event.currentTarget) return false;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    return event.clientX < bounds.left || event.clientX >= bounds.right ||
+        event.clientY < bounds.top || event.clientY >= bounds.bottom;
+}
 
 export function RepositoryPicker() {
     const dialog = useRef<HTMLDialogElement>(null);
+    const pressedBackdrop = useRef(false);
     const input = useRef<HTMLInputElement>(null);
     const [rows, setRows] = useState<RepositoryVisit[]>([]);
     const [query, setQuery] = useState("");
@@ -36,7 +44,16 @@ export function RepositoryPicker() {
         dialog.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
     }, [active]);
     return (
-        <dialog ref={dialog} className="repo-picker" aria-label="Recent repositories">
+        <dialog
+            ref={dialog}
+            className="repo-picker"
+            aria-label="Recent repositories"
+            onPointerDown={(event) => { pressedBackdrop.current = onBackdrop(event); }}
+            onClick={(event) => {
+                if (pressedBackdrop.current && onBackdrop(event)) event.currentTarget.close();
+                pressedBackdrop.current = false;
+            }}
+        >
             <div className="repo-search">
                 <svg
                     aria-hidden="true"
