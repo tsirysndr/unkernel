@@ -9,6 +9,7 @@ dest=${1:?image root required}
 arch=${2:?guest architecture required}
 platform=${3:?expected glibc, musl or nixos}
 cache=${4:-"$vendor/downloads/coding-agents"}
+grok_version=2.0.21
 amp_version=0.0.1796961643-g2f103c
 agy_release=1.5.28-5974023193100288
 opencode_version=2.5.1
@@ -22,6 +23,7 @@ libgcc_version=14.2.0-19
 
 case "$arch" in
     aarch64)
+        grok_sum=8f2f086ffa707f7780f8633f0ef25257d963e41f353a768a0f079709180dc825
         glow_arch=arm64
         glow_sum=909b02376eafd60480e19b2549aded0ee7e5533c438aa0bdabafcb144bc16991
         leaf_sum=f07a87be4c6ccbabd2864bc61c1d72aa249d832cf1b2a01bed980529b19ef125
@@ -45,6 +47,7 @@ case "$arch" in
         libgcc_sum=1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851
         gcc_base_sum=34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594 ;;
     x86_64)
+        grok_sum=c2e1e0e9b2fdc73e22ca750b739661e937f235ae5813dd2c4549c350f55bc08a
         glow_arch=x86_64
         glow_sum=cd7d25a9dda31e658b543b22628838f84fb4752d531ddbef882c3ef8133096d7
         leaf_sum=4037cbe69a24820921ad56f2c43595c52563ec57ffce80e9b9cf53d2e2c40cf7
@@ -147,6 +150,12 @@ get leaf-1.29.3.LICENSE https://raw.githubusercontent.com/RivoLink/leaf/1.29.3/L
     98c9cd0ac4bcc0b30d8cbb7c09a311196dea27b158c65d6caadfb073c090af71
 mkdir -p "$dest/usr/local/share/doc/leaf"
 install -m 644 "$archive" "$dest/usr/local/share/doc/leaf/LICENSE"
+
+# Stage the unified Grok Build executable directly so image builds never
+# execute target code or initialize an account in the builder's home.
+asset=agent-host-$grok_version-linux-$arch
+get "grok-$grok_version-$arch" "https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/$asset" "$grok_sum"
+install -m 755 "$archive" "$bin/grok"
 
 asset=amp-linux-$upstream.gz
 get "amp-$amp_version-$upstream.gz" "https://static.ampcode.com/cli/$amp_version/$asset" "$amp_sum"
