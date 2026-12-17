@@ -162,7 +162,11 @@ page's thread with one CPU.
 ## Debian services
 
 Choose **Services** in a Debian Try sandbox, select a service and version, and
-click **Start**. From another distro, **Services** opens a Debian sandbox.
+click **Start**. Try opens a Debian tab for that service and version. First-start
+downloads and startup messages stream to its terminal. Use **Stop** in that
+tab. Starting the same version from the same parent reuses its sandbox.
+**Stop here** controls older services installed in the parent. From another
+distro, **Services** opens a Debian sandbox.
 Installation runs on first use. The panel streams guest output and checks that
 a listener is reachable before showing **Running**. Use **Refresh status** to
 check a slow startup and **Logs** for container output.
@@ -178,4 +182,7 @@ PostgreSQL, MariaDB and Redis offer a Debian package option. Versioned servers
 use Docker inside the same guest and download only the selected ARM64 image.
 Large images need sufficient guest disk and RAM. TigerBeetle requires a kernel
 with io_uring. DuckDB runs as an embedded CLI with its database in a local
-file. Select **pgcli**, **mycli** or **litecli** to install a terminal client.
+file. Choose **Database client bundle → Install bundle** to install pgcli, mycli,
+litecli and DuckDB together in the current Debian sandbox. Opening
+`/try/?distro=debian&services=clients` starts a Debian sandbox and provisions
+the same bundle on boot. Individual clients remain available in the picker.

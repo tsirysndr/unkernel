@@ -18,6 +18,7 @@ import { publishConsole } from "../branches/branch-console.ts";
 import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "../branches/branch-toolbar.ts";
 import { Network } from "./Network.tsx";
+import { initialServiceStart } from "../services/startup.ts";
 import { Services } from "../services/Services.tsx";
 import { ForwardPort } from "./ForwardPort.tsx";
 import { ShareButton } from "../branches/Share.tsx";
@@ -115,6 +116,8 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
 
     // The host's lines and the kernel's console while it boots, then the shell.
     const offOutput = onTryBootOutput(write);
+    const serviceOutput = (event: Event) => write((event as CustomEvent<string>).detail);
+    document.addEventListener("try-service-output", serviceOutput);
     let seen: KernelHandle | null = null;
 
     const onVm = () => {
@@ -194,6 +197,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
                 write("\r\n[host] " + message + "\r\n");
             }
         }
+        await initialServiceStart;
         if (gone || exited) return;
         write(`\r\n${DIM}[host] Opening the login shell…${OFF}\r\n`);
         term.fit();
@@ -246,6 +250,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
         gone = true;
         dispose();
         mirror.close();
+        document.removeEventListener("try-service-output", serviceOutput);
         offTry();
         offOutput();
         void shell?.close().catch(() => {});
@@ -366,7 +371,13 @@ export function TryBar({
     }, [local.link, remote, actions]);
 
     const [networkOpen, setNetworkOpen] = useState(false);
-    const [servicesOpen, setServicesOpen] = useState(() => new URLSearchParams(location.search).get("services") === "1");
+    const serviceFrame = (window.frameElement as HTMLIFrameElement | null)?.dataset;
+    useEffect(() => {
+        if (serviceFrame?.serviceKey && local.link) {
+            try { localStorage.setItem(serviceFrame.serviceKey, local.link); } catch { /* Session-only tab. */ }
+        }
+    }, [serviceFrame, local.link]);
+    const [servicesOpen, setServicesOpen] = useState(() => ["1", "clients"].includes(new URLSearchParams(location.search).get("services") ?? ""));
     useEffect(() => {
         const page = document.documentElement;
         page.dataset.servicesHost = remote ? "remote" : "local";
@@ -659,8 +670,8 @@ export function TryBar({
                           : "registering with the gateway…"}
                 </span>
             )}
-            {servicesOpen && !bsd && distro.name === "debian" && !remote &&
-                <Services vm={vm} close={() => setServicesOpen(false)} />}
+            {(servicesOpen || serviceFrame?.serviceName) && !bsd && distro.name === "debian" && !remote &&
+                <Services vm={vm} visible={servicesOpen} close={() => setServicesOpen(false)} />}
             {cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
             {tailnet && (
                 <span
