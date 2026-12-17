@@ -174,7 +174,10 @@ state() {
 container_ready() {
     local pid
     pid=$("$cli" inspect -f '{{.State.Pid}}' "$name") &&
-        nsenter -t "$pid" -n timeout 2 bash -c "$probe" bash "$port" 2>/dev/null && ready
+        nsenter -t "$pid" -n timeout 2 bash -c "$probe" bash "$port" 2>/dev/null && ready || return 1
+    if [[ $name == try-garage-* ]]; then
+        "$cli" exec "$name" /garage bucket info sandbox >/dev/null 2>&1 || return 1
+    fi
 }
 current=$(state)
 if [ -n "$current" ]; then
@@ -220,6 +223,13 @@ case "$action" in
                 done
                 [ -n "$pulled" ] || { echo "Could not download $image after three attempts. Start again to retry." >&2; exit 1; }
                 image=$pulled
+            fi
+            if [[ $image == dxflrs/garage:* ]]; then
+                dir="/var/lib/unkernel-services/$name"
+                configure_garage "$dir" /etc/garage-s3.env "$(id -gn user)"
+                options+=(--mount "type=bind,src=$dir/garage.toml,dst=/etc/garage.toml,readonly"
+                          --mount "type=volume,src=$name-storage,dst=/var/lib/garage"
+                          --env-file "$dir/container.env")
             fi
             "$cli" create --name "$name" --label "dev.unkernel.try.service=$name" \
                 --network bridge --publish "127.0.0.1:$port:$port" "${options[@]}" "$image" "$@" >/dev/null
