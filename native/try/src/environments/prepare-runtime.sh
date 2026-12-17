@@ -29,6 +29,27 @@ if [[ $language == python ]]; then
     ln -sfnT "$prefix/venv/bin" "$prefix/python-bin"
     bin="$prefix/python-bin"
     install="$prefix/venv"
+elif [[ $language == gleam ]]; then
+    # Retire only older links created by this script. Keep the original
+    # toolchain and its Erlang binaries for projects already using them.
+    previous=$(mise where "gleam@$version" 2>/dev/null || true)
+    if [[ -L $previous && $previous -ef $prefix ]]; then
+        unlink "$previous"
+    fi
+    mise use --pin "gleam@$version"
+    gleam=$(mise which --tool "gleam@$version" gleam)
+    ln -sfnT "$gleam" "$prefix/bin/gleam"
+    bin="$prefix/bin"
+    # Gleam's default target runs on Erlang. Debian supplies the BEAM runtime.
+    if ! command -v erl >/dev/null && command -v apt-get >/dev/null; then
+        sudo apt-get -o Acquire::Retries=2 -o Acquire::Languages=none update --error-on=any
+        sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends erlang-base erlang-dev erlang-parsetools erlang-tools
+    elif [[ -d $state/gleam/1.19.2/roots/1/bin ]]; then
+        # Existing NixOS workspaces already have this BEAM runtime.
+        for command in erl erlc escript; do
+            ln -sfnT "$state/gleam/1.19.2/roots/1/bin/$command" "$bin/$command"
+        done
+    fi
 else
     export PATH=/run/current-system/sw/bin:$PATH
     export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt
@@ -57,12 +78,14 @@ else
 fi
 
 # Register the already installed toolchain with mise without rebuilding it.
-tool=$language
-[[ $language != otp ]] || tool=erlang
-if ! mise where "$tool@$version" >/dev/null 2>&1; then
-    mise link "$tool@$version" "$install"
+if [[ $language != gleam ]]; then
+    tool=$language
+    [[ $language != otp ]] || tool=erlang
+    if ! mise where "$tool@$version" >/dev/null 2>&1; then
+        mise link "$tool@$version" "$install"
+    fi
+    mise use --pin "$tool@$version"
 fi
-mise use --pin "$tool@$version"
 
 # Keep PATH stable across switches. New commands see the selected version
 # immediately, while processes already running keep their original binary.

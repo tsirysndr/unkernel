@@ -72,7 +72,8 @@ export function readConfig(search: string = location.search): TryConfig {
         distroWhy = `Distro ${asked} is unavailable. Choose an available image from the Try menu.`;
     }
     const runtime = selectedRuntime(url);
-    if (url.has("runtime") && (!runtime || (runtime.id === "python" ? distro.name !== "debian" : distro.name !== "nixos"))) {
+    const runtimeDisks = runtime?.id === "gleam" ? ["debian", "nixos"] : [runtime?.id === "python" ? "debian" : "nixos"];
+    if (url.has("runtime") && (!runtime || !runtimeDisks.includes(distro.name))) {
         distroWhy = "This runtime or version is unavailable. Choose a version from Development environments.";
     }
     const requested = url.get("dev");
