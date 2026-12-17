@@ -3,11 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
     cachedImageBytes,
+    compactImage,
     imageCacheName,
+    imageDownloadBytes,
     olderImageCaches,
     saveImage,
     type CacheImage,
 } from "../../../../js/web/image-cache.ts";
+import { removeImageCache } from "../../../../js/web/shared-parts.ts";
 import "./image-cache.css";
 
 const gib = (n: number) => (n / 2 ** 30).toFixed(2) + " GiB";
@@ -56,7 +59,7 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
                     if (
                         estimate?.quota === undefined ||
                         estimate.usage === undefined ||
-                        estimate.quota - estimate.usage < image.size - cached + 256 * 2 ** 20
+                        estimate.quota - estimate.usage < await imageDownloadBytes(image) + 256 * 2 ** 20
                     )
                         return;
                 }
@@ -92,7 +95,7 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
             for (const target of keys) {
                 localStorage.setItem(target, "paused");
                 await navigator.locks.request(target, async () => {
-                    await caches.delete(target);
+                    await removeImageCache(target);
                 });
             }
             await refresh();
@@ -107,9 +110,11 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
             return;
         }
         let mounted = true;
+        const compact = new AbortController();
         void refresh()
             .then(() => {
                 if (!mounted) return;
+                void compactImage(image, compact.signal).catch(() => {});
                 const preference = localStorage.getItem(key);
                 if (preference === "download") void download();
                 else if (
@@ -130,6 +135,7 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
         window.addEventListener("storage", changed);
         return () => {
             mounted = false;
+            compact.abort();
             window.removeEventListener("storage", changed);
             job.current?.abort();
         };

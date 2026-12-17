@@ -320,7 +320,7 @@ export function TryBar({
     const cacheImage = bsd
         ? (remote?.state.diskImage ?? diskImage)
         : distro?.segmented
-          ? { url: new URL(distro.url, location.href).href, size: distro.size }
+          ? { url: new URL(distro.url, location.href).href, size: distro.size, sharedSources: distro.sharedSources }
           : undefined;
 
     const local = useTry((s) => s);
