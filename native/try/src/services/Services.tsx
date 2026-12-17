@@ -4,19 +4,20 @@ import { useEffect, useRef, useState } from "react";
 import type { KernelHandle } from "../../../../js/core/index.ts";
 import { tryGuestReady } from "../gateway/session.ts";
 import { Command } from "../app/ForwardPort.tsx";
-import { clients, duckdbVersions, services } from "./catalog.ts";
+import { ServicePicker } from "./ServicePicker.tsx";
+import { duckdbVersions, services, unavailableServices } from "./catalog.ts";
 import manager from "./manage.sh?raw";
 
 export function Services({ vm, close }: { vm: KernelHandle | null; close: () => void }) {
     const dialog = useRef<HTMLDialogElement>(null);
     const [selected, setSelected] = useState("PostgreSQL");
     const [version, setVersion] = useState("Debian package");
-    const [busy, setBusy] = useState(false);
+    const [busy, setBusy] = useState<"status" | "action" | null>(null);
     const [output, setOutput] = useState("");
     const request = useRef(0);
     const service = services.find((s) => s.name === selected);
     const embedded = selected === "DuckDB";
-    const unavailable = selected === "TigerBeetle";
+    const unavailable = unavailableServices[selected];
     const versions = service
         ? [...(service.native ? ["Debian package"] : []), ...service.versions]
         : embedded
@@ -24,7 +25,7 @@ export function Services({ vm, close }: { vm: KernelHandle | null; close: () => 
           : [];
     const native = service?.native && version === "Debian package" ? service.native : undefined;
     const container =
-        "try-" + (service?.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + version.toLowerCase();
+        "try-" + (service?.containerId ?? (service?.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-")) + "-" + version.toLowerCase();
     function choose(name: string) {
         const next = services.find((s) => s.name === name);
         setSelected(name);
@@ -43,7 +44,7 @@ export function Services({ vm, close }: { vm: KernelHandle | null; close: () => 
                 service.image + ":" + version,
                 ...(service.args ?? []),
             );
-        setBusy(true);
+        setBusy(action === "status" ? "status" : "action");
         setOutput(
             action === "start" || action === "install"
                 ? "Preparing in Debian. The first download can take several minutes…"
@@ -78,7 +79,7 @@ export function Services({ vm, close }: { vm: KernelHandle | null; close: () => 
         } catch (err) {
             if (id === request.current) setOutput(String(err));
         } finally {
-            if (id === request.current) setBusy(false);
+            if (id === request.current) setBusy(null);
         }
     }
     useEffect(() => {
@@ -88,7 +89,7 @@ export function Services({ vm, close }: { vm: KernelHandle | null; close: () => 
         if (!unavailable) void run("status");
         else {
             setOutput("");
-            setBusy(false);
+            setBusy(null);
         }
         return () => {
             request.current++;
@@ -117,25 +118,11 @@ export function Services({ vm, close }: { vm: KernelHandle | null; close: () => 
                 </button>
             </header>
             <div className="forward-content grid gap-3 whitespace-normal px-4 py-4">
-                <label className="grid gap-1">
-                    Service or client
-                    <select value={selected} disabled={busy} onChange={(e) => choose(e.target.value)}>
-                        <optgroup label="Background services">
-                            {[...services.map((s) => s.name), "TigerBeetle"].sort().map((name) => (
-                                <option key={name}>{name}</option>
-                            ))}
-                        </optgroup>
-                        <optgroup label="Database clients">
-                            {["DuckDB", ...clients].map((name) => (
-                                <option key={name}>{name}</option>
-                            ))}
-                        </optgroup>
-                    </select>
-                </label>
+                <ServicePicker value={selected} disabled={busy === "action"} choose={choose} />
                 {versions.length > 0 && (
                     <label className="grid gap-1">
                         Version
-                        <select value={version} disabled={busy} onChange={(e) => setVersion(e.target.value)}>
+                        <select value={version} disabled={!!busy} onChange={(e) => setVersion(e.target.value)}>
                             {versions.map((v) => (
                                 <option key={v}>{v}</option>
                             ))}
@@ -143,7 +130,7 @@ export function Services({ vm, close }: { vm: KernelHandle | null; close: () => 
                     </label>
                 )}
                 {unavailable ? (
-                    <p>TigerBeetle requires io_uring. This Debian sandbox kernel has it disabled.</p>
+                    <p>{unavailable}</p>
                 ) : (
                     <>
                         {service && !native && (
@@ -158,19 +145,19 @@ export function Services({ vm, close }: { vm: KernelHandle | null; close: () => 
                             </p>
                         )}
                         <div className="flex flex-wrap gap-2">
-                            <button disabled={busy || !vm} onClick={() => void run(service ? "start" : "install")}>
+                            <button disabled={!!busy || !vm} onClick={() => void run(service ? "start" : "install")}>
                                 {service ? "Start" : "Install client"}
                             </button>
                             {service && (
-                                <button disabled={busy || !vm} onClick={() => void run("stop")}>
+                                <button disabled={!!busy || !vm} onClick={() => void run("stop")}>
                                     Stop
                                 </button>
                             )}
-                            <button disabled={busy || !vm} onClick={() => void run("status")}>
+                            <button disabled={!!busy || !vm} onClick={() => void run("status")}>
                                 Refresh status
                             </button>
                             {service && !native && (
-                                <button disabled={busy || !vm} onClick={() => void run("logs")}>
+                                <button disabled={!!busy || !vm} onClick={() => void run("logs")}>
                                     Logs
                                 </button>
                             )}
