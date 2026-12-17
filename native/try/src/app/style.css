@@ -381,6 +381,7 @@ body > .machine-monitor::backdrop {
     color: #bbbcc1;
     line-height: 1.5;
 }
+.service-filter,
 .services-dialog select,
 .forward-ports input {
     box-sizing: border-box;
@@ -392,6 +393,7 @@ body > .machine-monitor::backdrop {
     border: 1px solid #444448;
     border-radius: 0;
 }
+.service-filter,
 .services-dialog select {
     appearance: none;
     padding-right: 36px;
@@ -400,7 +402,13 @@ body > .machine-monitor::backdrop {
     background-size: 16px 16px;
     background-position: right 12px center;
 }
+.service-results { max-height: min(30vh, 14rem); overflow-y: auto; background: #111114; border: 1px solid #444448; }
+.service-results small, .service-results [role="option"], .service-results [role="status"] { display: block; padding: 5px 10px; }
+.service-results small { color: #a8a8ae; }
+.service-results [role="option"] { cursor: pointer; }
+.service-results [role="option"]:hover, .service-results [data-active="true"] { background: #242429; color: #00ffd7; }
 @media (forced-colors: active) {
+    .service-results [data-active="true"] { outline: 1px solid Highlight; outline-offset: -1px; }
     .services-dialog select {
         appearance: auto;
         background-image: none;
