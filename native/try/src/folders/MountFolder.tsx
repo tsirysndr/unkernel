@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KernelHandle } from "../../../../js/core/instance.ts";
 import type { Mount } from "../../../../js/core/mounts.ts";
-import { directoryFs } from "./directory-fs.ts";
+import { configuredFolder } from "./folder-rules.ts";
 
 type PickerWindow = Window & {
     showDirectoryPicker?(options: { mode: "read" | "readwrite" }): Promise<FileSystemDirectoryHandle>;
@@ -26,7 +26,8 @@ export function MountFolder({ vm, close }: { vm: KernelHandle; close(): void }) 
             const name = handle.name.replace(/[,/\\\x00-\x1f\x7f]/g, "_");
             if (!name || name === "." || name === "..") throw new Error("Choose a named folder.");
             const path = "/mnt/host/" + name;
-            const mount = await vm.mount(path, directoryFs(handle, edits), { readOnly: !edits, timeout: 120000 });
+            const fs = await configuredFolder(vm, handle, edits, name);
+            const mount = await vm.mount(path, fs, { readOnly: !edits, timeout: 120000 });
             modes.set(mount, edits ? "Read and write" : "Read-only");
             setEdits(false);
             setMessage("Mounted " + path);
@@ -42,6 +43,9 @@ export function MountFolder({ vm, close }: { vm: KernelHandle; close(): void }) 
             <button type="button" aria-label="Close" disabled={busy} onClick={() => dialog.current?.close()}>×</button></header>
         <div className="forward-content grid gap-3 whitespace-normal px-4 py-4">
             <p>Programs and terminals in this sandbox can read the folder you choose.</p>
+            <details><summary>Folder rules (.unkernelignore)</summary>
+                <p>In the selected folder, add <code>node_modules/</code> to hide dependencies, or <code>:local /node_modules/</code> to keep them on the sandbox disk. Remount after changing the file.</p>
+            </details>
             {typeof browser.showDirectoryPicker === "function" ? <>
                 <label className="flex items-center gap-2"><input type="checkbox" checked={edits} disabled={busy}
                     onChange={event => setEdits(event.target.checked)} /> Allow edits to files on this computer</label>
