@@ -19,13 +19,13 @@ function mountTabs() {
       <div class="sandbox-os-list" role="dialog" aria-label="New sandbox" hidden>
         <strong>New sandbox</strong><div class="sandbox-options"></div>
       </div>
+      <button type="button" class="sandbox-services" aria-haspopup="dialog" title="Manage Debian services">Services</button>
       <button class="sandbox-tools-trigger sandbox-picker" type="button" aria-label="AI coding tools" title="AI coding tools" aria-haspopup="dialog" aria-controls="sandbox-tools" aria-expanded="false" hidden>
         <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="m10 5 2.1 5.9L18 13l-5.9 2.1L10 21l-2.1-5.9L2 13l5.9-2.1zM18 2l1.1 3L22 6l-2.9 1.1L18 10l-1.1-2.9L14 6l2.9-1z"/></svg>
       </button>
       <div id="sandbox-tools" class="sandbox-os-list" role="dialog" aria-label="AI coding tools" hidden>
         <strong>AI coding tools</strong><div class="sandbox-options"></div>
       </div>
-      <button type="button" class="sandbox-services" aria-haspopup="dialog" title="Manage Debian services">Services</button>
       <button type="button" class="sandbox-picker sandbox-repos" aria-haspopup="dialog" aria-label="Recent repositories" title="Recent repositories">
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M5 3h14v18H7a2 2 0 0 1-2-2V3Zm0 15a2 2 0 0 1 2-2h12M9 3v7l2-1.5 2 1.5V3"/></svg>
       </button>`;
