@@ -88,6 +88,8 @@ export interface HttpDiskSpec extends SpecCommon {
 	cacheRanges?: boolean;
 	/** Byte size of an immutable image published as 16 MiB .parts/<index>.bin objects. */
 	segmentedSize?: number;
+	/** Verified identical runs in sibling immutable images, for the browser cache. */
+	sharedSources?: { url: string; size: number; runs: number[][] }[];
 	/** Check every range against the image's size only, not its ETag or Last-Modified (HttpBaseOptions.ignoreValidator): for hosts whose edge nodes disagree on them, such as GitHub Pages. */
 	ignoreValidator?: boolean;
 	/** Take turns on the browser's HTTP cache (HttpBaseOptions.cacheTurns); default: on in browsers (js/web), off elsewhere. */

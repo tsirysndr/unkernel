@@ -3,7 +3,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DISK_SEGMENT_BYTES as PART, segmentedDiskFetch } from "../js/core/disk-segments.ts";
-import { cachedImageBytes, imageCacheName, olderImageCaches, savedPartFetch, saveImage } from "../js/web/image-cache.ts";
+import { cachedImageBytes, compactImage, imageDownloadBytes, imageCacheName, olderImageCaches, savedPartFetch, saveImage } from "../js/web/image-cache.ts";
+
+import { DELTA, removeImageCache } from "../js/web/shared-parts.ts";
 
 function memoryStore() {
 	const names = new Map<string, Map<string, Response>>();
@@ -17,7 +19,9 @@ function memoryStore() {
 			names.set(name, parts);
 			return {
 				keys: async () => [...parts.keys()].map(url => new Request(url)),
-				put: async (url: string, res: Response) => { parts.set(url, res); },
+				match: async (key: Request | string) => parts.get(typeof key === "string" ? key : key.url)?.clone(),
+				delete: async (key: Request | string) => parts.delete(typeof key === "string" ? key : key.url),
+				put: async (key: Request | string, res: Response) => { parts.set(typeof key === "string" ? key : key.url, res); },
 			};
 		},
 	} as unknown as CacheStorage;
@@ -83,4 +87,54 @@ test("two boot readers promote the same missing part and the background saver re
 		}
 	} finally { unblock.resolve(); await saving; }
 	assert.deepEqual(calls, [image.url + ".parts/0.bin", image.url + ".parts/1.bin"]);
+});
+
+test("a Debian variant stores and downloads only literal bytes and survives removal of the donor", async () => {
+	const store = memoryStore(), signal = new AbortController().signal;
+	const base = { url: "https://cdn.example/distros/debian-0123456789abcdef.erofs", size: 8 };
+	const child = { url: "https://cdn.example/distros/debian-dev-fedcba9876543210.erofs", size: 8,
+		sharedSources: [{...base, runs: [[0, 1, 4], [6, 6, 2]]}] };
+	const baseUrl = base.url + ".parts/0.bin", url = child.url + ".parts/0.bin";
+	await (await store.open(imageCacheName(base))).put(baseUrl, new Response("abcdefgh"));
+	assert.equal(await imageDownloadBytes(child, store), 2);
+	const calls: string[] = [];
+	await saveImage(child, signal, () => {}, store, async (request, init) => {
+		assert.equal(String(request), url);
+		calls.push(new Headers(init?.headers).get("range")!);
+		return new Response("XY", {status: 206, headers: {"content-range": "bytes 4-5/8"}});
+	});
+	assert.deepEqual(calls, ["bytes=4-5"]);
+	assert.equal(await cachedImageBytes(child, store), 8);
+	assert.equal(await (await store.match(url + DELTA, {cacheName: imageCacheName(child)}))!.text(), "XY");
+	assert.equal(await store.match(url, {cacheName: imageCacheName(child)}), undefined);
+	const offline = async () => { throw Error("unexpected network request"); };
+	const reader = savedPartFetch(child, offline, store);
+	const read = async (range: string) => (await reader(url, {headers: {range}})).text();
+	assert.equal(await read("bytes=0-7"), "bcdeXYgh");
+	assert.equal(await read("bytes=2-6"), "deXYg");
+	await removeImageCache(imageCacheName(base), store);
+	assert.equal(await read("bytes=1-6"), "cdeXYg");
+	await removeImageCache(imageCacheName(child), store);
+	assert.deepEqual(await store.keys(), []);
+});
+
+test("older full copies compact in place and recover if an older tab evicts the donor", async () => {
+	const store = memoryStore(), signal = new AbortController().signal;
+	const base = { url: "https://cdn.example/distros/debian-0123456789abcdef.erofs", size: 6 };
+	const child = { url: "https://cdn.example/distros/debian-services-fedcba9876543210.erofs", size: 4,
+		sharedSources: [{...base, runs: [[0, 2, 4]]}] };
+	const url = child.url + ".parts/0.bin";
+	await (await store.open(imageCacheName(base))).put(base.url + ".parts/0.bin", new Response("abcdef"));
+	const cache = await store.open(imageCacheName(child));
+	await cache.put(url, new Response("cdef"));
+	await compactImage(child, signal, store);
+	assert.equal(await cache.match(url), undefined);
+	assert.equal(await (await cache.match(url + DELTA))!.text(), "");
+	const offline = async () => { throw Error("unexpected network"); };
+	assert.equal(await (await savedPartFetch(child, offline, store)(url, { headers: {range: "bytes=0-3"} })).text(), "cdef");
+	await store.delete(imageCacheName(base));
+	assert.equal(await cachedImageBytes(child, store), 0);
+	await saveImage(child, signal, () => {}, store, async () => new Response("cdef", {headers: {"content-length": "4"}}));
+	assert.equal(await cachedImageBytes(child, store), 4);
+	assert.equal(await cache.match(url + DELTA), undefined);
 });

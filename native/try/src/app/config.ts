@@ -8,6 +8,8 @@
 // sandbox link (boot.ts). Nothing is saved as a setting.
 import { selectedRuntime } from "../environments/runtime.ts";
 import devImages from "../../environments/images.json";
+import layouts from "../images/debian-layouts.json";
+import type { SharedDiskSource } from "../../../../js/web/shared-parts.ts";
 import serviceImage from "../services/debian-image.json";
 import { MAX_CPUS } from "../../../../js/core/cpu.ts";
 import { webCpuBlocker } from "../../../../js/web/cpu.ts";
@@ -20,6 +22,7 @@ export interface TryDistro {
     size: number;
     sha256: string;
     segmented?: boolean;
+    sharedSources?: SharedDiskSource[];
     imageId?: string;
 }
 
@@ -91,6 +94,15 @@ export function readConfig(search: string = location.search): TryConfig {
             segmented: true,
             url: new URL(filename, new URL(distro.url, location.href)).href,
         };
+    }
+    const imageUrl = new URL(distro.url, location.href);
+    const filename = imageUrl.pathname.split("/").pop()!;
+    const disks: Record<string, { size: number; sources: Record<string, number[][]> }> = layouts;
+    const layout = disks[filename];
+    if (layout?.size === distro.size) {
+        distro = {...distro, sharedSources: Object.entries(layout.sources).map(([file, runs]) => ({
+            url: new URL(file, imageUrl).href, size: disks[file]!.size, runs,
+        }))};
     }
     const memParam = Number(url.get("mem"));
     const auto = autoMemoryMiB({ mobile });

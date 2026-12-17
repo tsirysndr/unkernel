@@ -98,6 +98,7 @@ async function loadKernel(url: URL): Promise<WebAssembly.Module> {
 }
 
 const distroFetch = (cfg: TryConfig) => ({
+    sharedSources: cfg.distro.sharedSources,
     segmentedSize: cfg.distro.segmented ? cfg.distro.size : undefined,
     cacheRanges: true,
     parallelRanges: 4,
