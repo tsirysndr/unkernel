@@ -202,4 +202,4 @@ together in a standalone Debian sandbox.
 
 ### Mount a local folder
 
-In a Linux Try tab in Chrome or Edge, click the outline folder icon and choose a directory on your computer. The dialog shows its path under `/mnt/host/`. Folders open read-only. Select **Allow edits** before choosing the folder to let guest writes change local files. Use **Unmount** to disconnect it. Unmount local folders before saving or sharing a snapshot with running programs.
+In a Linux Try tab in Chrome or Edge, click the outline folder icon and choose a directory on your computer. The dialog shows its path under `/mnt/host/`. Folders open read-only. Select **Allow edits** before choosing the folder to let guest writes change local files. The browser exposes file modification times for reading. Timestamps set with `touch` are visible to the guest for the lifetime of the mount. Use **Unmount** to disconnect it. Unmount local folders before saving or sharing a snapshot with running programs.
