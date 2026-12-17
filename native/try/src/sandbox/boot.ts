@@ -137,8 +137,9 @@ function repositoryInitrd(base: Uint8Array | undefined) {
     return combined;
 }
 
-function serviceDiskRequired(): boolean {
-    return !!(window.frameElement as HTMLIFrameElement | null)?.dataset.serviceName;
+function workspaceDiskRequired(): boolean {
+    const params = new URLSearchParams(location.search);
+    return params.has("dev") || params.has("runtime") || !!(window.frameElement as HTMLIFrameElement | null)?.dataset.serviceName;
 }
 
 /** Boot the sandbox's machine; resolves with the kernel once it runs (user space comes later: TryApp.tsx waits for the shell). */
@@ -155,7 +156,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
     const bundle = bundledBoot(module);
     // The sandbox's own disk, named by its link (the gateway's registration), never a shared one.
     const name =
-        importingShare || branching || location.hash === "#view" || serviceDiskRequired()
+        importingShare || branching || location.hash === "#view" || workspaceDiskRequired()
             ? await tryDataDiskName()
             : await Promise.race([
                   tryDataDiskName(),
@@ -174,7 +175,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
         await seedBranchDisk(name, branch.disk, cfg.worker, restored);
         rememberTerminal(branch.terminal);
     }
-    if (!name && serviceDiskRequired()) throw new Error("Service sandbox requires its saved Debian disk.");
+    if (!name && workspaceDiskRequired()) throw new Error("This sandbox requires its saved data disk.");
     if (!name)
         host(
             `no sandbox link from the gateway within ${LINK_WAIT_MS / 1000} s: no /data this boot, the root's changes stay in memory`,
@@ -233,8 +234,8 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
                       backend: "opfs",
                       name,
                       size: cfg.dataSizeGiB * 1073741824,
-                      requirePersistent: !!branch || serviceDiskRequired(),
-                      optional: !branch && location.hash !== "#view" && !serviceDiskRequired(),
+                      requirePersistent: !!branch || workspaceDiskRequired(),
+                      optional: !branch && location.hash !== "#view" && !workspaceDiskRequired(),
                   },
               ]
             : [];
@@ -279,7 +280,7 @@ async function bootInline(
     net: NetSpec,
 ): Promise<KernelHandle> {
     const disks: BlockDevice[] = [];
-    if (!template && serviceDiskRequired()) throw new Error("Service sandbox requires a writable data disk template.");
+    if (!template && workspaceDiskRequired()) throw new Error("This sandbox requires a writable data disk template.");
     if (name && !template) host("the kernel has no data disk template: no /data this boot", "err");
     else if (name && template) {
         const size = cfg.dataSizeGiB * 1073741824;
@@ -294,7 +295,7 @@ async function bootInline(
                 }),
             );
         } catch (e) {
-            if (importingShare || location.hash === "#view" || serviceDiskRequired()) throw e;
+            if (importingShare || location.hash === "#view" || workspaceDiskRequired()) throw e;
             // A saved disk of another format, or IndexedDB refusing (private browsing): a copy of the template, in memory (web/src/data.ts).
             host(
                 `data disk: not kept (${(e as Error).name}: ${(e as Error).message}); this tab's /data is a fresh disk in memory`,

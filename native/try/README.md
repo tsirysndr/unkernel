@@ -220,3 +220,22 @@ private/
 Ignore patterns follow Git ignore syntax, including `!` exceptions. A plain `node_modules/` hides every directory with that name. A `:local` rule takes a literal path relative to the mount root, starting with `/`. For a nested redirect such as `:local /packages/web/node_modules/`, the parent directory must exist and be visible. An explicit redirect takes precedence over an ignore pattern at the same path.
 
 The guest sees each redirect as a symlink into its own persistent home directory. It starts empty on first use, even if the host directory already contains files. Redirects work on read-only mounts. Their contents survive remounts in the same sandbox and are keyed by the mount folder name and redirect path. Edit the rules on your computer and remount to apply changes.
+
+For S3-compatible storage, choose **Garage S3** in Services and start it. In its terminal, run `source /etc/garage-s3.env`. The single-node service provisions the `sandbox` bucket at `http://127.0.0.1:3900` and keeps objects and credentials when restarted. Use Forward port for access from your computer.
+
+### Development environments
+
+Open **Development environments** in the terminal tab strip. Laravel, Symfony, Ruby on Rails, and Cloudflare workerd open a Debian sandbox with the framework, dependencies, SQLite, and an editable starter under `~/projects`. First boot prepares SQLite and application secrets for the frameworks that use them. The workerd starter serves HTML at `/` and JSON at `/api` from `worker.js`. Use **Preview app** to inspect the server response, read logs, or control the server. Forward port 8000 for a browser with full JavaScript, CSS, and asset loading. Inside the project, `sandbox-dev status`, `sandbox-dev restart`, and `sandbox-dev logs` control the same process.
+
+The **Nix** environment boots NixOS with Devbox, devenv, and Flox already in the registered Nix store. Run `devbox version`, `devenv --version`, or `flox --version` to inspect the installed tools. New project dependencies can still require network access.
+
+The web starters share one immutable Debian image. Nix has its own immutable NixOS image. Both use the standard segmented image cache and each sandbox has its own writable data disk. To rebuild, run `environments/build-image.sh SOURCE.erofs debian-dev.erofs` (or `nixos-dev.erofs`) as root in a disposable Linux container with erofs-utils, curl and dpkg. Debian requires an arm64 builder. The NixOS build also needs Nix with support for local stores. Publish with `environments/publish-image.sh` and put its verified image metadata into `environments/images.json` before building the page.
+
+For a language project, choose PHP, Ruby, Erlang/OTP, Elixir, Gleam, Go, Zig, Rust, or Python in **Development environments**, then select a published version. Try downloads the toolchain on first use and keeps it on that sandbox’s writable disk. **Runtime version** switches the same project to another available version. Run `mise current` in the project to inspect its pin or `mise exec -- COMMAND` to run a command with it. Non-Python projects use prebuilt Nix packages. Python projects use uv-managed interpreters and a per-version virtual environment, so `uv run python --version` reflects the selection.
+
+### Database browsers
+
+Choose **Prisma Studio** or **Drizzle Gateway** from Services. Inside a PostgreSQL, MySQL or MariaDB service tab, you can also select a database browser under **Manage in this sandbox** and start it alongside the database.
+
+* **Prisma Studio** starts with a persistent SQLite file. For PostgreSQL or MySQL, enter its connection URL in the service modal. A database in the same sandbox is reachable at `127.0.0.1`. Restart Studio after changing the URL. Use **Forward port** with 5555 on both ends and open `http://localhost:5555`.
+* **Drizzle Gateway** uses port 4983. Read the generated password with `cat /etc/drizzle-gateway.pass` in the service terminal, then sign in through the forwarded port. When started alongside a running Docker database, use `postgres`, `mysql`, or `mariadb` as its hostname. Gateway stores connections in its Docker volume.

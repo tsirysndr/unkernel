@@ -6,6 +6,8 @@
 // and ?cpus=<N> (two by default on browsers with SMP and spare host threads).
 // The Wisp network of the build (KW_WISP), the data disk per
 // sandbox link (boot.ts). Nothing is saved as a setting.
+import { selectedRuntime } from "../environments/runtime.ts";
+import devImages from "../../environments/images.json";
 import serviceImage from "../services/debian-image.json";
 import { MAX_CPUS } from "../../../../js/core/cpu.ts";
 import { webCpuBlocker } from "../../../../js/web/cpu.ts";
@@ -34,6 +36,8 @@ export interface TryConfig {
     distro: TryDistro;
     /** Why it is not the one asked for, or null. */
     distroWhy: string | null;
+    runtime: ReturnType<typeof selectedRuntime>;
+    dev: "rails" | "laravel" | "symfony" | "workerd" | "nix" | null;
     repository: string | null;
     repositoryMode: "clone" | "mount";
     /** The sandbox link the URL names (?id=), or null: a fresh sandbox. */
@@ -67,7 +71,18 @@ export function readConfig(search: string = location.search): TryConfig {
         if (!distro) throw new Error("this build has no distro image");
         distroWhy = `Distro ${asked} is unavailable. Choose an available image from the Try menu.`;
     }
-    if (distro.name === "debian" && (url.get("profile") === "services" || url.get("services") === "clients")) {
+    const runtime = selectedRuntime(url);
+    if (url.has("runtime") && (!runtime || (runtime.id === "python" ? distro.name !== "debian" : distro.name !== "nixos"))) {
+        distroWhy = "This runtime or version is unavailable. Choose a version from Development environments.";
+    }
+    const requested = url.get("dev");
+    const dev = distro.name === "nixos" && requested === "nix" ? requested :
+        distro.name === "debian" && (requested === "rails" || requested === "laravel" || requested === "symfony" || requested === "workerd") ? requested : null;
+    if (dev) {
+        const image = devImages[dev === "nix" ? "nix" : "web"];
+        const filename = `${distro.name}-dev-${image.sha256.slice(0, 16)}.erofs`;
+        distro = {...distro, ...image, segmented: true, url: new URL(filename, new URL(distro.url, location.href)).href};
+    } else if (distro.name === "debian" && (url.get("profile") === "services" || url.get("services") === "clients")) {
         const filename = `debian-services-${serviceImage.sha256.slice(0, 16)}.erofs`;
         distro = {
             ...distro,
@@ -94,6 +109,8 @@ export function readConfig(search: string = location.search): TryConfig {
         linux,
         distro,
         distroWhy,
+        dev,
+        runtime,
         // Existing links without a mode reopen their ArtifactFS mount.
         repositoryMode: url.get("repoMode") === "clone" ? "clone" : "mount",
         repository: (asked === "debian" || asked === "nixos") ? url.get("repo") : null,

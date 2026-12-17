@@ -19,6 +19,12 @@ function mountTabs() {
       <div class="sandbox-os-list" role="dialog" aria-label="New sandbox" hidden>
         <strong>New sandbox</strong><div class="sandbox-options"></div>
       </div>
+      <button type="button" class="sandbox-picker sandbox-dev-trigger" aria-label="Development environments" title="Development environments" aria-expanded="false" aria-controls="sandbox-dev" aria-haspopup="dialog">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-4-14-3 18"/></svg>
+      </button>
+      <div id="sandbox-dev" class="sandbox-os-list" role="dialog" aria-label="Development environments" hidden>
+        <strong>Development environments</strong><div class="sandbox-options"></div>
+      </div>
       <button type="button" class="sandbox-picker sandbox-services" aria-label="Services" aria-haspopup="dialog" title="Services">
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
           <ellipse cx="12" cy="5.5" rx="8" ry="3.5"/><path d="M4 5.5v13c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5v-13M4 12c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5"/>
@@ -59,7 +65,64 @@ function mountTabs() {
     const counts = new Map();
     const serviceShellCounts = new WeakMap();
 
+    const devButton = strip.querySelector(".sandbox-dev-trigger");
+    const devPanel = strip.querySelector("#sandbox-dev");
+    const environments = {
+        laravel: ["Laravel", "debian"], rails: ["Ruby on Rails", "debian"],
+        symfony: ["Symfony", "debian"], workerd: ["Cloudflare workerd", "debian"], nix: ["Nix · Devbox, devenv, Flox", "nixos"],
+    };
+    const devOptions = devPanel.querySelector(".sandbox-options");
+    function environmentChoices() {
+        devOptions.replaceChildren();
+        devPanel.querySelector("strong").textContent = "Development environments";
+        for (const [id, [name, os]] of Object.entries(environments)) {
+            const item = document.createElement("button");
+            item.type = "button";
+            item.textContent = name;
+            item.onclick = () => create(os, false, null, null, null, null, id);
+            devOptions.append(item);
+        }
+        for (const runtime of JSON.parse(document.documentElement.dataset.runtimeChoices || "[]")) {
+            const item = document.createElement("button");
+            item.type = "button";
+            item.textContent = runtime.name;
+            item.onclick = () => {
+                devPanel.querySelector("strong").textContent = runtime.name + " version";
+                devOptions.replaceChildren();
+                for (const version of runtime.versions) {
+                    const choice = document.createElement("button");
+                    choice.type = "button";
+                    choice.textContent = version;
+                    choice.onclick = () => {
+                        const python = runtime.id === "python";
+                        create(python ? "debian" : "nixos", false, null, null, null, null, python ? null : "nix",
+                            { id: runtime.id, name: runtime.name, version });
+                    };
+                    devOptions.append(choice);
+                }
+                const back = document.createElement("button");
+                back.type = "button";
+                back.textContent = "← All environments";
+                back.onclick = () => { environmentChoices(); devOptions.querySelector("button").focus(); };
+                devOptions.append(back);
+                devOptions.querySelector("button").focus();
+            };
+            devOptions.append(item);
+        }
+    }
+    devButton.onclick = () => {
+        const opening = devPanel.hidden;
+        dismiss();
+        if (!opening) return;
+        environmentChoices();
+        devPanel.hidden = false;
+        devPanel.style.left = Math.max(4, Math.min(devButton.offsetLeft, strip.clientWidth-devPanel.offsetWidth-4)) + "px";
+        devButton.setAttribute("aria-expanded", "true");
+        devPanel.querySelector("button").focus();
+    };
     function dismiss() {
+        devPanel.hidden = true;
+        devButton.setAttribute("aria-expanded", "false");
         toolsPanel.hidden = true;
         toolsButton.setAttribute("aria-expanded", "false");
         popup.hidden = true;
@@ -312,10 +375,12 @@ function mountTabs() {
         if (focus) tab.button.focus({preventScroll:true});
     }
 
-    function create(os, primary = false, ownerPane = null, tool = null, repository = null, service = null) {
+    function create(os, primary = false, ownerPane = null, tool = null, repository = null, service = null, environment = null, runtime = null) {
         const number = (counts.get(os) || 0) + 1;
         counts.set(os, number);
         let label = service ? service.name + " · " + service.version : repository?.slug.split("/").at(-1) || tool || (titles[os] || os) + (number > 1 ? " " + number : "");
+        if (environment && Object.hasOwn(environments, environment)) label = environments[environment][0];
+        if (runtime) label = runtime.name + " · " + runtime.version;
         if (ownerPane?.dataset.serviceName && !tool) {
             const index = (serviceShellCounts.get(ownerPane) || 0) + 1;
             serviceShellCounts.set(ownerPane, index);
@@ -326,6 +391,11 @@ function mountTabs() {
             const url = new URL(location.pathname, location.origin);
             url.searchParams.set("try", "1");
             url.searchParams.set("distro", os);
+            if (environment) url.searchParams.set("dev", environment);
+            if (runtime) {
+                url.searchParams.set("runtime", runtime.id);
+                url.searchParams.set("version", runtime.version);
+            }
             if (service) {
                 // Use the single-CPU kernel validated with Debian's Docker runtime.
                 url.searchParams.set("cpus", "1");
@@ -437,7 +507,9 @@ function mountTabs() {
         for (const tab of group.filter(tab => tab.shell)) tab.button.parentElement.querySelector(".sandbox-tab-close")?.click();
     });
 
-    create(new URLSearchParams(location.search).get("distro") || "debian", true);
+    const query = new URLSearchParams(location.search);
+    create(query.get("distro") || "debian", true, null, null, null, null, query.get("dev"),
+        query.has("runtime") ? { name: query.get("runtime"), version: query.get("version") } : null);
     add.onclick = () => create(active.os, false, active.pane);
     toolsButton.onclick = () => {
         if (!toolsPanel.hidden) { dismiss(); return; }
@@ -481,7 +553,7 @@ function mountTabs() {
         }
         if (!popup.hidden) options.querySelector("button")?.focus();
     };
-    toolsPanel.onkeydown = popup.onkeydown = event => {
+    devPanel.onkeydown = toolsPanel.onkeydown = popup.onkeydown = event => {
         const items = [...event.currentTarget.querySelectorAll("button")];
         const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
         if (items.length && step) {
@@ -490,6 +562,7 @@ function mountTabs() {
         }
     };
     document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !devPanel.hidden) { dismiss(); devButton.focus(); }
         if (event.key === "Escape" && !toolsPanel.hidden) { dismiss(); toolsButton.focus(); }
         if (event.key === "Escape" && !popup.hidden) { dismiss(); picker.focus(); }
     });

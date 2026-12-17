@@ -24,7 +24,16 @@ type Link = { id: string; expires: number };
 
 const size = (bytes: number) => (bytes / 1048576).toFixed(1) + " MiB";
 
-const address = (id: string) => location.origin + location.pathname + "#share=" + id;
+const address = (id: string) => {
+    const url = new URL(location.pathname, location.origin);
+    const params = new URLSearchParams(location.search);
+    for (const key of ["dev", "runtime", "version"]) {
+        const value = params.get(key);
+        if (value) url.searchParams.set(key, value);
+    }
+    url.hash = "share=" + id;
+    return url.href;
+};
 
 const owner = (link: string) => ({ Authorization: "Bearer " + link });
 

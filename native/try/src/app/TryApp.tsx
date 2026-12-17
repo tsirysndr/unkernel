@@ -17,6 +17,10 @@ import { openPublicRepository } from "../sandbox/repository.ts";
 import { publishConsole } from "../branches/branch-console.ts";
 import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "../branches/branch-toolbar.ts";
+import { RuntimeVersion } from "../environments/RuntimeVersion.tsx";
+import { prepareRuntime } from "../environments/runtime.ts";
+import openWebProject from "../../environments/open-web.sh?raw";
+import { DevelopmentPreview } from "./DevelopmentPreview.tsx";
 import { Network } from "./Network.tsx";
 import { initialServiceStart, serviceLogInput } from "../services/startup.ts";
 import { MountFolder } from "../folders/MountFolder.tsx";
@@ -178,6 +182,22 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
             exited = true;
         });
         let cwd: string | undefined;
+        if (cfg.runtime) {
+            write("\r\n[host] Preparing " + cfg.runtime.name + " " + cfg.runtime.version + "…\r\n");
+            try { cwd = await prepareRuntime(vm, cfg.runtime, write); }
+            catch (error) { write("[host] " + String(error) + "\r\n"); }
+        }
+        if (cfg.dev && cfg.dev !== "nix") {
+            write("\r\n[host] Preparing " + cfg.dev + " on port 8000…\r\n");
+            try {
+                const result = await vm.exec("/bin/bash", ["-c", openWebProject, "open-project", cfg.dev], {user: "user", timeout: 180000});
+                if (result.exitCode !== 0) throw Error(result.stderr.trim() || result.stdout.trim());
+                cwd = "/home/user/projects/" + cfg.dev;
+                write("[host] " + cwd + " · use Preview app to open the server.\r\n");
+            } catch (error) {
+                write("[host] Project setup failed: " + String(error) + "\r\n");
+            }
+        }
         if (cfg.repository) {
             const extras = cfg.distro.name === "debian" ? "Neofetch, zoxide, Atuin and the eza alias" : "Neofetch, zoxide and Atuin";
             write(`\r\n[host] Enable ${extras} with: source /etc/unkernel-extras.bash\r\n`);
@@ -691,6 +711,8 @@ export function TryBar({
             )}
             {(servicesOpen || serviceFrame?.serviceName) && !bsd && distro.name === "debian" && !remote &&
                 <Services vm={vm} visible={servicesOpen} close={() => setServicesOpen(false)} />}
+            {cfg.runtime && !remote && <RuntimeVersion vm={vm} runtime={cfg.runtime} />}
+            {cfg.dev && cfg.dev !== "nix" && !remote && <DevelopmentPreview vm={vm} project={cfg.dev} />}
             {cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
             {tailnet && (
                 <span
