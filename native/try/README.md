@@ -203,3 +203,20 @@ together in a standalone Debian sandbox.
 ### Mount a local folder
 
 In a Linux Try tab in Chrome or Edge, click the outline folder icon and choose a directory on your computer. The dialog shows its path under `/mnt/host/`. Folders open read-only. Select **Allow edits** before choosing the folder to let guest writes change local files. The browser exposes file modification times for reading. Timestamps set with `touch` are visible to the guest for the lifetime of the mount. Use **Unmount** to disconnect it. Unmount local folders before saving or sharing a snapshot with running programs.
+
+To hide host files or keep build output on the sandbox disk, create `.unkernelignore` in the folder you select:
+
+```gitignore
+# Hide matches from the guest, including direct reads and writes.
+.env
+*.log
+private/
+
+# Give the guest its own writable dependency and build directories.
+:local /node_modules/
+:local /target/
+```
+
+Ignore patterns follow Git ignore syntax, including `!` exceptions. A plain `node_modules/` hides every directory with that name. A `:local` rule takes a literal path relative to the mount root, starting with `/`. For a nested redirect such as `:local /packages/web/node_modules/`, the parent directory must exist and be visible. An explicit redirect takes precedence over an ignore pattern at the same path.
+
+The guest sees each redirect as a symlink into its own persistent home directory. It starts empty on first use, even if the host directory already contains files. Redirects work on read-only mounts. Their contents survive remounts in the same sandbox and are keyed by the mount folder name and redirect path. Edit the rules on your computer and remount to apply changes.
