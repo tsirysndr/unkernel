@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { repositoryHistory, type RepositoryVisit } from "../sandbox/repository-history.ts";
+import { rememberRepository, repositoryHistory, type RepositoryVisit } from "../sandbox/repository-history.ts";
 
 function onBackdrop(event: MouseEvent<HTMLDialogElement>) {
     if (event.target !== event.currentTarget) return false;
@@ -18,7 +18,7 @@ export function RepositoryPicker() {
     const [query, setQuery] = useState("");
     const [active, select] = useState(0);
     const results = rows.filter((row) =>
-        row.slug.toLowerCase().includes(
+        [row.slug, row.name, row.branch].join(" ").toLowerCase().includes(
             query
                 .trim()
                 .replace(/^https:\/\//i, "")
@@ -37,9 +37,10 @@ export function RepositoryPicker() {
         document.addEventListener("try-repositories", open);
         return () => document.removeEventListener("try-repositories", open);
     }, []);
-    function launch(row: RepositoryVisit) {
+    function launch(row: RepositoryVisit, fresh = false) {
+        if (row.link && !fresh) rememberRepository({ ...row, time: Date.now() });
         dialog.current?.close();
-        document.dispatchEvent(new CustomEvent("try-launch-repository", { detail: row }));
+        document.dispatchEvent(new CustomEvent("try-launch-repository", { detail: fresh ? { ...row, link: undefined } : row }));
     }
     useEffect(() => {
         dialog.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
@@ -121,7 +122,7 @@ export function RepositoryPicker() {
             <ul id="repo-results" role="listbox" aria-label="Repositories">
                 {results.map((r, i) => (
                     <li
-                        key={r.slug}
+                        key={r.link || r.slug}
                         id={"repo-" + i}
                         role="option"
                         aria-selected={i === active}
@@ -130,9 +131,15 @@ export function RepositoryPicker() {
                     >
                         <strong>{r.slug.split("/").at(-1)}</strong>
                         <span>https://{r.slug}</span>
+                        {r.link && <small>{[r.name || r.link.slice(0, 8), r.branch, r.distro, r.mode,
+                            r.time ? new Date(r.time).toLocaleString() : undefined].filter(Boolean).join(" · ")}</small>}
                     </li>
                 ))}
             </ul>
+            {results[active]?.link && <footer className="repo-actions">
+                <button onClick={() => launch(results[active]!)}>Resume workspace</button>
+                <button onClick={() => launch(results[active]!, true)}>Open fresh</button>
+            </footer>}
             {!results.length && (
                 <p role="status">
                     {rows.length

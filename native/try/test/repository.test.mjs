@@ -63,5 +63,11 @@ test("repository history merges prior sandbox links with recent successful check
         const visit = {slug:"github.com/org/app", distro:"nixos", mode:"clone", time:10};
         rememberRepository(visit);
         assert.deepEqual(repositoryHistory(), [visit]);
+        const link = "a".repeat(32), other = "b".repeat(32);
+        values["kw.try.lineage.first"] = JSON.stringify({ link, name: "blue-fox", search: "?repo=github.com/org/app&repoMode=clone", created: 2 });
+        rememberRepository({ ...visit, link: other, name: "amber-fox", time: 11 });
+        assert.deepEqual(repositoryHistory().map(r => r.link), [other, link]);
+        values["kw.try.lineage.second"] = JSON.stringify({ link: other, deletion: "done" });
+        assert.deepEqual(repositoryHistory().map(r => r.link), [link]);
     } finally { delete globalThis.localStorage; }
 });
