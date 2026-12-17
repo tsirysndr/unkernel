@@ -8,5 +8,10 @@
     "base": "07efe86bb178261a3d84815261484072302a6053b2f8b7b88c37c669fa4e70f9",
     "file": "workerd-tools-bf91715d54683bee.erofs",
     "size": 143204352
+  },
+  "nix": {
+    "base": "06bef744e1235e795da73edafa4dfe196abafc1549bd1544b6336698d548e03d",
+    "file": "nixos-dev-tools-6fbf25f6c0cde8c4.erofs",
+    "size": 450117632
   }
 }
