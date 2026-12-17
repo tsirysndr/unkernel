@@ -15,7 +15,7 @@ import "./image-cache.css";
 
 const gib = (n: number) => (n / 2 ** 30).toFixed(2) + " GiB";
 
-export function ImageCache({ image, distro }: { image: CacheImage; distro: string }) {
+export function ImageCache({ image, distro, label }: { image: CacheImage; distro: string; label?: string }) {
     const dialog = useRef<HTMLDialogElement>(null);
 
     const job = useRef<AbortController | null>(null);
@@ -147,14 +147,14 @@ export function ImageCache({ image, distro }: { image: CacheImage; distro: strin
         <>
             <button
                 type="button"
-                id="try-cache"
+                id={label ? "try-tools-cache" : "try-cache"}
                 className="image-cache-trigger"
                 onClick={() => {
                     dialog.current?.showModal();
                     void refresh().catch((e) => setError(String(e)));
                 }}
             >
-                {busy ? `Caching ${percent}%` : complete ? "Image cached" : "Cache this distro"}
+                {label ? (busy ? `${label} ${percent}%` : complete ? `${label} cached` : `Cache ${label.toLowerCase()}`) : busy ? `Caching ${percent}%` : complete ? "Image cached" : "Cache this distro"}
             </button>
             <dialog className="image-cache-dialog" ref={dialog} aria-label={distro + " disk image cache"}>
                 <header>

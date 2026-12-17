@@ -28,6 +28,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
@@ -146,7 +148,14 @@ export function tryDefines(): Record<string, string> {
 	const wisp = (process.env.KW_WISP ?? "/wisp/").split(",").map((s) => s.trim()).filter(Boolean);
 	const repoLayer = execFileSync("python3", [path.join(ROOT, "guest/tools/mkcpio.py"),
 		path.join(ROOT, "native/try/repo-initramfs"), "/dev/stdout"]);
-	return { __KW_REPO_LAYER__: JSON.stringify(repoLayer.toString("base64")), __KW_TRY_ORIGIN__: JSON.stringify(origin), __KW_WISP__: JSON.stringify(wisp) };
+	const temp = mkdtempSync(path.join(tmpdir(), "try-profile-init-"));
+	let profileLayer: Buffer;
+	try {
+		copyFileSync(path.join(ROOT, "guest/base/initramfs/init"), path.join(temp, "init"));
+		writeFileSync(path.join(temp, "kw-profile-required"), "");
+		profileLayer = execFileSync("python3", [path.join(ROOT, "guest/tools/mkcpio.py"), temp, "/dev/stdout"]);
+	} finally { rmSync(temp, {recursive: true, force: true}); }
+	return { __KW_PROFILE_INIT__: JSON.stringify(profileLayer.toString("base64")), __KW_REPO_LAYER__: JSON.stringify(repoLayer.toString("base64")), __KW_TRY_ORIGIN__: JSON.stringify(origin), __KW_WISP__: JSON.stringify(wisp) };
 }
 
 /** The virtual module "virtual:try-kernel" (src/env.d.ts declares it), and the dev server's kernel file. */

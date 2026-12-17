@@ -47,6 +47,7 @@ export async function capture(
     terminal?: string,
     programs = true,
     publishing = false,
+    profileLayer = false,
 ): Promise<Branch> {
     const worker = vm instanceof WorkerKernel ? vm : undefined;
     const local = vm instanceof KernelInstance ? vm.kernel.block.disks[vm.distro ? 1 : 0] : undefined;
@@ -69,7 +70,7 @@ export async function capture(
         async commit(snapshot, signal) {
             if (programs && snapshot.devices.vsock?.mounts?.mounts.length)
                 throw new Error("Unmount local folders before capturing running programs.");
-            if (snapshot.disks.length !== 2) throw new Error("Branching requires an attached Linux data disk");
+            if (snapshot.disks.length !== (profileLayer ? 3 : 2)) throw new Error("Branching requires an attached Linux data disk");
             const copy = worker
                 ? await worker.exportDisk(0)
                 : local instanceof CowDisk

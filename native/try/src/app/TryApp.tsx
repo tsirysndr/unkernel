@@ -329,7 +329,7 @@ export function TryBar({
     const vm = local.vm;
     const cpus = remote?.state.cpus ?? vm?.stats().cpus;
     const herdrReady = remote?.state.herdrReady ?? localHerdrReady;
-    const branchImage = remote?.state.image ?? (bsd ? bsdImage : distro.url);
+    const branchImage = remote?.state.image ?? (bsd ? bsdImage : cfg.layer?.url ?? distro.url);
 
     const restart = useContext(RestartFromSnapshot);
     const actions = useMemo<ToolbarActions>(
@@ -344,7 +344,7 @@ export function TryBar({
                 },
                 async capture(programs, publishing) {
                     if (!vm || !branchImage) throw new Error("Sandbox is not ready");
-                    return capture(vm, bsd ?? "linux", branchImage, currentPty, programs, publishing);
+                    return capture(vm, bsd ?? "linux", branchImage, currentPty, programs, publishing, !!cfg.layer);
                 },
                 subscribe(update, fail) {
                     let stopped = false,
@@ -367,7 +367,7 @@ export function TryBar({
                     };
                 },
             },
-        [remote?.actions, vm, branchImage, bsd, restart, v.link],
+        [remote?.actions, vm, branchImage, bsd, restart, v.link, cfg.layer],
     );
 
     const server = useRef<ReturnType<typeof serveToolbar> | undefined>(undefined);
@@ -397,9 +397,12 @@ export function TryBar({
     const serviceFrame = (window.frameElement as HTMLIFrameElement | null)?.dataset;
     useEffect(() => {
         if (serviceFrame?.serviceKey && local.link) {
-            try { localStorage.setItem(serviceFrame.serviceKey, local.link); } catch { /* Session-only tab. */ }
+            try {
+                localStorage.setItem(serviceFrame.serviceKey, local.link);
+                localStorage.setItem(serviceFrame.serviceKey + ".layers", cfg.layer ? "1" : "0");
+            } catch { /* Session-only tab. */ }
         }
-    }, [serviceFrame, local.link]);
+    }, [serviceFrame, local.link, cfg.layer]);
     const [servicesOpen, setServicesOpen] = useState(() => ["1", "clients"].includes(new URLSearchParams(location.search).get("services") ?? ""));
     useEffect(() => {
         const page = document.documentElement;
@@ -713,6 +716,7 @@ export function TryBar({
                 <Services vm={vm} visible={servicesOpen} close={() => setServicesOpen(false)} />}
             {cfg.runtime && !remote && <RuntimeVersion vm={vm} runtime={cfg.runtime} />}
             {cfg.dev && cfg.dev !== "nix" && !remote && <DevelopmentPreview vm={vm} project={cfg.dev} />}
+            {cfg.layer && <ImageCache image={cfg.layer} distro="Profile tools" label="Tools" />}
             {cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
             {tailnet && (
                 <span

@@ -155,6 +155,7 @@ if (share) {
                     const value = params.get(key);
                     if (value) url.searchParams.set(key, value);
                 }
+                url.searchParams.set("layers", params.get("layers") === "1" ? "1" : "0");
                 url.searchParams.set("shared-copy", "1");
                 if (m.ram) {
                     url.searchParams.set("cpus", String(m.cpus));
@@ -162,7 +163,7 @@ if (share) {
                 }
                 if (m.system === "linux") {
                     const target = readConfig(url.search);
-                    if (target.distroWhy || target.distro.url !== m.image)
+                    if (target.distroWhy || (target.layer?.url ?? target.distro.url) !== m.image)
                         throw new Error("This snapshot's base image is unavailable.");
                     if (m.ram && target.cpus !== m.cpus)
                         throw new Error("This browser cannot resume the snapshot's CPU configuration.");
