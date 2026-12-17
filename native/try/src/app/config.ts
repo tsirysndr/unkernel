@@ -7,6 +7,8 @@
 // The Wisp network of the build (KW_WISP), the data disk per
 // sandbox link (boot.ts). Nothing is saved as a setting.
 import { selectedRuntime } from "../environments/runtime.ts";
+import layerCatalog from "../../environments/layers.json";
+import type { CacheImage } from "../../../../js/web/image-cache.ts";
 import devImages from "../../environments/images.json";
 import layouts from "../images/debian-layouts.json";
 import type { SharedDiskSource } from "../../../../js/web/shared-parts.ts";
@@ -37,6 +39,7 @@ export interface TryConfig {
     linux: string;
     /** The image this load boots. */
     distro: TryDistro;
+    layer?: CacheImage;
     /** Why it is not the one asked for, or null. */
     distroWhy: string | null;
     runtime: ReturnType<typeof selectedRuntime>;
@@ -82,11 +85,13 @@ export function readConfig(search: string = location.search): TryConfig {
     const requested = url.get("dev");
     const dev = distro.name === "nixos" && requested === "nix" ? requested :
         distro.name === "debian" && (requested === "rails" || requested === "laravel" || requested === "symfony" || requested === "workerd") ? requested : null;
+    const services = distro.name === "debian" && (url.get("profile") === "services" || url.get("services") === "clients");
+    const osBase = distro;
     if (dev) {
         const image = devImages[dev === "nix" ? "nix" : "web"];
         const filename = `${distro.name}-dev-${image.sha256.slice(0, 16)}.erofs`;
         distro = {...distro, ...image, segmented: true, url: new URL(filename, new URL(distro.url, location.href)).href};
-    } else if (distro.name === "debian" && (url.get("profile") === "services" || url.get("services") === "clients")) {
+    } else if (services) {
         const filename = `debian-services-${serviceImage.sha256.slice(0, 16)}.erofs`;
         distro = {
             ...distro,
@@ -94,6 +99,22 @@ export function readConfig(search: string = location.search): TryConfig {
             segmented: true,
             url: new URL(filename, new URL(distro.url, location.href)).href,
         };
+    }
+    const layers: Record<string, {base: string; file: string; size: number}> = layerCatalog;
+    const profile = layers[services ? "services" : dev || ""];
+    let layer: CacheImage | undefined;
+    // Old checkpoint URLs carry a two-disk RAM layout. Fresh sessions and
+    // new checkpoint links opt into the additional immutable disk.
+    const layered = url.has("layers") ? url.get("layers") === "1" : !url.has("id") && !location.hash;
+    if (profile && layered) {
+        if (dev !== "workerd") distro = osBase;
+        if (profile.base !== distro.sha256) throw Error("The profile was built for a different base image.");
+        layer = { url: new URL(profile.file, new URL(distro.url, location.href)).href, size: profile.size };
+        const current = new URL(location.href);
+        if (search === location.search && !current.searchParams.has("layers")) {
+            current.searchParams.set("layers", "1");
+            history.replaceState(history.state, "", current);
+        }
     }
     const imageUrl = new URL(distro.url, location.href);
     const filename = imageUrl.pathname.split("/").pop()!;
@@ -122,6 +143,7 @@ export function readConfig(search: string = location.search): TryConfig {
         linux,
         distro,
         distroWhy,
+        layer,
         dev,
         runtime,
         // Existing links without a mode reopen their ArtifactFS mount.

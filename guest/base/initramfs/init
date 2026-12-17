@@ -185,6 +185,16 @@ case $name in
 	name= ;;
 esac
 IFS= read -r img 2>/dev/null < /kw/distro/usr/lib/kw-image
+lowers=/kw/layer:/kw/distro
+if [ -e /kw-profile-required ]; then
+	bylabel kwprofile || base_shell "missing read-only profile disk (LABEL=kwprofile)"
+	mkdir -p /kw/profile
+	mount -t erofs -o ro "$found" /kw/profile || base_shell "cannot mount read-only profile"
+	lowers=/kw/layer:/kw/profile:/kw/distro
+	if [ -f /kw/profile/usr/lib/kw-image ]; then
+		IFS= read -r img < /kw/profile/usr/lib/kw-image
+	fi
+fi
 
 # safe REASON: this boot on a tmpfs upper.
 safe() {
@@ -223,7 +233,7 @@ data_upper() {
 
 # root UPPER WORK: mount the overlay at /mnt.
 root() {
-	mount -t overlay overlay -o "lowerdir=/kw/layer:/kw/distro,upperdir=$1,workdir=$2,redirect_dir=off,index=off,xino=off,metacopy=off" /mnt
+	mount -t overlay overlay -o "lowerdir=$lowers,upperdir=$1,workdir=$2,redirect_dir=off,index=off,xino=off,metacopy=off" /mnt
 }
 # Whether the merged root can boot: its /bin/sh runs (a broken shell or C
 # library shows up here), its init (kw-init, else /sbin/init) is

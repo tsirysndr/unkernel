@@ -47,6 +47,9 @@ import {
     writeTryBootOutput,
 } from "../gateway/session.ts";
 
+import { BaseDisk, HttpBase } from "../../../../js/core/block.ts";
+import { browserDiskFetch } from "../../../../js/web/range-cache.ts";
+
 const encoder = new TextEncoder();
 const DIM = "\x1b[90m",
     RED = "\x1b[31m",
@@ -128,9 +131,9 @@ function serialBootLog(): (bytes: Uint8Array) => void {
 
 // Linux accepts concatenated initramfs archives, with a four-byte aligned newc header.
 // The extra lower layer is present before the first serial login and never touches the data disk.
-function repositoryInitrd(base: Uint8Array | undefined) {
+function appendInitrd(base: Uint8Array | undefined, archive: string) {
     if (!base) throw new Error("Repository launch requires the bundled initramfs.");
-    const layer = atob(__KW_REPO_LAYER__);
+    const layer = atob(archive);
     const offset = Math.ceil(base.byteLength / 4) * 4;
     const combined = new Uint8Array(offset + layer.length);
     combined.set(base);
@@ -138,9 +141,15 @@ function repositoryInitrd(base: Uint8Array | undefined) {
     return combined;
 }
 
+function sandboxInitrd(cfg: TryConfig, initrd: Uint8Array | undefined) {
+    if (cfg.layer) initrd = appendInitrd(initrd, __KW_PROFILE_INIT__);
+    if (cfg.repository) initrd = appendInitrd(initrd, __KW_REPO_LAYER__);
+    return initrd;
+}
+
 function workspaceDiskRequired(): boolean {
     const params = new URLSearchParams(location.search);
-    return params.has("dev") || params.has("runtime") || !!(window.frameElement as HTMLIFrameElement | null)?.dataset.serviceName;
+    return params.get("profile") === "services" || params.get("services") === "clients" || params.has("dev") || params.has("runtime") || !!(window.frameElement as HTMLIFrameElement | null)?.dataset.serviceName;
 }
 
 /** Boot the sandbox's machine; resolves with the kernel once it runs (user space comes later: TryApp.tsx waits for the shell). */
@@ -163,7 +172,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
                   tryDataDiskName(),
                   new Promise<null>((r) => setTimeout(() => r(null), LINK_WAIT_MS)),
               ]);
-    const branch = await receiveBranch("linux", cfg.distro.url);
+    const branch = await receiveBranch("linux", cfg.layer?.url ?? cfg.distro.url);
     const restored = branch?.ram
         ? decodeSnapshot(
               new Uint8Array(await branch.ram.arrayBuffer()),
@@ -171,7 +180,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
           )
         : undefined;
     if (branch) {
-        if ((!restored && !importingShare) || !name || (restored && restored.disks.length !== 2))
+        if ((!restored && !importingShare) || !name || (restored && restored.disks.length !== (cfg.layer ? 3 : 2)))
             throw new Error("Incomplete Linux checkpoint");
         await seedBranchDisk(name, branch.disk, cfg.worker, restored);
         rememberTerminal(branch.terminal);
@@ -209,7 +218,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
         },
         ...(restored ? { restore: restored } : {}),
         kernel: module,
-        ...(cfg.repository && !restored ? { initrd: repositoryInitrd(bundle.initrd) } : {}),
+        ...((cfg.layer || cfg.repository) && !restored ? { initrd: sandboxInitrd(cfg, bundle.initrd) } : {}),
         ...(bundle.cmdline ? { cmdline: bundle.cmdline } : {}),
         memoryMiB: cfg.memMiB,
         memoryFallbackMiB: [...DEFAULT_MEMORY_FALLBACK_MIB],
@@ -240,6 +249,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
                   },
               ]
             : [];
+        if (cfg.layer) disks.push({kind: "http", url: cfg.layer.url, readOnly: true, cacheRanges: true, segmentedSize: cfg.layer.size});
         try {
             vm = await createKernelOn(platform, {
                 ...common,
@@ -258,7 +268,7 @@ export async function boot(cfg: TryConfig): Promise<KernelHandle> {
                 cfg,
                 platform,
                 { ...common, kernel: up, cpus: 1, cmdline: upBundle.cmdline,
-                    ...(cfg.repository && !restored ? { initrd: repositoryInitrd(upBundle.initrd) } : {}) },
+                    ...((cfg.layer || cfg.repository) && !restored ? { initrd: sandboxInitrd(cfg, upBundle.initrd) } : {}) },
                 upBundle.datadisk,
                 name,
                 net,
@@ -305,6 +315,9 @@ async function bootInline(
             disks.push(await openDataDisk({ template, name, size, mode: "snapshot", snapshotLimit: 0, log }));
         }
     }
+    if (cfg.layer) disks.push(new BaseDisk(await HttpBase.open(cfg.layer.url, {
+        strict: true, fetch: browserDiskFetch(cfg.layer.url, true, cfg.layer.size),
+    })));
     const distro = await openDistroDisk(cfg.distro.url, { log, ...distroFetch(cfg), sha256: cfg.distro.sha256 });
     return createKernelOn(platform, { ...common, disks, distro, net });
 }
