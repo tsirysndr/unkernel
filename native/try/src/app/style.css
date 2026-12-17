@@ -381,6 +381,7 @@ body > .machine-monitor::backdrop {
     color: #bbbcc1;
     line-height: 1.5;
 }
+.services-dialog select,
 .forward-ports input {
     box-sizing: border-box;
     width: 100%;

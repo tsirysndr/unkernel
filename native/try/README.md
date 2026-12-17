@@ -158,3 +158,24 @@ kwemu's JIT off, `?mem=<MiB>` sets the memory, and `?cpus=<N>` chooses
 the vCPU count up to the available host threads and kernel limit.
 `?cpus=1` uses the single-CPU kernel. `?worker=0` keeps the kernel on the
 page's thread with one CPU.
+
+## Debian services
+
+Choose **Services** in a Debian Try sandbox, select a service and version, and
+click **Start**. From another distro, **Services** opens a Debian sandbox.
+Installation runs on first use. The panel streams guest output and checks that
+a listener is reachable before showing **Running**. Use **Refresh status** to
+check a slow startup and **Logs** for container output.
+
+Connect from the Debian shell on the displayed loopback port. To use a desktop
+client, open **Forward port** and forward that port over SSH. The supplied
+configurations are for local development. Versions sharing a port must be
+stopped before another can bind it. A stopped container keeps its filesystem
+and volumes; selecting another version creates a separate container. SpiceDB’s
+in-memory datastore lasts only for the running process.
+
+PostgreSQL, MariaDB and Redis offer a Debian package option. Versioned servers
+use Docker inside the same guest and download only the selected ARM64 image.
+Large images need sufficient guest disk and RAM. TigerBeetle requires a kernel
+with io_uring. DuckDB runs as an embedded CLI with its database in a local
+file. Select **pgcli**, **mycli** or **litecli** to install a terminal client.
