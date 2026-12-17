@@ -73,6 +73,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
 
     /** The kernel, once boot.ts made it (its console takes what is typed while booting). */
     const kernel = () => try$.get().vm ?? undefined;
+    const canFocus = () => !cfg.coarse && !el.closest("[inert]") && !window.frameElement?.closest("[inert]");
 
     const input = (d: string | Uint8Array) => {
         if (serviceLogInput(d)) return;
@@ -112,7 +113,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
         el.querySelector("textarea")?.setAttribute("enterkeyhint", "enter");
         termSize.cols = term.cols;
         termSize.rows = term.rows;
-        if (!cfg.coarse) term.focus();
+        if (canFocus()) term.focus();
     });
 
     // The host's lines and the kernel's console while it boots, then the shell.
@@ -153,7 +154,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
                     requestAnimationFrame(() => {
                         if (shell !== s || gone) return;
                         el.scrollTop = el.scrollHeight;
-                        if (!cfg.coarse) revealPrompt(el);
+                        if (canFocus()) revealPrompt(el);
                     });
                 }
                 bytes += r.value.length;
@@ -231,7 +232,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
                 break;
             }
             el.scrollTop = el.scrollHeight;
-            if (!cfg.coarse) term.focus();
+            if (canFocus()) term.focus();
             currentPty = shell.sessionId;
             el.dataset.shellPid = String(shell.pid);
             await pump(shell);
