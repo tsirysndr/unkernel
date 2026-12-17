@@ -28,6 +28,7 @@ case "$os" in
             mknod -m 666 "$root/dev/$device" c 1 "$minor"
         done
         chroot "$root" /bin/bash /tmp/build-starters
+        "$here/install-workerd.sh" "$root"
         chroot "$root" /usr/bin/apt-get clean
         rm -f "$root/tmp/build-starters" "$root/dev/"{null,zero,random,urandom}
         mv "$work/resolv.conf" "$root/etc/resolv.conf" ;;

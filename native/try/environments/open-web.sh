@@ -4,11 +4,11 @@
 # Run as the login user. Never overwrite a project on reconnect.
 set -euo pipefail
 case ${1:-status} in
-    laravel|rails|symfony) env_name=$1; action=${2:-open} ;;
+    laravel|rails|symfony|workerd) env_name=$1; action=${2:-open} ;;
     *) project=${PWD#"$HOME/projects/"}; env_name=${project%%/*}; action=${1:-status} ;;
 esac
 case "$action" in open|start|stop|restart|logs|status) ;; *) exit 2 ;; esac
-case "$env_name" in laravel|rails|symfony) ;; *) echo "Run sandbox-dev inside a starter project, or pass its name first." >&2; exit 2 ;; esac
+case "$env_name" in laravel|rails|symfony|workerd) ;; *) echo "Run sandbox-dev inside a starter project, or pass its name first." >&2; exit 2 ;; esac
 mkdir -p "$HOME/projects"
 cd "$HOME/projects"
 exec 9>".${env_name}.lock"
@@ -67,6 +67,7 @@ fi
 exec 8>"$HOME/.local/state/unkernel-dev/$env_name.server"
 if flock -n 8; then
     case "$env_name" in
+        workerd) command=(/usr/local/bin/workerd serve config.capnp) ;;
         rails) command=(bin/rails server -b 127.0.0.1 -p 8000) ;;
         laravel) command=(php artisan serve --host=127.0.0.1 --port=8000 --tries=1) ;;
         symfony) command=(php -S 127.0.0.1:8000 -t public public/index.php) ;;

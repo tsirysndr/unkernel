@@ -1,0 +1,117 @@
+{
+  "php": {
+    "name": "PHP",
+    "versions": {
+      "8.5.13": [
+        "/nix/store/vkpjg1j8wqikl00aavrjyh2hiwhyxx40-php-with-extensions-8.5.13"
+      ],
+      "8.4.28": [
+        "/nix/store/a614y10ycvsngyws4l4kszqcqzwdkw5s-php-with-extensions-8.4.28"
+      ],
+      "8.3.37": [
+        "/nix/store/x9ag36xmvvci1gxhxfz5b4qr2f35m1l3-php-with-extensions-8.3.37"
+      ],
+      "8.2.36": [
+        "/nix/store/5g8dsv5rmrn9969550087pf9cqls56mp-php-with-extensions-8.2.36"
+      ]
+    }
+  },
+  "ruby": {
+    "name": "Ruby",
+    "versions": {
+      "4.0.10": [
+        "/nix/store/bnj3s5pmjscza3cckn896lyk39sby435-ruby-4.0.10"
+      ],
+      "3.4.12": [
+        "/nix/store/9y4j907393j4xfs9qbk94xrmq53xinjx-ruby-3.4.12"
+      ],
+      "3.3.14": [
+        "/nix/store/wfkfnhvdxx7blcsfmy0xf3fmcfwjgiwk-ruby-3.3.14"
+      ]
+    }
+  },
+  "otp": {
+    "name": "Erlang / OTP",
+    "versions": {
+      "28.5.0.9": [
+        "/nix/store/faf0q7d6dvmjkdanjib7jsd74pmf60va-erlang-28.5.0.9"
+      ],
+      "27.3.4.20": [
+        "/nix/store/brl2bx3q46ibm287b2s1ia37pj2iyjif-erlang-27.3.4.20"
+      ]
+    }
+  },
+  "elixir": {
+    "name": "Elixir",
+    "versions": {
+      "1.19.7": [
+        "/nix/store/24wvqyfcx7ksf004g5890iv9xjf54fmd-elixir-1.19.7"
+      ],
+      "1.18.6": [
+        "/nix/store/wb0vjqy0rskyvgvihh6nkylnbkdxwssx-elixir-1.18.6"
+      ],
+      "1.17.3": [
+        "/nix/store/jmxmdgy7iv6j1l4ssl74g7037qknryv0-elixir-1.17.3"
+      ]
+    }
+  },
+  "gleam": {
+    "name": "Gleam",
+    "versions": {
+      "1.19.2": [
+        "/nix/store/4zk3wzrjmm1b19bw24ap0k2a014wbcid-gleam-1.19.2",
+        "/nix/store/faf0q7d6dvmjkdanjib7jsd74pmf60va-erlang-28.5.0.9"
+      ]
+    }
+  },
+  "go": {
+    "name": "Go",
+    "versions": {
+      "1.27.5": [
+        "/nix/store/6zc895yj18mppvrvz4mfdknxkmll9k0h-go-1.27.5"
+      ],
+      "1.26.10": [
+        "/nix/store/rf6w6l2cyii09kn40qr3mb592vqhj9sg-go-1.26.10"
+      ],
+      "1.25.14": [
+        "/nix/store/9938zj4hygaj294ndysgipiqcdh54iq6-go-1.25.14"
+      ]
+    }
+  },
+  "zig": {
+    "name": "Zig",
+    "versions": {
+      "0.16.0": [
+        "/nix/store/0fnd314dcz1rkraq4lynh0yzb2s6z22d-zig-0.16.0"
+      ],
+      "0.15.2": [
+        "/nix/store/gxgbgzpmm472bs79id3mfb60jila2nqq-zig-0.15.2"
+      ],
+      "0.14.1": [
+        "/nix/store/zs7x8bgnvl7x3cww9635dfy9qcyrg5nk-zig-0.14.1"
+      ],
+      "0.13.0": [
+        "/nix/store/dsqcnglkq3rcqdgzb2ry0qndn5ykmcdm-zig-0.13.0"
+      ]
+    }
+  },
+  "rust": {
+    "name": "Rust",
+    "versions": {
+      "1.95.0": [
+        "/nix/store/9vbxwwkmxn9mzhsf8b617yv55qyflz6p-rustc-wrapper-1.95.0",
+        "/nix/store/9q2g72rk60ngjybzb0sw520x0hqs2kgf-cargo-1.95.0",
+        "/nix/store/rn6qkf682faxpd19wngfqnjb7v8kayp2-gcc-wrapper-15.3.0"
+      ]
+    }
+  },
+  "python": {
+    "name": "Python \u00b7 uv",
+    "versions": {
+      "3.14.10": [],
+      "3.13.18": [],
+      "3.12.16": [],
+      "3.11.18": []
+    }
+  }
+}

@@ -16,6 +16,7 @@ import { deletedBranch } from "./branches/branch-history.ts";
 import { deleteBranch, removeSandboxDisk } from "./branches/delete-branch.ts";
 import { BranchView } from "./branches/BranchView.tsx";
 import { LINK_RE } from "./gateway/registration.ts";
+import { runtimeChoices } from "./environments/runtime.ts";
 import { readConfig } from "./app/config.ts";
 import { dataDiskNameFor, detachTry, startTry, try$ } from "./gateway/session.ts";
 import { RepositoryPicker } from "./app/RepositoryPicker.tsx";
@@ -138,6 +139,7 @@ async function openSandbox(state?: Branch) {
         if (state) throw error;
     }
 }
+document.documentElement.dataset.runtimeChoices = JSON.stringify(runtimeChoices);
 const params = new URLSearchParams(location.search);
 const link = params.get("id");
 const removed = deletedBranch(link);
@@ -149,6 +151,10 @@ if (share) {
             start={async (m, state) => {
                 const url = new URL(location.pathname, location.origin);
                 url.searchParams.set("distro", m.distro);
+                for (const key of ["dev", "runtime", "version"]) {
+                    const value = params.get(key);
+                    if (value) url.searchParams.set(key, value);
+                }
                 url.searchParams.set("shared-copy", "1");
                 if (m.ram) {
                     url.searchParams.set("cpus", String(m.cpus));
