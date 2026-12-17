@@ -19,6 +19,7 @@ import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "../branches/branch-toolbar.ts";
 import { Network } from "./Network.tsx";
 import { initialServiceStart, serviceLogInput } from "../services/startup.ts";
+import { MountFolder } from "../folders/MountFolder.tsx";
 import { Services } from "../services/Services.tsx";
 import { ForwardPort } from "./ForwardPort.tsx";
 import { ShareButton } from "../branches/Share.tsx";
@@ -394,6 +395,7 @@ export function TryBar({
             document.removeEventListener("try-services", open);
         };
     }, [remote]);
+    const [folderOpen, setFolderOpen] = useState(false);
     const [forwardOpen, setForwardOpen] = useState(false);
 
     const supportsRex = bsd !== "netbsd" && bsd !== "openbsd";
@@ -467,6 +469,16 @@ export function TryBar({
                 )}
                 <span className="dim">{v.restoring && v.phase === "registering" ? "reopening" : WORD[v.phase]}</span>
             </span>
+            {!bsd && !remote && <>
+                <button type="button" aria-label="Mount local folder" title="Mount local folder" aria-haspopup="dialog"
+                    disabled={!vm} onClick={() => setFolderOpen(true)}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Z" />
+                    </svg>
+                </button>
+                {folderOpen && vm && <MountFolder vm={vm} close={() => setFolderOpen(false)} />}
+            </>}
             {v.ssh ? (
                 <span className="group">
                     <span
