@@ -2,32 +2,18 @@
   "php": {
     "name": "PHP",
     "versions": {
-      "8.5.13": [
-        "/nix/store/vkpjg1j8wqikl00aavrjyh2hiwhyxx40-php-with-extensions-8.5.13"
-      ],
-      "8.4.28": [
-        "/nix/store/a614y10ycvsngyws4l4kszqcqzwdkw5s-php-with-extensions-8.4.28"
-      ],
-      "8.3.37": [
-        "/nix/store/x9ag36xmvvci1gxhxfz5b4qr2f35m1l3-php-with-extensions-8.3.37"
-      ],
-      "8.2.36": [
-        "/nix/store/5g8dsv5rmrn9969550087pf9cqls56mp-php-with-extensions-8.2.36"
-      ]
+      "8.5.13": [],
+      "8.4.28": [],
+      "8.3.37": [],
+      "8.2.36": []
     }
   },
   "ruby": {
     "name": "Ruby",
     "versions": {
-      "4.0.10": [
-        "/nix/store/bnj3s5pmjscza3cckn896lyk39sby435-ruby-4.0.10"
-      ],
-      "3.4.12": [
-        "/nix/store/9y4j907393j4xfs9qbk94xrmq53xinjx-ruby-3.4.12"
-      ],
-      "3.3.14": [
-        "/nix/store/wfkfnhvdxx7blcsfmy0xf3fmcfwjgiwk-ruby-3.3.14"
-      ]
+      "4.0.10": [],
+      "3.4.12": [],
+      "3.3.14": []
     }
   },
   "otp": {
