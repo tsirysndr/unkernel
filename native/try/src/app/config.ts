@@ -119,7 +119,7 @@ export function readConfig(search: string = location.search): TryConfig {
         cpus,
         memMiB: memParam > 0 ? memParam : auto.mib,
         memWhy: memParam > 0 ? `set to ${memParam} MiB` : auto.why,
-        dataSizeGiB: 4,
+        dataSizeGiB: url.get("profile") === "services" && url.get("diskGiB") === "8" ? 8 : 4,
         worker,
         wisp: [...__KW_WISP__],
         coarse,

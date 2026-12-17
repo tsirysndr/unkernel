@@ -27,7 +27,7 @@ const size = (bytes: number) => (bytes / 1048576).toFixed(1) + " MiB";
 const address = (id: string) => {
     const url = new URL(location.pathname, location.origin);
     const params = new URLSearchParams(location.search);
-    for (const key of ["dev", "runtime", "version"]) {
+    for (const key of ["dev", "runtime", "version", "profile", "diskGiB"]) {
         const value = params.get(key);
         if (value) url.searchParams.set(key, value);
     }

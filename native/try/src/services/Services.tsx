@@ -4,12 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import type { KernelHandle } from "../../../../js/core/index.ts";
 import { try$, tryGuestReady } from "../gateway/session.ts";
 import { finishServiceStart, followContainerLogs, stopFollowingLogs, tabService } from "./startup.ts";
-import { ServicePicker } from "./ServicePicker.tsx";
+import { FilterPicker } from "../app/FilterPicker.tsx";
 import { services, unavailableServices } from "./catalog.ts";
 import managerScript from "./manage.sh?raw";
 import garage from "./garage.sh?raw";
 import imageTags from "./image-tags.json";
 
+const serviceNames = [...services.map(service => service.name), ...Object.keys(unavailableServices)].sort();
 const manager = garage + "\n" + managerScript;
 
 function terminalOutput(text: string) {
@@ -73,7 +74,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         if (action !== "install" && service) {
             if (quack || postgresPackage) args.push(version);
             else if (native) args.push(native.pkg);
-            else args.push(service.image + ":" + dockerTag, ...(service.env ?? []).flatMap(e => ["--env", e]), ...(service.args ?? []));
+            else args.push(service.image + ":" + dockerTag, ...(service.env ?? []).flatMap(e => ["--env", e]), ...(service.extraPorts ?? []).flatMap(port => ["--extra-port", String(port)]), ...(service.args ?? []));
         }
         if (!quiet) {
             setBusy(action === "status" ? "status" : "action");
@@ -233,7 +234,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                         {selected} · {version}
                     </strong>
                 ) : (
-                    <ServicePicker value={selected} disabled={busy === "action"} choose={choose} />
+                    <FilterPicker label="Service" placeholder="Search services…" options={serviceNames} value={selected} disabled={busy === "action"} choose={choose} />
                 )}
                 {dedicated && ["PostgreSQL", "MySQL", "MariaDB"].includes(dedicated.name) && (
                     <label>Manage in this sandbox <select value={selected} disabled={busy === "action"} onChange={e => choose(e.target.value)}>
@@ -248,24 +249,11 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                     </label>
                 )}
                 {!dedicated && service && (
-                    <label className="grid gap-1">
-                        Version
-                        <select value={version} disabled={!!busy} onChange={(e) => setVersion(e.target.value)}>
-                            {service.native && (
-                                <optgroup label="Debian packages">
-                                    <option value="Debian package">Debian package</option>
-                                    {packageVersions.map(v => <option key={v} value={v}>PostgreSQL {v}</option>)}
-                                </optgroup>
-                            )}
-                            <optgroup label={quack || service.image === "prisma" ? "Releases" : "Docker images"}>
-                                {dockerTags.map(tag => (
-                                    <option key={tag} value={packageVersions.includes(tag) ? "docker:" + tag : tag}>
-                                        {tag}
-                                    </option>
-                                ))}
-                            </optgroup>
-                        </select>
-                    </label>
+                    <FilterPicker label="Version" placeholder="Search versions…" value={version} disabled={!!busy}
+                        options={[...(service.native ? ["Debian package", ...packageVersions] : []),
+                            ...dockerTags.map(tag => packageVersions.includes(tag) ? "docker:" + tag : tag)]}
+                        display={v => v.startsWith("docker:") ? v.slice(7) + " (Docker)" : packageVersions.includes(v) ? "PostgreSQL " + v + " (Debian)" : v}
+                        choose={setVersion} />
                 )}
                 {unavailable ? (
                     <p>{unavailable}</p>
@@ -289,7 +277,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                     <span role="img" aria-label="Service is running" title="Service is running"
                                         className="mr-2 inline-block h-2 w-2 rounded-full bg-green-400 align-middle" />
                                 )}
-                                Guest endpoint <code>127.0.0.1:{service.port}</code>. {service.note}
+                                Guest endpoint <code>127.0.0.1:{service.port}</code>. {service.extraPorts?.length ? "Additional localhost ports: " + service.extraPorts.join(", ") + ". " : ""} {service.note}
                             </p>
                         )}
                         <div className="flex flex-wrap gap-2">
@@ -300,7 +288,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                     if (service && !dedicated) {
                                         window.top!.document.dispatchEvent(
                                             new CustomEvent("try-launch-service", {
-                                                detail: { parent: try$.get().link, name: selected, version },
+                                                detail: { parent: try$.get().link, name: selected, version, memoryMiB: service.memoryMiB, cpus: service.cpus, diskGiB: service.diskGiB },
                                             }),
                                         );
                                         close();

@@ -7,6 +7,10 @@ export interface Service {
     containerId?: string;
     versions: string[];
     port: number;
+    extraPorts?: number[];
+    memoryMiB?: number;
+    cpus?: number;
+    diskGiB?: number;
     args?: string[];
     env?: string[];
     note?: string;
@@ -148,6 +152,80 @@ export const services: Service[] = [
     },
     { name: "ClickHouse", image: "clickhouse/clickhouse-server", versions: ["25.3", "24.8"], port: 8123 },
     { name: "ArangoDB", image: "arangodb", versions: ["3.12", "3.11"], port: 8529, env: ["ARANGO_NO_AUTH=1"] },
+    {
+        name: "Consul", image: "hashicorp/consul", versions: ["1.21.5"], port: 8500,
+        args: ["agent", "-dev", "-client=0.0.0.0"], note: "HTTP API and UI. Development mode keeps state in memory.",
+    },
+    {
+        name: "etcd", image: "quay.io/coreos/etcd", versions: ["v3.6.6"], port: 2379,
+        args: ["/usr/local/bin/etcd", "--listen-client-urls=http://0.0.0.0:2379", "--advertise-client-urls=http://127.0.0.1:2379", "--data-dir=/etcd-data"],
+    },
+    {
+        name: "Couchbase", image: "couchbase", versions: ["community-8.0.0", "community-7.6.2"], port: 8091,
+        extraPorts: [8092, 8093, 8094, 11210], memoryMiB: 2048, note: "Forward port 8091 to configure a single-node cluster in the web console.",
+    },
+    {
+        name: "CouchDB", image: "couchdb", versions: ["3.5.4", "3.5.3"], port: 5984,
+        env: ["COUCHDB_USER=admin", "COUCHDB_PASSWORD=sandbox"], note: "Open /_utils/ and choose single-node setup. Development login: admin / sandbox.",
+    },
+    {
+        name: "CrateDB", image: "crate", versions: ["6.5.3", "6.4.8"], port: 4200, extraPorts: [5432],
+        env: ["CRATE_HEAP_SIZE=512m"], args: ["crate", "-Cdiscovery.type=single-node"], memoryMiB: 2048,
+    },
+    { name: "DoltDB", image: "dolthub/dolt-sql-server", versions: ["2.8.4", "2.8.3"], port: 3306, env: ["DOLT_ROOT_PASSWORD=sandbox"] },
+    {
+        name: "DynamoDB Local", image: "amazon/dynamodb-local", versions: ["3.3.2", "3.3.1"], port: 8000,
+        args: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "."], note: "Set your AWS CLI endpoint URL to http://127.0.0.1:8000 and supply local development credentials.",
+    },
+    { name: "HiveMQ", image: "hivemq/hivemq-ce", versions: ["2026.6", "2026.5"], port: 1883, memoryMiB: 2048, note: "MQTT broker, Community Edition." },
+    {
+        name: "Kafka", image: "apache/kafka", versions: ["4.4.0", "4.3.2"], port: 9092,
+        env: ["KAFKA_HEAP_OPTS=-Xms256m -Xmx512m"], memoryMiB: 2048, note: "Single-node KRaft broker. Use localhost:9092 as the bootstrap address.",
+    },
+    {
+        name: "K3s", image: "rancher/k3s", versions: ["v1.36.8-k3s1"], port: 6443, memoryMiB: 2048, cpus: 2, diskGiB: 8,
+        args: ["server", "--snapshotter=native", "--flannel-backend=host-gw", "--disable=traefik", "--disable=servicelb"],
+        note: "Kubernetes API on 6443. Kernels without CPU or memory cgroups run the control plane only.",
+    },
+    { name: "MailCatcher", image: "sj26/mailcatcher", versions: ["v0.11.0", "v0.10.0"], port: 1080, extraPorts: [1025], note: "Read mail in the web UI on 1080. Send SMTP to 1025." },
+    { name: "Mailpit", image: "axllent/mailpit", versions: ["v1.35.1", "v1.35.0"], port: 8025, extraPorts: [1025], note: "Read mail in the web UI on 8025. Send SMTP to 1025." },
+    { name: "Memcached", image: "memcached", versions: ["1.6.47-alpine"], port: 11211 },
+    { name: "NATS", image: "nats", versions: ["2.15.4-alpine"], port: 4222, extraPorts: [8222], args: ["-js", "-sd", "/data", "-m", "8222"] },
+    {
+        name: "OpenLDAP", image: "osixia/openldap", versions: ["1.5.0"], port: 389,
+        env: ["LDAP_DOMAIN=sandbox.test", "LDAP_ORGANISATION=Sandbox", "LDAP_ADMIN_PASSWORD=sandbox"],
+        note: "Bind DN: cn=admin,dc=sandbox,dc=test. Development password: sandbox.",
+    },
+    { name: "Presto", image: "prestodb/presto", versions: ["0.300", "0.299"], port: 8080, memoryMiB: 3072, diskGiB: 8 },
+    {
+        name: "Pulsar", image: "apachepulsar/pulsar", versions: ["4.0.14", "4.0.13"], port: 6650, extraPorts: [8080],
+        args: ["bin/pulsar", "standalone", "--advertised-address", "localhost"], env: ["PULSAR_MEM=-Xms256m -Xmx512m -XX:MaxDirectMemorySize=256m"], memoryMiB: 2048,
+    },
+    {
+        name: "QuestDB", image: "questdb/questdb", versions: ["10.3.0", "10.2.0"], port: 9000,
+        extraPorts: [8812, 9009], note: "Web console on 9000 and PostgreSQL wire protocol on 8812.",
+    },
+    {
+        name: "Neo4j", image: "neo4j", versions: ["5.26.35-community"], port: 7474, extraPorts: [7687],
+        env: ["NEO4J_AUTH=neo4j/sandbox-dev", "NEO4J_server_memory_heap_initial__size=256m", "NEO4J_server_memory_heap_max__size=512m", "NEO4J_server_memory_pagecache_size=128m"],
+        memoryMiB: 2048, note: "Browser on 7474, Bolt on 7687. Development login: neo4j / sandbox-dev.",
+    },
+    { name: "S3Mock", image: "adobe/s3mock", versions: ["5.2.3", "5.2.2"], port: 9090, env: ["COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=sandbox"], note: "Use HTTP port 9090 and path-style S3 requests." },
+    {
+        name: "Temporal", image: "temporalio/temporal", versions: ["1.10.2", "1.10.1"], port: 7233, extraPorts: [8233],
+        args: ["server", "start-dev", "--ip", "0.0.0.0", "--ui-ip", "0.0.0.0", "--db-filename", "/tmp/temporal.sqlite"], note: "SDK endpoint on 7233 and Temporal UI on 8233.",
+    },
+    { name: "Timeplus", image: "timeplus/proton", versions: ["3.0.33", "3.0.32"], port: 8123, extraPorts: [8463, 3218], memoryMiB: 2048, note: "Timeplus Proton streaming SQL engine. Native SQL on 8463." },
+    { name: "Trino", image: "trinodb/trino", versions: ["484", "483"], port: 8080, memoryMiB: 3072, diskGiB: 8 },
+    {
+        name: "Vault", image: "hashicorp/vault", versions: ["1.20.4"], port: 8200,
+        env: ["VAULT_DEV_ROOT_TOKEN_ID=sandbox", "VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200", "SKIP_SETCAP=1"], args: ["server", "-dev"],
+        note: "Development token: sandbox. Development mode resets secrets on stop.",
+    },
+    {
+        name: "Weaviate", image: "semitechnologies/weaviate", versions: ["1.35.0", "1.34.0"], port: 8080, extraPorts: [50051],
+        env: ["AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED=true", "PERSISTENCE_DATA_PATH=/var/lib/weaviate", "CLUSTER_HOSTNAME=sandbox", "DEFAULT_VECTORIZER_MODULE=none"],
+    },
     { name: "RethinkDB", image: "rethinkdb", versions: ["2.4.4-bookworm-slim", "2.4.3"], port: 28015 },
 ];
 

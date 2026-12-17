@@ -89,6 +89,14 @@ function mountTabs() {
             item.onclick = () => {
                 devPanel.querySelector("strong").textContent = runtime.name + " version";
                 devOptions.replaceChildren();
+                const filter = document.createElement("input");
+                filter.type = "search";
+                filter.className = "service-filter";
+                filter.placeholder = "Search versions…";
+                filter.setAttribute("aria-label", runtime.name + " version");
+                filter.autocomplete = "off";
+                devOptions.append(filter);
+                const versions = [];
                 for (const version of runtime.versions) {
                     const choice = document.createElement("button");
                     choice.type = "button";
@@ -98,14 +106,32 @@ function mountTabs() {
                         create(python ? "debian" : "nixos", false, null, null, null, null, python ? null : "nix",
                             { id: runtime.id, name: runtime.name, version });
                     };
+                    versions.push(choice);
                     devOptions.append(choice);
                 }
+                const none = document.createElement("div");
+                none.setAttribute("role", "status");
+                none.textContent = "No matches.";
+                none.hidden = true;
+                devOptions.append(none);
+                filter.oninput = () => {
+                    for (const choice of versions) choice.hidden = !choice.textContent.includes(filter.value.trim());
+                    none.hidden = versions.some(choice => !choice.hidden);
+                };
+                filter.onkeydown = event => {
+                    const first = versions.find(choice => !choice.hidden);
+                    if (first && (event.key === "ArrowDown" || event.key === "Enter")) {
+                        event.preventDefault();
+                        if (event.key === "Enter") first.click();
+                        else first.focus();
+                    }
+                };
                 const back = document.createElement("button");
                 back.type = "button";
                 back.textContent = "← All environments";
                 back.onclick = () => { environmentChoices(); devOptions.querySelector("button").focus(); };
                 devOptions.append(back);
-                devOptions.querySelector("button").focus();
+                filter.focus();
             };
             devOptions.append(item);
         }
@@ -397,8 +423,10 @@ function mountTabs() {
                 url.searchParams.set("version", runtime.version);
             }
             if (service) {
-                // Use the single-CPU kernel validated with Debian's Docker runtime.
-                url.searchParams.set("cpus", "1");
+                // Most services use the single-CPU kernel; Kubernetes needs two cores.
+                url.searchParams.set("cpus", String(service.cpus || 1));
+                if (service.diskGiB) url.searchParams.set("diskGiB", String(service.diskGiB));
+                if (service.memoryMiB) url.searchParams.set("mem", String(service.memoryMiB));
                 url.searchParams.set("profile", "services");
                 pane.dataset.serviceKey = service.key;
                 pane.dataset.serviceName = service.name;

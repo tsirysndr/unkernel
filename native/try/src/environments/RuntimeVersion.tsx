@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useRef, useState } from "react";
 import type { KernelHandle } from "../../../../js/core/index.ts";
+import { FilterPicker } from "../app/FilterPicker.tsx";
 import { prepareRuntime, runtimeChoices, selectedRuntime } from "./runtime.ts";
 
 export function RuntimeVersion({ vm, runtime }: { vm: KernelHandle | null; runtime: NonNullable<ReturnType<typeof selectedRuntime>> }) {
@@ -36,9 +37,8 @@ export function RuntimeVersion({ vm, runtime }: { vm: KernelHandle | null; runti
         <dialog ref={dialog} className="branch-dialog" aria-label="Runtime version">
             <header><h2>{runtime.name} version</h2><button aria-label="Close" onClick={() => dialog.current?.close()}>×</button></header>
             <div className="grid gap-3 p-4 whitespace-normal">
-                <label>Project version <select value={version} disabled={busy} onChange={e => select(e.target.value)}>
-                    {choices.versions.map(value => <option key={value}>{value}</option>)}
-                </select></label>
+                <FilterPicker label="Project version" placeholder="Search versions…" value={version}
+                    disabled={busy} options={choices.versions} choose={select} />
                 <button type="button" disabled={busy || !vm} onClick={() => void apply()}>{busy ? "Preparing…" : active === version ? "Prepare version" : "Switch version"}</button>
                 {status && <pre className="max-h-44 overflow-auto whitespace-pre-wrap" role="status">{status}</pre>}
             </div>
