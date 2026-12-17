@@ -32,6 +32,13 @@ if [[ $language == python ]]; then
 else
     export PATH=/run/current-system/sw/bin:$PATH
     export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt
+    # BusyBox starts nix-daemon independently of the login shell. An early
+    # local-store connection would try to open its root-owned database.
+    export NIX_REMOTE=daemon
+    for ((attempt=0; attempt<90; attempt++)); do
+        [[ -S /nix/var/nix/daemon-socket/socket ]] && break
+        sleep 1
+    done
     index=0
     for package in "$@"; do
         root="$prefix/roots/$index"
