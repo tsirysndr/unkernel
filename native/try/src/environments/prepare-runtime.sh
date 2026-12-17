@@ -11,10 +11,19 @@ fi
 project="$HOME/projects/$language"
 state="$HOME/.local/share/unkernel-dev"
 prefix="$state/$language/$version"
+if [[ $language == clojure || $language == elixir || $language == gleam ]]; then
+    companion=$1
+    shift
+    prefix="$prefix/$companion"
+fi
 mkdir -p "$project" "$prefix/bin" "$prefix/roots"
 cd "$project"
 exec 9>"$state/setup.lock"
 flock 9
+if [[ $language == otp || $language == elixir || $language == gleam ]]; then
+    # Hex publishes ARM64 builds for Ubuntu 24.04 that also run on Debian 13.
+    export MISE_ERLANG_PRECOMPILED_OS=ubuntu-24.04 MISE_ERLANG_COMPILE=false
+fi
 
 if [[ $language == python ]]; then
     uv python install "$version"
@@ -33,15 +42,13 @@ if [[ $language == python ]]; then
     ln -sfnT "$prefix/venv/bin" "$prefix/python-bin"
     bin="$prefix/python-bin"
     install="$prefix/venv"
-elif (( $# == 0 )) && [[ $language != gleam && $language != clojure && $language != elixir ]]; then
+elif (( $# == 0 )) && [[ -z ${companion:-} ]]; then
     tool=$language
     command_name=$language
     if [[ $language == ruby ]]; then export MISE_RUBY_COMPILE=false; fi
     if [[ $language == otp ]]; then
         tool=erlang
         command_name=erl
-        # Hex publishes ARM64 builds for Ubuntu 24.04 that also run on Debian 13.
-        export MISE_ERLANG_PRECOMPILED_OS=ubuntu-24.04 MISE_ERLANG_COMPILE=false
     fi
     spec="$tool@$version"
     # An earlier release registered the Nix toolchain at this same mise version.
@@ -62,57 +69,44 @@ elif (( $# == 0 )) && [[ $language != gleam && $language != clojure && $language
             libargon2-1 libcurl4t64 libonig5 libreadline8t64 libsodium23 libsqlite3-0 libssl3t64 libxml2 zlib1g
         "$executable" -r 'exit(extension_loaded("sodium") ? 0 : 1);'
     fi
-elif [[ $language == elixir || $language == clojure ]]; then
-    # Older workspaces contain toolchains linked by an earlier provisioner.
-    previous=$(mise where "$language@$version" 2>/dev/null || true)
-    if [[ -L $previous && $previous -ef $prefix ]]; then unlink "$previous"; fi
-    if command -v apt-get >/dev/null; then
-        if [[ $language == elixir ]]; then
-            deps=(erlang-base erlang-dev erlang-parsetools erlang-tools erlang-ssl erlang-inets erlang-public-key)
-        else
-            deps=(default-jdk-headless)
-        fi
-        if ! dpkg-query -W -f='${db:Status-Status}\n' "${deps[@]}" 2>/dev/null | grep -cx installed | grep -qx "${#deps[@]}"; then
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::Languages=none update --error-on=any
-            sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${deps[@]}"
-        fi
-    elif [[ -d $prefix/bin ]]; then
-        export PATH="$prefix/bin:$PATH"
-    fi
+elif [[ -n ${companion:-} ]]; then
     spec="$language@$version"
-    if [[ $language == elixir ]]; then
-        otp=$(erl -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().')
-        spec="$spec-otp-$otp"
-    fi
-    mise use --pin "$spec"
-    commands=("$language" clj)
-    if [[ $language == elixir ]]; then commands=(elixir mix iex elixirc); fi
+    previous=$(mise where "$spec" 2>/dev/null || true)
+    if [[ -L $previous && $previous -ef $state/$language/$version ]]; then unlink "$previous"; fi
+    case "$language" in
+        clojure) dependency="java@$companion"; commands=(clojure clj) ;;
+        elixir) dependency="erlang@$companion"; spec="$spec-otp-${companion%%.*}"; commands=(elixir elixirc iex mix) ;;
+        gleam) dependency="erlang@$companion"; commands=(gleam) ;;
+    esac
+    mise use --pin "$dependency" "$spec"
+    dependency_bin=$(mise where "$dependency")/bin
+    if [[ $language == clojure ]]; then ln -sfnT "${dependency_bin%/bin}" "$prefix/bin/java-home"; fi
+    for program in "$dependency_bin"/*; do
+        ln -sfnT "$program" "$prefix/bin/${program##*/}"
+    done
     for cmd in "${commands[@]}"; do
         program=$(mise which --tool "$spec" "$cmd")
         ln -sfnT "$program" "$prefix/bin/$cmd"
     done
-    bin="$prefix/bin"
-elif [[ $language == gleam ]]; then
-    # Retire only older links created by this script. Keep the original
-    # toolchain and its Erlang binaries for projects already using them.
-    previous=$(mise where "gleam@$version" 2>/dev/null || true)
-    if [[ -L $previous && $previous -ef $prefix ]]; then
-        unlink "$previous"
-    fi
-    mise use --pin "gleam@$version"
-    gleam=$(mise which --tool "gleam@$version" gleam)
-    ln -sfnT "$gleam" "$prefix/bin/gleam"
-    bin="$prefix/bin"
-    # Gleam's default target runs on Erlang. Debian supplies the BEAM runtime.
-    if ! command -v erl >/dev/null && command -v apt-get >/dev/null; then
-        sudo apt-get -o Acquire::Retries=2 -o Acquire::Languages=none update --error-on=any
-        sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends erlang-base erlang-dev erlang-parsetools erlang-tools
-    elif [[ -d $state/gleam/1.19.2/roots/1/bin ]]; then
-        # Existing NixOS workspaces already have this BEAM runtime.
-        for command in erl erlc escript; do
-            ln -sfnT "$state/gleam/1.19.2/roots/1/bin/$command" "$bin/$command"
+    if [[ $language == gleam ]]; then
+        # BEAM files built on a newer OTP can fail to load on an older one.
+        # Share downloaded packages, but keep each compiler pair's output separate.
+        for mode in dev prod lsp; do
+            directory="$project/build/$mode"
+            target="$directory/.erlang-$version-$companion"
+            mkdir -p "$target"
+            output="$directory/erlang"
+            if [[ ! -L $output && -e $output ]]; then
+                # Preserve the pre-existing output from an older workspace.
+                backup=$(mktemp -d "$directory/.previous-erlang.XXXXXX")
+                mv -T "$output" "$backup/erlang"
+            elif [[ -L $output && $(readlink "$output") != .erlang-* ]]; then
+                continue # Respect a project-owned output symlink.
+            fi
+            ln -sfnT "${target##*/}" "$output"
         done
     fi
+    bin="$prefix/bin"
 else
     export PATH=/run/current-system/sw/bin:$PATH
     export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt
@@ -160,6 +154,11 @@ for file in "$HOME/.bash_profile" "$HOME/.bash_login"; do
     if [[ -f $file ]]; then login=$file; break; fi
 done
 for file in "$login" "$HOME/.bashrc"; do
+    if [[ $language == clojure ]]; then
+        # shellcheck disable=SC2016
+        java_hook='export JAVA_HOME="$HOME/.local/share/unkernel-dev/bin/java-home"'
+        if ! grep -Fqx "$java_hook" "$file" 2>/dev/null; then printf '\n%s\n' "$java_hook" >>"$file"; fi
+    fi
     if ! grep -Fqx "$hook" "$file" 2>/dev/null; then printf '\n%s\n' "$hook" >>"$file"; fi
 done
 echo "$language $version is ready in $project"
