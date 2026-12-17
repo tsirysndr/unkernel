@@ -24,6 +24,8 @@
 .sandbox-tabs .sandbox-add, .sandbox-tabs .sandbox-picker, .sandbox-tabs .sandbox-tab-close {
     display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border-radius: 50%;
 }
+.sandbox-tabs .sandbox-services { flex: none; height: 28px; padding: 0 7px; border: 1px solid var(--chrome-muted,#777); }
+.sandbox-tabs .sandbox-services:hover { background: var(--chrome-hover,#33373b); }
 .sandbox-tabs .sandbox-add { margin-left: 4px; font-size: 21px; }
 .sandbox-tabs .sandbox-tab-close { width: 22px; height: 22px; font-size: 16px; }
 .sandbox-tabs :is(.sandbox-add,.sandbox-picker,.sandbox-tab-close):hover { background: var(--chrome-hover,#33373b); color: var(--chrome-fg,white); }

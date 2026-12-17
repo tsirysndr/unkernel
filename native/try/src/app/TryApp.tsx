@@ -367,6 +367,20 @@ export function TryBar({
 
     const [networkOpen, setNetworkOpen] = useState(false);
     const [servicesOpen, setServicesOpen] = useState(() => new URLSearchParams(location.search).get("services") === "1");
+    useEffect(() => {
+        const page = document.documentElement;
+        page.dataset.servicesHost = remote ? "remote" : "local";
+        const open = () => {
+            delete page.dataset.openServices;
+            setServicesOpen(true);
+        };
+        if (page.dataset.openServices) open();
+        document.addEventListener("try-services", open);
+        return () => {
+            delete page.dataset.servicesHost;
+            document.removeEventListener("try-services", open);
+        };
+    }, [remote]);
     const [forwardOpen, setForwardOpen] = useState(false);
 
     const supportsRex = bsd !== "netbsd" && bsd !== "openbsd";
@@ -493,22 +507,6 @@ export function TryBar({
                                 Network
                             </button>
                             {networkOpen && <Network ip={v.tailnet.ip} close={() => setNetworkOpen(false)} />}
-                            {bsd || distro.name !== "debian" ? (
-                                <button
-                                    type="button"
-                                    title="Open a Debian sandbox for background services"
-                                    onClick={() => window.open("?distro=debian&services=1", "_blank", "noopener")}
-                                >
-                                    Services
-                                </button>
-                            ) : !remote && (
-                                <>
-                                    <button type="button" disabled={!vm} aria-haspopup="dialog" onClick={() => setServicesOpen(true)}>
-                                        Services
-                                    </button>
-                                    {servicesOpen && vm && <Services vm={vm} close={() => setServicesOpen(false)} />}
-                                </>
-                            )}
                             <button id="try-forward" type="button" aria-haspopup="dialog" onClick={() => setForwardOpen(true)}>
                                 Forward port
                             </button>
@@ -661,6 +659,8 @@ export function TryBar({
                           : "registering with the gateway…"}
                 </span>
             )}
+            {servicesOpen && !bsd && distro.name === "debian" && !remote &&
+                <Services vm={vm} close={() => setServicesOpen(false)} />}
             {cacheImage && <ImageCache image={cacheImage} distro={bsd ?? distro?.name ?? "Sandbox"} />}
             {tailnet && (
                 <span
