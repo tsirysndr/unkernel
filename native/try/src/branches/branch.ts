@@ -67,6 +67,8 @@ export async function capture(
     const saved = await vm.snapshot({
         commitTimeoutMs: 120000,
         async commit(snapshot, signal) {
+            if (programs && snapshot.devices.vsock?.mounts?.mounts.length)
+                throw new Error("Unmount local folders before capturing running programs.");
             if (snapshot.disks.length !== 2) throw new Error("Branching requires an attached Linux data disk");
             const copy = worker
                 ? await worker.exportDisk(0)
