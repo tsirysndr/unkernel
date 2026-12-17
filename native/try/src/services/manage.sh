@@ -127,7 +127,10 @@ daemon_ready() {
 }
 start_docker() (
     exec 8>/run/unkernel-services/docker.lock
-    flock -w 240 8
+    if ! flock -n 8; then
+        echo "Waiting for the Docker startup lock…"
+        flock -w 240 8
+    fi
     daemon_ready && return 0
     if [ ! -x "$cli" ] || [ ! -f /etc/docker/daemon.json ]; then
         docker info 8>&- 9>&- >/dev/null || true
@@ -240,7 +243,8 @@ case "$action" in
                     # shellcheck disable=SC2016 # This program runs in the container.
                     set -- sh -ec '
                         if [ ! -x /studio/tools/node_modules/.bin/prisma ]; then
-                            npm install --prefix /studio/install --ignore-scripts --no-audit --no-fund prisma@7.10.1
+                            echo "Installing Prisma Studio…"
+                            npm install --loglevel=http --prefix /studio/install --ignore-scripts --no-audit --no-fund prisma@7.10.1
                             mv /studio/install /studio/tools
                         fi
                         cd /tmp
@@ -324,7 +328,9 @@ JS
             "$cli" logs --follow --tail 20 "$name" 2>&1 &
             follower=$!
             trap 'kill "$follower" 2>/dev/null || true' EXIT
-            for _ in {1..60}; do
+            attempts=60
+            [[ $name != try-prisma-studio-* && $name != try-drizzle-gateway-* ]] || attempts=600
+            for ((i=0; i<attempts; i++)); do
                 container_ready && break
                 kill -0 "$follower" 2>/dev/null || break
                 sleep 1

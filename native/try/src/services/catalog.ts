@@ -47,7 +47,7 @@ export const services: Service[] = [
     },
     {
         name: "Prisma Studio", image: "prisma", versions: ["7.10.1"], port: 5555,
-        note: "Forward port 5555 to localhost:5555. Starts with SQLite. To use PostgreSQL or MySQL, edit ~/.config/prisma-studio/url in the service terminal and restart.",
+        note: "Forward port 5555 to localhost:5555. Starts with SQLite. To use PostgreSQL or MySQL, enter the database URL in the service tab and restart.",
     },
     {
         name: "Drizzle Gateway", image: "ghcr.io/drizzle-team/gateway", versions: ["1.8.0", "1.7.0"], port: 4983,
