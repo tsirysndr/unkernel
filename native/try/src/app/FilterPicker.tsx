@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 export function FilterPicker({
     label, options, placeholder, value, disabled, choose, display = value => value,
 }: {
@@ -13,6 +13,7 @@ export function FilterPicker({
     display?: (value: string) => string;
 }) {
     const id = useId();
+    const field = useRef<HTMLDivElement>(null);
     const list = useRef<HTMLDivElement>(null);
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState("");
@@ -20,7 +21,8 @@ export function FilterPicker({
     const names = options.filter(name => display(name).toLowerCase().includes(query.trim().toLowerCase()));
     const current = names.includes(active) ? active : names[0];
     function show() {
-        if (open) return;
+        if (open || disabled) return;
+        if (field.current) field.current.textContent = "";
         setQuery("");
         setActive(value);
         setOpen(true);
@@ -29,22 +31,36 @@ export function FilterPicker({
         setOpen(false);
         choose(name);
     }
+    const selectedText = display(value);
+    useLayoutEffect(() => {
+        if (!open && field.current) field.current.textContent = selectedText;
+    }, [open, selectedText]);
+    useEffect(() => {
+        if (disabled) setOpen(false);
+    }, [disabled]);
     useEffect(() => {
         if (open) list.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
     }, [open, current]);
     return (
         <div className="grid gap-1">
-            <label htmlFor={id}>{label}</label>
-            <input
+            <span id={id + "-label"} onClick={() => { if (!disabled) field.current?.focus(); }}>{label}</span>
+            <div
+                ref={field}
                 id={id}
                 role="combobox"
-                type="text"
+                contentEditable={disabled ? false : "plaintext-only"}
+                inputMode="search"
+                enterKeyHint="search"
                 className="service-filter"
-                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                {...{ writingsuggestions: "false" }}
                 spellCheck={false}
-                placeholder={placeholder}
-                disabled={disabled}
-                value={open ? query : display(value)}
+                aria-labelledby={id + "-label"}
+                aria-placeholder={placeholder}
+                data-empty={open ? !query : !selectedText}
+                tabIndex={disabled ? -1 : 0}
+                aria-disabled={disabled}
                 aria-expanded={open}
                 aria-controls={open ? id + "-list" : undefined}
                 aria-autocomplete="list"
@@ -52,8 +68,15 @@ export function FilterPicker({
                 onFocus={show}
                 onClick={show}
                 onBlur={() => setOpen(false)}
-                onChange={(e) => {
-                    setQuery(e.target.value);
+                onBeforeInput={() => { if (!open) show(); }}
+                onInput={(e) => {
+                    const el = e.currentTarget;
+                    const text = el.innerText.replace(/[\r\n]+/g, " ");
+                    if (text !== el.innerText) {
+                        el.textContent = text;
+                        window.getSelection()?.collapse(el, el.childNodes.length);
+                    }
+                    setQuery(text);
                     setActive("");
                     setOpen(true);
                 }}
@@ -65,9 +88,10 @@ export function FilterPicker({
                         setOpen(false);
                         return;
                     }
-                    if (e.key === "Enter" && open) {
+                    if (e.key === "Enter") {
                         e.preventDefault();
-                        if (current) select(current);
+                        if (!open) show();
+                        else if (current) select(current);
                         return;
                     }
                     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;

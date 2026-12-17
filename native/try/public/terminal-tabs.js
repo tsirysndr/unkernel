@@ -75,12 +75,19 @@ function mountTabs() {
     function pickVersion(title, values, choose) {
         devPanel.querySelector("strong").textContent = title;
         devOptions.replaceChildren();
-        const filter = document.createElement("input");
-        filter.type = "search";
+        const filter = document.createElement("div");
+        filter.contentEditable = "plaintext-only";
+        filter.inputMode = "search";
+        filter.enterKeyHint = "search";
+        filter.spellcheck = false;
+        filter.setAttribute("autocorrect", "off");
+        filter.setAttribute("autocapitalize", "none");
+        filter.setAttribute("writingsuggestions", "false");
+        filter.setAttribute("role", "searchbox");
         filter.className = "service-filter";
-        filter.placeholder = "Search versions…";
+        filter.setAttribute("aria-placeholder", "Search versions…");
+        filter.dataset.empty = "true";
         filter.setAttribute("aria-label", title);
-        filter.autocomplete = "off";
         devOptions.append(filter);
         const versions = [];
         for (const version of values) {
@@ -97,15 +104,23 @@ function mountTabs() {
         none.hidden = true;
         devOptions.append(none);
         filter.oninput = () => {
-            for (const choice of versions) choice.hidden = !choice.textContent.includes(filter.value.trim());
+            const text = filter.innerText.replace(/[\r\n]+/g, " ");
+            if (text !== filter.innerText) {
+                filter.textContent = text;
+                window.getSelection()?.collapse(filter, filter.childNodes.length);
+            }
+            filter.dataset.empty = String(!text);
+            const query = text.trim().toLowerCase();
+            for (const choice of versions) choice.hidden = !choice.textContent.toLowerCase().includes(query);
             none.hidden = versions.some(choice => !choice.hidden);
         };
         filter.onkeydown = event => {
             const first = versions.find(choice => !choice.hidden);
-            if (first && (event.key === "ArrowDown" || event.key === "Enter")) {
+            if (event.isComposing) return;
+            if (event.key === "ArrowDown" || event.key === "Enter") {
                 event.preventDefault();
-                if (event.key === "Enter") first.click();
-                else first.focus();
+                if (event.key === "Enter") first?.click();
+                else first?.focus();
             }
         };
         const back = document.createElement("button");
@@ -322,7 +337,7 @@ function mountTabs() {
         const doc = guestDocument(active.pane);
         if ((event.currentTarget !== document && event.currentTarget !== doc) ||
             document.querySelector("dialog[open]") || doc?.querySelector("dialog[open]") ||
-            (event.target.closest?.("input,textarea,select,[contenteditable=true]") &&
+            (event.target.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])") &&
              !event.target.closest("#try-term,.sandbox-shell"))) {
             cancelPrefix();
             return;
@@ -590,7 +605,8 @@ function mountTabs() {
         if (!popup.hidden) options.querySelector("button")?.focus();
     };
     devPanel.onkeydown = toolsPanel.onkeydown = popup.onkeydown = event => {
-        const items = [...event.currentTarget.querySelectorAll("button")];
+        if (event.defaultPrevented || event.isComposing) return;
+        const items = [...event.currentTarget.querySelectorAll("button:not([hidden]):not(:disabled)")];
         const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
         if (items.length && step) {
             event.preventDefault();
