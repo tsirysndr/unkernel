@@ -18,7 +18,7 @@ target=${1:-root@139.84.249.226:22022}
 host=${target%%:*}; port=${target##*:}; [ "$port" = "$target" ] && port=22
 [ -f "$out/index.html" ] && [ -f "$out/guests.json" ] || { echo "no page build at $out (bun run --cwd native/try build; README.md)" >&2; exit 1; }
 if ls "$out"/distros/*.erofs >/dev/null 2>&1; then echo "the build carries images in distros/: build with KW_DISTROS_URL so they come from the CDN" >&2; exit 1; fi
-python3 - "$out/guests.json" <<'PY'
+python3 - "$out/guests.json" "$here/src/services/debian-image.json" <<'PY'
 import json
 import sys
 import subprocess
@@ -30,6 +30,15 @@ with open(sys.argv[1], encoding="utf-8") as file:
     guests = json.load(file)
 if "debian" not in guests:
     raise SystemExit("The Try release must publish a Debian image")
+with open(sys.argv[2], encoding="utf-8") as file:
+    service = json.load(file)
+base = guests["debian"]["disk"].rsplit("/", 1)[0]
+guests["Debian services"] = {
+    "disk": f"{base}/debian-services-{service['sha256'][:16]}.erofs",
+    "size": service["size"],
+    "segmented": True,
+}
+
 def fetch_range(url, segment_size=None):
     with tempfile.TemporaryDirectory() as tmp:
         headers = Path(tmp) / "headers"

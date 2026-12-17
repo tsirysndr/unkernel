@@ -26,46 +26,52 @@ install_pkg() {
     dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null | grep -qx installed && return 0
     apt_install "$1"
 }
-duckdb_client() (
-    local version=$1
-    case "$version" in
-        1.3.2) checksum=f322807f0f5d146d2bb1eea253f894d0a015561695408fa22981f085eb2b77ad ;;
-        1.4.0) checksum=982993fc6173814beaf432d05ef20d8c5ed0f8a903b10938ed53cee2541bdc39 ;;
-        *) echo 'Unknown DuckDB version' >&2; exit 1 ;;
-    esac
-    dest=/usr/local/bin/duckdb-$version
-    if [ ! -x "$dest" ]; then
-        temp=$(mktemp -d /usr/local/bin/.duckdb-XXXXXXXX)
-        trap 'rm -rf "$temp"' EXIT
-        cd "$temp"
-        curl -fsSL --retry 2 -o cli.zip "https://github.com/duckdb/duckdb/releases/download/v$version/duckdb_cli-linux-arm64.zip"
-        echo "$checksum  cli.zip" | sha256sum -c -
-        unzip -oq cli.zip duckdb
-        chmod 755 duckdb
-        mv duckdb "$dest"
-    fi
-    if [ -x "$dest" ]; then "$dest" --version; echo "$dest"; else echo 'Not installed'; fi
-)
-install_clients() {
-    local client
-    local -a missing=()
-    for client in pgcli mycli litecli; do
-        command -v "$client" >/dev/null || missing+=("$client")
-    done
-    if (( ${#missing[@]} )); then
-        echo 'Installing database clients in the Debian sandbox…'
-        apt_install "${missing[@]}"
-    fi
-    if ! command -v duckdb >/dev/null; then
-        duckdb_client 1.4.0
-        ln -sf duckdb-1.4.0 /usr/local/bin/duckdb
-    fi
-}
-if [ "$action" = start ] || [ "$kind" = clients ]; then
-    install_clients
-fi
 if [ "$kind" = clients ]; then
     for client in pgcli litecli mycli duckdb; do printf '%s: ' "$client"; "$client" --version; done
+    exit
+fi
+if [ "$kind" = duckdb-server ]; then
+    [ "$1" = 2.0.1 ] || exit 2
+    cli=/usr/local/bin/duckdb-2.0.1
+    pidfile=/run/unkernel-services/duckdb.pid
+    input=/run/unkernel-services/duckdb.stdin
+    logfile=/run/unkernel-services/duckdb.log
+    home=$(getent passwd user | cut -d: -f6)
+    [ -n "$home" ]
+    daemon=(start-stop-daemon --pidfile "$pidfile" --name duckdb-2.0.1 --user user)
+    running() { "${daemon[@]}" --status; }
+    case "$action" in
+        start)
+            if ! running; then
+                extdir=$home/.duckdb/extensions/v2.0.1/linux_arm64
+                runuser -u user -- mkdir -p "$extdir"
+                for ext in quack httpfs; do
+                    if ! runuser -u user -- test -e "$extdir/$ext.duckdb_extension"; then
+                        runuser -u user -- ln -s "/usr/local/share/duckdb/extensions/v2.0.1/linux_arm64/$ext.duckdb_extension" "$extdir/"
+                    fi
+                done
+                # The CLI serves until stdin reaches EOF. Its own read/write FIFO
+                # keeps stdin open even after the service manager disconnects.
+                [ -p "$input" ] || mkfifo -m 600 "$input"
+                echo "Starting DuckDB on localhost:$port"
+                HOME="$home" "${daemon[@]}" --start --startas "$cli" --chuid user --chdir "$home" --background --make-pidfile --no-close \
+                    -- "$home/service.duckdb" -cmd "FROM quack_serve('quack:127.0.0.1', create_secret_if_not_exists=true) SELECT listen_url;" <>"$input" 9>&- >"$logfile" 2>&1
+                for attempt in {1..90}; do
+                    if running; then ready && break
+                    elif (( attempt > 5 )); then break; fi
+                    sleep 1
+                done
+                if ! running || ! ready; then tail -15 "$logfile" >&2; exit 1; fi
+            fi ;;
+        stop)
+            if running; then
+                printf '.quit\n' 1<>"$input"
+                for _ in {1..20}; do running || break; sleep 1; done
+                if running; then "${daemon[@]}" --stop --retry TERM/20; fi
+            fi ;;
+        logs) if [ -f "$logfile" ]; then tail -30 "$logfile"; fi; exit ;;
+    esac
+    if running && ready; then echo Running; else echo Stopped; fi
     exit
 fi
 if [ "$kind" = postgres-package ]; then

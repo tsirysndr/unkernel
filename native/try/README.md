@@ -191,8 +191,12 @@ first start. New Debian sandboxes store Docker layers on the persistent
 ext4 data disk using overlay2. Sandboxes with existing containers, images
 or volumes keep their current Docker store.
 Large images need sufficient guest disk and RAM. TigerBeetle requires a kernel
-with io_uring. DuckDB runs as an embedded CLI with its database in a local
-file. Each service sandbox automatically installs pgcli, mycli, litecli and
-DuckDB before its first service starts. The tools persist on its Debian disk.
+with io_uring. The DuckDB service runs a Quack server on guest loopback port 9494 and
+keeps its database at `~/service.duckdb`. Click **+** and run
+`duckdb-2.0.1 -connect` in the same sandbox to query it. The shared Debian service image includes pgcli, mycli, litecli, DuckDB and
+the Quack and HTTPFS extensions. The browser caches its immutable disk segments across
+service tabs. Rebuild it from the published Debian EROFS with
+`scripts/build-service-image.sh BASE.erofs debian-services.erofs`. Publish the hashed
+image and segments, then update `src/services/debian-image.json` before deploying.
 Opening `/try/?distro=debian&services=clients` provisions the same tools
 together in a standalone Debian sandbox.

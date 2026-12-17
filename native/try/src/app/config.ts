@@ -6,6 +6,7 @@
 // and ?cpus=<N> (two by default on browsers with SMP and spare host threads).
 // The Wisp network of the build (KW_WISP), the data disk per
 // sandbox link (boot.ts). Nothing is saved as a setting.
+import serviceImage from "../services/debian-image.json";
 import { MAX_CPUS } from "../../../../js/core/cpu.ts";
 import { webCpuBlocker } from "../../../../js/web/cpu.ts";
 import { autoMemoryMiB } from "../../../../js/web/memory.ts";
@@ -65,6 +66,15 @@ export function readConfig(search: string = location.search): TryConfig {
         distro = DISTROS_OFFERED.find((d) => d.name === "debian") ?? DISTROS_OFFERED[0];
         if (!distro) throw new Error("this build has no distro image");
         distroWhy = `Distro ${asked} is unavailable. Choose an available image from the Try menu.`;
+    }
+    if (distro.name === "debian" && (url.get("profile") === "services" || url.get("services") === "clients")) {
+        const filename = `debian-services-${serviceImage.sha256.slice(0, 16)}.erofs`;
+        distro = {
+            ...distro,
+            ...serviceImage,
+            segmented: true,
+            url: new URL(filename, new URL(distro.url, location.href)).href,
+        };
     }
     const memParam = Number(url.get("mem"));
     const auto = autoMemoryMiB({ mobile });

@@ -10,6 +10,7 @@ export interface Service {
     args?: string[];
     env?: string[];
     note?: string;
+    server?: "quack";
     native?: { pkg: string; init: string };
 }
 
@@ -23,6 +24,10 @@ export const services: Service[] = [
         port: 5432,
         env: ["POSTGRES_HOST_AUTH_METHOD=trust"],
         native: { pkg: "postgresql", init: "postgresql" },
+    },
+    {
+        name: "DuckDB", server: "quack", image: "duckdb/duckdb", versions: ["2.0.1"], port: 9494,
+        note: "Open another terminal with + and run duckdb-2.0.1 -connect.",
     },
     {
         name: "MySQL", containerId: "mysql-server",
