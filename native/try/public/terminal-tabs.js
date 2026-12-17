@@ -95,6 +95,11 @@ function mountTabs() {
         if (existing) {
             select(existing, false);
             const doc = guestDocument(existing.pane);
+            if (detail.action === "restart") {
+                doc?.dispatchEvent(new Event("try-services"));
+                doc?.querySelector("[data-service-restart]")?.click();
+                return;
+            }
             const start = doc?.querySelector("[data-service-start]");
             if (start) start.click();
             else {
@@ -103,7 +108,7 @@ function mountTabs() {
             }
             return;
         }
-        create("debian", false, null, null, null, {...detail, key});
+        if (detail.action !== "restart") create("debian", false, null, null, null, {...detail, key});
     });
     addThemePicker(strip);
 
