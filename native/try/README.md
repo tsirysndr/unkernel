@@ -163,7 +163,9 @@ page's thread with one CPU.
 
 Choose **Services** in a Debian Try sandbox, select a service and version, and
 click **Start**. Try opens a Debian tab for that service and version. First-start
-downloads and startup messages stream to its terminal. Docker services then follow
+downloads and startup messages stream to its terminal. The version picker includes published Linux ARM64 image tags.
+Refresh the bundled list with `node native/try/scripts/refresh-service-tags.mjs` before building Try.
+Docker services then follow
 container logs. Press **Ctrl+C** to open the shell and leave the service running.
 Click **+** in the service tab to open another shell in the same Debian sandbox
 while logs continue streaming. The shell reaches the service on its loopback port.
