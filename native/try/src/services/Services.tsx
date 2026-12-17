@@ -29,6 +29,8 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     const [connection, setConnection] = useState("");
     const [busy, setBusy] = useState<"status" | "action" | null>(null);
     const [output, setOutput] = useState("");
+    const logPane = useRef<HTMLPreElement>(null);
+    const [savedConnection, setSavedConnection] = useState("");
     const request = useRef(0);
     const probing = useRef(false);
     const [readyKey, setReadyKey] = useState("");
@@ -44,6 +46,8 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     }
     const service = services.find((s) => s.name === selected);
     const unavailable = unavailableServices[selected];
+    const studio = selected === "Prisma Studio" || selected === "Drizzle Gateway";
+    const studioUrl = studio && service ? `http://localhost:${service.port}` : "";
     const quack = service?.server === "quack";
     const packageVersions = service?.image === "postgres" ? ["17", "18", "19"] : [];
     const postgresPackage = packageVersions.includes(version);
@@ -61,6 +65,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         const next = services.find((s) => s.name === name);
         setSelected(name);
         setConnection("");
+        setSavedConnection("");
         setVersion(name === dedicated?.name ? frame!.serviceVersion! : next?.native ? "Debian package" : (next?.versions[0] ?? ""));
     }
     async function run(action: "start" | "restart" | "stop" | "install" | "status" | "logs", quiet = false) {
@@ -82,7 +87,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                 reportReady(false);
                 setOutput("Restarting " + selected + "…");
             } else if (action === "install") setOutput("Checking preinstalled database clients…");
-            else if (action === "start") setOutput(quack ? "Starting DuckDB…" : "Preparing in Debian. The first download can take several minutes…");
+            else if (action === "start") setOutput("Waiting for the guest command channel…");
             else setOutput("Checking…");
         }
         const resumeLogs = primary && kind === "container" && action === "restart" && stopFollowingLogs();
@@ -90,10 +95,14 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         try {
             await tryGuestReady(vm);
             if (id !== request.current) return;
-            if (primary && action === "start") {
-                terminalOutput("\r\nStarting " + selected + " · " + version + "\r\n");
+            if (action === "start") {
+                setOutput("");
+                if (primary) {
+                    terminalOutput("\r\nStarting " + selected + " · " + version + "\r\n");
+                    if (studioUrl) terminalOutput("Connection URL after port forwarding: " + studioUrl + "\r\n");
+                }
             }
-            if (selected === "Prisma Studio" && connection && (action === "start" || action === "restart")) {
+            if (selected === "Prisma Studio" && connection && connection !== savedConnection && (action === "start" || action === "restart")) {
                 const url = new URL(connection);
                 if (!["postgres:", "postgresql:", "mysql:", "file:"].includes(url.protocol) || /[\r\n]/.test(connection))
                     throw Error("Enter a PostgreSQL, MySQL or SQLite URL.");
@@ -106,7 +115,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                     await writer.close();
                     const done = await save.ended;
                     if (done.type !== "exit" || done.code) throw Error("Could not save the database connection.");
-                    setConnection("");
+                    setSavedConnection(connection);
                 } finally { await save.close().catch(() => {}); }
             }
             const process = await vm.spawn("/bin/bash", ["-c", manager, "services", ...args], {
@@ -155,6 +164,23 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             if (!quiet && id === request.current) setBusy(null);
         }
     }
+    useEffect(() => {
+        if (!visible || !dedicated || !vm || selected !== "Prisma Studio") return;
+        let active = true;
+        void tryGuestReady(vm).then(() => vm.exec("/bin/sh", ["-c",
+            'if [ -f "$HOME/.config/prisma-studio/url" ]; then cat "$HOME/.config/prisma-studio/url"; else echo file:///studio/sandbox.db; fi'],
+            { user: "user" })).then(result => {
+            if (active && result.exitCode === 0) {
+                const url = result.stdout.trimEnd();
+                setSavedConnection(url);
+                setConnection(current => current || url);
+            }
+        }).catch(() => {});
+        return () => { active = false; };
+    }, [vm, dedicated, selected, visible]);
+    useEffect(() => {
+        if (busy === "action" && logPane.current) logPane.current.scrollTop = logPane.current.scrollHeight;
+    }, [output, busy, visible]);
     useEffect(() => () => { stopFollowingLogs(); }, []);
     useEffect(() => {
         if (visible) dialog.current?.showModal();
@@ -241,9 +267,15 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                         {[dedicated.name, "Prisma Studio", "Drizzle Gateway"].map(name => <option key={name}>{name}</option>)}
                     </select></label>
                 )}
+                {studioUrl && (
+                    <label className="grid gap-1">Connection URL (after port forwarding)
+                        <input readOnly type="text" value={studioUrl}
+                            onFocus={event => event.currentTarget.select()} />
+                    </label>
+                )}
                 {dedicated && selected === "Prisma Studio" && (
                     <label className="grid gap-1">Database connection URL
-                        <input type="password" autoComplete="off" value={connection}
+                        <input type="text" autoComplete="off" spellCheck={false} value={connection}
                             placeholder="Keep saved connection" onChange={e => setConnection(e.target.value)} />
                         <small>Restart to change an active connection. Use localhost for a database in this sandbox.</small>
                     </label>
@@ -283,7 +315,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                         <div className="flex flex-wrap gap-2">
                             <button
                                 data-service-start={primary ? "" : undefined}
-                                disabled={service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || (!!connection && readyKey === key)}
+                                disabled={service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || (!!connection && connection !== savedConnection && readyKey === key)}
                                 onClick={() => {
                                     if (service && !dedicated) {
                                         window.top!.document.dispatchEvent(
@@ -293,7 +325,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                         );
                                         close();
                                     } else {
-                                        if (primary && service && !native && !postgresPackage && !quack) close();
+                                        if (primary && service && !studio && !native && !postgresPackage && !quack) close();
                                         void run("start");
                                     }
                                 }}
@@ -330,7 +362,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                 </button>
                             )}
                         </div>
-                        <pre role="status" className="max-h-48 overflow-auto whitespace-pre-wrap">
+                        <pre ref={logPane} role="status" className="max-h-48 overflow-auto whitespace-pre-wrap">
                             {output}
                         </pre>
                     </>
