@@ -1,25 +1,23 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useEffect, useId, useRef, useState } from "react";
-import { services, unavailableServices } from "./catalog.ts";
-
-const entries = [...services.map(service => service.name), ...Object.keys(unavailableServices)].sort();
-
-export function ServicePicker({
-    value,
-    disabled,
-    choose,
+export function FilterPicker({
+    label, options, placeholder, value, disabled, choose, display = value => value,
 }: {
+    label: string;
+    options: readonly string[];
+    placeholder: string;
     value: string;
     disabled: boolean;
-    choose: (name: string) => void;
+    choose: (value: string) => void;
+    display?: (value: string) => string;
 }) {
     const id = useId();
     const list = useRef<HTMLDivElement>(null);
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState("");
     const [active, setActive] = useState(value);
-    const names = entries.filter(name => name.toLowerCase().includes(query.trim().toLowerCase()));
+    const names = options.filter(name => display(name).toLowerCase().includes(query.trim().toLowerCase()));
     const current = names.includes(active) ? active : names[0];
     function show() {
         if (open) return;
@@ -36,7 +34,7 @@ export function ServicePicker({
     }, [open, current]);
     return (
         <div className="grid gap-1">
-            <label htmlFor={id}>Service</label>
+            <label htmlFor={id}>{label}</label>
             <input
                 id={id}
                 role="combobox"
@@ -44,9 +42,9 @@ export function ServicePicker({
                 className="service-filter"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="Search services…"
+                placeholder={placeholder}
                 disabled={disabled}
-                value={open ? query : value}
+                value={open ? query : display(value)}
                 aria-expanded={open}
                 aria-controls={open ? id + "-list" : undefined}
                 aria-autocomplete="list"
@@ -92,16 +90,16 @@ export function ServicePicker({
                     className="service-results"
                     ref={list}
                     role="listbox"
-                    aria-label="Services"
+                    aria-label={label + " options"}
                     id={id + "-list"}
                 >
                     {names.map((name, index) => (
                         <div role="option" id={id + "-" + index} key={name} aria-selected={name === value}
                             data-active={name === current} onMouseDown={e => e.preventDefault()} onClick={() => select(name)}>
-                            {name}
+                            {display(name)}
                         </div>
                     ))}
-                    {!names.length && <div role="status">No matching services.</div>}
+                    {!names.length && <div role="status">No matches.</div>}
                 </div>
             )}
         </div>

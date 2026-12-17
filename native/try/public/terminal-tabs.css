@@ -30,6 +30,8 @@
 .sandbox-os-list { color:#c5c9cc; position: absolute; top: calc(100% + 3px); width: min(215px,90vw); max-height: 65dvh; overflow: auto; padding: 6px; box-sizing: border-box; border: 1px solid #363b40; background: #17191c; box-shadow: 0 8px 24px #0009; border-radius: 10px; }
 .sandbox-os-list strong { display: block; color: #a1a9ae; font-size: 12px; padding: 7px 10px; }
 .sandbox-options button { display: block; text-align: left; width: 100%; padding: 7px 10px; border-radius: 5px; }
+.sandbox-options button[hidden] { display: none; }
+.sandbox-options input[type=search] { box-sizing: border-box; width: 100%; padding: 6px 8px; background: var(--chrome-bg,#17191c); color: inherit; border: 1px solid #444; }
 .sandbox-options button:hover, .sandbox-options button:focus-visible { background: #282c30; color: white; }
 .sandbox-tabs .sandbox-theme-trigger { margin-left:auto; display:grid; place-items:center; flex:none; width:32px; height:32px; border-radius:50%; }
 .sandbox-theme-trigger:hover, .sandbox-theme-trigger[aria-expanded=true] { background:var(--chrome-hover,#303439); color:var(--chrome-fg,white); }

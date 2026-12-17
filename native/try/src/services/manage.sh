@@ -175,6 +175,9 @@ container_ready() {
     local pid
     pid=$("$cli" inspect -f '{{.State.Pid}}' "$name") &&
         nsenter -t "$pid" -n timeout 2 bash -c "$probe" bash "$port" 2>/dev/null && ready || return 1
+    if [[ $name == try-k3s-* ]]; then
+        "$cli" exec "$name" k3s kubectl --request-timeout=3s get --raw=/readyz 2>/dev/null | grep -qx ok || return 1
+    fi
     if [[ $name == try-garage-* ]]; then
         "$cli" exec "$name" /garage bucket info sandbox >/dev/null 2>&1 || return 1
     fi
@@ -199,7 +202,27 @@ case "$action" in
             network=(--network bridge --publish "127.0.0.1:$port:$port")
             options=()
             while [ "${1:-}" = --env ]; do options+=("$1" "$2"); shift 2; done
+            while [[ ${1:-} == --extra-port ]]; do
+                [[ $2 =~ ^[1-9][0-9]{0,4}$ && $2 -le 65535 ]] || exit 2
+                network+=(--publish "127.0.0.1:$2:$2")
+                shift 2
+            done
             case "$image" in
+                rancher/k3s:*)
+                    # Docker runs inside the dedicated guest kernel.
+                    hierarchy=/sys/fs/cgroup
+                    controllers=$(cat "$hierarchy/cgroup.controllers")
+                    if [[ " $controllers " == *" cpu "* && " $controllers " == *" memory "* ]]; then
+                        options+=(--privileged --cgroupns=host)
+                        for parent in "$hierarchy" "$hierarchy/docker"; do
+                            [[ ! -d $parent ]] || echo '+cpu +memory +pids' >"$parent/cgroup.subtree_control"
+                        done
+                    else
+                        echo "This kernel lacks the CPU or memory cgroup controller. Starting the Kubernetes API without a local agent."
+                        set -- "$@" --disable-agent
+                    fi
+                    options+=(--tmpfs /run --tmpfs /var/run
+                              --mount "type=volume,src=$name-data,dst=/var/lib/rancher/k3s") ;;
                 prisma:7.10.1)
                     image=node:24-bookworm-slim
                     # Studio validates browser origins and listens on loopback.

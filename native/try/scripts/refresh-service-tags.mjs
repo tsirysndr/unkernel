@@ -48,7 +48,7 @@ async function ghcr(image) {
 }
 const catalog = {};
 for (const { image, server } of services) {
-    if (server) continue;
+    if (server || image === "prisma" || image.startsWith("quay.io/")) continue;
     const tags = image.startsWith("ghcr.io/") ? await ghcr(image) : await dockerHub(image);
     catalog[image] = tags.sort(compare);
     console.log(image, tags.length);
