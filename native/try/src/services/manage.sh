@@ -183,6 +183,13 @@ current=$(state)
 if [ -n "$current" ]; then
     owner=$("$cli" inspect -f '{{ index .Config.Labels "dev.unkernel.try.service" }}' "$name")
     [ "$owner" = "$name" ] || { echo 'An unrelated container has this name.' >&2; exit 1; }
+    if [[ $name == try-drizzle-gateway-* && $current == exited && ( $action == start || $action == restart ) ]] &&
+       [[ $("$cli" inspect -f '{{ index .Config.Labels "dev.unkernel.try.drizzle-ipv4" }}' "$name") != 1 ]]; then
+        # Keep the named connection volume and existing password when repairing an old listener.
+        "$cli" rm "$name" >/dev/null
+        action=start
+        current=
+    fi
 fi
 case "$action" in
     start)
@@ -220,21 +227,19 @@ case "$action" in
                         exec /studio/tools/node_modules/.bin/prisma studio --browser none --port 5555 --config /tmp/studio.config.cjs
                     ' ;;
                 ghcr.io/drizzle-team/gateway:*)
-                    bridge=unkernel-studio
-                    "$cli" network inspect "$bridge" >/dev/null 2>&1 || "$cli" network create "$bridge" >/dev/null
-                    # Connect only database containers created by this sandbox's service manager.
-                    while read -r db; do
-                        case "$db" in
-                            try-postgresql-*) alias=postgres ;;
-                            try-mysql-server-*) alias=mysql ;;
-                            try-mariadb-*) alias=mariadb ;;
-                            *) continue ;;
-                        esac
-                        if [[ -z $("$cli" inspect -f '{{with index .NetworkSettings.Networks "unkernel-studio"}}{{.NetworkID}}{{end}}' "$db") ]]; then
-                            "$cli" network connect --alias "$alias" "$bridge" "$db"
-                        fi
-                    done < <("$cli" ps --filter label=dev.unkernel.try.service --format '{{.Names}}')
-                    network=(--network "$bridge" --publish "127.0.0.1:$port:$port")
+                    # The upstream server requests :: on a guest with IPv4 sockets.
+                    # Bind only guest loopback and allow databases in this same
+                    # sandbox to be reached by their usual localhost addresses.
+                    dir=/var/lib/unkernel-services/drizzle
+                    install -d -m 755 "$dir"
+                    cat >"$dir/ipv4.cjs" <<'JS'
+const serve = Bun.serve.bind(Bun);
+Bun.serve = options => serve({ ...options, hostname: "127.0.0.1" });
+JS
+                    network=(--network host)
+                    options+=(--entrypoint bun --label dev.unkernel.try.drizzle-ipv4=1
+                              --mount "type=bind,src=$dir/ipv4.cjs,dst=/entry/ipv4.cjs,readonly")
+                    set -- --preload /entry/ipv4.cjs /entry/index.js
                     pass=/etc/drizzle-gateway.pass
                     if [ ! -s "$pass" ]; then
                         (umask 077; openssl rand -hex 24 >"$pass.new")
