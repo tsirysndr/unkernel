@@ -188,7 +188,7 @@ ext4 data disk using overlay2. Sandboxes with existing containers, images
 or volumes keep their current Docker store.
 Large images need sufficient guest disk and RAM. TigerBeetle requires a kernel
 with io_uring. DuckDB runs as an embedded CLI with its database in a local
-file. Choose **Database client bundle → Install bundle** to install pgcli, mycli,
-litecli and DuckDB together in the current Debian sandbox. Opening
-`/try/?distro=debian&services=clients` starts a Debian sandbox and provisions
-the same bundle on boot. Individual clients remain available in the picker.
+file. Each service sandbox automatically installs pgcli, mycli, litecli and
+DuckDB before its first service starts. The tools persist on its Debian disk.
+Opening `/try/?distro=debian&services=clients` provisions the same tools
+together in a standalone Debian sandbox.
