@@ -33,12 +33,8 @@
   "otp": {
     "name": "Erlang / OTP",
     "versions": {
-      "28.5.0.9": [
-        "/nix/store/faf0q7d6dvmjkdanjib7jsd74pmf60va-erlang-28.5.0.9"
-      ],
-      "27.3.4.20": [
-        "/nix/store/brl2bx3q46ibm287b2s1ia37pj2iyjif-erlang-27.3.4.20"
-      ]
+      "28.5.0.9": [],
+      "27.3.4.20": []
     }
   },
   "elixir": {
@@ -61,32 +57,18 @@
   "go": {
     "name": "Go",
     "versions": {
-      "1.27.5": [
-        "/nix/store/6zc895yj18mppvrvz4mfdknxkmll9k0h-go-1.27.5"
-      ],
-      "1.26.10": [
-        "/nix/store/rf6w6l2cyii09kn40qr3mb592vqhj9sg-go-1.26.10"
-      ],
-      "1.25.14": [
-        "/nix/store/9938zj4hygaj294ndysgipiqcdh54iq6-go-1.25.14"
-      ]
+      "1.27.5": [],
+      "1.26.10": [],
+      "1.25.14": []
     }
   },
   "zig": {
     "name": "Zig",
     "versions": {
-      "0.16.0": [
-        "/nix/store/0fnd314dcz1rkraq4lynh0yzb2s6z22d-zig-0.16.0"
-      ],
-      "0.15.2": [
-        "/nix/store/gxgbgzpmm472bs79id3mfb60jila2nqq-zig-0.15.2"
-      ],
-      "0.14.1": [
-        "/nix/store/zs7x8bgnvl7x3cww9635dfy9qcyrg5nk-zig-0.14.1"
-      ],
-      "0.13.0": [
-        "/nix/store/dsqcnglkq3rcqdgzb2ry0qndn5ykmcdm-zig-0.13.0"
-      ]
+      "0.16.0": [],
+      "0.15.2": [],
+      "0.14.1": [],
+      "0.13.0": []
     }
   },
   "rust": {
