@@ -25,6 +25,7 @@ function mountTabs() {
       <div id="sandbox-tools" class="sandbox-os-list" role="dialog" aria-label="AI coding tools" hidden>
         <strong>AI coding tools</strong><div class="sandbox-options"></div>
       </div>
+      <button type="button" class="sandbox-services" aria-haspopup="dialog" title="Manage Debian services">Services</button>
       <button type="button" class="sandbox-picker sandbox-repos" aria-haspopup="dialog" aria-label="Recent repositories" title="Recent repositories">
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M5 3h14v18H7a2 2 0 0 1-2-2V3Zm0 15a2 2 0 0 1 2-2h12M9 3v7l2-1.5 2 1.5V3"/></svg>
       </button>`;
@@ -57,6 +58,17 @@ function mountTabs() {
     }
 
     strip.addEventListener("dismiss-os-picker", dismiss);
+    strip.querySelector(".sandbox-services").onclick = () => {
+        dismiss();
+        const doc = guestDocument(active.pane);
+        if (active.os !== "debian" || !doc || doc.location.href === "about:blank" ||
+            doc.documentElement.dataset.servicesHost === "remote" || doc.location.hash === "#view" && !doc.documentElement.dataset.servicesHost) {
+            window.open("?distro=debian&services=1", "_blank", "noopener");
+            return;
+        }
+        doc.documentElement.dataset.openServices = "1";
+        doc.dispatchEvent(new Event("try-services"));
+    };
     strip.querySelector(".sandbox-repos").onclick = () => {
         dismiss();
         document.dispatchEvent(new Event("try-repositories"));

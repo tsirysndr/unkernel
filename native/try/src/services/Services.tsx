@@ -7,7 +7,7 @@ import { Command } from "../app/ForwardPort.tsx";
 import { clients, duckdbVersions, services } from "./catalog.ts";
 import manager from "./manage.sh?raw";
 
-export function Services({ vm, close }: { vm: KernelHandle; close: () => void }) {
+export function Services({ vm, close }: { vm: KernelHandle | null; close: () => void }) {
     const dialog = useRef<HTMLDialogElement>(null);
     const [selected, setSelected] = useState("PostgreSQL");
     const [version, setVersion] = useState("Debian package");
@@ -31,6 +31,7 @@ export function Services({ vm, close }: { vm: KernelHandle; close: () => void })
         setVersion(next?.native ? "Debian package" : (next?.versions[0] ?? duckdbVersions[0]!));
     }
     async function run(action: "start" | "stop" | "install" | "status" | "logs") {
+        if (!vm) { setOutput("Waiting for Debian to boot…"); return; }
         const id = ++request.current;
         const kind = native ? "native" : service ? "container" : embedded ? "duckdb" : "client";
         const args = [action, kind, native?.init || (service ? container : selected), String(service?.port ?? 0)];
@@ -157,19 +158,19 @@ export function Services({ vm, close }: { vm: KernelHandle; close: () => void })
                             </p>
                         )}
                         <div className="flex flex-wrap gap-2">
-                            <button disabled={busy} onClick={() => void run(service ? "start" : "install")}>
+                            <button disabled={busy || !vm} onClick={() => void run(service ? "start" : "install")}>
                                 {service ? "Start" : "Install client"}
                             </button>
                             {service && (
-                                <button disabled={busy} onClick={() => void run("stop")}>
+                                <button disabled={busy || !vm} onClick={() => void run("stop")}>
                                     Stop
                                 </button>
                             )}
-                            <button disabled={busy} onClick={() => void run("status")}>
+                            <button disabled={busy || !vm} onClick={() => void run("status")}>
                                 Refresh status
                             </button>
                             {service && !native && (
-                                <button disabled={busy} onClick={() => void run("logs")}>
+                                <button disabled={busy || !vm} onClick={() => void run("logs")}>
                                     Logs
                                 </button>
                             )}
