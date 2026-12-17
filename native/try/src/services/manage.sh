@@ -7,7 +7,7 @@ action=$1 kind=$2 name=$3 port=$4
 shift 4
 install -d -m 700 /run/unkernel-services
 lock=$name
-case "$kind" in client|clients|duckdb) lock=database-clients ;; esac
+[ "$kind" != clients ] || lock=database-clients
 exec 9>"/run/unkernel-services/$lock.lock"
 if ! flock -n 9; then
     echo 'Another service operation is in progress.'
@@ -32,7 +32,7 @@ duckdb_client() (
         *) echo 'Unknown DuckDB version' >&2; exit 1 ;;
     esac
     dest=/usr/local/bin/duckdb-$version
-    if [ "$action" = install ] && [ ! -x "$dest" ]; then
+    if [ ! -x "$dest" ]; then
         temp=$(mktemp -d /usr/local/bin/.duckdb-XXXXXXXX)
         trap 'rm -rf "$temp"' EXIT
         cd "$temp"
@@ -44,36 +44,27 @@ duckdb_client() (
     fi
     if [ -x "$dest" ]; then "$dest" --version; echo "$dest"; else echo 'Not installed'; fi
 )
-if [ "$kind" = duckdb ]; then duckdb_client "$1"; exit; fi
-if [ "$kind" = clients ]; then
-    version=$1
-    shift
-    if [ "$action" = install ]; then
-        missing=()
-        for client in "$@"; do
-            command -v "$client" >/dev/null || missing+=("$client")
-        done
-        if (( ${#missing[@]} )); then
-            apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing[@]}" ||
-                { apt-get update -qq && apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing[@]}"; }
-        fi
-        duckdb_client "$version"
-        if ! command -v duckdb >/dev/null; then ln -s "duckdb-$version" /usr/local/bin/duckdb; fi
-    fi
-    for client in "$@" duckdb; do
-        if command -v "$client" >/dev/null; then printf '%s: ' "$client"; "$client" --version; else echo "$client: not installed"; fi
+install_clients() {
+    local client
+    local -a missing=()
+    for client in pgcli mycli litecli; do
+        command -v "$client" >/dev/null || missing+=("$client")
     done
-    exit
-fi
-if [ "$kind" = client ]; then
-    if [ "$action" = status ]; then command -v "$name" || echo 'Not installed'; exit; fi
-    if ! apt-cache show "$name" >/dev/null 2>&1; then apt-get update -qq; fi
-    if apt-cache show "$name" >/dev/null 2>&1; then install_pkg "$name"; else
-        install_pkg pipx
-        PIPX_HOME=/opt/unkernel-service-clients PIPX_BIN_DIR=/usr/local/bin pipx install "$name"
+    if (( ${#missing[@]} )); then
+        echo 'Installing database clients in the Debian sandbox…'
+        apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing[@]}" ||
+            { apt-get -o DPkg::Lock::Timeout=120 update -qq && apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing[@]}"; }
     fi
-    "$name" --version
-    command -v "$name"
+    if ! command -v duckdb >/dev/null; then
+        duckdb_client 1.4.0
+        ln -sf duckdb-1.4.0 /usr/local/bin/duckdb
+    fi
+}
+if [ "$action" = start ] || [ "$kind" = clients ]; then
+    install_clients
+fi
+if [ "$kind" = clients ]; then
+    for client in pgcli litecli mycli duckdb; do printf '%s: ' "$client"; "$client" --version; done
     exit
 fi
 if [ "$kind" = postgres-package ]; then

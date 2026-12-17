@@ -133,10 +133,6 @@ export const services: Service[] = [
     { name: "RethinkDB", image: "rethinkdb", versions: ["2.4.4-bookworm-slim", "2.4.3"], port: 28015 },
 ];
 
-export const clientBundle = "Database client bundle";
-export const clients = ["pgcli", "litecli", "mycli"] as const;
-export const duckdbVersions = ["1.4.0", "1.3.2"];
-
 export const unavailableServices: Record<string, string | undefined> = {
     "SQL Server": "Microsoft SQL Server requires a Linux x86-64 host. This Debian sandbox runs ARM64.",
     TigerBeetle: "TigerBeetle requires io_uring. This Debian sandbox kernel has it disabled.",

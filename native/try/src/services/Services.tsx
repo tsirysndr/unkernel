@@ -3,10 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { KernelHandle } from "../../../../js/core/index.ts";
 import { try$, tryGuestReady } from "../gateway/session.ts";
-import { Command } from "../app/ForwardPort.tsx";
 import { finishServiceStart, followContainerLogs, stopFollowingLogs, tabService } from "./startup.ts";
 import { ServicePicker } from "./ServicePicker.tsx";
-import { clientBundle, clients, duckdbVersions, services, unavailableServices } from "./catalog.ts";
+import { services, unavailableServices } from "./catalog.ts";
 import manager from "./manage.sh?raw";
 
 function terminalOutput(text: string) {
@@ -19,9 +18,8 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     const frame = (window.frameElement as HTMLIFrameElement | null)?.dataset;
     const dedicated = tabService;
     const [selected, setSelected] = useState(
-        dedicated?.name ?? (provisionBundle.current ? clientBundle : "PostgreSQL"),
+        dedicated?.name ?? "PostgreSQL",
     );
-    const bundle = selected === clientBundle;
     const [version, setVersion] = useState(dedicated ? frame!.serviceVersion! : "Debian package");
     const [busy, setBusy] = useState<"status" | "action" | null>(null);
     const [output, setOutput] = useState("");
@@ -38,13 +36,10 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         }
     }
     const service = services.find((s) => s.name === selected);
-    const embedded = selected === "DuckDB";
     const unavailable = unavailableServices[selected];
     const versions = service
         ? [...(service.native ? ["Debian package"] : []), ...service.versions]
-        : embedded
-          ? duckdbVersions
-          : [];
+        : [];
     const postgresPackage = service?.image === "postgres" && ["17", "18", "19"].includes(version);
     const native = service?.native && version === "Debian package" ? service.native : undefined;
     const container =
@@ -55,7 +50,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     function choose(name: string) {
         const next = services.find((s) => s.name === name);
         setSelected(name);
-        setVersion(next?.native ? "Debian package" : (next?.versions[0] ?? duckdbVersions[0]!));
+        setVersion(next?.native ? "Debian package" : (next?.versions[0] ?? ""));
     }
     async function run(action: "start" | "stop" | "install" | "status" | "logs", quiet = false) {
         if (!vm) {
@@ -63,18 +58,13 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             return;
         }
         const id = ++request.current;
-        const kind = postgresPackage ? "postgres-package" : native ? "native" : service ? "container" : embedded ? "duckdb" : bundle ? "clients" : "client";
-        const args = [action, kind, native?.init || (service ? container : selected), String(service?.port ?? 0)];
-        if (postgresPackage) args.push(version);
-        else if (bundle) args.push(duckdbVersions[0]!, ...clients);
-        else if (embedded) args.push(version);
-        else if (native) args.push(native.pkg);
-        else if (service)
-            args.push(
-                service.image + ":" + version,
-                ...(service.env ?? []).flatMap((e) => ["--env", e]),
-                ...(service.args ?? []),
-            );
+        const kind = action === "install" ? "clients" : postgresPackage ? "postgres-package" : native ? "native" : "container";
+        const args = [action, kind, native?.init || container, String(service?.port ?? 0)];
+        if (action !== "install" && service) {
+            if (postgresPackage) args.push(version);
+            else if (native) args.push(native.pkg);
+            else args.push(service.image + ":" + version, ...(service.env ?? []).flatMap(e => ["--env", e]), ...(service.args ?? []));
+        }
         if (!quiet) {
             setBusy(action === "status" ? "status" : "action");
             setOutput(action === "start" || action === "install"
@@ -143,7 +133,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         if (dedicated && vm && frame?.startPending) {
             delete frame.startPending;
             void run("start");
-        } else if (bundle && vm && provisionBundle.current) {
+        } else if (vm && provisionBundle.current) {
             provisionBundle.current = false;
             void run("install");
         } else if (!unavailable) void run("status");
@@ -229,12 +219,6 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                     <p>{unavailable}</p>
                 ) : (
                     <>
-                        {bundle && (
-                            <p>
-                                Install pgcli, mycli, litecli and DuckDB together in this Debian sandbox. All four
-                                commands share its terminal, files and network.
-                            </p>
-                        )}
                         {service && !dedicated && (
                             <p>
                                 Start opens a Debian tab for this service. Its installation and startup output appear
@@ -270,11 +254,11 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                         close();
                                     } else {
                                         if (dedicated && service && !native && !postgresPackage) close();
-                                        void run(service ? "start" : "install");
+                                        void run("start");
                                     }
                                 }}
                             >
-                                {service ? "Start" : bundle ? "Install bundle" : "Install client"}
+                                Start
                             </button>
                             {service && (
                                 <button disabled={!!busy || !vm} onClick={() => void run("stop")}>
@@ -293,12 +277,6 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                         <pre role="status" className="max-h-48 overflow-auto whitespace-pre-wrap">
                             {output}
                         </pre>
-                        {!service && !bundle && (
-                            <Command
-                                label="Run in terminal"
-                                command={embedded ? "duckdb-" + version + " workspace.duckdb" : selected}
-                            />
-                        )}
                     </>
                 )}
             </div>
