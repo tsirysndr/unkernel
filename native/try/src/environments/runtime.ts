@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import type { KernelHandle } from "../../../../js/core/index.ts";
 import catalog from "./runtimes.json";
+import phpCli from "../../environments/php-cli.json";
 import setup from "./prepare-runtime.sh?raw";
 
 interface Toolchain { name: string; versions: Record<string, string[]> }
@@ -17,7 +18,8 @@ export function selectedRuntime(query: URLSearchParams) {
 }
 
 export async function prepareRuntime(vm: KernelHandle, runtime: NonNullable<ReturnType<typeof selectedRuntime>>, write: (s: string) => void) {
-    const proc = await vm.spawn("/bin/bash", ["-c", setup, "runtime", runtime.id, runtime.version, ...runtime.packages], {user: "user", pty: false});
+    const setupArgs = runtime.id === "php" ? [phpCli[runtime.version as keyof typeof phpCli].sha256] : runtime.packages;
+    const proc = await vm.spawn("/bin/bash", ["-c", setup, "runtime", runtime.id, runtime.version, ...setupArgs], {user: "user", pty: false});
     await proc.stdin.close();
     async function drain(stream: ReadableStream<Uint8Array>) {
         const decoder = new TextDecoder();

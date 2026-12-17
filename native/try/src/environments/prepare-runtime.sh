@@ -4,6 +4,10 @@
 set -euo pipefail
 language=$1 version=$2
 shift 2
+if [[ $language == php ]]; then
+    checksum=$1
+    shift
+fi
 project="$HOME/projects/$language"
 state="$HOME/.local/share/unkernel-dev"
 prefix="$state/$language/$version"
@@ -32,6 +36,7 @@ if [[ $language == python ]]; then
 elif (( $# == 0 )) && [[ $language != gleam && $language != clojure && $language != elixir ]]; then
     tool=$language
     command_name=$language
+    if [[ $language == ruby ]]; then export MISE_RUBY_COMPILE=false; fi
     if [[ $language == otp ]]; then
         tool=erlang
         command_name=erl
@@ -42,10 +47,21 @@ elif (( $# == 0 )) && [[ $language != gleam && $language != clojure && $language
     # An earlier release registered the Nix toolchain at this same mise version.
     previous=$(mise where "$spec" 2>/dev/null || true)
     if [[ -L $previous && $previous -ef $prefix && ! -e /etc/NIXOS ]]; then unlink "$previous"; fi
+    if [[ $language == php && ! ( -e /etc/NIXOS && -x $previous/bin/php ) ]]; then
+        url="https://try-images.tsiry-sandratraina.com/runtimes/php/$checksum/php-$version.tar.gz"
+        spec="http:php[url=$url,checksum=sha256:$checksum,bin_path=bin]@$version"
+    fi
     mise use --pin "$spec"
     executable=$(mise which --tool "$spec" "$command_name")
     # Include companion commands shipped by the release, such as npm and npx.
     bin=$(dirname "$executable")
+    if [[ $language == php && -x /usr/bin/apt-get ]] && ! "$executable" -r 'exit(extension_loaded("sodium") ? 0 : 1);' >/dev/null 2>&1; then
+        echo "Installing shared libraries for PHP $version"
+        sudo apt-get -o Acquire::Retries=2 -o Acquire::Languages=none update --error-on=any
+        sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
+            libargon2-1 libcurl4t64 libonig5 libreadline8t64 libsodium23 libsqlite3-0 libssl3t64 libxml2 zlib1g
+        "$executable" -r 'exit(extension_loaded("sodium") ? 0 : 1);'
+    fi
 elif [[ $language == elixir || $language == clojure ]]; then
     # Older workspaces contain toolchains linked by an earlier provisioner.
     previous=$(mise where "$language@$version" 2>/dev/null || true)
