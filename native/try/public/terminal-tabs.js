@@ -32,6 +32,9 @@ function mountTabs() {
       </div>
       <button type="button" class="sandbox-picker sandbox-repos" aria-haspopup="dialog" aria-label="Recent repositories" title="Recent repositories">
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M5 3h14v18H7a2 2 0 0 1-2-2V3Zm0 15a2 2 0 0 1 2-2h12M9 3v7l2-1.5 2 1.5V3"/></svg>
+      </button>
+      <button type="button" class="sandbox-picker sandbox-folder" aria-label="Mount local folder" title="Mount local folder" aria-haspopup="dialog" hidden>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Z"/></svg>
       </button>`;
     root.before(strip);
     document.body.classList.add("has-sandbox-tabs");
@@ -46,6 +49,7 @@ function mountTabs() {
     const picker = strip.querySelector(".sandbox-picker");
     const popup = strip.querySelector(".sandbox-os-list");
     const options = strip.querySelector(".sandbox-options");
+    const folder = strip.querySelector(".sandbox-folder");
     const toolsButton = strip.querySelector(".sandbox-tools-trigger");
     const toolsPanel = strip.querySelector("#sandbox-tools");
     const toolsList = toolsPanel.querySelector(".sandbox-options");
@@ -73,6 +77,10 @@ function mountTabs() {
         }
         doc.documentElement.dataset.openServices = "1";
         doc.dispatchEvent(new Event("try-services"));
+    };
+    folder.onclick = () => {
+        dismiss();
+        guestDocument(active.pane)?.dispatchEvent(new Event("try-local-folder"));
     };
     strip.querySelector(".sandbox-repos").onclick = () => {
         dismiss();
@@ -264,6 +272,8 @@ function mountTabs() {
     const guestDocument = pane => pane === root ? document : pane.contentDocument;
     function updateAdd() {
         const state = guestDocument(active.pane)?.documentElement.dataset;
+        folder.hidden = !state?.localFolder;
+        folder.disabled = state?.localFolder !== "ready";
         add.disabled = state?.shellTabs !== "ready";
         const serviceName = active.pane.dataset.serviceName;
         const addLabel = serviceName

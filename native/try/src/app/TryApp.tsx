@@ -396,6 +396,20 @@ export function TryBar({
         };
     }, [remote]);
     const [folderOpen, setFolderOpen] = useState(false);
+    useEffect(() => {
+        if (bsd || remote) return;
+        const page = document.documentElement;
+        const notify = () => window.top?.dispatchEvent(new Event("sandbox-shell-availability"));
+        const open = () => setFolderOpen(true);
+        page.dataset.localFolder = vm ? "ready" : "booting";
+        document.addEventListener("try-local-folder", open);
+        notify();
+        return () => {
+            delete page.dataset.localFolder;
+            document.removeEventListener("try-local-folder", open);
+            notify();
+        };
+    }, [bsd, remote, vm]);
     const [forwardOpen, setForwardOpen] = useState(false);
 
     const supportsRex = bsd !== "netbsd" && bsd !== "openbsd";
@@ -469,16 +483,7 @@ export function TryBar({
                 )}
                 <span className="dim">{v.restoring && v.phase === "registering" ? "reopening" : WORD[v.phase]}</span>
             </span>
-            {!bsd && !remote && <>
-                <button type="button" aria-label="Mount local folder" title="Mount local folder" aria-haspopup="dialog"
-                    disabled={!vm} onClick={() => setFolderOpen(true)}>
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Z" />
-                    </svg>
-                </button>
-                {folderOpen && vm && <MountFolder vm={vm} close={() => setFolderOpen(false)} />}
-            </>}
+            {folderOpen && vm && !bsd && !remote && <MountFolder vm={vm} close={() => setFolderOpen(false)} />}
             {v.ssh ? (
                 <span className="group">
                     <span
