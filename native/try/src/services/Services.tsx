@@ -25,6 +25,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         dedicated?.name ?? "PostgreSQL",
     );
     const [version, setVersion] = useState(dedicated ? frame!.serviceVersion! : "Debian package");
+    const [connection, setConnection] = useState("");
     const [busy, setBusy] = useState<"status" | "action" | null>(null);
     const [output, setOutput] = useState("");
     const request = useRef(0);
@@ -32,9 +33,10 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     const [readyKey, setReadyKey] = useState("");
     const key = JSON.stringify([selected, version]);
     const [childReady, setChildReady] = useState("");
+    const primary = dedicated?.name === selected;
     function reportReady(ready: boolean) {
         setReadyKey(ready ? key : "");
-        if (dedicated && frame) {
+        if (primary && frame) {
             frame.serviceReady = String(ready);
             window.top!.document.dispatchEvent(new Event("try-service-health"));
         }
@@ -57,7 +59,8 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     function choose(name: string) {
         const next = services.find((s) => s.name === name);
         setSelected(name);
-        setVersion(next?.native ? "Debian package" : (next?.versions[0] ?? ""));
+        setConnection("");
+        setVersion(name === dedicated?.name ? frame!.serviceVersion! : next?.native ? "Debian package" : (next?.versions[0] ?? ""));
     }
     async function run(action: "start" | "restart" | "stop" | "install" | "status" | "logs", quiet = false) {
         if (!vm) {
@@ -81,13 +84,29 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             else if (action === "start") setOutput(quack ? "Starting DuckDB…" : "Preparing in Debian. The first download can take several minutes…");
             else setOutput("Checking…");
         }
-        const resumeLogs = dedicated && kind === "container" && action === "restart" && stopFollowingLogs();
+        const resumeLogs = primary && kind === "container" && action === "restart" && stopFollowingLogs();
         let following = false;
         try {
             await tryGuestReady(vm);
             if (id !== request.current) return;
-            if (dedicated && action === "start") {
+            if (primary && action === "start") {
                 terminalOutput("\r\nStarting " + selected + " · " + version + "\r\n");
+            }
+            if (selected === "Prisma Studio" && connection && (action === "start" || action === "restart")) {
+                const url = new URL(connection);
+                if (!["postgres:", "postgresql:", "mysql:", "file:"].includes(url.protocol) || /[\r\n]/.test(connection))
+                    throw Error("Enter a PostgreSQL, MySQL or SQLite URL.");
+                const save = await vm.spawn("/bin/sh", ["-ec",
+                    'umask 077; dir="$HOME/.config/prisma-studio"; mkdir -p "$dir"; temp=$(mktemp "$dir/url.XXXXXX"); cat >"$temp"; mv "$temp" "$dir/url"'],
+                    {user: "user", pty: false});
+                try {
+                    const writer = save.stdin.getWriter();
+                    await writer.write(new TextEncoder().encode(connection + "\n"));
+                    await writer.close();
+                    const done = await save.ended;
+                    if (done.type !== "exit" || done.code) throw Error("Could not save the database connection.");
+                    setConnection("");
+                } finally { await save.close().catch(() => {}); }
             }
             const process = await vm.spawn("/bin/bash", ["-c", manager, "services", ...args], {
                 user: "root",
@@ -103,7 +122,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                         const { value, done } = await reader.read();
                         if (done) break;
                         const text = decoder.decode(value, { stream: true });
-                        if (dedicated && action === "start") {
+                        if (primary && action === "start") {
                             const printable = text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
                             terminalOutput(printable.replaceAll("\n", "\r\n"));
                         }
@@ -118,7 +137,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             const end = await process.ended;
             if (end.type !== "exit" || end.code !== 0) throw new Error(log.trim() || "Guest command failed.");
             if (id === request.current && service && action !== "logs") reportReady(/(?:^|\n)Running\s*$/.test(log));
-            if (dedicated && (action === "start" || resumeLogs) && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
+            if (primary && (action === "start" || resumeLogs) && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
                 followContainerLogs(vm, container, terminalOutput);
                 following = true;
             }
@@ -127,11 +146,11 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                 if (!quiet) setOutput(String(err));
                 if (action !== "logs") reportReady(false);
             }
-            if (dedicated && action === "start") {
+            if (primary && action === "start") {
                 terminalOutput("\r\nService startup failed. Open Services for details or to retry.\r\n");
             }
         } finally {
-            if (dedicated && action === "start" && !following) finishServiceStart();
+            if (primary && action === "start" && !following) finishServiceStart();
             if (!quiet && id === request.current) setBusy(null);
         }
     }
@@ -216,6 +235,18 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                 ) : (
                     <ServicePicker value={selected} disabled={busy === "action"} choose={choose} />
                 )}
+                {dedicated && ["PostgreSQL", "MySQL", "MariaDB"].includes(dedicated.name) && (
+                    <label>Manage in this sandbox <select value={selected} disabled={busy === "action"} onChange={e => choose(e.target.value)}>
+                        {[dedicated.name, "Prisma Studio", "Drizzle Gateway"].map(name => <option key={name}>{name}</option>)}
+                    </select></label>
+                )}
+                {dedicated && selected === "Prisma Studio" && (
+                    <label className="grid gap-1">Database connection URL
+                        <input type="password" autoComplete="off" value={connection}
+                            placeholder="Keep saved connection" onChange={e => setConnection(e.target.value)} />
+                        <small>Restart to change an active connection. Use localhost for a database in this sandbox.</small>
+                    </label>
+                )}
                 {!dedicated && service && (
                     <label className="grid gap-1">
                         Version
@@ -226,7 +257,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                     {packageVersions.map(v => <option key={v} value={v}>PostgreSQL {v}</option>)}
                                 </optgroup>
                             )}
-                            <optgroup label={quack ? "DuckDB releases" : "Docker images"}>
+                            <optgroup label={quack || service.image === "prisma" ? "Releases" : "Docker images"}>
                                 {dockerTags.map(tag => (
                                     <option key={tag} value={packageVersions.includes(tag) ? "docker:" + tag : tag}>
                                         {tag}
@@ -263,8 +294,8 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                         )}
                         <div className="flex flex-wrap gap-2">
                             <button
-                                data-service-start={dedicated ? "" : undefined}
-                                disabled={service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm}
+                                data-service-start={primary ? "" : undefined}
+                                disabled={service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || (!!connection && readyKey === key)}
                                 onClick={() => {
                                     if (service && !dedicated) {
                                         window.top!.document.dispatchEvent(
@@ -274,7 +305,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                         );
                                         close();
                                     } else {
-                                        if (dedicated && service && !native && !postgresPackage && !quack) close();
+                                        if (primary && service && !native && !postgresPackage && !quack) close();
                                         void run("start");
                                     }
                                 }}
@@ -288,7 +319,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                             )}
                             {service && (
                                 <button
-                                    data-service-restart={dedicated ? "" : undefined}
+                                    data-service-restart={primary ? "" : undefined}
                                     disabled={!!busy || !vm || (!dedicated && readyKey !== key && childReady !== key)}
                                     onClick={() => {
                                         if (!dedicated && childReady === key) {
