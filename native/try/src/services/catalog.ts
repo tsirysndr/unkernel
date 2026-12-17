@@ -152,6 +152,5 @@ export const services: Service[] = [
 ];
 
 export const unavailableServices: Record<string, string | undefined> = {
-    "SQL Server": "Microsoft SQL Server requires a Linux x86-64 host. This Debian sandbox runs ARM64.",
     TigerBeetle: "TigerBeetle requires io_uring. This Debian sandbox kernel has it disabled.",
 };
