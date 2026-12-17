@@ -30,6 +30,11 @@ export const services: Service[] = [
         note: "Open another terminal with + and run duckdb-2.0.1 -connect.",
     },
     {
+        name: "Garage S3", image: "dxflrs/garage", containerId: "garage",
+        versions: ["v2.6.0"], port: 3900, args: ["/garage", "server", "--single-node", "--default-bucket"],
+        note: "In the service terminal, run source /etc/garage-s3.env. The bucket is sandbox and the region is garage.",
+    },
+    {
         name: "MySQL", containerId: "mysql-server",
         image: "mysql",
         versions: ["8.4", "9"],

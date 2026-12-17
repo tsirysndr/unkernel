@@ -6,8 +6,11 @@ import { try$, tryGuestReady } from "../gateway/session.ts";
 import { finishServiceStart, followContainerLogs, stopFollowingLogs, tabService } from "./startup.ts";
 import { ServicePicker } from "./ServicePicker.tsx";
 import { services, unavailableServices } from "./catalog.ts";
-import manager from "./manage.sh?raw";
+import managerScript from "./manage.sh?raw";
+import garage from "./garage.sh?raw";
 import imageTags from "./image-tags.json";
+
+const manager = garage + "\n" + managerScript;
 
 function terminalOutput(text: string) {
     document.dispatchEvent(new CustomEvent("try-terminal-notice", { detail: text }));
