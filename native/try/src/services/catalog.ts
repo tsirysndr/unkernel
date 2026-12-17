@@ -19,7 +19,7 @@ export const services: Service[] = [
     {
         name: "PostgreSQL",
         image: "postgres",
-        versions: ["19-alpine", "18-alpine", "17-alpine", "16-alpine"],
+        versions: ["19", "18", "17", "19-alpine", "18-alpine", "17-alpine", "16-alpine"],
         port: 5432,
         env: ["POSTGRES_HOST_AUTH_METHOD=trust"],
         native: { pkg: "postgresql", init: "postgresql" },

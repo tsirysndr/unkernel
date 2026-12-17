@@ -178,8 +178,12 @@ stopped before another can bind it. A stopped container keeps its filesystem
 and volumes; selecting another version creates a separate container. SpiceDB’s
 in-memory datastore lasts only for the running process.
 
-PostgreSQL, MariaDB and Redis offer a Debian package option. Versioned servers
-use Docker inside the same guest and download only the selected ARM64 image.
+PostgreSQL 17, 18 and 19 can run as Debian packages. Select an `-alpine`
+version to run PostgreSQL in Docker. MariaDB and Redis also offer a Debian
+package option. Container services download the selected ARM64 image on
+first start. New Debian sandboxes store Docker layers on the persistent
+ext4 data disk using overlay2. Sandboxes with existing containers, images
+or volumes keep their current Docker store.
 Large images need sufficient guest disk and RAM. TigerBeetle requires a kernel
 with io_uring. DuckDB runs as an embedded CLI with its database in a local
 file. Choose **Database client bundle → Install bundle** to install pgcli, mycli,

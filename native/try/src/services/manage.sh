@@ -76,6 +76,35 @@ if [ "$kind" = client ]; then
     command -v "$name"
     exit
 fi
+if [ "$kind" = postgres-package ]; then
+    major=$1
+    case "$major" in 17|18|19) ;; *) exit 2 ;; esac
+    if [ "$action" = start ]; then
+        if [ ! -x "/usr/lib/postgresql/$major/bin/postgres" ]; then
+            if [ "$major" != 17 ]; then
+                key=/etc/apt/keyrings/unkernel-postgresql.asc
+                install -d -m 755 /etc/apt/keyrings
+                temp=$(mktemp -d)
+                trap 'rm -rf "$temp"' EXIT
+                curl -fsSL --retry 3 --retry-all-errors https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$temp/key"
+                echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $temp/key" | sha256sum -c -
+                install -m 644 "$temp/key" "$key"
+                echo "deb [arch=arm64 signed-by=$key] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" > /etc/apt/sources.list.d/unkernel-postgresql.list
+                apt-get -o Acquire::Languages=none update
+            fi
+            install_pkg "postgresql-$major" 9>&-
+        fi
+        if [ ! -f "/etc/postgresql/$major/main/postgresql.conf" ]; then pg_createcluster "$major" main; fi
+        pg_ctlcluster "$major" main status >/dev/null 2>&1 || pg_ctlcluster "$major" main start 9>&-
+    elif [ "$action" = logs ]; then
+        tail -30 "/var/log/postgresql/postgresql-$major-main.log"
+        exit
+    elif [ "$action" = stop ] && pg_ctlcluster "$major" main status >/dev/null 2>&1; then
+        pg_ctlcluster "$major" main stop
+    fi
+    if pg_ctlcluster "$major" main status >/dev/null 2>&1 && pg_isready -qh 127.0.0.1 -p "$port"; then echo Running; else echo Stopped; fi
+    exit
+fi
 if [ "$kind" = native ]; then
     pkg=$1
     case "$action" in
@@ -136,7 +165,10 @@ start_docker() (
     tail -10 /var/log/docker.log >&2
     return 1
 )
-if [ "$action" = start ]; then start_docker; fi
+if [ "$action" = start ]; then
+    start_docker
+    "$cli" info --format 'Docker storage: {{.Driver}} at {{.DockerRootDir}}'
+fi
 state() {
     "$cli" container ls -a --filter "name=^/${name}$" --format '{{.State}}'
 }
@@ -170,11 +202,20 @@ case "$action" in
                     sources=("mirror.gcr.io/library/postgres@sha256:$digest" "postgres@sha256:$digest" "public.ecr.aws/docker/library/postgres@sha256:$digest")
                 fi
                 pulled=
+                pull_log=/run/unkernel-services/$name.pull.log
+                set -o pipefail
                 for source in "${sources[@]}"; do
                     echo "Fetching $image from $source"
-                    if "$cli" image inspect "$source" >/dev/null 2>&1 || "$cli" pull "$source"; then
+                    if "$cli" image inspect "$source" >/dev/null 2>&1 || "$cli" pull "$source" 2>&1 | tee "$pull_log"; then
                         pulled=$source
                         break
+                    fi
+                    if grep -Eiq 'read-only file system|input/output error|no space left on device|disk quota exceeded' "$pull_log"; then
+                        df -h /data >&2
+                        df -i /data >&2
+                        dmesg | tail -10 >&2
+                        echo "The sandbox disk rejected a write. Image download retries stopped." >&2
+                        exit 1
                     fi
                     sleep 2
                 done

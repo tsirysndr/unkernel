@@ -117,7 +117,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
     // The host's lines and the kernel's console while it boots, then the shell.
     const offOutput = onTryBootOutput(write);
     const serviceOutput = (event: Event) => write((event as CustomEvent<string>).detail);
-    document.addEventListener("try-service-output", serviceOutput);
+    document.addEventListener("try-terminal-notice", serviceOutput);
     let seen: KernelHandle | null = null;
 
     const onVm = () => {
@@ -250,7 +250,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
         gone = true;
         dispose();
         mirror.close();
-        document.removeEventListener("try-service-output", serviceOutput);
+        document.removeEventListener("try-terminal-notice", serviceOutput);
         offTry();
         offOutput();
         void shell?.close().catch(() => {});
