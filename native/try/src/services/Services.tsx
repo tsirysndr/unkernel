@@ -7,6 +7,7 @@ import { finishServiceStart, followContainerLogs, stopFollowingLogs, tabService 
 import { ServicePicker } from "./ServicePicker.tsx";
 import { services, unavailableServices } from "./catalog.ts";
 import manager from "./manage.sh?raw";
+import imageTags from "./image-tags.json";
 
 function terminalOutput(text: string) {
     document.dispatchEvent(new CustomEvent("try-terminal-notice", { detail: text }));
@@ -37,16 +38,18 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     }
     const service = services.find((s) => s.name === selected);
     const unavailable = unavailableServices[selected];
-    const versions = service
-        ? [...(service.native ? ["Debian package"] : []), ...service.versions]
-        : [];
-    const postgresPackage = service?.image === "postgres" && ["17", "18", "19"].includes(version);
+    const packageVersions = service?.image === "postgres" ? ["17", "18", "19"] : [];
+    const postgresPackage = packageVersions.includes(version);
+    const dockerTag = version.replace(/^docker:/, "");
+    const presetTags = service?.versions.filter(tag => !packageVersions.includes(tag)) ?? [];
+    const registryTags = service ? (imageTags as Record<string, string[]>)[service.image] ?? [] : [];
+    const dockerTags = [...new Set([...presetTags, ...registryTags])];
     const native = service?.native && version === "Debian package" ? service.native : undefined;
     const container =
         "try-" +
         (service?.containerId ?? (service?.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-")) +
         "-" +
-        version.toLowerCase();
+        dockerTag;
     function choose(name: string) {
         const next = services.find((s) => s.name === name);
         setSelected(name);
@@ -63,7 +66,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         if (action !== "install" && service) {
             if (postgresPackage) args.push(version);
             else if (native) args.push(native.pkg);
-            else args.push(service.image + ":" + version, ...(service.env ?? []).flatMap(e => ["--env", e]), ...(service.args ?? []));
+            else args.push(service.image + ":" + dockerTag, ...(service.env ?? []).flatMap(e => ["--env", e]), ...(service.args ?? []));
         }
         if (!quiet) {
             setBusy(action === "status" ? "status" : "action");
@@ -205,13 +208,23 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                 ) : (
                     <ServicePicker value={selected} disabled={busy === "action"} choose={choose} />
                 )}
-                {!dedicated && versions.length > 0 && (
+                {!dedicated && service && (
                     <label className="grid gap-1">
                         Version
                         <select value={version} disabled={!!busy} onChange={(e) => setVersion(e.target.value)}>
-                            {versions.map((v) => (
-                                <option key={v}>{v}</option>
-                            ))}
+                            {service.native && (
+                                <optgroup label="Debian packages">
+                                    <option value="Debian package">Debian package</option>
+                                    {packageVersions.map(v => <option key={v} value={v}>PostgreSQL {v}</option>)}
+                                </optgroup>
+                            )}
+                            <optgroup label="Docker images">
+                                {dockerTags.map(tag => (
+                                    <option key={tag} value={packageVersions.includes(tag) ? "docker:" + tag : tag}>
+                                        {tag}
+                                    </option>
+                                ))}
+                            </optgroup>
                         </select>
                     </label>
                 )}
