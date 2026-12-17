@@ -40,8 +40,13 @@ if [ "$kind" = duckdb-server ]; then
     [ -n "$home" ]
     daemon=(start-stop-daemon --pidfile "$pidfile" --name duckdb-2.0.1 --user user)
     running() { "${daemon[@]}" --status; }
+    if [[ $action == stop || $action == restart ]] && running; then
+        printf '.quit\n' 1<>"$input"
+        for _ in {1..20}; do running || break; sleep 1; done
+        if running; then "${daemon[@]}" --stop --retry TERM/20; fi
+    fi
     case "$action" in
-        start)
+        start|restart)
             if ! running; then
                 extdir=$home/.duckdb/extensions/v2.0.1/linux_arm64
                 runuser -u user -- mkdir -p "$extdir"
@@ -62,12 +67,6 @@ if [ "$kind" = duckdb-server ]; then
                     sleep 1
                 done
                 if ! running || ! ready; then tail -15 "$logfile" >&2; exit 1; fi
-            fi ;;
-        stop)
-            if running; then
-                printf '.quit\n' 1<>"$input"
-                for _ in {1..20}; do running || break; sleep 1; done
-                if running; then "${daemon[@]}" --stop --retry TERM/20; fi
             fi ;;
         logs) if [ -f "$logfile" ]; then tail -30 "$logfile"; fi; exit ;;
     esac
@@ -93,6 +92,8 @@ if [ "$kind" = postgres-package ]; then
         fi
         if [ ! -f "/etc/postgresql/$major/main/postgresql.conf" ]; then pg_createcluster "$major" main; fi
         pg_ctlcluster "$major" main status >/dev/null 2>&1 || pg_ctlcluster "$major" main start 9>&-
+    elif [ "$action" = restart ]; then
+        pg_ctlcluster "$major" main restart 9>&-
     elif [ "$action" = logs ]; then
         tail -30 "/var/log/postgresql/postgresql-$major-main.log"
         exit
@@ -106,6 +107,7 @@ if [ "$kind" = native ]; then
     pkg=$1
     case "$action" in
         start) install_pkg "$pkg" 9>&-; service "$name" start 9>&- ;;
+        restart) service "$name" restart 9>&- ;;
         stop) if [ -x "/etc/init.d/$name" ]; then service "$name" stop; fi ;;
     esac
     if service "$name" status >/dev/null 2>&1; then
@@ -237,6 +239,7 @@ case "$action" in
             wait "$follower" 2>/dev/null || true
             trap - EXIT
         fi ;;
+    restart) "$cli" restart "$name" >/dev/null ;;
     stop) if [ "$current" = running ]; then "$cli" stop "$name" >/dev/null; fi ;;
     logs) if [ -n "$current" ]; then "$cli" logs --tail 30 "$name" 2>&1; else echo 'No container yet.'; fi; exit ;;
 esac

@@ -169,8 +169,7 @@ Docker services then follow
 container logs. Press **Ctrl+C** to open the shell and leave the service running.
 Click **+** in the service tab to open another shell in the same Debian sandbox
 while logs continue streaming. The shell reaches the service on its loopback port.
-A green dot beside the endpoint in **Services** indicates a ready service. Use **Stop** in that
-tab. Starting the same version from the same parent reuses its sandbox.
+A green dot beside the endpoint in **Services** indicates a ready service. Use **Restart** to restart the service in the same sandbox, or **Stop** to shut it down. Starting the same version from the same parent reuses its sandbox.
 **Stop here** controls older services installed in the parent. From another
 distro, **Services** opens a Debian sandbox.
 Installation runs on first use. The panel streams guest output and checks that

@@ -27,11 +27,13 @@ export function serviceLogInput(data: string | Uint8Array): boolean {
 }
 
 export function stopFollowingLogs() {
+    const active = follower && !follower.signal.aborted;
     follower?.abort();
+    return Boolean(active);
 }
 
 export function followContainerLogs(vm: KernelHandle, container: string, write: (text: string) => void) {
-    if (follower) return;
+    if (follower && !follower.signal.aborted) return;
     const controller = new AbortController();
     follower = controller;
     write("\r\nFollowing container logs. Press Ctrl+C to return to the shell.\r\n");
@@ -61,6 +63,7 @@ export function followContainerLogs(vm: KernelHandle, container: string, write: 
     })().catch(error => {
         if (!controller.signal.aborted) write("\r\nCould not follow container logs: " + String(error) + "\r\n");
     }).finally(() => {
+        if (follower !== controller) return;
         follower = undefined;
         write("\r\nContainer log stream closed.\r\n");
         finishServiceStart();

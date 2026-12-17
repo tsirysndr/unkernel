@@ -56,7 +56,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         setSelected(name);
         setVersion(next?.native ? "Debian package" : (next?.versions[0] ?? ""));
     }
-    async function run(action: "start" | "stop" | "install" | "status" | "logs", quiet = false) {
+    async function run(action: "start" | "restart" | "stop" | "install" | "status" | "logs", quiet = false) {
         if (!vm) {
             setOutput("Waiting for Debian to boot…");
             return;
@@ -71,10 +71,14 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         }
         if (!quiet) {
             setBusy(action === "status" ? "status" : "action");
-            if (action === "install") setOutput("Checking preinstalled database clients…");
+            if (action === "restart") {
+                reportReady(false);
+                setOutput("Restarting " + selected + "…");
+            } else if (action === "install") setOutput("Checking preinstalled database clients…");
             else if (action === "start") setOutput(quack ? "Starting DuckDB…" : "Preparing in Debian. The first download can take several minutes…");
             else setOutput("Checking…");
         }
+        const resumeLogs = dedicated && kind === "container" && action === "restart" && stopFollowingLogs();
         let following = false;
         try {
             await tryGuestReady(vm);
@@ -111,7 +115,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             const end = await process.ended;
             if (end.type !== "exit" || end.code !== 0) throw new Error(log.trim() || "Guest command failed.");
             if (id === request.current && service && action !== "logs") reportReady(/(?:^|\n)Running\s*$/.test(log));
-            if (dedicated && action === "start" && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
+            if (dedicated && (action === "start" || resumeLogs) && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
                 followContainerLogs(vm, container, terminalOutput);
                 following = true;
             }
@@ -128,7 +132,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             if (!quiet && id === request.current) setBusy(null);
         }
     }
-    useEffect(() => () => stopFollowingLogs(), []);
+    useEffect(() => () => { stopFollowingLogs(); }, []);
     useEffect(() => {
         if (visible) dialog.current?.showModal();
         else if (dialog.current?.open) dialog.current.close();
@@ -277,6 +281,22 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                             {service && (
                                 <button disabled={!!busy || !vm} onClick={() => void run("stop")}>
                                     {dedicated ? "Stop" : "Stop here"}
+                                </button>
+                            )}
+                            {service && (
+                                <button
+                                    data-service-restart={dedicated ? "" : undefined}
+                                    disabled={!!busy || !vm || (!dedicated && readyKey !== key && childReady !== key)}
+                                    onClick={() => {
+                                        if (!dedicated && childReady === key) {
+                                            window.top!.document.dispatchEvent(new CustomEvent("try-launch-service", {
+                                                detail: { parent: try$.get().link, name: selected, version, action: "restart" },
+                                            }));
+                                            close();
+                                        } else void run("restart");
+                                    }}
+                                >
+                                    Restart
                                 </button>
                             )}
                             <button disabled={!!busy || !vm} onClick={() => void run("status")}>
