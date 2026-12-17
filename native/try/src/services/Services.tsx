@@ -10,7 +10,7 @@ import { clientBundle, clients, duckdbVersions, services, unavailableServices } 
 import manager from "./manage.sh?raw";
 
 function terminalOutput(text: string) {
-    document.dispatchEvent(new CustomEvent("try-service-output", { detail: text }));
+    document.dispatchEvent(new CustomEvent("try-terminal-notice", { detail: text }));
 }
 
 export function Services({ vm, visible, close }: { vm: KernelHandle | null; visible: boolean; close: () => void }) {
@@ -34,6 +34,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         : embedded
           ? duckdbVersions
           : [];
+    const postgresPackage = service?.image === "postgres" && ["17", "18", "19"].includes(version);
     const native = service?.native && version === "Debian package" ? service.native : undefined;
     const container =
         "try-" +
@@ -51,9 +52,10 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             return;
         }
         const id = ++request.current;
-        const kind = native ? "native" : service ? "container" : embedded ? "duckdb" : bundle ? "clients" : "client";
+        const kind = postgresPackage ? "postgres-package" : native ? "native" : service ? "container" : embedded ? "duckdb" : bundle ? "clients" : "client";
         const args = [action, kind, native?.init || (service ? container : selected), String(service?.port ?? 0)];
-        if (bundle) args.push(duckdbVersions[0]!, ...clients);
+        if (postgresPackage) args.push(version);
+        else if (bundle) args.push(duckdbVersions[0]!, ...clients);
         else if (embedded) args.push(version);
         else if (native) args.push(native.pkg);
         else if (service)
@@ -188,7 +190,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                 there.
                             </p>
                         )}
-                        {service && !native && (
+                        {service && !native && !postgresPackage && (
                             <p>
                                 Downloads an ARM64 container image on first start. Large databases can exceed this
                                 sandbox’s memory or disk.

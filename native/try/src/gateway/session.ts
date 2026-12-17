@@ -24,6 +24,7 @@
 // never share one disk. The view (try$, useTry()) drives the page's bar
 // (TryApp.tsx): the ssh command, the tunnel's state, the tailnet name and
 // address, the link; its terminal takes the kernel from `vm`.
+import dockerStorage from "../services/docker-storage.sh?raw";
 import {
     loadTailscale,
     type KernelHandle,
@@ -451,7 +452,18 @@ const prepared = new WeakMap<KernelHandle, Promise<KernelHandle>>();
 export function tryGuestReady(vm: KernelHandle): Promise<KernelHandle> {
     if (bsdGuest) return Promise.resolve(vm);
     let p = prepared.get(vm);
-    if (!p) prepared.set(vm, (p = installPrompt(vm, log).then(() => vm)));
+    if (!p) {
+        p = installPrompt(vm, log).then(async () => {
+            if ((new URLSearchParams(location.search).get("distro") || "debian") === "debian") {
+                try {
+                    const result = await vm.exec("/bin/bash", ["-c", dockerStorage], { user: "root", timeout: 120000 });
+                    if (result.exitCode !== 0) log("[try] Docker storage: " + result.stderr.trim());
+                } catch (error) { log("[try] Docker storage: " + String(error)); }
+            }
+            return vm;
+        });
+        prepared.set(vm, p);
+    }
     return p;
 }
 
