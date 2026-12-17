@@ -53,6 +53,7 @@ function mountTabs() {
     let active, sequence = 0;
     const tabs = [];
     const counts = new Map();
+    const serviceShellCounts = new WeakMap();
 
     function dismiss() {
         toolsPanel.hidden = true;
@@ -259,6 +260,12 @@ function mountTabs() {
     function updateAdd() {
         const state = guestDocument(active.pane)?.documentElement.dataset;
         add.disabled = state?.shellTabs !== "ready";
+        const serviceName = active.pane.dataset.serviceName;
+        const addLabel = serviceName
+            ? "New terminal in " + serviceName + " · " + active.pane.dataset.serviceVersion
+            : "New terminal in this sandbox";
+        add.title = addLabel;
+        add.setAttribute("aria-label", addLabel);
         toolsButton.hidden = !state?.codingTools;
         toolsButton.disabled = add.disabled;
     }
@@ -293,7 +300,12 @@ function mountTabs() {
     function create(os, primary = false, ownerPane = null, tool = null, repository = null, service = null) {
         const number = (counts.get(os) || 0) + 1;
         counts.set(os, number);
-        const label = service ? service.name + " · " + service.version : repository?.slug.split("/").at(-1) || tool || (titles[os] || os) + (number > 1 ? " " + number : "");
+        let label = service ? service.name + " · " + service.version : repository?.slug.split("/").at(-1) || tool || (titles[os] || os) + (number > 1 ? " " + number : "");
+        if (ownerPane?.dataset.serviceName && !tool) {
+            const index = (serviceShellCounts.get(ownerPane) || 0) + 1;
+            serviceShellCounts.set(ownerPane, index);
+            label = ownerPane.dataset.serviceName + " · " + ownerPane.dataset.serviceVersion + " · Shell " + index;
+        }
         const pane = ownerPane || (primary ? root : document.createElement("iframe"));
         if (!primary && !ownerPane) {
             const url = new URL(location.pathname, location.origin);
