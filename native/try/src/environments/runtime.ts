@@ -6,7 +6,7 @@ import setup from "./prepare-runtime.sh?raw";
 
 interface Toolchain { name: string; versions: Record<string, string[]> }
 const tools: Record<string, Toolchain> = catalog;
-export const runtimeChoices = Object.entries(tools).map(([id, tool]) => ({id, name: tool.name, versions: Object.keys(tool.versions)}));
+export const runtimeChoices = Object.entries(tools).map(([id, tool]) => ({id, name: tool.name, distro: Object.values(tool.versions).every(packages => !packages.length) ? "debian" : "nixos", versions: Object.keys(tool.versions)}));
 
 export function selectedRuntime(query: URLSearchParams) {
     const id = query.get("runtime") || "";

@@ -29,6 +29,45 @@ if [[ $language == python ]]; then
     ln -sfnT "$prefix/venv/bin" "$prefix/python-bin"
     bin="$prefix/python-bin"
     install="$prefix/venv"
+elif [[ $language == deno || $language == node || $language == bun ]]; then
+    spec="$language@$version"
+    # An earlier release registered the Nix toolchain at this same mise version.
+    previous=$(mise where "$spec" 2>/dev/null || true)
+    if [[ -L $previous && $previous -ef $prefix ]]; then unlink "$previous"; fi
+    mise use --pin "$spec"
+    executable=$(mise which --tool "$spec" "$language")
+    # Include companion commands shipped by the release, such as npm and npx.
+    bin=$(dirname "$executable")
+elif [[ $language == elixir || $language == clojure ]]; then
+    # Older workspaces contain toolchains linked by an earlier provisioner.
+    previous=$(mise where "$language@$version" 2>/dev/null || true)
+    if [[ -L $previous && $previous -ef $prefix ]]; then unlink "$previous"; fi
+    if command -v apt-get >/dev/null; then
+        if [[ $language == elixir ]]; then
+            deps=(erlang-base erlang-dev erlang-parsetools erlang-tools erlang-ssl erlang-inets erlang-public-key)
+        else
+            deps=(default-jdk-headless)
+        fi
+        if ! dpkg-query -W -f='${db:Status-Status}\n' "${deps[@]}" 2>/dev/null | grep -cx installed | grep -qx "${#deps[@]}"; then
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::Languages=none update --error-on=any
+            sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${deps[@]}"
+        fi
+    elif [[ -d $prefix/bin ]]; then
+        export PATH="$prefix/bin:$PATH"
+    fi
+    spec="$language@$version"
+    if [[ $language == elixir ]]; then
+        otp=$(erl -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().')
+        spec="$spec-otp-$otp"
+    fi
+    mise use --pin "$spec"
+    commands=("$language" clj)
+    if [[ $language == elixir ]]; then commands=(elixir mix iex elixirc); fi
+    for cmd in "${commands[@]}"; do
+        program=$(mise which --tool "$spec" "$cmd")
+        ln -sfnT "$program" "$prefix/bin/$cmd"
+    done
+    bin="$prefix/bin"
 elif [[ $language == gleam ]]; then
     # Retire only older links created by this script. Keep the original
     # toolchain and its Erlang binaries for projects already using them.
@@ -78,7 +117,7 @@ else
 fi
 
 # Register the already installed toolchain with mise without rebuilding it.
-if [[ $language != gleam ]]; then
+if [[ -n ${install:-} ]]; then
     tool=$language
     [[ $language != otp ]] || tool=erlang
     if ! mise where "$tool@$version" >/dev/null 2>&1; then

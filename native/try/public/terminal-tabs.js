@@ -102,8 +102,7 @@ function mountTabs() {
                     choice.type = "button";
                     choice.textContent = version;
                     choice.onclick = () => {
-                        const debian = runtime.id === "python" || runtime.id === "gleam";
-                        create(debian ? "debian" : "nixos", false, null, null, null, null, debian ? null : "nix",
+                        create(runtime.distro, false, null, null, null, null, runtime.distro === "nixos" ? "nix" : null,
                             { id: runtime.id, name: runtime.name, version });
                     };
                     versions.push(choice);
