@@ -47,7 +47,8 @@ async function ghcr(image) {
     return result;
 }
 const catalog = {};
-for (const { image } of services) {
+for (const { image, server } of services) {
+    if (server) continue;
     const tags = image.startsWith("ghcr.io/") ? await ghcr(image) : await dockerHub(image);
     catalog[image] = tags.sort(compare);
     console.log(image, tags.length);

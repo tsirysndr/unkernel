@@ -38,6 +38,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     }
     const service = services.find((s) => s.name === selected);
     const unavailable = unavailableServices[selected];
+    const quack = service?.server === "quack";
     const packageVersions = service?.image === "postgres" ? ["17", "18", "19"] : [];
     const postgresPackage = packageVersions.includes(version);
     const dockerTag = version.replace(/^docker:/, "");
@@ -61,18 +62,18 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             return;
         }
         const id = ++request.current;
-        const kind = action === "install" ? "clients" : postgresPackage ? "postgres-package" : native ? "native" : "container";
+        const kind = action === "install" ? "clients" : quack ? "duckdb-server" : postgresPackage ? "postgres-package" : native ? "native" : "container";
         const args = [action, kind, native?.init || container, String(service?.port ?? 0)];
         if (action !== "install" && service) {
-            if (postgresPackage) args.push(version);
+            if (quack || postgresPackage) args.push(version);
             else if (native) args.push(native.pkg);
             else args.push(service.image + ":" + dockerTag, ...(service.env ?? []).flatMap(e => ["--env", e]), ...(service.args ?? []));
         }
         if (!quiet) {
             setBusy(action === "status" ? "status" : "action");
-            setOutput(action === "start" || action === "install"
-                ? "Preparing in Debian. The first download can take several minutes…"
-                : "Checking…");
+            if (action === "install") setOutput("Checking preinstalled database clients…");
+            else if (action === "start") setOutput(quack ? "Starting DuckDB…" : "Preparing in Debian. The first download can take several minutes…");
+            else setOutput("Checking…");
         }
         let following = false;
         try {
@@ -218,7 +219,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                     {packageVersions.map(v => <option key={v} value={v}>PostgreSQL {v}</option>)}
                                 </optgroup>
                             )}
-                            <optgroup label="Docker images">
+                            <optgroup label={quack ? "DuckDB releases" : "Docker images"}>
                                 {dockerTags.map(tag => (
                                     <option key={tag} value={packageVersions.includes(tag) ? "docker:" + tag : tag}>
                                         {tag}
@@ -238,7 +239,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                 there.
                             </p>
                         )}
-                        {service && !native && !postgresPackage && (
+                        {service && !native && !postgresPackage && !quack && (
                             <p>
                                 Downloads an ARM64 container image on first start. Large databases can exceed this
                                 sandbox’s memory or disk.
@@ -266,7 +267,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                         );
                                         close();
                                     } else {
-                                        if (dedicated && service && !native && !postgresPackage) close();
+                                        if (dedicated && service && !native && !postgresPackage && !quack) close();
                                         void run("start");
                                     }
                                 }}

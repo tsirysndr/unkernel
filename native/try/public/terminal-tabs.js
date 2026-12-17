@@ -314,6 +314,7 @@ function mountTabs() {
             if (service) {
                 // Use the single-CPU kernel validated with Debian's Docker runtime.
                 url.searchParams.set("cpus", "1");
+                url.searchParams.set("profile", "services");
                 pane.dataset.serviceKey = service.key;
                 pane.dataset.serviceName = service.name;
                 pane.dataset.serviceVersion = service.version;
