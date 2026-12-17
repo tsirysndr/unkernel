@@ -151,7 +151,7 @@ if (share) {
             start={async (m, state) => {
                 const url = new URL(location.pathname, location.origin);
                 url.searchParams.set("distro", m.distro);
-                for (const key of ["dev", "runtime", "version", "profile", "diskGiB"]) {
+                for (const key of ["dev", "runtime", "version", "jdk", "otp", "profile", "diskGiB"]) {
                     const value = params.get(key);
                     if (value) url.searchParams.set(key, value);
                 }

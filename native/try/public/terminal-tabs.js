@@ -72,6 +72,49 @@ function mountTabs() {
         symfony: ["Symfony", "debian"], workerd: ["Cloudflare workerd", "debian"], nix: ["Nix · Devbox, devenv, Flox", "nixos"],
     };
     const devOptions = devPanel.querySelector(".sandbox-options");
+    function pickVersion(title, values, choose) {
+        devPanel.querySelector("strong").textContent = title;
+        devOptions.replaceChildren();
+        const filter = document.createElement("input");
+        filter.type = "search";
+        filter.className = "service-filter";
+        filter.placeholder = "Search versions…";
+        filter.setAttribute("aria-label", title);
+        filter.autocomplete = "off";
+        devOptions.append(filter);
+        const versions = [];
+        for (const version of values) {
+            const choice = document.createElement("button");
+            choice.type = "button";
+            choice.textContent = version.replace("temurin-", "Temurin ").replace(".0.LTS", " LTS");
+            choice.onclick = () => choose(version);
+            versions.push(choice);
+            devOptions.append(choice);
+        }
+        const none = document.createElement("div");
+        none.setAttribute("role", "status");
+        none.textContent = "No matches.";
+        none.hidden = true;
+        devOptions.append(none);
+        filter.oninput = () => {
+            for (const choice of versions) choice.hidden = !choice.textContent.includes(filter.value.trim());
+            none.hidden = versions.some(choice => !choice.hidden);
+        };
+        filter.onkeydown = event => {
+            const first = versions.find(choice => !choice.hidden);
+            if (first && (event.key === "ArrowDown" || event.key === "Enter")) {
+                event.preventDefault();
+                if (event.key === "Enter") first.click();
+                else first.focus();
+            }
+        };
+        const back = document.createElement("button");
+        back.type = "button";
+        back.textContent = "← All environments";
+        back.onclick = () => { environmentChoices(); devOptions.querySelector("button").focus(); };
+        devOptions.append(back);
+        filter.focus();
+    }
     function environmentChoices() {
         devOptions.replaceChildren();
         devPanel.querySelector("strong").textContent = "Development environments";
@@ -86,52 +129,13 @@ function mountTabs() {
             const item = document.createElement("button");
             item.type = "button";
             item.textContent = runtime.name;
-            item.onclick = () => {
-                devPanel.querySelector("strong").textContent = runtime.name + " version";
-                devOptions.replaceChildren();
-                const filter = document.createElement("input");
-                filter.type = "search";
-                filter.className = "service-filter";
-                filter.placeholder = "Search versions…";
-                filter.setAttribute("aria-label", runtime.name + " version");
-                filter.autocomplete = "off";
-                devOptions.append(filter);
-                const versions = [];
-                for (const version of runtime.versions) {
-                    const choice = document.createElement("button");
-                    choice.type = "button";
-                    choice.textContent = version;
-                    choice.onclick = () => {
-                        create(runtime.distro, false, null, null, null, null, runtime.distro === "nixos" ? "nix" : null,
-                            { id: runtime.id, name: runtime.name, version });
-                    };
-                    versions.push(choice);
-                    devOptions.append(choice);
-                }
-                const none = document.createElement("div");
-                none.setAttribute("role", "status");
-                none.textContent = "No matches.";
-                none.hidden = true;
-                devOptions.append(none);
-                filter.oninput = () => {
-                    for (const choice of versions) choice.hidden = !choice.textContent.includes(filter.value.trim());
-                    none.hidden = versions.some(choice => !choice.hidden);
-                };
-                filter.onkeydown = event => {
-                    const first = versions.find(choice => !choice.hidden);
-                    if (first && (event.key === "ArrowDown" || event.key === "Enter")) {
-                        event.preventDefault();
-                        if (event.key === "Enter") first.click();
-                        else first.focus();
-                    }
-                };
-                const back = document.createElement("button");
-                back.type = "button";
-                back.textContent = "← All environments";
-                back.onclick = () => { environmentChoices(); devOptions.querySelector("button").focus(); };
-                devOptions.append(back);
-                filter.focus();
-            };
+            item.onclick = () => pickVersion(runtime.name + " version", runtime.versions, version => {
+                const companion = runtime.companions?.[version];
+                const open = extra => create(runtime.distro, false, null, null, null, null,
+                    runtime.distro === "nixos" ? "nix" : null, {id: runtime.id, name: runtime.name, version, ...extra});
+                if (companion) pickVersion(companion.label, companion.versions, v => open({[companion.key]: v}));
+                else open({});
+            });
             devOptions.append(item);
         }
     }
@@ -420,6 +424,8 @@ function mountTabs() {
             if (runtime) {
                 url.searchParams.set("runtime", runtime.id);
                 url.searchParams.set("version", runtime.version);
+                if (runtime.otp) url.searchParams.set("otp", runtime.otp);
+                if (runtime.jdk) url.searchParams.set("jdk", runtime.jdk);
             }
             if (service) {
                 // Most services use the single-CPU kernel; Kubernetes needs two cores.
