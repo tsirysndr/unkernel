@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { KernelHandle } from "../../../../js/core/index.ts";
 import { try$, tryGuestReady } from "../gateway/session.ts";
 import { Command } from "../app/ForwardPort.tsx";
-import { finishServiceStart, tabService } from "./startup.ts";
+import { finishServiceStart, followContainerLogs, stopFollowingLogs, tabService } from "./startup.ts";
 import { ServicePicker } from "./ServicePicker.tsx";
 import { clientBundle, clients, duckdbVersions, services, unavailableServices } from "./catalog.ts";
 import manager from "./manage.sh?raw";
@@ -26,6 +26,17 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     const [busy, setBusy] = useState<"status" | "action" | null>(null);
     const [output, setOutput] = useState("");
     const request = useRef(0);
+    const probing = useRef(false);
+    const [readyKey, setReadyKey] = useState("");
+    const key = JSON.stringify([selected, version]);
+    const [childReady, setChildReady] = useState("");
+    function reportReady(ready: boolean) {
+        setReadyKey(ready ? key : "");
+        if (dedicated && frame) {
+            frame.serviceReady = String(ready);
+            window.top!.document.dispatchEvent(new Event("try-service-health"));
+        }
+    }
     const service = services.find((s) => s.name === selected);
     const embedded = selected === "DuckDB";
     const unavailable = unavailableServices[selected];
@@ -46,7 +57,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         setSelected(name);
         setVersion(next?.native ? "Debian package" : (next?.versions[0] ?? duckdbVersions[0]!));
     }
-    async function run(action: "start" | "stop" | "install" | "status" | "logs") {
+    async function run(action: "start" | "stop" | "install" | "status" | "logs", quiet = false) {
         if (!vm) {
             setOutput("Waiting for Debian to boot…");
             return;
@@ -64,12 +75,13 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                 ...(service.env ?? []).flatMap((e) => ["--env", e]),
                 ...(service.args ?? []),
             );
-        setBusy(action === "status" ? "status" : "action");
-        setOutput(
-            action === "start" || action === "install"
+        if (!quiet) {
+            setBusy(action === "status" ? "status" : "action");
+            setOutput(action === "start" || action === "install"
                 ? "Preparing in Debian. The first download can take several minutes…"
-                : "Checking…",
-        );
+                : "Checking…");
+        }
+        let following = false;
         try {
             await tryGuestReady(vm);
             if (id !== request.current) return;
@@ -95,7 +107,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                             terminalOutput(printable.replaceAll("\n", "\r\n"));
                         }
                         log = (log + text).slice(-4500);
-                        if (id === request.current) setOutput(log);
+                        if (!quiet && id === request.current) setOutput(log);
                     }
                 } finally {
                     reader.releaseLock();
@@ -104,16 +116,25 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             await Promise.all([drain(process.stdout), drain(process.stderr)]);
             const end = await process.ended;
             if (end.type !== "exit" || end.code !== 0) throw new Error(log.trim() || "Guest command failed.");
+            if (id === request.current && service && action !== "logs") reportReady(/(?:^|\n)Running\s*$/.test(log));
+            if (dedicated && action === "start" && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
+                followContainerLogs(vm, container, terminalOutput);
+                following = true;
+            }
         } catch (err) {
-            if (id === request.current) setOutput(String(err));
+            if (id === request.current) {
+                if (!quiet) setOutput(String(err));
+                if (action !== "logs") reportReady(false);
+            }
             if (dedicated && action === "start") {
                 terminalOutput("\r\nService startup failed. Open Services for details or to retry.\r\n");
             }
         } finally {
-            if (dedicated && action === "start") finishServiceStart();
-            if (id === request.current) setBusy(null);
+            if (dedicated && action === "start" && !following) finishServiceStart();
+            if (!quiet && id === request.current) setBusy(null);
         }
     }
+    useEffect(() => () => stopFollowingLogs(), []);
     useEffect(() => {
         if (visible) dialog.current?.showModal();
         else if (dialog.current?.open) dialog.current.close();
@@ -142,6 +163,36 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         }, 5000);
         return () => window.clearTimeout(timer);
     }, [busy, output, selected, version, vm]);
+
+    useEffect(() => {
+        if (!vm || !service) return;
+        const owner = window.top!.document;
+        const childKey = ["kw.try.service", try$.get().link, selected, version].join(":");
+        const child = () => Array.from(owner.querySelectorAll<HTMLIFrameElement>("iframe[data-service-key]"))
+            .find(pane => pane.dataset.serviceKey === childKey);
+        const readChild = () => setChildReady(child()?.dataset.serviceReady === "true" ? key : "");
+        const probe = () => {
+            if (busy || probing.current) return;
+            probing.current = true;
+            void run("status", true).finally(() => { probing.current = false; });
+        };
+        const refresh = () => {
+            const pane = dedicated ? undefined : child();
+            if (pane) {
+                readChild();
+                pane.contentDocument?.dispatchEvent(new Event("try-check-service"));
+            } else probe();
+        };
+        if (dedicated) document.addEventListener("try-check-service", probe);
+        else owner.addEventListener("try-service-health", readChild);
+        readChild();
+        const timer = visible ? window.setInterval(refresh, 10000) : undefined;
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener("try-check-service", probe);
+            owner.removeEventListener("try-service-health", readChild);
+        };
+    }, [vm, service, selected, version, busy, visible]);
 
     return (
         <dialog
@@ -198,6 +249,10 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                         )}
                         {service && (
                             <p>
+                                {(readyKey === key || childReady === key) && (
+                                    <span role="img" aria-label="Service is running" title="Service is running"
+                                        className="mr-2 inline-block h-2 w-2 rounded-full bg-green-400 align-middle" />
+                                )}
                                 Guest endpoint <code>127.0.0.1:{service.port}</code>. {service.note}
                             </p>
                         )}
@@ -213,7 +268,10 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                             }),
                                         );
                                         close();
-                                    } else void run(service ? "start" : "install");
+                                    } else {
+                                        if (dedicated && service && !native && !postgresPackage) close();
+                                        void run(service ? "start" : "install");
+                                    }
                                 }}
                             >
                                 {service ? "Start" : bundle ? "Install bundle" : "Install client"}
