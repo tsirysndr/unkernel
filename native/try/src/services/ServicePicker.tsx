@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { useEffect, useId, useRef, useState } from "react";
-import { clients, services, unavailableServices } from "./catalog.ts";
+import { clientBundle, clients, services, unavailableServices } from "./catalog.ts";
 
 const groups = [
     { label: "Background services", names: [...services.map((service) => service.name), ...Object.keys(unavailableServices)].sort() },
-    { label: "Database clients", names: ["DuckDB", ...clients] },
+    { label: "Database clients", names: [clientBundle, "DuckDB", ...clients] },
 ];
 
 export function ServicePicker({

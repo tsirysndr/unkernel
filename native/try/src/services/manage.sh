@@ -6,7 +6,9 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_
 action=$1 kind=$2 name=$3 port=$4
 shift 4
 install -d -m 700 /run/unkernel-services
-exec 9>"/run/unkernel-services/$name.lock"
+lock=$name
+case "$kind" in client|clients|duckdb) lock=database-clients ;; esac
+exec 9>"/run/unkernel-services/$lock.lock"
 if ! flock -n 9; then
     echo 'Another service operation is in progress.'
     [ "$action" = status ] && exit 0
@@ -22,8 +24,8 @@ install_pkg() {
     apt-get -o DPkg::Lock::Timeout=120 update -qq &&
         apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "$1"
 }
-if [ "$kind" = duckdb ]; then
-    version=$1
+duckdb_client() (
+    local version=$1
     case "$version" in
         1.3.2) checksum=f322807f0f5d146d2bb1eea253f894d0a015561695408fa22981f085eb2b77ad ;;
         1.4.0) checksum=982993fc6173814beaf432d05ef20d8c5ed0f8a903b10938ed53cee2541bdc39 ;;
@@ -41,6 +43,26 @@ if [ "$kind" = duckdb ]; then
         mv duckdb "$dest"
     fi
     if [ -x "$dest" ]; then "$dest" --version; echo "$dest"; else echo 'Not installed'; fi
+)
+if [ "$kind" = duckdb ]; then duckdb_client "$1"; exit; fi
+if [ "$kind" = clients ]; then
+    version=$1
+    shift
+    if [ "$action" = install ]; then
+        missing=()
+        for client in "$@"; do
+            command -v "$client" >/dev/null || missing+=("$client")
+        done
+        if (( ${#missing[@]} )); then
+            apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing[@]}" ||
+                { apt-get update -qq && apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing[@]}"; }
+        fi
+        duckdb_client "$version"
+        if ! command -v duckdb >/dev/null; then ln -s "duckdb-$version" /usr/local/bin/duckdb; fi
+    fi
+    for client in "$@" duckdb; do
+        if command -v "$client" >/dev/null; then printf '%s: ' "$client"; "$client" --version; else echo "$client: not installed"; fi
+    done
     exit
 fi
 if [ "$kind" = client ]; then
@@ -71,21 +93,57 @@ if [ "$action" = status ] && { [ ! -S /run/docker.sock ] || [ ! -x /usr/bin/dock
     echo 'Docker offline'; exit
 fi
 cli=/usr/bin/docker
-if [ "$action" = start ] && ! "$cli" version --format '{{.Server.Version}}' >/dev/null 2>&1; then
-    # A stale socket can outlive dockerd. The image launcher returns as soon as
-    # the socket exists, before the new daemon can always answer a request.
-    docker info 9>&- >/dev/null 2>&1 || true
-    for _ in {1..45}; do
-        "$cli" version --format '{{.Server.Version}}' >/dev/null 2>&1 && break
+if [ "$action" = start ]; then echo "Checking the Debian Docker daemon…"; fi
+daemon_ready() {
+    [ -S /var/run/docker.sock ] && curl -fsS --max-time 3 --noproxy '*' --unix-socket /var/run/docker.sock http://localhost/_ping 2>/dev/null | grep -qx OK
+}
+start_docker() (
+    exec 8>/run/unkernel-services/docker.lock
+    flock -w 240 8
+    daemon_ready && return 0
+    if [ ! -x "$cli" ] || [ ! -f /etc/docker/daemon.json ]; then
+        docker info 8>&- 9>&- >/dev/null || true
+        daemon_ready && return 0
+    fi
+
+    # Loading containerd from a cold browser disk can exceed dockerd's own
+    # startup deadline. Bring it up first and pass its ready socket to dockerd.
+    echo "Starting containerd in Debian…"
+    socket=/run/containerd/containerd.sock
+    if [ ! -S "$socket" ]; then
+        setsid containerd </dev/null 8>&- 9>&- >>/var/log/unkernel-containerd.log 2>&1 &
+    fi
+    for _ in {1..120}; do
+        daemon_ready && return 0
+        if [ -S "$socket" ] && timeout 5 ctr --address "$socket" version >/dev/null 2>&1; then break; fi
         sleep 1
     done
-    if ! "$cli" version --format '{{.Server.Version}}' >/dev/null; then
-        tail -8 /var/log/docker.log >&2
-        exit 1
+    if ! timeout 5 ctr --address "$socket" version >/dev/null 2>&1; then
+        tail -10 /var/log/unkernel-containerd.log >&2 || true
+        echo 'containerd did not become ready.' >&2
+        return 1
     fi
-fi
+    echo "Starting Docker in Debian…"
+    for attempt in {1..90}; do
+        daemon_ready && return 0
+        if (( attempt == 1 || attempt % 15 == 0 )); then
+            if ! pgrep -x dockerd >/dev/null; then
+                setsid dockerd --containerd="$socket" </dev/null 8>&- 9>&- >>/var/log/docker.log 2>&1 &
+            fi
+        fi
+        sleep 1
+    done
+    tail -10 /var/log/docker.log >&2
+    return 1
+)
+if [ "$action" = start ]; then start_docker; fi
 state() {
     "$cli" container ls -a --filter "name=^/${name}$" --format '{{.State}}'
+}
+container_ready() {
+    local pid
+    pid=$("$cli" inspect -f '{{.State.Pid}}' "$name") &&
+        nsenter -t "$pid" -n timeout 2 bash -c "$probe" bash "$port" 2>/dev/null && ready
 }
 current=$(state)
 if [ -n "$current" ]; then
@@ -95,17 +153,58 @@ fi
 case "$action" in
     start)
         if [ -z "$current" ]; then
+            image=$1
+            shift
+            options=()
+            while [ "${1:-}" = --env ]; do options+=("$1" "$2"); shift 2; done
+            if ! "$cli" image inspect "$image" >/dev/null 2>&1; then
+                case "$image" in
+                    postgres:16-alpine) digest=0c39272ad29a6727398a3544a91ccdcc54752fd9224c56c9554638a8c02b8fac ;;
+                    postgres:17-alpine) digest=9124959a4a853dcfc415b43f7f57ba1b40cb44358498014d61bcc5dfc44e0767 ;;
+                    postgres:18-alpine) digest=b9b4c4309aca6f72bd8a820ebfd61a03fe45a1362d54c79e79aa11145ecf1fd1 ;;
+                    postgres:19-alpine) digest=0a6a3fe9e27c605e85f49b658b856f706475584e952a82c9bed449220966b537 ;;
+                    *) digest= ;;
+                esac
+                sources=("$image" "$image" "$image")
+                if [ -n "$digest" ]; then
+                    sources=("mirror.gcr.io/library/postgres@sha256:$digest" "postgres@sha256:$digest" "public.ecr.aws/docker/library/postgres@sha256:$digest")
+                fi
+                pulled=
+                for source in "${sources[@]}"; do
+                    echo "Fetching $image from $source"
+                    if "$cli" image inspect "$source" >/dev/null 2>&1 || "$cli" pull "$source"; then
+                        pulled=$source
+                        break
+                    fi
+                    sleep 2
+                done
+                [ -n "$pulled" ] || { echo "Could not download $image after three attempts. Start again to retry." >&2; exit 1; }
+                image=$pulled
+            fi
             "$cli" create --name "$name" --label "dev.unkernel.try.service=$name" \
-                --network bridge --publish "127.0.0.1:$port:$port" "$@" >/dev/null
+                --network bridge --publish "127.0.0.1:$port:$port" "${options[@]}" "$image" "$@" >/dev/null
         fi
-        if [ "$current" != running ]; then "$cli" start "$name" >/dev/null; fi ;;
+        if [ "$current" != running ]; then
+            echo "Starting $name"
+            "$cli" start "$name" >/dev/null
+            "$cli" logs --follow --tail 20 "$name" 2>&1 &
+            follower=$!
+            trap 'kill "$follower" 2>/dev/null || true' EXIT
+            for _ in {1..60}; do
+                container_ready && break
+                kill -0 "$follower" 2>/dev/null || break
+                sleep 1
+            done
+            kill "$follower" 2>/dev/null || true
+            wait "$follower" 2>/dev/null || true
+            trap - EXIT
+        fi ;;
     stop) if [ "$current" = running ]; then "$cli" stop "$name" >/dev/null; fi ;;
     logs) if [ -n "$current" ]; then "$cli" logs --tail 30 "$name" 2>&1; else echo 'No container yet.'; fi; exit ;;
 esac
 case "$(state)" in
     running)
-        pid=$("$cli" inspect -f '{{.State.Pid}}' "$name")
-        if nsenter -t "$pid" -n timeout 2 bash -c "$probe" bash "$port" 2>/dev/null && ready; then
+        if container_ready; then
             echo Running
         else echo 'Started; waiting for listener'; fi ;;
     exited) echo "Stopped (exit $("$cli" inspect -f '{{.State.ExitCode}}' "$name"))" ;;

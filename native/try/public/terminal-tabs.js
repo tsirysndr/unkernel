@@ -19,7 +19,11 @@ function mountTabs() {
       <div class="sandbox-os-list" role="dialog" aria-label="New sandbox" hidden>
         <strong>New sandbox</strong><div class="sandbox-options"></div>
       </div>
-      <button type="button" class="sandbox-services" aria-haspopup="dialog" title="Manage Debian services">Services</button>
+      <button type="button" class="sandbox-picker sandbox-services" aria-label="Services" aria-haspopup="dialog" title="Services">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+          <ellipse cx="12" cy="5.5" rx="8" ry="3.5"/><path d="M4 5.5v13c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5v-13M4 12c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5"/>
+        </svg>
+      </button>
       <button class="sandbox-tools-trigger sandbox-picker" type="button" aria-label="AI coding tools" title="AI coding tools" aria-haspopup="dialog" aria-controls="sandbox-tools" aria-expanded="false" hidden>
         <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="m10 5 2.1 5.9L18 13l-5.9 2.1L10 21l-2.1-5.9L2 13l5.9-2.1zM18 2l1.1 3L22 6l-2.9 1.1L18 10l-1.1-2.9L14 6l2.9-1z"/></svg>
       </button>
@@ -83,6 +87,22 @@ function mountTabs() {
             if (existing) { existing.button.click(); return; }
         }
         create(detail.distro, false, null, null, detail);
+    });
+    document.addEventListener("try-launch-service", ({detail}) => {
+        const key = ["kw.try.service", detail.parent, detail.name, detail.version].join(":");
+        const existing = tabs.find(tab => !tab.shell && tab.pane.dataset.serviceKey === key);
+        if (existing) {
+            select(existing, false);
+            const doc = guestDocument(existing.pane);
+            const start = doc?.querySelector("[data-service-start]");
+            if (start) start.click();
+            else {
+                existing.pane.dataset.startPending = "1";
+                doc?.dispatchEvent(new Event("try-services"));
+            }
+            return;
+        }
+        create("debian", false, null, null, null, {...detail, key});
     });
     addThemePicker(strip);
 
@@ -270,15 +290,27 @@ function mountTabs() {
         if (focus) tab.button.focus({preventScroll:true});
     }
 
-    function create(os, primary = false, ownerPane = null, tool = null, repository = null) {
+    function create(os, primary = false, ownerPane = null, tool = null, repository = null, service = null) {
         const number = (counts.get(os) || 0) + 1;
         counts.set(os, number);
-        const label = repository?.slug.split("/").at(-1) || tool || (titles[os] || os) + (number > 1 ? " " + number : "");
+        const label = service ? service.name + " · " + service.version : repository?.slug.split("/").at(-1) || tool || (titles[os] || os) + (number > 1 ? " " + number : "");
         const pane = ownerPane || (primary ? root : document.createElement("iframe"));
         if (!primary && !ownerPane) {
             const url = new URL(location.pathname, location.origin);
             url.searchParams.set("try", "1");
             url.searchParams.set("distro", os);
+            if (service) {
+                // Use the single-CPU kernel validated with Debian's Docker runtime.
+                url.searchParams.set("cpus", "1");
+                pane.dataset.serviceKey = service.key;
+                pane.dataset.serviceName = service.name;
+                pane.dataset.serviceVersion = service.version;
+                pane.dataset.startPending = "1";
+                try {
+                    const link = localStorage.getItem(service.key);
+                    if (/^[a-f0-9]{32}$/.test(link || "")) url.searchParams.set("id", link);
+                } catch { /* This tab still works without persistent history. */ }
+            }
             if (repository) {
                 if (repository.link) {
                     const saved = new URLSearchParams(repository.search);

@@ -19,7 +19,7 @@ export const services: Service[] = [
     {
         name: "PostgreSQL",
         image: "postgres",
-        versions: ["17-alpine", "16-alpine"],
+        versions: ["19-alpine", "18-alpine", "17-alpine", "16-alpine"],
         port: 5432,
         env: ["POSTGRES_HOST_AUTH_METHOD=trust"],
         native: { pkg: "postgresql", init: "postgresql" },
@@ -133,6 +133,7 @@ export const services: Service[] = [
     { name: "RethinkDB", image: "rethinkdb", versions: ["2.4.4-bookworm-slim", "2.4.3"], port: 28015 },
 ];
 
+export const clientBundle = "Database client bundle";
 export const clients = ["pgcli", "litecli", "mycli"] as const;
 export const duckdbVersions = ["1.4.0", "1.3.2"];
 
