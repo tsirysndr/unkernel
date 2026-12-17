@@ -18,11 +18,13 @@ fi
 # shellcheck disable=SC2016  # $1 belongs to the child bash.
 probe='exec 3<>"/dev/tcp/127.0.0.1/$1"'
 ready() { timeout 2 bash -c "$probe" bash "$port" 2>/dev/null; }
+apt_install() {
+    apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=2 -o Acquire::Languages=none update --error-on=any &&
+        apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "$@"
+}
 install_pkg() {
     dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null | grep -qx installed && return 0
-    apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "$1" && return 0
-    apt-get -o DPkg::Lock::Timeout=120 update -qq &&
-        apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "$1"
+    apt_install "$1"
 }
 duckdb_client() (
     local version=$1
@@ -52,8 +54,7 @@ install_clients() {
     done
     if (( ${#missing[@]} )); then
         echo 'Installing database clients in the Debian sandbox…'
-        apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing[@]}" ||
-            { apt-get -o DPkg::Lock::Timeout=120 update -qq && apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing[@]}"; }
+        apt_install "${missing[@]}"
     fi
     if ! command -v duckdb >/dev/null; then
         duckdb_client 1.4.0
@@ -81,7 +82,6 @@ if [ "$kind" = postgres-package ]; then
                 echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $temp/key" | sha256sum -c -
                 install -m 644 "$temp/key" "$key"
                 echo "deb [arch=arm64 signed-by=$key] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" > /etc/apt/sources.list.d/unkernel-postgresql.list
-                apt-get -o Acquire::Languages=none update
             fi
             install_pkg "postgresql-$major" 9>&-
         fi
