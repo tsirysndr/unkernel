@@ -33,6 +33,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     const [savedConnection, setSavedConnection] = useState("");
     const request = useRef(0);
     const probing = useRef(false);
+    const activeAction = useRef<string | null>(null);
     const [readyKey, setReadyKey] = useState("");
     const key = JSON.stringify([selected, version]);
     const [childReady, setChildReady] = useState("");
@@ -73,6 +74,8 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             setOutput("Waiting for Debian to boot…");
             return;
         }
+        if (activeAction.current) return;
+        if (action !== "status") activeAction.current = action;
         const id = ++request.current;
         const kind = action === "install" ? "clients" : quack ? "duckdb-server" : postgresPackage ? "postgres-package" : native ? "native" : "container";
         const args = [action, kind, native?.init || container, String(service?.port ?? 0)];
@@ -160,6 +163,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                 terminalOutput("\r\nService startup failed. Open Services for details or to retry.\r\n");
             }
         } finally {
+            if (action !== "status") activeAction.current = null;
             if (primary && action === "start" && !following) finishServiceStart();
             if (!quiet && id === request.current) setBusy(null);
         }
@@ -186,10 +190,31 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         if (visible) dialog.current?.showModal();
         else if (dialog.current?.open) dialog.current.close();
     }, [visible]);
+    // A parent tab can request a start while this pane is booting, probing
+    // status or displaying another service. Consume it once the owner is ready.
+    function consumeServiceAction() {
+        if (!dedicated || !frame?.startPending || !vm) return;
+        if (activeAction.current) {
+            if (primary && frame.startPending === "1" && activeAction.current === "start") delete frame.startPending;
+            return;
+        }
+        if (busy === "status" || probing.current) return;
+        if (!primary) {
+            choose(dedicated.name);
+            return;
+        }
+        const action = frame.startPending === "restart" ? "restart" : "start";
+        delete frame.startPending;
+        void run(action);
+    }
     useEffect(() => {
-        if (dedicated && vm && frame?.startPending) {
-            delete frame.startPending;
-            void run("start");
+        document.addEventListener("try-service-action", consumeServiceAction);
+        if (!busy) consumeServiceAction();
+        return () => document.removeEventListener("try-service-action", consumeServiceAction);
+    });
+    useEffect(() => {
+        if (dedicated && vm && (frame?.startPending || activeAction.current)) {
+            consumeServiceAction();
         } else if (vm && provisionBundle.current) {
             provisionBundle.current = false;
             void run("install");
@@ -221,7 +246,10 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         const probe = () => {
             if (busy || probing.current) return;
             probing.current = true;
-            void run("status", true).finally(() => { probing.current = false; });
+            void run("status", true).finally(() => {
+                probing.current = false;
+                if (frame?.startPending) document.dispatchEvent(new Event("try-service-action"));
+            });
         };
         const refresh = () => {
             const pane = dedicated ? undefined : child();
@@ -314,7 +342,6 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                         )}
                         <div className="flex flex-wrap gap-2">
                             <button
-                                data-service-start={primary ? "" : undefined}
                                 disabled={service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || (!!connection && connection !== savedConnection && readyKey === key)}
                                 onClick={() => {
                                     if (service && !dedicated) {
@@ -330,7 +357,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                                     }
                                 }}
                             >
-                                Start
+                                {activeAction.current === "start" ? "Starting…" : "Start"}
                             </button>
                             {service && (
                                 <button disabled={!!busy || !vm} onClick={() => void run("stop")}>
@@ -339,7 +366,6 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                             )}
                             {service && (
                                 <button
-                                    data-service-restart={primary ? "" : undefined}
                                     disabled={!!busy || !vm || (!dedicated && readyKey !== key && childReady !== key)}
                                     onClick={() => {
                                         if (!dedicated && childReady === key) {

@@ -177,7 +177,7 @@ function mountTabs() {
     strip.querySelector(".sandbox-services").onclick = () => {
         dismiss();
         const doc = guestDocument(active.pane);
-        if (active.os !== "debian" || !doc || doc.location.href === "about:blank" ||
+        if (active.os !== "debian" || !doc?.documentElement || doc.location.href === "about:blank" ||
             doc.documentElement.dataset.servicesHost === "remote" || doc.location.hash === "#view" && !doc.documentElement.dataset.servicesHost) {
             window.open("?distro=debian&services=1", "_blank", "noopener");
             return;
@@ -210,16 +210,11 @@ function mountTabs() {
         if (existing) {
             select(existing, false);
             const doc = guestDocument(existing.pane);
-            if (detail.action === "restart") {
-                doc?.dispatchEvent(new Event("try-services"));
-                doc?.querySelector("[data-service-restart]")?.click();
-                return;
-            }
-            const start = doc?.querySelector("[data-service-start]");
-            if (start) start.click();
-            else {
-                existing.pane.dataset.startPending = "1";
-                doc?.dispatchEvent(new Event("try-services"));
+            existing.pane.dataset.startPending = detail.action === "restart" ? "restart" : "1";
+            if (doc?.documentElement) {
+                doc.documentElement.dataset.openServices = "1";
+                doc.dispatchEvent(new Event("try-services"));
+                doc.dispatchEvent(new Event("try-service-action"));
             }
             return;
         }
@@ -378,7 +373,7 @@ function mountTabs() {
 
     const guestDocument = pane => pane === root ? document : pane.contentDocument;
     function updateAdd() {
-        const state = guestDocument(active.pane)?.documentElement.dataset;
+        const state = guestDocument(active.pane)?.documentElement?.dataset;
         folder.hidden = !state?.localFolder;
         folder.disabled = state?.localFolder !== "ready";
         add.disabled = state?.shellTabs !== "ready";
@@ -448,6 +443,7 @@ function mountTabs() {
                 if (service.diskGiB) url.searchParams.set("diskGiB", String(service.diskGiB));
                 if (service.memoryMiB) url.searchParams.set("mem", String(service.memoryMiB));
                 url.searchParams.set("profile", "services");
+                if (service.name === "Prisma Studio") url.searchParams.set("services", "1");
                 pane.dataset.serviceKey = service.key;
                 pane.dataset.serviceName = service.name;
                 pane.dataset.serviceVersion = service.version;

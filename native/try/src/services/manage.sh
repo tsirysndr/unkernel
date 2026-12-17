@@ -348,7 +348,12 @@ case "$(state)" in
         if container_ready; then
             echo Running
         else echo 'Started; waiting for listener'; fi ;;
-    exited) echo "Stopped (exit $("$cli" inspect -f '{{.State.ExitCode}}' "$name"))" ;;
+    exited)
+        echo "Stopped (exit $("$cli" inspect -f '{{.State.ExitCode}}' "$name"))"
+        if [[ $action == start || $action == restart ]]; then
+            "$cli" logs --tail 20 "$name" >&2
+            exit 1
+        fi ;;
     '') echo 'Not created' ;;
     *) state ;;
 esac
