@@ -111,7 +111,7 @@ export function Services({ vm, close }: { vm: KernelHandle | null; close: () => 
             onClose={close}
         >
             <header>
-                <h2 id="services-heading">Debian services</h2>
+                <h2 id="services-heading">Services</h2>
                 <button type="button" aria-label="Close services" onClick={close}>
                     ×
                 </button>
