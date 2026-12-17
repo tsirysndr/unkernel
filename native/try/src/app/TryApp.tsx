@@ -18,6 +18,7 @@ import { publishConsole } from "../branches/branch-console.ts";
 import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "../branches/branch-toolbar.ts";
 import { Network } from "./Network.tsx";
+import { Services } from "../services/Services.tsx";
 import { ForwardPort } from "./ForwardPort.tsx";
 import { ShareButton } from "../branches/Share.tsx";
 import { capture, newBranch, takeTerminal } from "../branches/branch.ts";
@@ -365,6 +366,7 @@ export function TryBar({
     }, [local.link, remote, actions]);
 
     const [networkOpen, setNetworkOpen] = useState(false);
+    const [servicesOpen, setServicesOpen] = useState(() => new URLSearchParams(location.search).get("services") === "1");
     const [forwardOpen, setForwardOpen] = useState(false);
 
     const supportsRex = bsd !== "netbsd" && bsd !== "openbsd";
@@ -491,6 +493,22 @@ export function TryBar({
                                 Network
                             </button>
                             {networkOpen && <Network ip={v.tailnet.ip} close={() => setNetworkOpen(false)} />}
+                            {bsd || distro.name !== "debian" ? (
+                                <button
+                                    type="button"
+                                    title="Open a Debian sandbox for background services"
+                                    onClick={() => window.open("?distro=debian&services=1", "_blank", "noopener")}
+                                >
+                                    Services
+                                </button>
+                            ) : !remote && (
+                                <>
+                                    <button type="button" disabled={!vm} aria-haspopup="dialog" onClick={() => setServicesOpen(true)}>
+                                        Services
+                                    </button>
+                                    {servicesOpen && vm && <Services vm={vm} close={() => setServicesOpen(false)} />}
+                                </>
+                            )}
                             <button id="try-forward" type="button" aria-haspopup="dialog" onClick={() => setForwardOpen(true)}>
                                 Forward port
                             </button>
