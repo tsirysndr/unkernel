@@ -189,8 +189,64 @@ case "$action" in
         if [ -z "$current" ]; then
             image=$1
             shift
+            network=(--network bridge --publish "127.0.0.1:$port:$port")
             options=()
             while [ "${1:-}" = --env ]; do options+=("$1" "$2"); shift 2; done
+            case "$image" in
+                prisma:7.10.1)
+                    image=node:24-bookworm-slim
+                    # Studio validates browser origins and listens on loopback.
+                    # Sharing the guest network preserves both properties.
+                    network=(--network host)
+                    project=/home/user/.config/prisma-studio
+                    runuser -u user -- mkdir -p -m 700 "$project"
+                    if ! runuser -u user -- test -e "$project/url"; then
+                        # shellcheck disable=SC2016 # The guest shell expands its argument.
+                        runuser -u user -- sh -c 'umask 077; printf "%s\n" file:///studio/sandbox.db >"$1/url"' sh "$project"
+                    fi
+                    options+=(--user "$(id -u user):$(id -g user)" --workdir /studio
+                              --env HOME=/studio --env PRISMA_HIDE_UPDATE_MESSAGE=1
+                              --mount "type=bind,src=$project,dst=/studio")
+                    # shellcheck disable=SC2016 # This program runs in the container.
+                    set -- sh -ec '
+                        if [ ! -x /studio/tools/node_modules/.bin/prisma ]; then
+                            npm install --prefix /studio/install --ignore-scripts --no-audit --no-fund prisma@7.10.1
+                            mv /studio/install /studio/tools
+                        fi
+                        cd /tmp
+                        echo "module.exports={datasource:{url:process.env.DATABASE_URL}}" >studio.config.cjs
+                        export DATABASE_URL
+                        DATABASE_URL=$(cat /studio/url)
+                        exec /studio/tools/node_modules/.bin/prisma studio --browser none --port 5555 --config /tmp/studio.config.cjs
+                    ' ;;
+                ghcr.io/drizzle-team/gateway:*)
+                    bridge=unkernel-studio
+                    "$cli" network inspect "$bridge" >/dev/null 2>&1 || "$cli" network create "$bridge" >/dev/null
+                    # Connect only database containers created by this sandbox's service manager.
+                    while read -r db; do
+                        case "$db" in
+                            try-postgresql-*) alias=postgres ;;
+                            try-mysql-server-*) alias=mysql ;;
+                            try-mariadb-*) alias=mariadb ;;
+                            *) continue ;;
+                        esac
+                        if [[ -z $("$cli" inspect -f '{{with index .NetworkSettings.Networks "unkernel-studio"}}{{.NetworkID}}{{end}}' "$db") ]]; then
+                            "$cli" network connect --alias "$alias" "$bridge" "$db"
+                        fi
+                    done < <("$cli" ps --filter label=dev.unkernel.try.service --format '{{.Names}}')
+                    network=(--network "$bridge" --publish "127.0.0.1:$port:$port")
+                    pass=/etc/drizzle-gateway.pass
+                    if [ ! -s "$pass" ]; then
+                        (umask 077; openssl rand -hex 24 >"$pass.new")
+                        chgrp "$(id -gn user)" "$pass.new"
+                        chmod 640 "$pass.new"
+                        mv "$pass.new" "$pass"
+                    fi
+                    export MASTERPASS
+                    MASTERPASS=$(cat "$pass")
+                    options+=(--env PORT=4983 --env MASTERPASS
+                              --mount "type=volume,src=$name-data,dst=/app") ;;
+            esac
             if ! "$cli" image inspect "$image" >/dev/null 2>&1; then
                 case "$image" in
                     postgres:16-alpine) digest=0c39272ad29a6727398a3544a91ccdcc54752fd9224c56c9554638a8c02b8fac ;;
@@ -232,7 +288,7 @@ case "$action" in
                           --env-file "$dir/container.env")
             fi
             "$cli" create --name "$name" --label "dev.unkernel.try.service=$name" \
-                --network bridge --publish "127.0.0.1:$port:$port" "${options[@]}" "$image" "$@" >/dev/null
+                "${network[@]}" "${options[@]}" "$image" "$@" >/dev/null
         fi
         if [ "$current" != running ]; then
             echo "Starting $name"

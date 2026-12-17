@@ -41,6 +41,14 @@ export const services: Service[] = [
         port: 3306,
         env: ["MYSQL_ALLOW_EMPTY_PASSWORD=yes"],
     },
+    {
+        name: "Prisma Studio", image: "prisma", versions: ["7.10.1"], port: 5555,
+        note: "Forward port 5555 to localhost:5555. Starts with SQLite. To use PostgreSQL or MySQL, edit ~/.config/prisma-studio/url in the service terminal and restart.",
+    },
+    {
+        name: "Drizzle Gateway", image: "ghcr.io/drizzle-team/gateway", versions: ["1.8.0", "1.7.0"], port: 4983,
+        note: "Forward port 4983, then add a database in the web UI. Read the login password with cat /etc/drizzle-gateway.pass in the service terminal.",
+    },
     { name: "MongoDB", image: "mongo", versions: ["8", "7"], port: 27017 },
     {
         name: "Redis",
