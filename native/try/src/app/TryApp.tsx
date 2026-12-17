@@ -18,7 +18,7 @@ import { publishConsole } from "../branches/branch-console.ts";
 import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
 import { serveToolbar, type ToolbarState, type ToolbarActions } from "../branches/branch-toolbar.ts";
 import { Network } from "./Network.tsx";
-import { initialServiceStart } from "../services/startup.ts";
+import { initialServiceStart, serviceLogInput } from "../services/startup.ts";
 import { Services } from "../services/Services.tsx";
 import { ForwardPort } from "./ForwardPort.tsx";
 import { ShareButton } from "../branches/Share.tsx";
@@ -75,6 +75,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
     const kernel = () => try$.get().vm ?? undefined;
 
     const input = (d: string | Uint8Array) => {
+        if (serviceLogInput(d)) return;
         if (shell) void shell.write(d).catch(() => {});
         else if (booting) kernel()?.write(d);
     };
@@ -84,7 +85,7 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
         ...TERM_OPTIONS, core,
         onData: input,
         onBinary: (d) => {
-            if (shell) void shell.write(d).catch(() => {});
+            if (!serviceLogInput(d) && shell) void shell.write(d).catch(() => {});
         },
         onResize: (cols, rows) => {
             termSize.cols = cols;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import type { KernelHandle } from "../../../../js/core/index.ts";
 import { services } from "./catalog.ts";
 
 const frame = (window.frameElement as HTMLIFrameElement | null)?.dataset;
@@ -15,4 +16,53 @@ export const initialServiceStart = tabService && frame?.startPending
 export function finishServiceStart() {
     finish?.();
     finish = undefined;
+}
+
+let follower: AbortController | undefined;
+
+export function serviceLogInput(data: string | Uint8Array): boolean {
+    if (!follower) return false;
+    if (typeof data === "string" ? data === "\x03" : data.length === 1 && data[0] === 3) follower.abort();
+    return true;
+}
+
+export function stopFollowingLogs() {
+    follower?.abort();
+}
+
+export function followContainerLogs(vm: KernelHandle, container: string, write: (text: string) => void) {
+    if (follower) return;
+    const controller = new AbortController();
+    follower = controller;
+    write("\r\nFollowing container logs. Press Ctrl+C to return to the shell.\r\n");
+    void (async () => {
+        // Only this Docker CLI process is attached. Closing its pipe cannot signal the container.
+        const proc = await vm.spawn("/bin/sh", ["-c", 'exec /usr/bin/docker logs --follow --tail 20 "$1" 2>&1', "logs", container],
+            { user: "root", pty: false });
+        const detach = () => { void proc.close().catch(() => {}); };
+        controller.signal.addEventListener("abort", detach, { once: true });
+        try {
+            if (controller.signal.aborted) { detach(); return; }
+            await proc.stdin.close();
+            const decoder = new TextDecoder();
+            const reader = proc.stdout.getReader();
+            void proc.stderr.cancel().catch(() => {});
+            try {
+                for (;;) {
+                    const { value, done } = await reader.read();
+                    if (done || controller.signal.aborted) break;
+                    write(decoder.decode(value, { stream: true }).replace(/[^\t\n\x20-\x7e\u00a0-\uffff]/g, "").replaceAll("\n", "\r\n"));
+                }
+            } finally { reader.releaseLock(); }
+        } finally {
+            controller.signal.removeEventListener("abort", detach);
+            await proc.close().catch(() => {});
+        }
+    })().catch(error => {
+        if (!controller.signal.aborted) write("\r\nCould not follow container logs: " + String(error) + "\r\n");
+    }).finally(() => {
+        follower = undefined;
+        write("\r\nContainer log stream closed.\r\n");
+        finishServiceStart();
+    });
 }

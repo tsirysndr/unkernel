@@ -163,7 +163,9 @@ page's thread with one CPU.
 
 Choose **Services** in a Debian Try sandbox, select a service and version, and
 click **Start**. Try opens a Debian tab for that service and version. First-start
-downloads and startup messages stream to its terminal. Use **Stop** in that
+downloads and startup messages stream to its terminal. Docker services then follow
+container logs. Press **Ctrl+C** to open the shell and leave the service running.
+A green dot beside the endpoint in **Services** indicates a ready service. Use **Stop** in that
 tab. Starting the same version from the same parent reuses its sandbox.
 **Stop here** controls older services installed in the parent. From another
 distro, **Services** opens a Debian sandbox.
