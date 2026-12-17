@@ -25,6 +25,7 @@ if [ ! -f "$state/registered" ]; then
     ref=$(printf '%s\n' "$refs" | awk '$1 == "ref:" && $3 == "HEAD" {print $2; exit}')
     case "$ref" in refs/heads/*) ;; *) echo "No public default branch was found" >&2; exit 1 ;; esac
     artifact-fs add-repo --name "$name" --remote "$remote" --ref "$ref" --mount-root "$root" >&2
+    printf '%s\n' "${ref#refs/heads/}" > "$state/branch"
     touch "$state/registered"
 fi
 mounted() { awk -v dest="$root/$name" '$5 == dest { found=1 } END { exit !found }' /proc/self/mountinfo; }

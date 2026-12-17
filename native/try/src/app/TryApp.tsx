@@ -12,7 +12,7 @@
 // exits, until the kernel stops.
 import { loadSnapshot, RestartFromSnapshot } from "../branches/local-snapshot.ts";
 import { Snapshots } from "../branches/Snapshots.tsx";
-import { rememberRepository } from "../sandbox/repository-history.ts";
+import { rememberRepository, type RepositoryVisit } from "../sandbox/repository-history.ts";
 import { openPublicRepository } from "../sandbox/repository.ts";
 import { publishConsole } from "../branches/branch-console.ts";
 import { BranchIcon, BranchGraph } from "../branches/BranchGraph.tsx";
@@ -177,7 +177,17 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
             write(cfg.repositoryMode === "clone" ? "\r\n[host] Cloning public repository…\r\n" : "\r\n[host] Mounting public repository with ArtifactFS…\r\n");
             try {
                 cwd = await openPublicRepository(vm, cfg.repository, !cfg.id, cfg.repositoryMode, write);
-                rememberRepository({ slug: cfg.repository, distro: cfg.distro.name === "nixos" ? "nixos" : "debian", mode: cfg.repositoryMode, time: Date.now() });
+                const { link, name } = try$.get();
+                const visit: RepositoryVisit = { slug: cfg.repository, distro: cfg.distro.name === "nixos" ? "nixos" : "debian",
+                    mode: cfg.repositoryMode, time: Date.now(), link, name, search: location.search };
+                rememberRepository(visit);
+                const branch = cfg.repositoryMode === "clone"
+                    ? ["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"]
+                    : ["cat", "/home/user/.local/share/unkernel-repo-launcher/branch"];
+                void vm.exec(branch[0]!, branch.slice(1), { user: "user", timeout: 15000 }).then(result => {
+                    const label = result.stdout.trim();
+                    if (result.exitCode === 0 && label) rememberRepository({ ...visit, branch: label });
+                }).catch(() => {});
             } catch (error) {
                 const message = String(error).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
                 write("\r\n[host] " + message + "\r\n");

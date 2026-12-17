@@ -61,7 +61,17 @@ function mountTabs() {
         dismiss();
         document.dispatchEvent(new Event("try-repositories"));
     };
-    document.addEventListener("try-launch-repository", ({detail}) => create(detail.distro, false, null, null, detail));
+    document.addEventListener("try-launch-repository", ({detail}) => {
+        if (detail.link) {
+            const existing = tabs.find(tab => {
+                const current = guestDocument(tab.pane)?.location.href;
+                const url = current && current !== "about:blank" ? current : tab.pane.src;
+                return url && new URL(url).searchParams.get("id") === detail.link;
+            });
+            if (existing) { existing.button.click(); return; }
+        }
+        create(detail.distro, false, null, null, detail);
+    });
     addThemePicker(strip);
 
     const settings = strip.querySelector(".sandbox-theme-trigger");
@@ -258,6 +268,14 @@ function mountTabs() {
             url.searchParams.set("try", "1");
             url.searchParams.set("distro", os);
             if (repository) {
+                if (repository.link) {
+                    const saved = new URLSearchParams(repository.search);
+                    for (const key of ["worker", "cpus", "mem", "jit", "shared-copy"]) {
+                        if (saved.has(key)) url.searchParams.set(key, saved.get(key));
+                    }
+                    url.searchParams.set("id", repository.link);
+                    url.hash = "view";
+                }
                 url.searchParams.set("repo", repository.slug);
                 url.searchParams.set("repoMode", repository.mode);
             }
