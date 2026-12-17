@@ -29,13 +29,21 @@ if [[ $language == python ]]; then
     ln -sfnT "$prefix/venv/bin" "$prefix/python-bin"
     bin="$prefix/python-bin"
     install="$prefix/venv"
-elif [[ $language == deno || $language == node || $language == bun ]]; then
-    spec="$language@$version"
+elif (( $# == 0 )) && [[ $language != gleam && $language != clojure && $language != elixir ]]; then
+    tool=$language
+    command_name=$language
+    if [[ $language == otp ]]; then
+        tool=erlang
+        command_name=erl
+        # Hex publishes ARM64 builds for Ubuntu 24.04 that also run on Debian 13.
+        export MISE_ERLANG_PRECOMPILED_OS=ubuntu-24.04 MISE_ERLANG_COMPILE=false
+    fi
+    spec="$tool@$version"
     # An earlier release registered the Nix toolchain at this same mise version.
     previous=$(mise where "$spec" 2>/dev/null || true)
-    if [[ -L $previous && $previous -ef $prefix ]]; then unlink "$previous"; fi
+    if [[ -L $previous && $previous -ef $prefix && ! -e /etc/NIXOS ]]; then unlink "$previous"; fi
     mise use --pin "$spec"
-    executable=$(mise which --tool "$spec" "$language")
+    executable=$(mise which --tool "$spec" "$command_name")
     # Include companion commands shipped by the release, such as npm and npx.
     bin=$(dirname "$executable")
 elif [[ $language == elixir || $language == clojure ]]; then
@@ -119,7 +127,6 @@ fi
 # Register the already installed toolchain with mise without rebuilding it.
 if [[ -n ${install:-} ]]; then
     tool=$language
-    [[ $language != otp ]] || tool=erlang
     if ! mise where "$tool@$version" >/dev/null 2>&1; then
         mise link "$tool@$version" "$install"
     fi
