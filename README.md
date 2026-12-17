@@ -206,6 +206,20 @@ point `?wisp=` at your own proxy.
 | Safari 27+ on macOS, any browser on iOS/iPadOS 27 | ✅ works |
 | Anything without [JSPI](#-how-it-works) | the page tells you what's missing |
 
+### Mount a local project in Unkernel Sandbox
+
+Open a Linux tab in [Unkernel Sandbox](https://ssh.tsiry-sandratraina.com/try/) using Chrome or Edge. Click the folder icon beside **Recent repositories** and choose your project folder. If you choose `my-app`, run `cd /mnt/host/my-app` in the guest. The mount opens read-only. Select **Allow edits** before choosing the folder if you want the guest to save changes to your computer.
+
+Create a file named `.unkernelignore` at the root of the folder you choose. For example, this keeps secrets and logs out of the guest and gives it a writable directory for Node.js dependencies:
+
+```gitignore
+.env
+*.log
+:local /node_modules/
+```
+
+Use `node_modules/` to hide matching directories anywhere in the project. Use `:local /node_modules/` to give the project root a separate dependency directory on the sandbox disk. The latter works even on a read-only mount, and the dependencies survive remounts in the same sandbox. After editing the rules on your computer, unmount and select the folder again. [Folder rules and nested redirects](native/try/README.md#mount-a-local-folder)
+
 ## 💻 Run it from the terminal
 
 ```sh
