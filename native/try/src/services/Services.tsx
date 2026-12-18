@@ -91,8 +91,10 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
         (service?.containerId ?? (service?.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-")) +
         "-" +
         dockerTag;
-    const database = studio && dedicated && databaseServices.includes(dedicated.name) ? dedicated : undefined;
-    const dbVersion = frame?.serviceVersion ?? "";
+    const standaloneGateway = primary && selected === "Drizzle Gateway";
+    const database = standaloneGateway ? services.find(s => s.name === "PostgreSQL")
+        : studio && dedicated && databaseServices.includes(dedicated.name) ? dedicated : undefined;
+    const dbVersion = standaloneGateway ? "Debian package" : frame?.serviceVersion ?? "";
     const dbSource = database?.native && (dbVersion === "Debian package" || database.image === "postgres" && ["17", "18", "19"].includes(dbVersion))
         ? "package" : `try-${database?.containerId ?? database?.name.toLowerCase()}-${dbVersion.replace(/^docker:/, "")}`;
     async function databaseCommand(action: "url" | "prepare") {
@@ -148,7 +150,7 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
                 if (database) {
                     const automatic = await databaseCommand("url");
                     if (!targetUrl) targetUrl = automatic;
-                    if (targetUrl === automatic) {
+                    if (!standaloneGateway && targetUrl === automatic) {
                         setOutput("Preparing the " + database.name + " connection…");
                         await databaseCommand("prepare");
                     }
@@ -165,11 +167,25 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
                     setSavedConnection(targetUrl);
                 }
             }
-            const process = await vm.spawn("/bin/bash", ["-c", manager, "services", ...args], {
+            const startLocalPostgres = standaloneGateway && (action === "start" || action === "restart");
+            // Run both setup steps through the same streamed shell as Docker.
+            // Only the seeder consumes stdin. The Gateway retains its own argv.
+            const script = startLocalPostgres ? `set -e -o pipefail
+echo "Starting PostgreSQL for Drizzle Gateway…"
+(set -- start native postgresql 5432 postgresql; ${manager}) </dev/null | sed -u '/^Running$/d'
+(set -- PostgreSQL package prepare; ${databaseScript})
+${manager}` : manager;
+            const process = await vm.spawn("/bin/bash", ["-c", script, "services", ...args], {
                 user: "root",
                 pty: false,
             });
-            await process.stdin.close();
+            const sendInput = async () => {
+                const writer = process.stdin.getWriter();
+                try {
+                    if (startLocalPostgres) await writer.write(new TextEncoder().encode(demoSql));
+                    await writer.close();
+                } finally { writer.releaseLock(); }
+            };
             let log = "";
             async function drain(stream: ReadableStream<Uint8Array>) {
                 const reader = stream.getReader();
@@ -178,7 +194,9 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
                     for (;;) {
                         const { value, done } = await reader.read();
                         if (done) break;
-                        const text = decoder.decode(value, { stream: true });
+                        let text = decoder.decode(value, { stream: true });
+                        if (selected === "Drizzle Gateway" && (action === "start" || action === "restart"))
+                            text = text.replace(/^Running$/gm, "Registering the database connection…");
                         if (primary && action === "start") {
                             const printable = text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
                             terminalOutput(printable.replaceAll("\n", "\r\n"));
@@ -190,7 +208,7 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
                     reader.releaseLock();
                 }
             }
-            await Promise.all([drain(process.stdout), drain(process.stderr)]);
+            await Promise.all([sendInput(), drain(process.stdout), drain(process.stderr)]);
             const end = await process.ended;
             if (end.type !== "exit" || end.code !== 0) throw new Error(log.trim() || "Guest command failed.");
             if (studio && (action === "start" || action === "restart")) {
@@ -200,13 +218,16 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
                         { user: "root", input: demoSql });
                     if (seed.exitCode !== 0) throw Error("Could not create the SQLite demo tables: " + seed.stderr.trim());
                 }
-                if (selected === "Drizzle Gateway" && (database || primary)) {
+                if (selected === "Drizzle Gateway" && database) {
                     const registration = await vm.exec("/bin/bash", ["-ec",
                         'set -o pipefail; { cat /etc/drizzle-gateway.pass; cat; } | /usr/bin/docker exec -i "$1" bun -e "$2"',
                         "register", container, registerDrizzle], { user: "root", input: JSON.stringify({
-                            name: database?.name ?? "Sandbox demo", url: database ? targetUrl : "/app/sandbox.db",
+                            name: database.name, url: targetUrl,
                         }) });
-                    if (registration.exitCode !== 0) throw Error("Could not register the database connection in Drizzle Gateway. Check Logs and retry Start.");
+                    if (registration.exitCode !== 0) throw Error("Could not connect through Drizzle Gateway. Check that the database is running and retry Start.");
+                    log += "\nRunning";
+                    if (id === request.current) setOutput(log);
+                    if (primary) terminalOutput("PostgreSQL connection ready.\r\n");
                 }
             }
             if (id === request.current && service && action !== "logs") reportReady(/(?:^|\n)Running\s*$/.test(log));
