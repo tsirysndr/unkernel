@@ -49,3 +49,16 @@ CREATE USER IF NOT EXISTS '$login'@'%' IDENTIFIED BY '$pass';
 GRANT ALL PRIVILEGES ON sandbox.* TO '$login'@'%';
 SQL
 fi
+
+# Use the database's own marker so a fresh database receives the fixtures and
+# subsequent starts preserve row edits, deletions and even dropped demo tables.
+if [[ $engine == PostgreSQL ]]; then
+    query=("${pg[@]}" -d sandbox -X -Atq -v ON_ERROR_STOP=1)
+    db_query() { { printf 'SET ROLE %s;\n' "$login"; cat; } | "${query[@]}"; }
+else
+    query=("${my[@]}" -N -B sandbox)
+    db_query() { "${query[@]}"; }
+fi
+db_query <<< 'CREATE TABLE IF NOT EXISTS _unkernel_demo (version INTEGER PRIMARY KEY);'
+seeded=$(db_query <<< 'SELECT count(*) FROM _unkernel_demo WHERE version = 1;')
+if [[ $seeded == 0 ]]; then db_query; fi

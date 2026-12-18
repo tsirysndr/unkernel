@@ -19,7 +19,7 @@ async function rpc(type, data) {
 }
 await rpc("login", { passcode });
 const slots = await rpc("connections:get-all");
-const dialect = name === "PostgreSQL" ? "postgresql" : "mysql";
+const dialect = name === "Sandbox demo" ? "sqlite" : name === "PostgreSQL" ? "postgresql" : "mysql";
 async function register() {
     let label = name;
     for (let i = 1; ; i++) {
