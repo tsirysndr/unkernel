@@ -453,6 +453,7 @@ function mountTabs() {
                     if (/^[a-f0-9]{32}$/.test(link || "")) {
                         url.searchParams.set("id", link);
                         url.searchParams.set("layers", localStorage.getItem(service.key + ".layers") || "0");
+                        if (localStorage.getItem(service.key + ".studioTools")) url.searchParams.set("studioTools", "1");
                     }
                 } catch { /* This tab still works without persistent history. */ }
             }

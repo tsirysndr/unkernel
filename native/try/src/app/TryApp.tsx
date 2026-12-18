@@ -399,6 +399,8 @@ export function TryBar({
         if (serviceFrame?.serviceKey && local.link) {
             try {
                 localStorage.setItem(serviceFrame.serviceKey, local.link);
+                if (new URLSearchParams(location.search).has("studioTools"))
+                    localStorage.setItem(serviceFrame.serviceKey + ".studioTools", "1");
                 localStorage.setItem(serviceFrame.serviceKey + ".layers", cfg.layer ? "1" : "0");
             } catch { /* Session-only tab. */ }
         }

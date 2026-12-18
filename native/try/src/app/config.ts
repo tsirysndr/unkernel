@@ -7,6 +7,7 @@
 // The Wisp network of the build (KW_WISP), the data disk per
 // sandbox link (boot.ts). Nothing is saved as a setting.
 import { selectedRuntime } from "../environments/runtime.ts";
+import legacyServices from "../services/legacy-image.json";
 import layerCatalog from "../../environments/layers.json";
 import type { CacheImage } from "../../../../js/web/image-cache.ts";
 import devImages from "../../environments/images.json";
@@ -86,22 +87,25 @@ export function readConfig(search: string = location.search): TryConfig {
     const dev = distro.name === "nixos" && requested === "nix" ? requested :
         distro.name === "debian" && (requested === "rails" || requested === "laravel" || requested === "symfony" || requested === "workerd") ? requested : null;
     const services = distro.name === "debian" && (url.get("profile") === "services" || url.get("services") === "clients");
+    // A saved RAM snapshot refers to physical blocks in its original immutable disk.
+    const legacyServiceDisk = services && (url.has("id") || Boolean(location.hash)) && !url.has("studioTools");
     const osBase = distro;
     if (dev) {
         const image = devImages[dev === "nix" ? "nix" : "web"];
         const filename = `${distro.name}-dev-${image.sha256.slice(0, 16)}.erofs`;
         distro = {...distro, ...image, segmented: true, url: new URL(filename, new URL(distro.url, location.href)).href};
     } else if (services) {
-        const filename = `debian-services-${serviceImage.sha256.slice(0, 16)}.erofs`;
+        const image = legacyServiceDisk ? legacyServices.image : serviceImage;
+        const filename = `debian-services-${image.sha256.slice(0, 16)}.erofs`;
         distro = {
             ...distro,
-            ...serviceImage,
+            ...image,
             segmented: true,
             url: new URL(filename, new URL(distro.url, location.href)).href,
         };
     }
     const layers: Record<string, {base: string; file: string; size: number}> = layerCatalog;
-    const profile = layers[services ? "services" : dev || ""];
+    const profile = legacyServiceDisk ? legacyServices.layer : layers[services ? "services" : dev || ""];
     let layer: CacheImage | undefined;
     // Old checkpoint URLs carry a two-disk RAM layout. Fresh sessions and
     // new checkpoint links opt into the additional immutable disk.
@@ -110,11 +114,12 @@ export function readConfig(search: string = location.search): TryConfig {
         if (dev !== "workerd") distro = osBase;
         if (profile.base !== distro.sha256) throw Error("The profile was built for a different base image.");
         layer = { url: new URL(profile.file, new URL(distro.url, location.href)).href, size: profile.size };
+    }
+    if (search === location.search) {
         const current = new URL(location.href);
-        if (search === location.search && !current.searchParams.has("layers")) {
-            current.searchParams.set("layers", "1");
-            history.replaceState(history.state, "", current);
-        }
+        if (layer && !url.has("layers")) current.searchParams.set("layers", "1");
+        if (services && !legacyServiceDisk) current.searchParams.set("studioTools", "1");
+        if (current.search !== search) history.replaceState(history.state, "", current);
     }
     const imageUrl = new URL(distro.url, location.href);
     const filename = imageUrl.pathname.split("/").pop()!;
