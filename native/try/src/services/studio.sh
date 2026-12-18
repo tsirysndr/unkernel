@@ -44,10 +44,24 @@ if [[ $kind == studio ]]; then
         fi
     fi
     if [[ $action == start || $action == restart ]]; then
+        if [[ $exe == */bun ]]; then
+            runuser -u user -- mkdir -p -m 700 "$project"
+            # Gateway checks for this exact path in /proc/mounts. Expose the
+            # existing store in place only when its overlay is on the data disk.
+            if grep -qx 'upper=data' /run/kw-base && ! mountpoint -q "$project"; then
+                (
+                    cd -P -- "$project"
+                    [[ $PWD == "$project" ]] || { echo "Unexpected Gateway store path." >&2; exit 1; }
+                    if [[ $(findmnt -n -o TARGET -T .) == / ]]; then
+                        mount --no-canonicalize --bind . .
+                    fi
+                )
+            fi
+        fi
         if ! alive; then
             if ready; then echo "Port $port is already in use." >&2; exit 1; fi
-            runuser -u user -- mkdir -p -m 700 "$project"
             if [[ $exe == */node ]]; then
+                runuser -u user -- mkdir -p -m 700 "$project"
                 runuser -u user -- bash -ec 'cd "$1"; if [[ ! -f url ]]; then umask 077; echo file:///studio/sandbox.db >url; fi' bash "$project"
                 DATABASE_URL=$(runuser -u user -- cat "$project/url")
                 [[ $DATABASE_URL != file:///studio/sandbox.db ]] || DATABASE_URL="file://$project/sandbox.db"
