@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { KernelHandle } from "../../../../js/core/index.ts";
 import { try$, tryGuestReady } from "../gateway/session.ts";
 import { finishServiceStart, followContainerLogs, stopFollowingLogs, tabService } from "./startup.ts";
@@ -8,6 +8,8 @@ import { FilterPicker } from "../app/FilterPicker.tsx";
 import { services, unavailableServices } from "./catalog.ts";
 import managerScript from "./manage.sh?raw";
 import garage from "./garage.sh?raw";
+import databaseScript from "./studio-database.sh?raw";
+import registerDrizzle from "./register-drizzle.js?raw";
 import imageTags from "./image-tags.json";
 
 const serviceNames = [...services.map(service => service.name), ...Object.keys(unavailableServices)].sort();
@@ -17,16 +19,41 @@ function terminalOutput(text: string) {
     document.dispatchEvent(new CustomEvent("try-terminal-notice", { detail: text }));
 }
 
-export function Services({ vm, visible, close }: { vm: KernelHandle | null; visible: boolean; close: () => void }) {
+type ServicesProps = { vm: KernelHandle | null; visible: boolean; close: () => void };
+const databaseServices = ["PostgreSQL", "MySQL", "MariaDB"];
+
+export function Services(props: ServicesProps) {
+    const database = tabService && databaseServices.includes(tabService.name) ? tabService.name : "";
+    const [active, setActive] = useState(database);
+    const [visited, setVisited] = useState([database]);
+    function switchPanel(name: string) {
+        setVisited(previous => previous.includes(name) ? previous : [...previous, name]);
+        setActive(name);
+    }
+    useEffect(() => {
+        if (!database) return;
+        const selectDatabase = () => setActive(database);
+        document.addEventListener("try-service-action", selectDatabase);
+        return () => document.removeEventListener("try-service-action", selectDatabase);
+    }, [database]);
+    return visited.map(name => <ServicePanel key={name} {...props} panel={name} switchPanel={switchPanel}
+        visible={props.visible && active === name} />);
+}
+
+function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps & {
+    panel: string; switchPanel: (name: string) => void;
+}) {
+    const headingId = useId();
     const dialog = useRef<HTMLDialogElement>(null);
     const provisionBundle = useRef(new URLSearchParams(location.search).get("services") === "clients");
     const frame = (window.frameElement as HTMLIFrameElement | null)?.dataset;
     const dedicated = tabService;
     const [selected, setSelected] = useState(
-        dedicated?.name ?? "PostgreSQL",
+        panel || dedicated?.name || "PostgreSQL",
     );
-    const [version, setVersion] = useState(dedicated ? frame!.serviceVersion! : "Debian package");
+    const [version, setVersion] = useState(panel && panel !== dedicated?.name ? services.find(s => s.name === panel)!.versions[0]! : dedicated ? frame!.serviceVersion! : "Debian package");
     const [connection, setConnection] = useState("");
+    const [connectionLoaded, setConnectionLoaded] = useState(false);
     const [busy, setBusy] = useState<"status" | "action" | null>(null);
     const [output, setOutput] = useState("");
     const logPane = useRef<HTMLPreElement>(null);
@@ -62,6 +89,15 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         (service?.containerId ?? (service?.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-")) +
         "-" +
         dockerTag;
+    const database = studio && dedicated && databaseServices.includes(dedicated.name) ? dedicated : undefined;
+    const dbVersion = frame?.serviceVersion ?? "";
+    const dbSource = database?.native && (dbVersion === "Debian package" || database.image === "postgres" && ["17", "18", "19"].includes(dbVersion))
+        ? "package" : `try-${database?.containerId ?? database?.name.toLowerCase()}-${dbVersion.replace(/^docker:/, "")}`;
+    async function databaseCommand(action: "url" | "prepare") {
+        const result = await vm!.exec("/bin/bash", ["-c", databaseScript, "database", database!.name, dbSource, action], { user: "root" });
+        if (result.exitCode !== 0) throw Error(`Could not prepare ${database!.name}. Check that the database service is running.`);
+        return result.stdout.trim();
+    }
     function choose(name: string) {
         const next = services.find((s) => s.name === name);
         setSelected(name);
@@ -105,21 +141,27 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                     if (studioUrl) terminalOutput("Connection URL after port forwarding: " + studioUrl + "\r\n");
                 }
             }
-            if (selected === "Prisma Studio" && connection && connection !== savedConnection && (action === "start" || action === "restart")) {
-                const url = new URL(connection);
-                if (!["postgres:", "postgresql:", "mysql:", "file:"].includes(url.protocol) || /[\r\n]/.test(connection))
-                    throw Error("Enter a PostgreSQL, MySQL or SQLite URL.");
-                const save = await vm.spawn("/bin/sh", ["-ec",
-                    'umask 077; dir="$HOME/.config/prisma-studio"; mkdir -p "$dir"; temp=$(mktemp "$dir/url.XXXXXX"); cat >"$temp"; mv "$temp" "$dir/url"'],
-                    {user: "user", pty: false});
-                try {
-                    const writer = save.stdin.getWriter();
-                    await writer.write(new TextEncoder().encode(connection + "\n"));
-                    await writer.close();
-                    const done = await save.ended;
-                    if (done.type !== "exit" || done.code) throw Error("Could not save the database connection.");
-                    setSavedConnection(connection);
-                } finally { await save.close().catch(() => {}); }
+            let targetUrl = connection;
+            if (studio && (action === "start" || action === "restart")) {
+                if (database) {
+                    const automatic = await databaseCommand("url");
+                    if (!targetUrl) targetUrl = automatic;
+                    if (targetUrl === automatic) {
+                        setOutput("Preparing the " + database.name + " connection…");
+                        await databaseCommand("prepare");
+                    }
+                }
+                if (selected === "Prisma Studio" && targetUrl && targetUrl !== savedConnection) {
+                    const url = new URL(targetUrl);
+                    if (!["postgres:", "postgresql:", "mysql:", "file:"].includes(url.protocol) || /[\r\n]/.test(targetUrl))
+                        throw Error("Enter a PostgreSQL, MySQL or SQLite URL.");
+                    const save = await vm.exec("/bin/sh", ["-ec",
+                        'umask 077; dir="$HOME/.config/prisma-studio"; mkdir -p "$dir"; temp=$(mktemp "$dir/url.XXXXXX"); cat >"$temp"; mv "$temp" "$dir/url"'],
+                        { user: "user", input: targetUrl + "\n" });
+                    if (save.exitCode !== 0) throw Error("Could not save the database connection.");
+                    args[0] = action === "start" ? "apply-prisma-url" : action;
+                    setSavedConnection(targetUrl);
+                }
             }
             const process = await vm.spawn("/bin/bash", ["-c", manager, "services", ...args], {
                 user: "root",
@@ -149,6 +191,12 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
             await Promise.all([drain(process.stdout), drain(process.stderr)]);
             const end = await process.ended;
             if (end.type !== "exit" || end.code !== 0) throw new Error(log.trim() || "Guest command failed.");
+            if (database && selected === "Drizzle Gateway" && (action === "start" || action === "restart")) {
+                const registration = await vm.exec("/bin/bash", ["-ec",
+                    'set -o pipefail; { cat /etc/drizzle-gateway.pass; cat; } | /usr/bin/docker exec -i "$1" bun -e "$2"',
+                    "register", container, registerDrizzle], { user: "root", input: JSON.stringify({ name: database.name, url: targetUrl }) });
+                if (registration.exitCode !== 0) throw Error("Could not register the database connection in Drizzle Gateway. Check Logs and retry Start.");
+            }
             if (id === request.current && service && action !== "logs") reportReady(/(?:^|\n)Running\s*$/.test(log));
             if (primary && (action === "start" || resumeLogs) && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
                 followContainerLogs(vm, container, terminalOutput);
@@ -169,23 +217,31 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         }
     }
     useEffect(() => {
-        if (!visible || !dedicated || !vm || selected !== "Prisma Studio") return;
+        if (!visible || !dedicated || !vm || !studio) return;
         let active = true;
-        void tryGuestReady(vm).then(() => vm.exec("/bin/sh", ["-c",
-            'if [ -f "$HOME/.config/prisma-studio/url" ]; then cat "$HOME/.config/prisma-studio/url"; else echo file:///studio/sandbox.db; fi'],
-            { user: "user" })).then(result => {
-            if (active && result.exitCode === 0) {
-                const url = result.stdout.trimEnd();
-                setSavedConnection(url);
-                setConnection(current => current || url);
+        void (async () => {
+            await tryGuestReady(vm);
+            const automatic = database ? await databaseCommand("url") : "";
+            let saved = "";
+            if (selected === "Prisma Studio") {
+                const result = await vm.exec("/bin/sh", ["-c",
+                    'p="$HOME/.config/prisma-studio/url"; if [ -f "$p" ]; then cat "$p"; fi'], { user: "user" });
+                if (result.exitCode !== 0) throw Error("Could not read Prisma Studio’s saved connection.");
+                saved = result.stdout.trimEnd();
             }
-        }).catch(() => {});
+            if (active) {
+                setConnectionLoaded(true);
+                setSavedConnection(saved);
+                const fallback = automatic || (selected === "Prisma Studio" ? "file:///studio/sandbox.db" : "");
+                setConnection(current => current || (saved && !(database && saved === "file:///studio/sandbox.db") ? saved : fallback));
+            }
+        })().catch(error => { if (active) setOutput(String(error)); });
         return () => { active = false; };
-    }, [vm, dedicated, selected, visible]);
+    }, [vm, dedicated, database, dbSource, selected, visible, studio]);
     useEffect(() => {
         if (busy === "action" && logPane.current) logPane.current.scrollTop = logPane.current.scrollHeight;
     }, [output, busy, visible]);
-    useEffect(() => () => { stopFollowingLogs(); }, []);
+    useEffect(() => () => { if (primary) stopFollowingLogs(); }, [primary]);
     useEffect(() => {
         if (visible) dialog.current?.showModal();
         else if (dialog.current?.open) dialog.current.close();
@@ -193,16 +249,12 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     // A parent tab can request a start while this pane is booting, probing
     // status or displaying another service. Consume it once the owner is ready.
     function consumeServiceAction() {
-        if (!dedicated || !frame?.startPending || !vm) return;
+        if (!primary || !dedicated || !frame?.startPending || !vm) return;
         if (activeAction.current) {
             if (primary && frame.startPending === "1" && activeAction.current === "start") delete frame.startPending;
             return;
         }
         if (busy === "status" || probing.current) return;
-        if (!primary) {
-            choose(dedicated.name);
-            return;
-        }
         const action = frame.startPending === "restart" ? "restart" : "start";
         delete frame.startPending;
         void run(action);
@@ -213,7 +265,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
         return () => document.removeEventListener("try-service-action", consumeServiceAction);
     });
     useEffect(() => {
-        if (dedicated && vm && (frame?.startPending || activeAction.current)) {
+        if (primary && vm && (frame?.startPending || activeAction.current)) {
             consumeServiceAction();
         } else if (vm && provisionBundle.current) {
             provisionBundle.current = false;
@@ -258,7 +310,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                 pane.contentDocument?.dispatchEvent(new Event("try-check-service"));
             } else probe();
         };
-        if (dedicated) document.addEventListener("try-check-service", probe);
+        if (primary) document.addEventListener("try-check-service", probe);
         else owner.addEventListener("try-service-health", readChild);
         readChild();
         const timer = visible ? window.setInterval(refresh, 10000) : undefined;
@@ -272,12 +324,12 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
     return (
         <dialog
             className="branch-dialog forward-dialog services-dialog"
-            aria-labelledby="services-heading"
+            aria-labelledby={headingId}
             ref={dialog}
-            onClose={close}
+            onClose={() => { if (visible && !dialog.current?.open) close(); }}
         >
             <header>
-                <h2 id="services-heading">Services</h2>
+                <h2 id={headingId}>Services</h2>
                 <button type="button" aria-label="Close services" onClick={close}>
                     ×
                 </button>
@@ -290,8 +342,8 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                 ) : (
                     <FilterPicker label="Service" placeholder="Search services…" options={serviceNames} value={selected} disabled={busy === "action"} choose={choose} />
                 )}
-                {dedicated && ["PostgreSQL", "MySQL", "MariaDB"].includes(dedicated.name) && (
-                    <label>Manage in this sandbox <select value={selected} disabled={busy === "action"} onChange={e => choose(e.target.value)}>
+                {dedicated && databaseServices.includes(dedicated.name) && (
+                    <label>Manage in this sandbox <select value={selected} onChange={e => switchPanel(e.target.value)}>
                         {[dedicated.name, "Prisma Studio", "Drizzle Gateway"].map(name => <option key={name}>{name}</option>)}
                     </select></label>
                 )}
@@ -301,11 +353,11 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                             onFocus={event => event.currentTarget.select()} />
                     </label>
                 )}
-                {dedicated && selected === "Prisma Studio" && (
+                {dedicated && (selected === "Prisma Studio" || database && selected === "Drizzle Gateway") && (
                     <label className="grid gap-1">Database connection URL
-                        <input type="text" autoComplete="off" spellCheck={false} value={connection}
+                        <input type="text" autoComplete="off" spellCheck={false} readOnly={selected === "Drizzle Gateway"} value={connection}
                             placeholder="Keep saved connection" onChange={e => setConnection(e.target.value)} />
-                        <small>Restart to change an active connection. Use localhost for a database in this sandbox.</small>
+                        <small>{selected === "Drizzle Gateway" ? "Start registers this database in Gateway." : "Restart to apply a changed URL."}</small>
                     </label>
                 )}
                 {!dedicated && service && (
@@ -342,7 +394,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                         )}
                         <div className="flex flex-wrap gap-2">
                             <button
-                                disabled={service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || (!!connection && connection !== savedConnection && readyKey === key)}
+                                disabled={service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || (!!database && !connectionLoaded)}
                                 onClick={() => {
                                     if (service && !dedicated) {
                                         window.top!.document.dispatchEvent(
@@ -366,7 +418,7 @@ export function Services({ vm, visible, close }: { vm: KernelHandle | null; visi
                             )}
                             {service && (
                                 <button
-                                    disabled={!!busy || !vm || (!dedicated && readyKey !== key && childReady !== key)}
+                                    disabled={!!busy || !vm || (!!database && !connectionLoaded) || (!dedicated && readyKey !== key && childReady !== key)}
                                     onClick={() => {
                                         if (!dedicated && childReady === key) {
                                             window.top!.document.dispatchEvent(new CustomEvent("try-launch-service", {
