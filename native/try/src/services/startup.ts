@@ -32,14 +32,14 @@ export function stopFollowingLogs() {
     return Boolean(active);
 }
 
-export function followContainerLogs(vm: KernelHandle, container: string, write: (text: string) => void) {
+export function followServiceLogs(vm: KernelHandle, container: string, write: (text: string) => void, bundled = false) {
     if (follower && !follower.signal.aborted) return;
     const controller = new AbortController();
     follower = controller;
-    write("\r\nFollowing container logs. Press Ctrl+C to return to the shell.\r\n");
+    write("\r\nFollowing service logs. Press Ctrl+C to return to the shell.\r\n");
     void (async () => {
-        // Only this Docker CLI process is attached. Closing its pipe cannot signal the container.
-        const proc = await vm.spawn("/bin/sh", ["-c", 'exec /usr/bin/docker logs --follow --tail 20 "$1" 2>&1', "logs", container],
+        // Only the log reader is attached. Closing the reader leaves the service running.
+        const proc = await vm.spawn("/bin/sh", ["-c", bundled ? 'exec tail -n 20 -f "/run/unkernel-services/$1.log"' : 'exec /usr/bin/docker logs --follow --tail 20 "$1" 2>&1', "logs", container],
             { user: "root", pty: false });
         const detach = () => { void proc.close().catch(() => {}); };
         controller.signal.addEventListener("abort", detach, { once: true });
@@ -65,7 +65,7 @@ export function followContainerLogs(vm: KernelHandle, container: string, write: 
     }).finally(() => {
         if (follower !== controller) return;
         follower = undefined;
-        write("\r\nContainer log stream closed.\r\n");
+        write("\r\nService log stream closed.\r\n");
         finishServiceStart();
     });
 }

@@ -192,8 +192,8 @@ or volumes keep their current Docker store.
 Large images need sufficient guest disk and RAM. TigerBeetle requires a kernel
 with io_uring. The DuckDB service runs a Quack server on guest loopback port 9494 and
 keeps its database at `~/service.duckdb`. Click **+** and run
-`duckdb-2.0.1 -connect` in the same sandbox to query it. Service tabs boot the regular Debian disk and mount a shared read-only tools layer with pgcli, mycli, litecli, DuckDB and the Quack and HTTPFS extensions. Cached Debian parts work in both regular and service tabs. Rebuild it from the published Debian EROFS with
-`scripts/build-service-image.sh BASE.erofs debian-services.erofs`. Publish the hashed
+`duckdb-2.0.1 -connect` in the same sandbox to query it. Service tabs boot the regular Debian disk and mount a shared read-only tools layer with pgcli, mycli, litecli, DuckDB, its Quack and HTTPFS extensions, Prisma Studio and Drizzle Gateway. New service sandboxes run both studios as ordinary Debian processes with the bundled Node and Bun runtimes. Existing container-backed studios keep their saved connections and databases. Cached Debian parts work in both regular and service tabs. On the build host, assemble the ARM64 studio tools with `scripts/build-studios.sh studios.tar.gz`. Rebuild the service image from the published Debian EROFS with
+`scripts/build-service-image.sh BASE.erofs debian-services.erofs studios.tar.gz`. Publish the hashed
 image and segments, then update `src/services/debian-image.json` before deploying.
 Opening `/try/?distro=debian&services=clients` provisions the same tools
 together in a standalone Debian sandbox.

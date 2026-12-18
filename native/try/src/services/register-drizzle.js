@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
-// Executed with Bun inside the selected Gateway container. Credentials arrive
-// on stdin, never in Docker's argv, logs, or the page URL.
+// Executed with the selected Gateway's Bun runtime. Credentials arrive on stdin.
 const input = await Bun.stdin.text();
 const newline = input.indexOf("\n");
 const passcode = input.slice(0, newline);

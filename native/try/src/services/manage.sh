@@ -12,6 +12,7 @@ if [[ $action == apply-prisma-url ]]; then
 fi
 install -d -m 700 /run/unkernel-services
 lock=$name
+if [[ $kind == studio ]]; then lock=studio-port-$port; fi
 [ "$kind" != clients ] || lock=database-clients
 exec 9>"/run/unkernel-services/$lock.lock"
 if ! flock -n 9; then
@@ -31,6 +32,7 @@ install_pkg() {
     dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null | grep -qx installed && return 0
     apt_install "$1"
 }
+# STUDIO_MANAGER_SOURCE
 if [ "$kind" = clients ]; then
     for client in pgcli litecli mycli duckdb; do printf '%s: ' "$client"; "$client" --version; done
     exit

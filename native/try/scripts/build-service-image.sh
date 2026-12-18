@@ -6,11 +6,13 @@
 set -euo pipefail
 base=$(realpath "${1:?Debian Try EROFS image required}")
 out=$(realpath -m "${2:?output image path required}")
+studios=$(realpath "${3:?prebuilt studios archive from build-studios.sh required}")
 work=$(mktemp -d "$(dirname "$out")/.service-image.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 root=$work/root
 fsck.erofs --extract="$root" "$base"
 test "$(cat "$root/usr/lib/kw-distro")" = debian
+tar --no-same-owner -xzf "$studios" -C "$root"
 # Only bind devices and name resolution into the disposable image.
 guest=(proot -0 -r "$root" -b /dev -b /proc -b /etc/resolv.conf:/etc/resolv.conf! -w /)
 if [[ $(uname -m) != aarch64 ]]; then guest+=(-q "$(command -v qemu-aarch64-static)"); fi
