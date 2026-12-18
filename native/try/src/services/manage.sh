@@ -206,6 +206,24 @@ if [ -n "$current" ]; then
         current=
     fi
 fi
+if [[ $name == try-drizzle-gateway-* && ( $action == start || $action == restart ) ]]; then
+    dir=/var/lib/unkernel-services/drizzle
+    install -d -m 755 "$dir"
+    # Older containers bind-mount this file. Keep the inode when updating it.
+    (
+        flock 8
+        tmp=$(mktemp "$dir/preload.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT
+        cat >"$tmp" <<'JS'
+# DRIZZLE_PRELOAD_SOURCE
+JS
+        if ! cmp -s "$tmp" "$dir/ipv4.cjs"; then cat "$tmp" >"$dir/ipv4.cjs"; fi
+    ) 8>"$dir/preload.lock"
+    if [[ $current == running && $action == start ]] &&
+       [[ $(curl -sI --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:4983/unkernel-drizzle-bootstrap) != 204 ]]; then
+        action=restart
+    fi
+fi
 case "$action" in
     start)
         if [ -z "$current" ]; then
@@ -267,11 +285,6 @@ case "$action" in
                     # Bind only guest loopback and allow databases in this same
                     # sandbox to be reached by their usual localhost addresses.
                     dir=/var/lib/unkernel-services/drizzle
-                    install -d -m 755 "$dir"
-                    cat >"$dir/ipv4.cjs" <<'JS'
-const serve = Bun.serve.bind(Bun);
-Bun.serve = options => serve({ ...options, hostname: "127.0.0.1" });
-JS
                     network=(--network host)
                     options+=(--entrypoint bun --label dev.unkernel.try.drizzle-ipv4=1
                               --mount "type=bind,src=$dir/ipv4.cjs,dst=/entry/ipv4.cjs,readonly")
@@ -350,7 +363,14 @@ JS
             wait "$follower" 2>/dev/null || true
             trap - EXIT
         fi ;;
-    restart) "$cli" restart "$name" >/dev/null ;;
+    restart)
+        "$cli" restart "$name" >/dev/null
+        if [[ $name == try-drizzle-gateway-* ]]; then
+            for _ in {1..30}; do
+                container_ready && break
+                sleep 1
+            done
+        fi ;;
     stop) if [ "$current" = running ]; then "$cli" stop "$name" >/dev/null; fi ;;
     logs) if [ -n "$current" ]; then "$cli" logs --tail 30 "$name" 2>&1; else echo 'No container yet.'; fi; exit ;;
 esac
