@@ -25,12 +25,13 @@ async function register() {
     for (let i = 1; ; i++) {
         const existing = slots.find(slot => slot.name === label);
         if (!existing) {
-            await rpc("connections:add", { name: label, dialect, credentials: { url } });
-            return;
+            const created = await rpc("connections:add", { name: label, dialect, credentials: { url } });
+            return created.id;
         }
         const saved = await rpc("connections:get-by-id", existing.id);
-        if (saved.dialect === dialect && saved.credentials.url === url) return;
+        if (saved.dialect === dialect && saved.credentials.url === url) return existing.id;
         label = i === 1 ? name + " (sandbox)" : name + " (sandbox " + i + ")";
     }
 }
-await register();
+const id = await register();
+await rpc("connections:query", { connection: id, sql: "SELECT 1", options: { method: "all" } });
