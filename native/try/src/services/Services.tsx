@@ -3,11 +3,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { KernelHandle } from "../../../../js/core/index.ts";
 import { try$, tryGuestReady } from "../gateway/session.ts";
-import { finishServiceStart, followContainerLogs, stopFollowingLogs, tabService } from "./startup.ts";
+import { finishServiceStart, followServiceLogs, stopFollowingLogs, tabService } from "./startup.ts";
 import { FilterPicker } from "../app/FilterPicker.tsx";
 import { services, unavailableServices } from "./catalog.ts";
 import drizzlePreload from "./drizzle-preload.cjs?raw";
 import managerScript from "./manage.sh?raw";
+import studioManager from "./studio.sh?raw";
 import garage from "./garage.sh?raw";
 import seedSQLite from "./seed-sqlite.js?raw";
 import demoSql from "./demo.sql?raw";
@@ -16,7 +17,7 @@ import registerDrizzle from "./register-drizzle.js?raw";
 import imageTags from "./image-tags.json";
 
 const serviceNames = [...services.map(service => service.name), ...Object.keys(unavailableServices)].sort();
-const manager = garage + "\n" + managerScript.replace("# DRIZZLE_PRELOAD_SOURCE", () => drizzlePreload);
+const manager = garage + "\n" + managerScript.replace("# STUDIO_MANAGER_SOURCE", () => studioManager).replace("# DRIZZLE_PRELOAD_SOURCE", () => drizzlePreload);
 
 function terminalOutput(text: string) {
     document.dispatchEvent(new CustomEvent("try-terminal-notice", { detail: text }));
@@ -99,7 +100,7 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
     const postgresPackage = packageVersions.includes(version);
     const dockerTag = version.replace(/^docker:/, "");
     const presetTags = service?.versions.filter(tag => !packageVersions.includes(tag)) ?? [];
-    const registryTags = service ? (imageTags as Record<string, string[]>)[service.image] ?? [] : [];
+    const registryTags = service && !studio ? (imageTags as Record<string, string[]>)[service.image] ?? [] : [];
     const dockerTags = [...new Set([...presetTags, ...registryTags])];
     const native = service?.native && version === "Debian package" ? service.native : undefined;
     const container =
@@ -152,6 +153,7 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
             }
             else setOutput("Checking…");
         }
+        let bundled = false;
         const resumeLogs = primary && kind === "container" && action === "restart" && stopFollowingLogs();
         let following = false;
         try {
@@ -163,6 +165,16 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
                     terminalOutput("\r\nStarting " + selected + " · " + version + "\r\n");
                     if (studioUrl) terminalOutput("Connection URL after port forwarding: " + studioUrl + "\r\n");
                 }
+            }
+            if (studio && action !== "install") {
+                // Keep saved container databases on their original backend.
+                const check = await vm.exec("/bin/sh", ["-c", `test -x /opt/unkernel-studios/bin/node || exit 1
+case "$1" in
+    try-prisma-*) test ! -d /home/user/.config/prisma-studio/tools ;;
+    *) test ! -f /var/lib/unkernel-services/drizzle/ipv4.cjs ;;
+esac`, "studio", container], { user: "root" });
+                bundled = check.exitCode === 0;
+                if (bundled) args[1] = "studio";
             }
             let targetUrl = connection;
             if (studio && (action === "start" || action === "restart")) {
@@ -187,7 +199,7 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
                 }
             }
             const startLocalPostgres = standaloneGateway && (action === "start" || action === "restart");
-            // Run both setup steps through the same streamed shell as Docker.
+            // Stream database setup and launch output through the same shell.
             // Only the seeder consumes stdin. The Gateway retains its own argv.
             const script = startLocalPostgres ? `set -e -o pipefail
 echo "Starting PostgreSQL for Drizzle Gateway…"
@@ -233,12 +245,16 @@ ${manager}` : manager;
             if (studio && (action === "start" || action === "restart")) {
                 if (!database && primary) {
                     const runtime = selected === "Drizzle Gateway" ? "bun" : "node";
-                    const seed = await vm.exec("/usr/bin/docker", ["exec", "-i", container, runtime, "-e", seedSQLite],
-                        { user: "root", input: demoSql });
+                    const program = bundled ? "/opt/unkernel-studios/bin/" + runtime : "/usr/bin/docker";
+                    const seedArgs = bundled ? ["-e", seedSQLite, "/home/user/.config/prisma-studio"]
+                        : ["exec", "-i", container, runtime, "-e", seedSQLite];
+                    const seed = await vm.exec(program, seedArgs,
+                        { user: bundled ? "user" : "root", input: demoSql });
                     if (seed.exitCode !== 0) throw Error("Could not create the SQLite demo tables: " + seed.stderr.trim());
                 }
                 if (selected === "Drizzle Gateway" && database) {
                     const registration = await vm.exec("/bin/bash", ["-ec",
+                        bundled ? 'set -o pipefail; { cat /etc/drizzle-gateway.pass; cat; } | /opt/unkernel-studios/bin/bun -e "$2"' :
                         'set -o pipefail; { cat /etc/drizzle-gateway.pass; cat; } | /usr/bin/docker exec -i "$1" bun -e "$2"',
                         "register", container, registerDrizzle], { user: "root", input: JSON.stringify({
                             name: database.name, url: targetUrl,
@@ -251,7 +267,7 @@ ${manager}` : manager;
             }
             if (id === request.current && service && action !== "logs") reportState(stateFromOutput(log));
             if (primary && (action === "start" || resumeLogs) && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
-                followContainerLogs(vm, container, terminalOutput);
+                followServiceLogs(vm, container, terminalOutput, bundled);
                 following = true;
             }
         } catch (err) {
@@ -435,7 +451,7 @@ ${manager}` : manager;
                                 there.
                             </p>
                         )}
-                        {service && !native && !postgresPackage && !quack && (
+                        {service && !studio && !native && !postgresPackage && !quack && (
                             <p>
                                 Downloads an ARM64 container image on first start. Large databases can exceed this
                                 sandbox’s memory or disk.
