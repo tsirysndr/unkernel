@@ -8,6 +8,8 @@ import { FilterPicker } from "../app/FilterPicker.tsx";
 import { services, unavailableServices } from "./catalog.ts";
 import managerScript from "./manage.sh?raw";
 import garage from "./garage.sh?raw";
+import seedSQLite from "./seed-sqlite.js?raw";
+import demoSql from "./demo.sql?raw";
 import databaseScript from "./studio-database.sh?raw";
 import registerDrizzle from "./register-drizzle.js?raw";
 import imageTags from "./image-tags.json";
@@ -94,7 +96,7 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
     const dbSource = database?.native && (dbVersion === "Debian package" || database.image === "postgres" && ["17", "18", "19"].includes(dbVersion))
         ? "package" : `try-${database?.containerId ?? database?.name.toLowerCase()}-${dbVersion.replace(/^docker:/, "")}`;
     async function databaseCommand(action: "url" | "prepare") {
-        const result = await vm!.exec("/bin/bash", ["-c", databaseScript, "database", database!.name, dbSource, action], { user: "root" });
+        const result = await vm!.exec("/bin/bash", ["-c", databaseScript, "database", database!.name, dbSource, action], { user: "root", input: action === "prepare" ? demoSql : undefined });
         if (result.exitCode !== 0) throw Error(`Could not prepare ${database!.name}. Check that the database service is running.`);
         return result.stdout.trim();
     }
@@ -191,11 +193,21 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
             await Promise.all([drain(process.stdout), drain(process.stderr)]);
             const end = await process.ended;
             if (end.type !== "exit" || end.code !== 0) throw new Error(log.trim() || "Guest command failed.");
-            if (database && selected === "Drizzle Gateway" && (action === "start" || action === "restart")) {
-                const registration = await vm.exec("/bin/bash", ["-ec",
-                    'set -o pipefail; { cat /etc/drizzle-gateway.pass; cat; } | /usr/bin/docker exec -i "$1" bun -e "$2"',
-                    "register", container, registerDrizzle], { user: "root", input: JSON.stringify({ name: database.name, url: targetUrl }) });
-                if (registration.exitCode !== 0) throw Error("Could not register the database connection in Drizzle Gateway. Check Logs and retry Start.");
+            if (studio && (action === "start" || action === "restart")) {
+                if (!database && primary) {
+                    const runtime = selected === "Drizzle Gateway" ? "bun" : "node";
+                    const seed = await vm.exec("/usr/bin/docker", ["exec", "-i", container, runtime, "-e", seedSQLite],
+                        { user: "root", input: demoSql });
+                    if (seed.exitCode !== 0) throw Error("Could not create the SQLite demo tables: " + seed.stderr.trim());
+                }
+                if (selected === "Drizzle Gateway" && (database || primary)) {
+                    const registration = await vm.exec("/bin/bash", ["-ec",
+                        'set -o pipefail; { cat /etc/drizzle-gateway.pass; cat; } | /usr/bin/docker exec -i "$1" bun -e "$2"',
+                        "register", container, registerDrizzle], { user: "root", input: JSON.stringify({
+                            name: database?.name ?? "Sandbox demo", url: database ? targetUrl : "/app/sandbox.db",
+                        }) });
+                    if (registration.exitCode !== 0) throw Error("Could not register the database connection in Drizzle Gateway. Check Logs and retry Start.");
+                }
             }
             if (id === request.current && service && action !== "logs") reportReady(/(?:^|\n)Running\s*$/.test(log));
             if (primary && (action === "start" || resumeLogs) && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
