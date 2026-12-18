@@ -6,6 +6,7 @@ import { try$, tryGuestReady } from "../gateway/session.ts";
 import { finishServiceStart, followContainerLogs, stopFollowingLogs, tabService } from "./startup.ts";
 import { FilterPicker } from "../app/FilterPicker.tsx";
 import { services, unavailableServices } from "./catalog.ts";
+import drizzlePreload from "./drizzle-preload.cjs?raw";
 import managerScript from "./manage.sh?raw";
 import garage from "./garage.sh?raw";
 import seedSQLite from "./seed-sqlite.js?raw";
@@ -15,7 +16,7 @@ import registerDrizzle from "./register-drizzle.js?raw";
 import imageTags from "./image-tags.json";
 
 const serviceNames = [...services.map(service => service.name), ...Object.keys(unavailableServices)].sort();
-const manager = garage + "\n" + managerScript;
+const manager = garage + "\n" + managerScript.replace("# DRIZZLE_PRELOAD_SOURCE", () => drizzlePreload);
 
 function terminalOutput(text: string) {
     document.dispatchEvent(new CustomEvent("try-terminal-notice", { detail: text }));
