@@ -113,10 +113,8 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
     const dbVersion = standaloneGateway ? "Debian package" : frame?.serviceVersion ?? "";
     const dbSource = database?.native && (dbVersion === "Debian package" || database.image === "postgres" && ["17", "18", "19"].includes(dbVersion))
         ? "package" : `try-${database?.containerId ?? database?.name.toLowerCase()}-${dbVersion.replace(/^docker:/, "")}`;
-    const prismaSidecar = selected === "Prisma Studio" && !!database;
-    const connectionPending = !!database && (!connectionLoaded || (prismaSidecar && !connection.trim()));
-    async function drizzleDatabaseUrl() {
-        const result = await vm!.exec("/bin/bash", ["-c", databaseScript, "database", database!.name, dbSource, "url"], { user: "root" });
+    async function databaseCommand(action: "url" | "prepare") {
+        const result = await vm!.exec("/bin/bash", ["-c", databaseScript, "database", database!.name, dbSource, action], { user: "root", input: action === "prepare" ? demoSql : undefined });
         if (result.exitCode !== 0) throw Error(`Could not prepare ${database!.name}. Check that the database service is running.`);
         return result.stdout.trim();
     }
@@ -177,10 +175,17 @@ esac`, "studio", container], { user: "root" });
                 bundled = check.exitCode === 0;
                 if (bundled) args[1] = "studio";
             }
-            if (selected === "Prisma Studio" && (action === "start" || action === "restart")) {
-                const targetUrl = connection.trim();
-                if (prismaSidecar && !targetUrl) throw Error("Enter a database connection URL to start Prisma Studio.");
-                if (targetUrl && targetUrl !== savedConnection) {
+            let targetUrl = connection;
+            if (studio && (action === "start" || action === "restart")) {
+                if (database && !standaloneGateway) {
+                    const automatic = await databaseCommand("url");
+                    if (!targetUrl) targetUrl = automatic;
+                    if (targetUrl === automatic) {
+                        setOutput("Preparing the " + database.name + " connection…");
+                        await databaseCommand("prepare");
+                    }
+                }
+                if (selected === "Prisma Studio" && targetUrl && targetUrl !== savedConnection) {
                     const url = new URL(targetUrl);
                     if (!["postgres:", "postgresql:", "mysql:", "file:"].includes(url.protocol) || /[\r\n]/.test(targetUrl))
                         throw Error("Enter a PostgreSQL, MySQL or SQLite URL.");
@@ -266,7 +271,7 @@ ${manager}` : manager;
         let active = true;
         void (async () => {
             await tryGuestReady(vm);
-            const gatewayUrl = selected === "Drizzle Gateway" && database ? await drizzleDatabaseUrl() : "";
+            const automatic = database ? await databaseCommand("url") : "";
             let saved = "";
             if (selected === "Prisma Studio") {
                 const result = await vm.exec("/bin/sh", ["-c",
@@ -277,7 +282,8 @@ ${manager}` : manager;
             if (active) {
                 setConnectionLoaded(true);
                 setSavedConnection(saved);
-                setConnection(current => current || saved || gatewayUrl);
+                const fallback = automatic || (selected === "Prisma Studio" ? "file:///studio/sandbox.db" : "");
+                setConnection(current => current || (saved && !(database && saved === "file:///studio/sandbox.db") ? saved : fallback));
             }
         })().catch(error => { if (active) setOutput(String(error)); });
         return () => { active = false; };
@@ -406,7 +412,7 @@ ${manager}` : manager;
                 {dedicated && (selected === "Prisma Studio" || database && selected === "Drizzle Gateway") && (
                     <label className="grid gap-1">Database connection URL
                         <input type="text" autoComplete="off" spellCheck={false} readOnly={selected === "Drizzle Gateway"} value={connection}
-                            placeholder={selected === "Prisma Studio" ? "Enter a database connection URL" : ""} onChange={e => setConnection(e.target.value)} />
+                            placeholder="Keep saved connection" onChange={e => setConnection(e.target.value)} />
                         {selected === "Prisma Studio" && <small>Restart to apply a changed URL.</small>}
                     </label>
                 )}
@@ -444,7 +450,7 @@ ${manager}` : manager;
                         )}
                         <div className="flex flex-wrap gap-2">
                             <button
-                                disabled={started || (service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || connectionPending)}
+                                disabled={started || (service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || (!!database && !connectionLoaded))}
                                 onClick={() => {
                                     if (service && !dedicated) {
                                         window.top!.document.dispatchEvent(
@@ -475,7 +481,7 @@ ${manager}` : manager;
                             )}
                             {service && (
                                 <button
-                                    disabled={!!busy || !vm || connectionPending || (!dedicated && state !== "running")}
+                                    disabled={!!busy || !vm || (!!database && !connectionLoaded) || (!dedicated && state !== "running")}
                                     onClick={() => {
                                         if (inChild) {
                                             window.top!.document.dispatchEvent(new CustomEvent("try-launch-service", {
