@@ -13,7 +13,6 @@ import garage from "./garage.sh?raw";
 import seedSQLite from "./seed-sqlite.js?raw";
 import demoSql from "./demo.sql?raw";
 import databaseScript from "./studio-database.sh?raw";
-import registerDrizzle from "./register-drizzle.js?raw";
 import imageTags from "./image-tags.json";
 
 const serviceNames = [...services.map(service => service.name), ...Object.keys(unavailableServices)].sort();
@@ -178,10 +177,10 @@ esac`, "studio", container], { user: "root" });
             }
             let targetUrl = connection;
             if (studio && (action === "start" || action === "restart")) {
-                if (database) {
+                if (database && !standaloneGateway) {
                     const automatic = await databaseCommand("url");
                     if (!targetUrl) targetUrl = automatic;
-                    if (!standaloneGateway && targetUrl === automatic) {
+                    if (targetUrl === automatic) {
                         setOutput("Preparing the " + database.name + " connection…");
                         await databaseCommand("prepare");
                     }
@@ -225,9 +224,7 @@ ${manager}` : manager;
                     for (;;) {
                         const { value, done } = await reader.read();
                         if (done) break;
-                        let text = decoder.decode(value, { stream: true });
-                        if (selected === "Drizzle Gateway" && (action === "start" || action === "restart"))
-                            text = text.replace(/^Running$/gm, "Registering the database connection…");
+                        const text = decoder.decode(value, { stream: true });
                         if (primary && action === "start") {
                             const printable = text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
                             terminalOutput(printable.replaceAll("\n", "\r\n"));
@@ -242,28 +239,13 @@ ${manager}` : manager;
             await Promise.all([sendInput(), drain(process.stdout), drain(process.stderr)]);
             const end = await process.ended;
             if (end.type !== "exit" || end.code !== 0) throw new Error(log.trim() || "Guest command failed.");
-            if (studio && (action === "start" || action === "restart")) {
-                if (!database && primary) {
-                    const runtime = selected === "Drizzle Gateway" ? "bun" : "node";
-                    const program = bundled ? "/opt/unkernel-studios/bin/" + runtime : "/usr/bin/docker";
-                    const seedArgs = bundled ? ["-e", seedSQLite, "/home/user/.config/prisma-studio"]
-                        : ["exec", "-i", container, runtime, "-e", seedSQLite];
-                    const seed = await vm.exec(program, seedArgs,
-                        { user: bundled ? "user" : "root", input: demoSql });
-                    if (seed.exitCode !== 0) throw Error("Could not create the SQLite demo tables: " + seed.stderr.trim());
-                }
-                if (selected === "Drizzle Gateway" && database) {
-                    const registration = await vm.exec("/bin/bash", ["-ec",
-                        bundled ? 'set -o pipefail; { cat /etc/drizzle-gateway.pass; cat; } | /opt/unkernel-studios/bin/bun -e "$2"' :
-                        'set -o pipefail; { cat /etc/drizzle-gateway.pass; cat; } | /usr/bin/docker exec -i "$1" bun -e "$2"',
-                        "register", container, registerDrizzle], { user: "root", input: JSON.stringify({
-                            name: database.name, url: targetUrl,
-                        }) });
-                    if (registration.exitCode !== 0) throw Error("Could not connect through Drizzle Gateway. Check that the database is running and retry Start.");
-                    log += "\nRunning";
-                    if (id === request.current) setOutput(log);
-                    if (primary) terminalOutput("PostgreSQL connection ready.\r\n");
-                }
+            if (selected === "Prisma Studio" && primary && (action === "start" || action === "restart")) {
+                const program = bundled ? "/opt/unkernel-studios/bin/node" : "/usr/bin/docker";
+                const seedArgs = bundled ? ["-e", seedSQLite, "/home/user/.config/prisma-studio"]
+                    : ["exec", "-i", container, "node", "-e", seedSQLite];
+                const seed = await vm.exec(program, seedArgs,
+                    { user: bundled ? "user" : "root", input: demoSql });
+                if (seed.exitCode !== 0) throw Error("Could not create the SQLite demo tables: " + seed.stderr.trim());
             }
             if (id === request.current && service && action !== "logs") reportState(stateFromOutput(log));
             if (primary && (action === "start" || resumeLogs) && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
@@ -431,7 +413,7 @@ ${manager}` : manager;
                     <label className="grid gap-1">Database connection URL
                         <input type="text" autoComplete="off" spellCheck={false} readOnly={selected === "Drizzle Gateway"} value={connection}
                             placeholder="Keep saved connection" onChange={e => setConnection(e.target.value)} />
-                        <small>{selected === "Drizzle Gateway" ? "Start registers this database in Gateway." : "Restart to apply a changed URL."}</small>
+                        {selected === "Prisma Studio" && <small>Restart to apply a changed URL.</small>}
                     </label>
                 )}
                 {!dedicated && service && (
