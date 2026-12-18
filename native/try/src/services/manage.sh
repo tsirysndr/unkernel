@@ -5,6 +5,11 @@ set -eu
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
 action=$1 kind=$2 name=$3 port=$4
 shift 4
+apply_url=false
+if [[ $action == apply-prisma-url ]]; then
+    apply_url=true
+    action=start
+fi
 install -d -m 700 /run/unkernel-services
 lock=$name
 [ "$kind" != clients ] || lock=database-clients
@@ -322,7 +327,9 @@ JS
             "$cli" create --name "$name" --label "dev.unkernel.try.service=$name" \
                 "${network[@]}" "${options[@]}" "$image" "$@" >/dev/null
         fi
-        if [ "$current" != running ]; then
+        if [[ $apply_url == true && $current == running ]]; then
+            "$cli" restart "$name" >/dev/null
+        elif [ "$current" != running ]; then
             echo "Starting $name"
             "$cli" start "$name" >/dev/null
             "$cli" logs --follow --tail 20 "$name" 2>&1 &

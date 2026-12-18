@@ -47,11 +47,11 @@ export const services: Service[] = [
     },
     {
         name: "Prisma Studio", image: "prisma", versions: ["7.10.1"], port: 5555,
-        note: "Forward port 5555 to localhost:5555. Starts with SQLite. To use PostgreSQL or MySQL, enter the database URL in the service tab and restart.",
+        note: "Forward port 5555 to localhost:5555. Uses the local database when opened from its service tab, or SQLite in a standalone tab.",
     },
     {
         name: "Drizzle Gateway", image: "ghcr.io/drizzle-team/gateway", versions: ["1.8.0", "1.7.0"], port: 4983,
-        note: "Forward port 4983, then add a database in the web UI. Read the login password with cat /etc/drizzle-gateway.pass in the service terminal.",
+        note: "Forward port 4983. A database service tab registers its connection on Start. Read the login password with cat /etc/drizzle-gateway.pass in the service terminal.",
     },
     { name: "MongoDB", image: "mongo", versions: ["8", "7"], port: 27017 },
     {
