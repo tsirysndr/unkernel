@@ -75,7 +75,9 @@ if [ "$kind" = duckdb-server ]; then
             fi ;;
         logs) if [ -f "$logfile" ]; then tail -30 "$logfile"; fi; exit ;;
     esac
-    if running && ready; then echo Running; else echo Stopped; fi
+    if running; then
+        if ready; then echo Running; else echo 'Started; waiting for listener'; fi
+    else echo Stopped; fi
     exit
 fi
 if [ "$kind" = postgres-package ]; then
@@ -105,7 +107,9 @@ if [ "$kind" = postgres-package ]; then
     elif [ "$action" = stop ] && pg_ctlcluster "$major" main status >/dev/null 2>&1; then
         pg_ctlcluster "$major" main stop
     fi
-    if pg_ctlcluster "$major" main status >/dev/null 2>&1 && pg_isready -qh 127.0.0.1 -p "$port"; then echo Running; else echo Stopped; fi
+    if pg_ctlcluster "$major" main status >/dev/null 2>&1; then
+        if pg_isready -qh 127.0.0.1 -p "$port"; then echo Running; else echo 'Started; waiting for listener'; fi
+    else echo Stopped; fi
     exit
 fi
 if [ "$kind" = native ]; then

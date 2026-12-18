@@ -21,6 +21,17 @@ function terminalOutput(text: string) {
     document.dispatchEvent(new CustomEvent("try-terminal-notice", { detail: text }));
 }
 
+type ServiceState = "unknown" | "stopped" | "starting" | "running";
+type ServiceReport = { key: string; state: ServiceState };
+
+function stateFromOutput(output: string): ServiceState {
+    const line = output.trimEnd().split("\n").pop()?.trim();
+    if (line === "Running") return "running";
+    if (line === "Started; waiting for listener" || line === "restarting") return "starting";
+    if (line && /^(Stopped(?: \(exit \d+\))?|Docker offline|Not created|created|dead|exited)$/.test(line)) return "stopped";
+    return "unknown";
+}
+
 type ServicesProps = { vm: KernelHandle | null; visible: boolean; close: () => void };
 const databaseServices = ["PostgreSQL", "MySQL", "MariaDB"];
 
@@ -63,14 +74,18 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
     const request = useRef(0);
     const probing = useRef(false);
     const activeAction = useRef<string | null>(null);
-    const [readyKey, setReadyKey] = useState("");
     const key = JSON.stringify([selected, version]);
-    const [childReady, setChildReady] = useState("");
+    const [localReport, setLocalReport] = useState<ServiceReport>();
+    const [childReport, setChildReport] = useState<ServiceReport>();
     const primary = dedicated?.name === selected;
-    function reportReady(ready: boolean) {
-        setReadyKey(ready ? key : "");
+    const inChild = !dedicated && childReport?.key === key;
+    const state = inChild ? childReport.state : localReport?.key === key ? localReport.state : "unknown";
+    const started = state === "running" || state === "starting";
+    function reportState(state: ServiceState) {
+        setLocalReport({ key, state });
         if (primary && frame) {
-            frame.serviceReady = String(ready);
+            frame.serviceReady = String(state === "running");
+            frame.serviceState = state;
             window.top!.document.dispatchEvent(new Event("try-service-health"));
         }
     }
@@ -127,10 +142,13 @@ function ServicePanel({ vm, visible, close, panel, switchPanel }: ServicesProps 
         if (!quiet) {
             setBusy(action === "status" ? "status" : "action");
             if (action === "restart") {
-                reportReady(false);
+                reportState("starting");
                 setOutput("Restarting " + selected + "…");
             } else if (action === "install") setOutput("Checking preinstalled database clients…");
-            else if (action === "start") setOutput("Waiting for the guest command channel…");
+            else if (action === "start") {
+                reportState("starting");
+                setOutput("Waiting for the guest command channel…");
+            }
             else setOutput("Checking…");
         }
         const resumeLogs = primary && kind === "container" && action === "restart" && stopFollowingLogs();
@@ -230,7 +248,7 @@ ${manager}` : manager;
                     if (primary) terminalOutput("PostgreSQL connection ready.\r\n");
                 }
             }
-            if (id === request.current && service && action !== "logs") reportReady(/(?:^|\n)Running\s*$/.test(log));
+            if (id === request.current && service && action !== "logs") reportState(stateFromOutput(log));
             if (primary && (action === "start" || resumeLogs) && kind === "container" && /(?:Running|Started; waiting for listener)\s*$/.test(log)) {
                 followContainerLogs(vm, container, terminalOutput);
                 following = true;
@@ -238,7 +256,7 @@ ${manager}` : manager;
         } catch (err) {
             if (id === request.current) {
                 if (!quiet) setOutput(String(err));
-                if (action !== "logs") reportReady(false);
+                if (action !== "logs") reportState("unknown");
             }
             if (primary && action === "start") {
                 terminalOutput("\r\nService startup failed. Open Services for details or to retry.\r\n");
@@ -288,7 +306,7 @@ ${manager}` : manager;
             return;
         }
         if (busy === "status" || probing.current) return;
-        const action = frame.startPending === "restart" ? "restart" : "start";
+        const action = frame.startPending === "stop" || frame.startPending === "restart" ? frame.startPending : "start";
         delete frame.startPending;
         void run(action);
     }
@@ -327,7 +345,13 @@ ${manager}` : manager;
         const childKey = ["kw.try.service", try$.get().link, selected, version].join(":");
         const child = () => Array.from(owner.querySelectorAll<HTMLIFrameElement>("iframe[data-service-key]"))
             .find(pane => pane.dataset.serviceKey === childKey);
-        const readChild = () => setChildReady(child()?.dataset.serviceReady === "true" ? key : "");
+        const readChild = () => {
+            const data = child()?.dataset;
+            const state = data?.serviceState;
+            const reported = state === "running" || state === "starting" || state === "stopped" ? state
+                : data?.serviceReady === "true" ? "running" : "unknown";
+            setChildReport(data ? { key, state: reported } : undefined);
+        };
         const probe = () => {
             if (busy || probing.current) return;
             probing.current = true;
@@ -338,8 +362,8 @@ ${manager}` : manager;
         };
         const refresh = () => {
             const pane = dedicated ? undefined : child();
+            if (!dedicated) readChild();
             if (pane) {
-                readChild();
                 pane.contentDocument?.dispatchEvent(new Event("try-check-service"));
             } else probe();
         };
@@ -418,7 +442,7 @@ ${manager}` : manager;
                         )}
                         {service && (
                             <p>
-                                {(readyKey === key || childReady === key) && (
+                                {(state === "running") && (
                                     <span role="img" aria-label="Service is running" title="Service is running"
                                         className="mr-2 inline-block h-2 w-2 rounded-full bg-green-400 align-middle" />
                                 )}
@@ -427,7 +451,7 @@ ${manager}` : manager;
                         )}
                         <div className="flex flex-wrap gap-2">
                             <button
-                                disabled={service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || (!!database && !connectionLoaded)}
+                                disabled={started || (service && !dedicated ? busy === "action" || !try$.get().link : !!busy || !vm || (!!database && !connectionLoaded))}
                                 onClick={() => {
                                     if (service && !dedicated) {
                                         window.top!.document.dispatchEvent(
@@ -445,15 +469,22 @@ ${manager}` : manager;
                                 {activeAction.current === "start" ? "Starting…" : "Start"}
                             </button>
                             {service && (
-                                <button disabled={!!busy || !vm} onClick={() => void run("stop")}>
-                                    {dedicated ? "Stop" : "Stop here"}
+                                <button disabled={!!busy || !vm || !started} onClick={() => {
+                                    if (inChild) {
+                                        window.top!.document.dispatchEvent(new CustomEvent("try-launch-service", {
+                                            detail: { parent: try$.get().link, name: selected, version, action: "stop" },
+                                        }));
+                                        close();
+                                    } else void run("stop");
+                                }}>
+                                    {dedicated || inChild ? "Stop" : "Stop here"}
                                 </button>
                             )}
                             {service && (
                                 <button
-                                    disabled={!!busy || !vm || (!!database && !connectionLoaded) || (!dedicated && readyKey !== key && childReady !== key)}
+                                    disabled={!!busy || !vm || (!!database && !connectionLoaded) || (!dedicated && state !== "running")}
                                     onClick={() => {
-                                        if (!dedicated && childReady === key) {
+                                        if (inChild) {
                                             window.top!.document.dispatchEvent(new CustomEvent("try-launch-service", {
                                                 detail: { parent: try$.get().link, name: selected, version, action: "restart" },
                                             }));

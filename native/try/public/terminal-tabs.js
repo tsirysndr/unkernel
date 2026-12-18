@@ -210,7 +210,7 @@ function mountTabs() {
         if (existing) {
             select(existing, false);
             const doc = guestDocument(existing.pane);
-            existing.pane.dataset.startPending = detail.action === "restart" ? "restart" : "1";
+            existing.pane.dataset.startPending = detail.action === "stop" || detail.action === "restart" ? detail.action : "1";
             if (doc?.documentElement) {
                 doc.documentElement.dataset.openServices = "1";
                 doc.dispatchEvent(new Event("try-services"));
@@ -218,7 +218,7 @@ function mountTabs() {
             }
             return;
         }
-        if (detail.action !== "restart") create("debian", false, null, null, null, {...detail, key});
+        if (!detail.action || detail.action === "start") create("debian", false, null, null, null, {...detail, key});
     });
     addThemePicker(strip);
 
