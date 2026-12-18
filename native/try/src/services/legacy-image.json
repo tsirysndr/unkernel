@@ -1,0 +1,12 @@
+{
+  "image": {
+    "sha256": "9d184d1aba4fdf54118e7e71df4c07783623c9847c202e9a5ff3d08033652c3a",
+    "size": 1673216000,
+    "imageId": "services-debian-brew-7.0.20-6b66dc757165"
+  },
+  "layer": {
+    "base": "ceebda8ca076508d086c009b5ec07ef8aa59b0666e553d2515b79e39dcfeb400",
+    "file": "debian-services-tools-0ac8050fb797b151.erofs",
+    "size": 100401152
+  }
+}

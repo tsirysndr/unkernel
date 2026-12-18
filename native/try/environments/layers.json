@@ -1,8 +1,8 @@
 {
   "services": {
     "base": "ceebda8ca076508d086c009b5ec07ef8aa59b0666e553d2515b79e39dcfeb400",
-    "file": "debian-services-tools-0ac8050fb797b151.erofs",
-    "size": 100401152
+    "file": "debian-services-tools-1c5fd659018413d1.erofs",
+    "size": 274538496
   },
   "workerd": {
     "base": "07efe86bb178261a3d84815261484072302a6053b2f8b7b88c37c669fa4e70f9",
