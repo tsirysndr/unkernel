@@ -8,9 +8,13 @@ license = "GPL-2.0-or-later"
 publish = false
 
 [dependencies]
+clap.workspace = true
+getrandom = { workspace = true, optional = true }
+object_store = { version = "0.12", default-features = false, features = ["aws", "tls-webpki-roots"], optional = true }
 tokio = { workspace = true, features = ["net", "io-util", "rt-multi-thread"] }
 
 [features]
+s3 = ["dep:object_store", "dep:getrandom"]
 webtransport = ["dep:wtransport"]
 
 [dependencies.wtransport]

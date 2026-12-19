@@ -3,9 +3,13 @@
 
 mod backend;
 mod client;
+#[cfg(feature = "s3")]
+mod s3;
 mod server;
 pub use backend::{Backend, FileBackend};
 pub use client::Client;
+#[cfg(feature = "s3")]
+pub use s3::S3Backend;
 pub use server::serve;
 
 use std::io;

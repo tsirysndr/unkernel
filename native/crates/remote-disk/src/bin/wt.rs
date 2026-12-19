@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
-use std::{env, error::Error, time::Duration};
+mod common;
+use clap::{Parser, Subcommand};
+use std::{env, error::Error, net::SocketAddr, path::PathBuf, time::Duration};
 use tokio::net::TcpListener;
-use unkernel_remote_disk::{FileBackend, webtransport};
+use unkernel_remote_disk::webtransport;
 use wtransport::{ClientConfig, Endpoint, Identity, ServerConfig, tls};
 
 async fn client_config() -> Result<ClientConfig, Box<dyn Error>> {
@@ -21,28 +23,55 @@ async fn client_config() -> Result<ClientConfig, Box<dyn Error>> {
         .build())
 }
 
+#[derive(Parser)]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    Serve {
+        addr: SocketAddr,
+        #[command(flatten)]
+        export: common::Export,
+        cert: PathBuf,
+        key: PathBuf,
+    },
+    Bridge {
+        addr: SocketAddr,
+        url: String,
+    },
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    const USAGE: &str = "usage: unkernel-disk-wt serve IP:PORT IMAGE CERT.pem KEY.pem [--write] | bridge LOOPBACK:PORT https://HOST:PORT/disk";
-    let args: Vec<_> = env::args().skip(1).collect();
+    let args = Args::parse();
     let token = env::var("UKDISK_TOKEN")?;
-    match args.as_slice() {
-        [cmd, addr, url] if cmd == "bridge" => {
+    match args.command {
+        Command::Bridge { addr, url } => {
             let listener = TcpListener::bind(addr).await?;
-            webtransport::bridge(listener, client_config().await?, url.clone(), &token).await?;
+            webtransport::bridge(listener, client_config().await?, url, &token).await?;
         }
-        [cmd, addr, image, cert, key, flags @ ..]
-            if cmd == "serve" && (flags.is_empty() || flags == ["--write"]) =>
-        {
+        Command::Serve {
+            addr,
+            export,
+            cert,
+            key,
+        } => {
             let identity = Identity::load_pemfiles(cert, key).await?;
             let config = ServerConfig::builder()
-                .with_bind_address(addr.parse()?)
+                .with_bind_address(addr)
                 .with_identity(identity)
                 .build();
-            let disk = FileBackend::open(image, !flags.is_empty())?;
-            webtransport::serve(Endpoint::server(config)?, disk, &token).await?;
+            let endpoint = Endpoint::server(config)?;
+            #[cfg(feature = "s3")]
+            if let Some(disk) = export.s3().await? {
+                webtransport::serve(endpoint, disk, &token).await?;
+                return Ok(());
+            }
+            webtransport::serve(endpoint, export.file()?, &token).await?;
         }
-        _ => return Err(USAGE.into()),
     }
     Ok(())
 }

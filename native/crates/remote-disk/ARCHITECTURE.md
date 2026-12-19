@@ -17,6 +17,7 @@ flowchart LR
     WT --> Session
     Session --> Backend["Backend"]
     Backend --> File["FileBackend: positional I/O, sync_data"]
+    Backend --> S3["Optional S3Backend: sparse chunk objects in S3 or R2"]
     Backend --> Custom["Application backend"]
 ```
 
@@ -32,6 +33,46 @@ cargo run --release -p unkernel --bin unkernel -- boot vendor/build/bundle/unker
 ```
 
 For a data disk, serve a **separate, already formatted** kwdata image with `--write --listen 127.0.0.1:10810` and pass `--persist-disks --data ukdisk://127.0.0.1:10810` to the runner. The lower-level `run --disk ukdisk://127.0.0.1:10809:ro` path also accepts exports. No host kernel NBD module or elevated privileges are needed.
+
+## S3 and Cloudflare R2 volumes
+
+Build the provider with `cargo build --release -p unkernel-remote-disk --features s3`.
+Use an existing bucket and a separate prefix per disk. Configure the provider with
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION`. Temporary AWS
+credentials also use `AWS_SESSION_TOKEN`. For R2 set the endpoint and region:
+
+```sh
+export AWS_ENDPOINT_URL="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+export AWS_REGION=auto
+```
+
+Set `R2_ACCOUNT_ID` to your R2 account ID first. For AWS S3 use the bucket's
+region and omit the endpoint override. For a local HTTP test endpoint only, set
+`AWS_ALLOW_HTTP=true`. Supply credentials through the provider environment.
+
+```sh
+# First launch: create a sparse blank 1 GiB disk.
+target/release/unkernel-remote-disk s3://my-bucket/volumes/dev --write --create-size 1073741824
+# Subsequent launches: open the same disk. Omit --write for read-only access.
+target/release/unkernel-remote-disk s3://my-bucket/volumes/dev --write
+```
+
+Attach `ukdisk://127.0.0.1:10809` as usual. Creation requires a positive byte size
+divisible by 512. Format the blank disk for its intended use or populate it through
+the block interface. An existing raw image object is a different format. The
+WebTransport provider accepts the same volume URI and flags when built with
+`--features s3,webtransport`. Only the provider needs bucket credentials.
+
+A 32-byte `volume` object records the format, capacity and chunk namespace.
+Missing 64 KiB chunks read as zero. Reads use HTTP byte ranges. A complete
+aligned chunk write takes one PUT; a partial write reads the old chunk and
+conditionally replaces it. Writes acknowledge completed PUTs, so flush has
+no buffered objects to upload. A multi-chunk write can partially complete on
+an error. Run one writable provider per prefix: the writer lease is local to
+the provider. The endpoint must support conditional PUT for race-safe creation
+and updates. Grant object read/write access to the volume prefix and the
+bucket-level listing permission needed for missing keys to return 404. For a
+consistent backup, quiesce the writer and copy the entire prefix.
 
 ## WebTransport
 
