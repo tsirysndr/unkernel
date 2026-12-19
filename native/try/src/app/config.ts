@@ -8,6 +8,7 @@
 // sandbox link (boot.ts). Nothing is saved as a setting.
 import { selectedRuntime } from "../environments/runtime.ts";
 import legacyServices from "../services/legacy-image.json";
+import previousDisks from "../../environments/previous-disks.json";
 import layerCatalog from "../../environments/layers.json";
 import type { CacheImage } from "../../../../js/web/image-cache.ts";
 import devImages from "../../environments/images.json";
@@ -110,13 +111,27 @@ export function readConfig(search: string = location.search): TryConfig {
     // Old checkpoint URLs carry a two-disk RAM layout. Fresh sessions and
     // new checkpoint links opt into the additional immutable disk.
     const layered = url.has("layers") ? url.get("layers") === "1" : !url.has("id") && !location.hash;
+    if (profile && layered && dev !== "workerd") distro = osBase;
+    // Restoring RAM requires precisely the disk used at capture. Older links
+    // predate disk pins, so retain their original catalog when rolling images.
+    const file = new URL(distro.url, location.href).pathname.split("/").pop()!;
+    const stem = file.replace(/-[a-f0-9]{16}\.erofs$/, "");
+    const previous: Record<string, { sha256: string; size: number; imageId?: string }> = previousDisks;
+    const old = previous[stem];
+    const pin = url.get("baseImage") ?? ((url.has("id") || location.hash) ? old?.sha256 : undefined);
+    const useOld = old && pin === old.sha256 && (!legacyServiceDisk || layered);
+    if (useOld) {
+        distro = {...distro, ...old, url: new URL(stem + "-" + old.sha256.slice(0, 16) + ".erofs", new URL(distro.url, location.href)).href};
+    } else if (pin && pin !== distro.sha256 && !legacyServiceDisk) {
+        throw Error("The base image saved with this sandbox is unavailable.");
+    }
     if (profile && layered) {
-        if (dev !== "workerd") distro = osBase;
-        if (profile.base !== distro.sha256) throw Error("The profile was built for a different base image.");
+        if (profile.base !== distro.sha256 && !useOld) throw Error("The profile was built for a different base image.");
         layer = { url: new URL(profile.file, new URL(distro.url, location.href)).href, size: profile.size };
     }
     if (search === location.search) {
         const current = new URL(location.href);
+        if (old && old.sha256 !== distro.sha256 && !url.has("baseImage")) current.searchParams.set("baseImage", distro.sha256);
         if (layer && !url.has("layers")) current.searchParams.set("layers", "1");
         if (services && !legacyServiceDisk) current.searchParams.set("studioTools", "1");
         if (current.search !== search) history.replaceState(history.state, "", current);
