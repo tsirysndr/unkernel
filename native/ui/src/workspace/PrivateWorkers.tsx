@@ -137,7 +137,7 @@ export function PrivateWorkers({ request, command }: Props) {
       <label>Worker role <select value={storageOnly?"storage":"compute"} onChange={e=>setStorageOnly(e.target.value==="storage")}>
         <option value="compute">Sandbox worker</option><option value="storage">Private disk server</option>
       </select></label>
-      {storageOnly ? <p>Install Bun, OpenSSH and unkernel-remote-disk on your server. Run the command there, then enter the enrollment token. Your server will appear in Disks.</p> : <p>Run this command on a 64-bit Linux or macOS worker. It installs the tools and prepares the Linux images. Generate a token below when the agent asks for one.</p>}
+      {storageOnly ? <p>Install Bun and OpenSSH on your server. Run the command there, then enter the enrollment token. Your server will appear in Disks.</p> : <p>Run this command on a 64-bit Linux or macOS worker. It installs the tools and prepares the Linux images. Generate a token below when the agent asks for one.</p>}
       {command(`curl -fsSL ${location.origin}/agent.sh | sh${storageOnly?" -s -- --runtime storage":""}`)}
       <form className="ws-enrollment-form" onSubmit={e => { e.preventDefault(); register.mutate(); }}>
         <label htmlFor="ws-worker-name">Worker name</label>

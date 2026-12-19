@@ -208,8 +208,8 @@ For rollback, use `runtime/cold_disk.py export [--template] BASE SQLITE NEW_RAW`
 ### Bring your own disk server
 
 In **Private workers**, select **Private disk server**. Run the displayed
-enrollment command on your Linux or macOS storage host with Bun, the OpenSSH
-client and `unkernel-remote-disk` on PATH. Use an agent release that includes
+enrollment command on your Linux or macOS storage host with Bun and the OpenSSH
+client on PATH. The agent package includes the disk provider. Use an agent release that includes
 the storage runtime. The agent installs the usual background service and opens
 an outbound SSH tunnel. Storage-only enrollment skips guest kernels and OS
 images. In **Disks**, select the enrolled server by name, create a volume, and
