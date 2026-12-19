@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 
 use super::*;
+use futures_util::{StreamExt, stream::FuturesOrdered};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -10,7 +11,20 @@ use tokio::{
     time::timeout,
 };
 
-/// Serve one backend. Each connection executes requests in wire order.
+async fn send_reply(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    status: u8,
+    bytes: &[u8],
+) -> io::Result<()> {
+    timeout(Duration::from_secs(30), async {
+        writer.write_all(&[status]).await?;
+        writer.write_all(bytes).await?;
+        writer.flush().await
+    })
+    .await?
+}
+
+/// Serve one backend with ordered replies and a bounded window of concurrent reads.
 pub async fn serve(listener: TcpListener, backend: impl Backend) -> io::Result<()> {
     let backend = Arc::new(backend);
     let connections = Arc::new(Semaphore::new(64));
@@ -63,11 +77,25 @@ pub(crate) async fn session(
     check(status)?;
     let mut buf = Vec::new();
     let mut reply = tokio::io::BufWriter::with_capacity(16 * 1024, write);
+    let mut reads = FuturesOrdered::new();
     loop {
         let mut header = [0; 13];
-        // Idle disks may stay attached indefinitely. Bound incomplete requests.
-        let filled = read.read(&mut header).await?;
+        // Poll outstanding reads while waiting for the next frame. A client
+        // issuing only one request must receive its reply immediately.
+        let filled = tokio::select! {
+            biased;
+            Some((status, bytes)) = reads.next(), if !reads.is_empty() => {
+                let bytes: Vec<u8> = bytes;
+                send_reply(&mut reply,status,&bytes).await?;
+                buf=bytes;
+                continue;
+            }
+            result = read.read(&mut header), if reads.len()<4 => result?,
+        };
         if filled == 0 {
+            while let Some((status, bytes)) = reads.next().await {
+                send_reply(&mut reply, status, &bytes).await?;
+            }
             return Ok(());
         }
         if filled < header.len() {
@@ -83,6 +111,25 @@ pub(crate) async fn session(
         if len > MAX || !matches!(op, READ | WRITE | FLUSH) {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        if op == READ {
+            let backend = backend.clone();
+            let mut buffer = std::mem::take(&mut buf);
+            reads.push_back(async move {
+                if offset.checked_add(len as u64).is_none_or(|end| end > size) {
+                    return (INVALID, Vec::new());
+                }
+                buffer.resize(len, 0);
+                match backend.read(offset, buffer).await {
+                    Ok(data) if data.len() == len => (OK, data),
+                    _ => (FAILED, Vec::new()),
+                }
+            });
+            continue;
+        }
+        while let Some((status, bytes)) = reads.next().await {
+            send_reply(&mut reply, status, &bytes).await?;
+            buf = bytes;
+        }
         buf.resize(len, 0);
         if op == WRITE {
             timeout(Duration::from_secs(30), read.read_exact(&mut buf)).await??;
@@ -97,26 +144,18 @@ pub(crate) async fn session(
             DENIED
         } else {
             let result = match op {
-                READ => backend.read(offset, std::mem::take(&mut buf)).await,
                 WRITE => backend.write(offset, std::mem::take(&mut buf)).await,
                 _ => backend.flush().await.map(|()| std::mem::take(&mut buf)),
             };
             match result {
-                Ok(returned) if op != READ || returned.len() == len => {
+                Ok(returned) => {
                     buf = returned;
                     OK
                 }
                 _ => FAILED,
             }
         };
-        timeout(Duration::from_secs(30), async {
-            reply.write_all(&[status]).await?;
-            if op == READ && status == OK {
-                reply.write_all(&buf).await?;
-            }
-            reply.flush().await
-        })
-        .await??;
+        send_reply(&mut reply, status, &[]).await?;
     }
 }
 

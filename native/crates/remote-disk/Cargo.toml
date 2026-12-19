@@ -8,6 +8,7 @@ license = "GPL-2.0-or-later"
 publish = false
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 clap.workspace = true
 getrandom = { workspace = true, optional = true }
 object_store = { version = "0.12", default-features = false, features = ["aws", "tls-webpki-roots"], optional = true }

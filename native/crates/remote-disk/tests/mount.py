@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 """Run with the release provider and mount helper on PATH and a usable host FUSE."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 import os
@@ -41,6 +42,9 @@ with tempfile.TemporaryDirectory() as temporary:
             disk.seek(size - len(data))
             assert disk.write(data) == len(data)
             os.fsync(disk.fileno())
+            with ThreadPoolExecutor(max_workers=4) as readers:
+                blocks = list(readers.map(lambda i: os.pread(disk.fileno(),4096,size-len(data)+i*4096),range(4)))
+                assert b"".join(blocks) == data[:4*4096]
         with mount(uri, "--read-only") as path:
             with path.open("rb") as disk:
                 disk.seek(-len(data), os.SEEK_END)

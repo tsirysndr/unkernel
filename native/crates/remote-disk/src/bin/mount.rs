@@ -11,7 +11,7 @@ use fuser::{
 use std::{
     ffi::OsStr,
     io::{self, Write},
-    sync::Arc,
+    sync::{Arc, mpsc},
     time::{Duration, UNIX_EPOCH},
 };
 use unkernel_remote_disk::Client;
@@ -29,7 +29,70 @@ const ROOT: u64 = 1;
 const DISK: u64 = 2;
 const TTL: Duration = Duration::from_secs(1);
 
+// FUSE dispatches callbacks on one thread. Keep up to four read jobs active,
+// then drain them before a mutation or unmount.
+struct ReadJob {
+    offset: u64,
+    len: usize,
+    reply: ReplyData,
+}
+struct Readers {
+    workers: Vec<mpsc::SyncSender<ReadJob>>,
+    done: mpsc::Receiver<usize>,
+    idle: Vec<usize>,
+}
+
+impl Readers {
+    fn new(client: Arc<Client>) -> io::Result<Self> {
+        let (finished, done) = mpsc::channel();
+        let mut workers = Vec::new();
+        for index in 0..4 {
+            let (submit, jobs) = mpsc::sync_channel::<ReadJob>(0);
+            let client = client.clone();
+            let finished = finished.clone();
+            std::thread::Builder::new()
+                .name(format!("ukdisk-read-{index}"))
+                .spawn(move || {
+                    for job in jobs {
+                        let mut data = vec![0; job.len];
+                        if client.read(job.offset, &mut data).is_err() {
+                            job.reply.error(libc::EIO);
+                        } else {
+                            job.reply.data(&data);
+                        }
+                        if finished.send(index).is_err() {
+                            break;
+                        }
+                    }
+                })?;
+            workers.push(submit);
+        }
+        Ok(Self {
+            workers,
+            done,
+            idle: (0..4).collect(),
+        })
+    }
+    fn submit(&mut self, job: ReadJob) {
+        let Some(index) = self.idle.pop().or_else(|| self.done.recv().ok()) else {
+            return job.reply.error(libc::EIO);
+        };
+        if let Err(err) = self.workers[index].send(job) {
+            err.0.reply.error(libc::EIO);
+        }
+    }
+    fn drain(&mut self) {
+        while self.idle.len() < self.workers.len() {
+            let Ok(index) = self.done.recv() else {
+                break;
+            };
+            self.idle.push(index);
+        }
+    }
+}
+
 struct Image {
+    readers: Readers,
     client: Arc<Client>,
     writable: bool,
 }
@@ -66,7 +129,8 @@ impl Image {
             flags: 0,
         }
     }
-    fn sync(&self, reply: ReplyEmpty) {
+    fn sync(&mut self, reply: ReplyEmpty) {
+        self.readers.drain();
         if self.writable && self.client.flush().is_err() {
             reply.error(libc::EIO);
         } else {
@@ -76,6 +140,9 @@ impl Image {
 }
 
 impl Filesystem for Image {
+    fn destroy(&mut self) {
+        self.readers.drain();
+    }
     fn lookup(&mut self, _: &Request, parent: u64, name: &OsStr, reply: ReplyEntry) {
         if parent == ROOT && name == "disk.raw" {
             reply.entry(&TTL, &self.attr(DISK), 0);
@@ -116,12 +183,11 @@ impl Filesystem for Image {
             return reply.error(libc::EINVAL);
         };
         let len = u64::from(size).min(self.client.size().saturating_sub(offset));
-        let mut data = vec![0; len as usize];
-        if !data.is_empty() && self.client.read(offset, &mut data).is_err() {
-            reply.error(libc::EIO);
-        } else {
-            reply.data(&data);
-        }
+        self.readers.submit(ReadJob {
+            offset,
+            len: len as usize,
+            reply,
+        });
     }
     fn write(
         &mut self,
@@ -141,6 +207,7 @@ impl Filesystem for Image {
         let Ok(offset) = u64::try_from(offset) else {
             return reply.error(libc::EINVAL);
         };
+        self.readers.drain();
         if self.client.write(offset, data).is_ok() {
             reply.written(data.len() as u32);
         } else {
@@ -190,6 +257,7 @@ fn main() -> io::Result<()> {
         options.push(MountOption::RO);
     }
     let image = Image {
+        readers: Readers::new(client.clone())?,
         client: client.clone(),
         writable,
     };

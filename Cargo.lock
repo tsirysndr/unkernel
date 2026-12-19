@@ -5908,6 +5908,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "fuser",
+ "futures-util",
  "getrandom 0.4.3",
  "libc",
  "object_store",

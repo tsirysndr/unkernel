@@ -4,15 +4,35 @@
 use super::*;
 use std::{
     io::{BufWriter, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
-    sync::Mutex,
+    net::{Shutdown, TcpStream, ToSocketAddrs},
+    sync::{Condvar, Mutex},
     time::Duration,
 };
 
 /// Synchronous adapter for the native guest's positional disk callbacks.
 pub struct Client {
-    stream: Mutex<Option<BufWriter<TcpStream>>>,
+    queue: Mutex<Queue>,
+    changed: Condvar,
+    reader: Mutex<TcpStream>,
     size: u64,
+}
+
+// Requests and replies have no wire IDs. Tickets maintain their FIFO order
+// even when callers on different guest threads are scheduled out of order.
+struct Queue {
+    stream: Option<BufWriter<TcpStream>>,
+    next: u64,
+    sent: u64,
+    received: u64,
+    barrier: bool,
+}
+impl Queue {
+    fn disconnect(&mut self) {
+        if let Some(writer) = self.stream.take() {
+            let (socket, _) = writer.into_parts();
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
 }
 
 impl Client {
@@ -55,7 +75,15 @@ impl Client {
             check(hello[8])?;
             return Ok(Self {
                 size: u64::from_be_bytes(hello[9..].try_into().unwrap()),
-                stream: Mutex::new(Some(BufWriter::with_capacity(16 * 1024, stream))),
+                reader: Mutex::new(stream.try_clone()?),
+                changed: Condvar::new(),
+                queue: Mutex::new(Queue {
+                    stream: Some(BufWriter::with_capacity(16 * 1024, stream)),
+                    next: 0,
+                    sent: 0,
+                    received: 0,
+                    barrier: false,
+                }),
             });
         }
         Err(last)
@@ -76,36 +104,65 @@ impl Client {
     }
 
     fn request(&self, op: u8, offset: u64, input: &[u8], output: &mut [u8]) -> io::Result<()> {
-        let mut slot = self
-            .stream
-            .lock()
-            .map_err(|_| io::Error::other("disk lock poisoned"))?;
-        let stream = slot.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+        let lock_error = |_| io::Error::other("disk queue poisoned");
+        let mut queue = self.queue.lock().map_err(lock_error)?;
+        let ticket = queue.next;
+        queue.next += 1;
+        queue = self
+            .changed
+            .wait_while(queue, |q| {
+                q.stream.is_some()
+                    && (ticket != q.sent
+                        || q.barrier
+                        || q.sent - q.received >= 4
+                        || (op != READ && q.sent != q.received))
+            })
+            .map_err(lock_error)?;
+        let stream = queue.stream.as_mut().ok_or(io::ErrorKind::NotConnected)?;
         let mut header = [0; 13];
         header[0] = op;
         header[1..9].copy_from_slice(&offset.to_be_bytes());
         header[9..].copy_from_slice(&(input.len().max(output.len()) as u32).to_be_bytes());
+        if let Err(error) = stream
+            .write_all(&header)
+            .and_then(|_| stream.write_all(input))
+            .and_then(|_| stream.flush())
+        {
+            queue.disconnect();
+            self.changed.notify_all();
+            return Err(error);
+        }
+        queue.sent += 1;
+        queue.barrier = op != READ;
+        self.changed.notify_all();
+        queue = self
+            .changed
+            .wait_while(queue, |q| q.stream.is_some() && q.received != ticket)
+            .map_err(lock_error)?;
+        if queue.stream.is_none() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        drop(queue);
         let exchange = (|| -> io::Result<u8> {
-            stream.write_all(&header)?;
-            stream.write_all(input)?;
-            stream.flush()?;
+            let mut reader = self
+                .reader
+                .lock()
+                .map_err(|_| io::Error::other("disk reader poisoned"))?;
             let mut status = [0];
-            stream.get_mut().read_exact(&mut status)?;
+            reader.read_exact(&mut status)?;
             if status[0] == OK {
-                stream.get_mut().read_exact(output)?;
+                reader.read_exact(output)?;
             }
             Ok(status[0])
         })();
-        match exchange {
-            Ok(status) => check(status),
-            Err(error) => {
-                // Discard pending bytes. Dropping a BufWriter directly retries a failed write.
-                if let Some(writer) = slot.take() {
-                    drop(writer.into_parts());
-                }
-                Err(error)
-            }
+        let mut queue = self.queue.lock().map_err(lock_error)?;
+        queue.received += 1;
+        queue.barrier = false;
+        if exchange.is_err() {
+            queue.disconnect();
         }
+        self.changed.notify_all();
+        check(exchange?)
     }
     pub fn read(&self, mut offset: u64, data: &mut [u8]) -> io::Result<()> {
         self.range(offset, data.len())?;

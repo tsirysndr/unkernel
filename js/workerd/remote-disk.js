@@ -35,12 +35,16 @@ export class RemoteDisk {
 		this.reader = socket.readable.getReader();
 		this.buffer = new Uint8Array();
 		this.tail = Promise.resolve();
+		this.barrier = this.tail;
+		this.readSlots = [];
+		this.responses = this.tail;
 	}
 	close() {
 		return this.closing ??= this.socket.close().catch(() => {});
 	}
-	enqueue(operation) {
-		const pending = this.tail.then(async () => {
+	enqueue(operation, read = false) {
+		const ready = read ? Promise.all([this.barrier, this.readSlots.length === 4 ? this.readSlots.shift() : undefined]) : this.tail;
+		const pending = ready.then(async () => {
 			if (this.closing) throw Error("remote disk connection closed");
 			let timer;
 			try {
@@ -54,7 +58,14 @@ export class RemoteDisk {
 				clearTimeout(timer);
 			}
 		});
-		this.tail = pending.catch(() => {});
+		const settled = pending.catch(() => {});
+		if (read) {
+			this.readSlots.push(settled);
+			this.tail = Promise.all([this.tail, settled]).then(() => {});
+		} else {
+			this.tail = this.barrier = settled;
+			this.readSlots = [];
+		}
 		return pending;
 	}
 	async receive(length) {
@@ -80,9 +91,13 @@ export class RemoteDisk {
 		header.setBigUint64(1, BigInt(offset));
 		header.setUint32(9, length);
 		if (payload) frame.set(payload, 13);
-		await this.writer.write(frame);
-		check((await this.receive(1))[0]);
-		if (op === 1) return this.receive(length);
+		const reply = Promise.all([this.responses, this.writer.write(frame)]).then(async () => {
+			if (this.closing) throw Error("remote disk connection closed");
+			check((await this.receive(1))[0]);
+			if (op === 1) return this.receive(length);
+		});
+		this.responses = reply.catch(() => { void this.close(); });
+		return reply;
 	}
 	transfer(op, off, len, payload) {
 		if (!Number.isSafeInteger(off) || off < 0 || !Number.isSafeInteger(len) || len < 0 || off > this.size - len)
@@ -95,7 +110,7 @@ export class RemoteDisk {
 				if (result) result.set(bytes, i);
 			}
 			return result;
-		});
+		}, op === 1);
 	}
 	read(off, len) { return this.transfer(1, off, len); }
 	asWritableDevice() {

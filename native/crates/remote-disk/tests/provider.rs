@@ -124,3 +124,81 @@ fn interrupted_read_detaches_the_client() -> io::Result<()> {
     );
     peer.join().unwrap()
 }
+
+#[tokio::test]
+async fn pipelined_reads_overlap_and_flush_waits_for_their_replies() -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    struct FourReads(tokio::sync::Barrier, AtomicUsize);
+    impl Backend for FourReads {
+        fn size(&self) -> u64 {
+            4096
+        }
+        fn writable(&self) -> bool {
+            true
+        }
+        async fn read(&self, offset: u64, mut bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+            self.0.wait().await;
+            tokio::time::sleep(std::time::Duration::from_millis(10 - offset)).await;
+            bytes.fill(offset as u8);
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Ok(bytes)
+        }
+        async fn write(&self, _: u64, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+            Ok(bytes)
+        }
+        async fn flush(&self) -> io::Result<()> {
+            assert!(matches!(self.1.load(Ordering::SeqCst), 4 | 8));
+            Ok(())
+        }
+    }
+    let listen = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listen.local_addr()?;
+    let server = tokio::spawn(serve(
+        listen,
+        FourReads(tokio::sync::Barrier::new(4), AtomicUsize::new(0)),
+    ));
+    let mut socket = tokio::net::TcpStream::connect(address).await?;
+    socket.write_all(b"UKDISK01\x01").await?;
+    let mut hello = [0; 17];
+    socket.read_exact(&mut hello).await?;
+    for offset in 0..4_u64 {
+        socket.write_u8(1).await?;
+        socket.write_u64(offset).await?;
+        socket.write_u32(1).await?;
+    }
+    socket.write_u8(3).await?;
+    socket.write_all(&[0; 12]).await?;
+    let mut replies = [0; 9];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        socket.read_exact(&mut replies),
+    )
+    .await??;
+    assert_eq!(replies, [0, 0, 0, 1, 0, 2, 0, 3, 0]);
+    drop(socket);
+    tokio::task::spawn_blocking(move || -> io::Result<()> {
+        // Releasing the first writer may finish just after the FIN reaches
+        // the provider. The batch only reads, so a read-only client suffices.
+        let client = Client::connect(&address.to_string(), false)?;
+        std::thread::scope(|scope| {
+            let client = &client;
+            let reads: Vec<_> = (0..4u64)
+                .map(|offset| {
+                    scope.spawn(move || -> io::Result<()> {
+                        let mut value = [0; 1];
+                        client.read(offset, &mut value)?;
+                        assert_eq!(value[0], offset as u8);
+                        Ok(())
+                    })
+                })
+                .collect();
+            for read in reads {
+                read.join().unwrap()?;
+            }
+            Ok(())
+        })
+    })
+    .await??;
+    server.abort();
+    Ok(())
+}
