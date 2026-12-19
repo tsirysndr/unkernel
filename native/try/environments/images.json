@@ -1,12 +1,12 @@
 {
   "web": {
-    "sha256": "07efe86bb178261a3d84815261484072302a6053b2f8b7b88c37c669fa4e70f9",
-    "size": 1804845056,
+    "size": 1976844288,
+    "sha256": "e96e967dc311552752c615ee222bb5425fe8ddfe96d065a170cabd223fa3f629",
     "imageId": "debian-dev-07efe86bb178261a"
   },
   "nix": {
-    "sha256": "b6a2039be7a364917d49e4331146f8f32fa151c8a4fa1026db5a4d54979edd50",
-    "size": 2547449856,
+    "size": 2721669120,
+    "sha256": "430a836ecb74766e686b0e57a4e23d02e4fbc9142713234c7d57294faf8c127f",
     "imageId": "nixos-dev-b6a2039be7a36491"
   }
 }
