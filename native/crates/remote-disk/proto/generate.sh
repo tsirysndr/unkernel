@@ -14,11 +14,19 @@ bun add --exact pbf@4.0.1
 bun node_modules/pbf/bin/pbf "$here/control.proto" > messages.js
 cat > codec.js <<'JS'
 import Pbf from "pbf";
-import {writeControlRequest, readControlResponse} from "./messages.js";
+import {writeControlRequest, readControlResponse, readProviderControlRequest, writeControlResponse} from "./messages.js";
 export {ControlRequestOperation as Operation} from "./messages.js";
 export function encodeRequest(request) {
     const writer = new Pbf();
     writeControlRequest(request, writer);
+    return writer.finish();
+}
+export function decodeProviderRequest(bytes) {
+    return readProviderControlRequest(new Pbf(bytes));
+}
+export function encodeResponse(opened) {
+    const writer = new Pbf();
+    writeControlResponse({opened}, writer);
     return writer.finish();
 }
 export function decodeResponse(bytes) {

@@ -675,6 +675,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             "/v1/ssh-relocations/{key}/{id}/{op}",
             post(relocation::handle).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
+        .route("/v1/workspace-disks/control", post(volumes::control).layer(DefaultBodyLimit::max(4096)))
         .route("/v1/workspace-disks", post(volumes::manage).layer(DefaultBodyLimit::max(512*1024)))
         .route("/v1/ssh-node/resources", get(ssh::resources))
         .route("/v1/ssh-node", get(ssh::inventory).post(ssh::admission))

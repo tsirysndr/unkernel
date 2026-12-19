@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, statfsSync } from "node:fs";
 import { join } from "node:path";
+import { providerControl } from "../workerd/runtime/provider-control.js";
 import { volumeManager } from "../workerd/runtime/volumes.js";
 
 const [directory, flag, bind] = process.argv.slice(2);
@@ -28,9 +29,14 @@ Bun.serve({hostname:"127.0.0.1",port:Number(match[1]),maxRequestBodySize:524288,
 		const fs=statfsSync(directory);
 		return Response.json({cpus:0,memory_bytes:0,disk_bytes:fs.bavail*fs.bsize});
 	}
+	if (path==="/v1/workspace-disks/control" && req.method==="POST") return providerControl(req,volumes);
 	if (path==="/v1/workspace-disks" && req.method==="POST"){
 		const body=await req.json();
-		if (["list","create","delete","peer"].includes(body.action)) return volumes(body.action,body);
+		if (["list","create","delete","peer"].includes(body.action)) {
+			const response = await volumes(body.action,body);
+			response.headers.set("x-unkernel-disk-control","protobuf-v1");
+			return response;
+		}
 	}
 	return new Response(null,{status:404});
 }});

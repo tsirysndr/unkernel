@@ -130,6 +130,13 @@ gateway replies in Protobuf, subsequent control requests to that endpoint
 can use binary encoding. A JSON-only gateway continues to receive JSON.
 Disk reads, writes, and flushes keep their existing transport.
 
+Shared and private providers advertise `X-Unkernel-Disk-Control: protobuf-v1`
+on their authenticated disk API. The gateway then sends `ProviderControlRequest`
+to `POST /v1/workspace-disks/control`, including for relay pairing. The worker
+checks the node identity and passes the binary envelope to its volume manager.
+Providers without the capability keep receiving JSON. A failed operation is
+returned to the caller without replay.
+
 To regenerate the checked-in worker and gateway bindings after a schema change,
 install protoc, Bun and `protoc-gen-prost` 0.5.0, then run
 `native/crates/remote-disk/proto/generate.sh` from the repository root.

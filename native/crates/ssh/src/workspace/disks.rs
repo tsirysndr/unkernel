@@ -5,6 +5,8 @@ use axum::extract::{FromRequest, Request};
 
 #[path = "disk_control_wire.rs"]
 mod wire;
+#[path = "provider_control.rs"]
+mod provider_control;
 const PROTOBUF: &str = "application/protobuf";
 
 pub(super) fn routes() -> Router<App> {
@@ -35,23 +37,42 @@ async fn call(worker: App, node: String, body: Value) -> Api<Value> {
         return Err(Code::CONFLICT);
     }
     tokio::task::spawn_blocking(move || {
+        let endpoint = format!("{}#{}", worker.api, node);
+        let payload = provider_control::encode(&endpoint, &body);
+        let path = if payload.is_some() { "/v1/workspace-disks/control" } else { "/v1/workspace-disks" };
         let url = worker
             .api
-            .join("/v1/workspace-disks")
+            .join(path)
             .map_err(|_| Code::BAD_GATEWAY)?;
-        let mut response = worker
+        let request = worker
             .http
             .post(url.as_str())
             .header("Authorization", format!("Bearer {}", worker.token))
             .header("X-Unkernel-Node", &node)
             .config()
             .timeout_global(Some(Duration::from_secs(10)))
-            .build()
-            .send_json(body)
+            .build();
+        let mut response = match &payload {
+            Some(bytes) => request.header("Content-Type", PROTOBUF).send(bytes.as_slice()),
+            None => request.send_json(&body),
+        }
             .map_err(|_| Code::BAD_GATEWAY)?;
         let status = response.status();
         if !status.is_success() {
+            if payload.is_some() && matches!(status.as_u16(), 404 | 405 | 415) {
+                provider_control::remember(endpoint, false);
+            }
             return Err(Code::from_u16(status.as_u16()).unwrap_or(Code::BAD_GATEWAY));
+        }
+        if payload.is_some() {
+            if response.headers().get("content-type").and_then(|v| v.to_str().ok()) != Some(PROTOBUF) {
+                return Err(Code::BAD_GATEWAY);
+            }
+            let bytes = response.body_mut().with_config().limit(4096).read_to_vec().map_err(|_| Code::BAD_GATEWAY)?;
+            return provider_control::decode(&bytes, &body["op"]);
+        }
+        if response.headers().get(provider_control::ADVERTISE).and_then(|v| v.to_str().ok()) == Some(provider_control::VERSION) {
+            provider_control::remember(endpoint, true);
         }
         if status.as_u16() == 204 {
             return Ok(Value::Null);

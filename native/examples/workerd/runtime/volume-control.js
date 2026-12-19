@@ -633,6 +633,17 @@ function writeUtf8(buf, str, pos) {
 }
 
 // messages.js
+function readControlRequest(pbf, end) {
+  return pbf.readFields(readControlRequestField, { operation: 0, lease: "", stream: 0 }, end);
+}
+function readControlRequestField(tag, obj, pbf) {
+  if (tag === 1)
+    obj.operation = pbf.readVarint();
+  else if (tag === 2)
+    obj.lease = pbf.readString();
+  else if (tag === 3)
+    obj.stream = pbf.readVarint();
+}
 function writeControlRequest(obj, pbf) {
   if (obj.operation)
     pbf.writeVarintField(1, obj.operation);
@@ -660,6 +671,14 @@ function readDirectEndpointField(tag, obj, pbf) {
   else if (tag === 3)
     obj.ticket = pbf.readString();
 }
+function writeDirectEndpoint(obj, pbf) {
+  if (obj.host)
+    pbf.writeStringField(1, obj.host);
+  if (obj.port)
+    pbf.writeVarintField(2, obj.port);
+  if (obj.ticket)
+    pbf.writeStringField(3, obj.ticket);
+}
 function readOpenedVolume(pbf, end) {
   return pbf.readFields(readOpenedVolumeField, { lease: "", size: 0, stream: 0, direct: undefined }, end);
 }
@@ -673,12 +692,54 @@ function readOpenedVolumeField(tag, obj, pbf) {
   else if (tag === 4)
     obj.direct = readDirectEndpoint(pbf, pbf.readVarint() + pbf.pos);
 }
+function writeOpenedVolume(obj, pbf) {
+  if (obj.lease)
+    pbf.writeStringField(1, obj.lease);
+  if (obj.size)
+    pbf.writeVarintField(2, obj.size);
+  if (obj.stream)
+    pbf.writeVarintField(3, obj.stream);
+  if (obj.direct)
+    pbf.writeMessage(4, writeDirectEndpoint, obj.direct);
+}
 function readControlResponse(pbf, end) {
   return pbf.readFields(readControlResponseField, { opened: undefined }, end);
 }
 function readControlResponseField(tag, obj, pbf) {
   if (tag === 1)
     obj.opened = readOpenedVolume(pbf, pbf.readVarint() + pbf.pos);
+}
+function writeControlResponse(obj, pbf) {
+  if (obj.opened)
+    pbf.writeMessage(1, writeOpenedVolume, obj.opened);
+}
+function readProviderControlRequest(pbf, end) {
+  return pbf.readFields(readProviderControlRequestField, { owner: "", disk: "", instance: "", control: undefined, bind: "", relay: undefined }, end);
+}
+function readProviderControlRequestField(tag, obj, pbf) {
+  if (tag === 1)
+    obj.owner = pbf.readString();
+  else if (tag === 2)
+    obj.disk = pbf.readString();
+  else if (tag === 3)
+    obj.instance = pbf.readString();
+  else if (tag === 4)
+    obj.control = readControlRequest(pbf, pbf.readVarint() + pbf.pos);
+  else if (tag === 5)
+    obj.bind = pbf.readString();
+  else if (tag === 6)
+    obj.relay = readProviderControlRequestRelay(pbf, pbf.readVarint() + pbf.pos);
+}
+function readProviderControlRequestRelay(pbf, end) {
+  return pbf.readFields(readProviderControlRequestRelayField, { lease: "", url: "", ticket: "" }, end);
+}
+function readProviderControlRequestRelayField(tag, obj, pbf) {
+  if (tag === 1)
+    obj.lease = pbf.readString();
+  else if (tag === 2)
+    obj.url = pbf.readString();
+  else if (tag === 3)
+    obj.ticket = pbf.readString();
 }
 
 // codec.js
@@ -687,11 +748,21 @@ function encodeRequest(request) {
   writeControlRequest(request, writer);
   return writer.finish();
 }
+function decodeProviderRequest(bytes) {
+  return readProviderControlRequest(new Pbf(bytes));
+}
+function encodeResponse(opened) {
+  const writer = new Pbf;
+  writeControlResponse({ opened }, writer);
+  return writer.finish();
+}
 function decodeResponse(bytes) {
   return readControlResponse(new Pbf(bytes)).opened;
 }
 export {
   ControlRequestOperation as Operation,
+  decodeProviderRequest,
   decodeResponse,
-  encodeRequest
+  encodeRequest,
+  encodeResponse
 };

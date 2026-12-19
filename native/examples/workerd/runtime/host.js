@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
+import { providerControl } from "./provider-control.js";
 import { volumeManager } from "./volumes.js";
 import { availableParallelism } from "node:os";
 import { createReadStream } from "node:fs";
@@ -94,6 +95,7 @@ else if (mode === "resources" || mode === "enroll") {
 	const server = Bun.serve({unix, async fetch(req) {
 		const path = new URL(req.url).pathname;
 		try {
+			if (volumes && req.method === "POST" && path === "/volumes/peer-control") return await providerControl(req,volumes);
 			if (volumes && req.method === "POST" && path.startsWith("/volumes/")) return await volumes(path.slice(9), await req.json());
 			if (req.method === "GET" && mode === "resources" && path === "/resources") return Response.json(await resources(directory));
 			const ids = /^\/([a-f0-9]{64})\/([a-f0-9]{64})$/.exec(path);

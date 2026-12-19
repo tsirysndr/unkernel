@@ -83,4 +83,33 @@ pub struct ControlResponse {
     #[prost(message, optional, tag="1")]
     pub opened: ::core::option::Option<OpenedVolume>,
 }
+/// Internal worker endpoint. Only an authenticated coordinator supplies identities.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderControlRequest {
+    #[prost(string, tag="1")]
+    pub owner: ::prost::alloc::string::String,
+    #[prost(string, tag="2")]
+    pub disk: ::prost::alloc::string::String,
+    #[prost(string, tag="3")]
+    pub instance: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="4")]
+    pub control: ::core::option::Option<ControlRequest>,
+    #[prost(string, tag="5")]
+    pub bind: ::prost::alloc::string::String,
+    /// Exclusive with control. Pairs an existing lease.
+    #[prost(message, optional, tag="6")]
+    pub relay: ::core::option::Option<provider_control_request::Relay>,
+}
+/// Nested message and enum types in `ProviderControlRequest`.
+pub mod provider_control_request {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+    pub struct Relay {
+        #[prost(string, tag="1")]
+        pub lease: ::prost::alloc::string::String,
+        #[prost(string, tag="2")]
+        pub url: ::prost::alloc::string::String,
+        #[prost(string, tag="3")]
+        pub ticket: ::prost::alloc::string::String,
+    }
+}
 // @@protoc_insertion_point(module)

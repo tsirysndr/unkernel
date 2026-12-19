@@ -80,11 +80,17 @@ export class Registry {
 		const [{ id: node }] = this.sql.exec("SELECT id FROM node WHERE slot = 1");
 		const expected = request.headers.get("x-unkernel-node");
 		if (expected && expected !== node) return failure(409, "worker identity changed");
+		if (path === "/v1/workspace-disks/control" && method === "POST" && this.env.VOLUMES === "1")
+			return this.env.CAPACITY.fetch("http://capacity/volumes/peer-control", {method, headers:{"content-type":request.headers.get("content-type") ?? ""}, body:request.body});
 		if (path === "/v1/workspace-disks" && method === "POST" && this.env.VOLUMES === "1") {
 			const body = await request.json();
 			if (!/^[a-f0-9]{64}$/.test(body.owner)) return failure(400,"invalid owner");
-			if (["list","create","delete","peer"].includes(body.action))
-				return this.env.CAPACITY.fetch("http://capacity/volumes/" + body.action, {method:"POST",body:JSON.stringify(body)});
+			if (["list","create","delete","peer"].includes(body.action)) {
+				const result = await this.env.CAPACITY.fetch("http://capacity/volumes/" + body.action, {method:"POST",body:JSON.stringify(body)});
+				const response = new Response(result.body, result);
+				response.headers.set("x-unkernel-disk-control","protobuf-v1");
+				return response;
+			}
 			if (!["attach","detach"].includes(body.action)) return failure(400,"invalid disk operation");
 			const [m] = this.sql.exec("SELECT id FROM machines WHERE owner=? AND instance=? AND pending=0",body.key,body.instance);
 			if (!m) return failure(404,"unknown sandbox");

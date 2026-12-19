@@ -8,6 +8,7 @@ import { Database } from "bun:sqlite";
 import { volumeManager } from "../../native/examples/workerd/runtime/volumes.js";
 import { connectVolume } from "../../native/examples/workerd/runtime/volume-peer.js";
 
+import { providerControl } from "../../native/examples/workerd/runtime/provider-control.js";
 import { Operation, encodeRequest, decodeResponse } from "../../native/examples/workerd/runtime/volume-control.js";
 
 const temp = process.argv[2],
@@ -25,15 +26,30 @@ const local = Object.values(networkInterfaces())
 	.flat()
 	.find((v) => v?.family === "IPv4" && /^100\./.test(v.address))?.address;
 const ops: string[] = [];
+const providerOps: string[] = [];
 const api = Bun.serve({
 	hostname: local ?? "127.0.0.1",
 	port: 0,
 	async fetch(req) {
 		if (req.headers.get("authorization") !== "Bearer " + apiToken) return new Response(null, { status: 401 });
+		if (new URL(req.url).pathname === "/v1/workspace-disks/control") {
+			assert.equal(req.headers.get("content-type"),"application/protobuf");
+			assert.equal(req.headers.get("x-unkernel-node"),node);
+			return providerControl(req,(action, body) => {
+				assert.equal(body.owner,owner);
+				assert.equal(body.disk,disk);
+				assert.equal(body.instance,instance);
+				ops.push(body.op);
+				providerOps.push(body.op);
+				return source(action,body);
+			});
+		}
 		if (new URL(req.url).pathname !== "/v1/workspace-disks") return Response.json({ id: node, keys: [] });
 		const body = await req.json();
 		ops.push(body.op);
-		return source("peer", body);
+		const reply = await source("peer", body);
+		reply.headers.set("x-unkernel-disk-control","protobuf-v1");
+		return reply;
 	},
 });
 function port() {
@@ -177,6 +193,7 @@ try {
 		await Bun.sleep(1000);
 	}
 	assert(closed, "revoked stream remained usable");
+	for (const op of ["attach","open","renew","release","relay"]) assert(providerOps.includes(op),op);
 	assert.equal((await control(encodeRequest({operation: Operation.OPEN}))).status, 401);
 	assert.equal(await binaryCall(Operation.DETACH), undefined);
 	active.close();
