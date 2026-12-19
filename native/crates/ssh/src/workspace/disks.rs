@@ -8,6 +8,8 @@ pub(super) fn routes() -> Router<App> {
             "/v1/workspaces/volume-access",
             axum::routing::post(access).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)),
         )
+        .route("/v1/workspaces/volume-access/stream", get(stream_disk))
+        .route("/v1/workspaces/volume-access/provider", get(provider_stream))
         .route("/v1/workspaces/{id}/disks", get(list).post(change))
 }
 
@@ -220,19 +222,12 @@ async fn change(
 
 // Provider and volume identities are resolved from the capability on every call.
 async fn access(State(b): State<App>, h: HeaderMap, Json(input): Json<Value>) -> Api<Response> {
-    let token = h
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|v| v.len() == 64)
-        .ok_or(Code::UNAUTHORIZED)?;
-    let (fp,node,disk,instance,slot,revoked):(String,String,String,String,String,Option<i64>)=sqlx::query_as(
-        "SELECT l.owner,l.node,l.disk,l.instance,w.slot,l.revoked FROM ssh_volume_links l JOIN ssh_disk_servers w ON w.identity=l.node AND w.slot=l.slot WHERE l.token=? AND (w.owner IS NULL OR w.owner=l.owner)")
-        .bind(hash(token)).fetch_optional(db(&b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.ok_or(Code::UNAUTHORIZED)?;
+    let token = bearer(&h)?;
+    let (fp,node,disk,instance,slot,revoked)=link(&b,token).await?;
     let op = input["op"].as_str().ok_or(Code::BAD_REQUEST)?;
     if !matches!(
         op,
-        "attach" | "detach" | "open" | "release" | "read" | "write" | "flush"
+        "attach" | "detach" | "open" | "release" | "read" | "write" | "flush" | "renew"
     ) {
         return Err(Code::BAD_REQUEST);
     }
@@ -243,8 +238,22 @@ async fn access(State(b): State<App>, h: HeaderMap, Json(input): Json<Value>) ->
             Err(Code::UNAUTHORIZED)
         };
     }
-    let result=call(server(&b,&fp,&slot).await?,node,json!({"action":"peer","owner":fp,"disk":disk,"instance":instance,
-        "op":op,"lease":input["lease"],"offset":input["offset"],"length":input["length"],"data":input["data"]})).await?;
+    let worker=server(&b,&fp,&slot).await?;
+    // Use only the registered address of a shared worker. BYOC endpoints may
+    // be behind a loopback SSH tunnel and must never supply dial destinations.
+    let direct = if op=="open" && input["stream"]==1 {
+        let shared: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ssh_disk_servers WHERE slot=? AND identity=? AND owner IS NULL)")
+            .bind(&slot).bind(&node).fetch_one(db(&b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?;
+        worker.api.host_str().filter(|_|shared).and_then(|host|host.parse::<std::net::Ipv4Addr>().ok())
+            .filter(|ip|ip.octets()[0]==100 && (64..128).contains(&ip.octets()[1])).map(|ip|ip.to_string())
+    } else {None};
+    let mut result=call(worker,node,json!({"action":"peer","owner":fp,"disk":disk,"instance":instance,
+        "op":op,"lease":input["lease"],"offset":input["offset"],"length":input["length"],"data":input["data"],
+        "bind":direct,"stream":input["stream"]})).await?;
+    if op=="open" && result.is_object() {
+        if direct.is_some() && result["direct"].is_object() { result["direct"]["host"]=json!(direct); }
+        else {result["direct"]=Value::Null;}
+    }
     if op == "detach" {
         sqlx::query("UPDATE ssh_volume_links SET revoked=unixepoch() WHERE token=?")
             .bind(hash(token))
@@ -253,4 +262,131 @@ async fn access(State(b): State<App>, h: HeaderMap, Json(input): Json<Value>) ->
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     }
     Ok(([("cache-control", "no-store")], Json(result)).into_response())
+}
+
+fn bearer(h: &HeaderMap) -> Api<&str> {
+    h.get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or(Code::UNAUTHORIZED)
+}
+
+type Link = (String, String, String, String, String, Option<i64>);
+
+async fn link(b: &App, token: &str) -> Api<Link> {
+    sqlx::query_as(
+        "SELECT l.owner,l.node,l.disk,l.instance,w.slot,l.revoked FROM ssh_volume_links l JOIN ssh_disk_servers w ON w.identity=l.node AND w.slot=l.slot WHERE l.token=? AND (w.owner IS NULL OR w.owner=l.owner)")
+        .bind(hash(token)).fetch_optional(db(b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.ok_or(Code::UNAUTHORIZED)
+}
+
+// UKDISK allows a 1 MiB payload and a 13-byte request header.
+const DISK_FRAME: usize = 1024 * 1024 + 13;
+
+type Socket = axum::extract::ws::WebSocket;
+type Pending = std::collections::HashMap<String, tokio::sync::oneshot::Sender<Socket>>;
+fn pending() -> &'static std::sync::Mutex<Pending> {
+    static PENDING: std::sync::OnceLock<std::sync::Mutex<Pending>> = std::sync::OnceLock::new();
+    PENDING.get_or_init(Default::default)
+}
+
+struct PairTicket(String);
+impl Drop for PairTicket {
+    fn drop(&mut self) {
+        pending().lock().unwrap().remove(&self.0);
+    }
+}
+
+async fn provider_stream(h: HeaderMap, ws: WebSocketUpgrade) -> Api<Response> {
+    let sender = pending()
+        .lock()
+        .unwrap()
+        .remove(bearer(&h)?)
+        .ok_or(Code::UNAUTHORIZED)?;
+    Ok(ws
+        .max_frame_size(DISK_FRAME)
+        .max_message_size(DISK_FRAME)
+        .on_upgrade(move |socket| async move {
+            let _ = sender.send(socket);
+        }))
+}
+
+async fn stream_disk(State(b): State<App>, h: HeaderMap, ws: WebSocketUpgrade) -> Api<Response> {
+    let token = bearer(&h)?.to_owned();
+    let (fp, node, disk, instance, slot, revoked) = link(&b, &token).await?;
+    if revoked.is_some() {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let lease = h
+        .get("x-volume-lease")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or(Code::UNAUTHORIZED)?;
+    let worker = server(&b, &fp, &slot).await?;
+    let origin = std::env::var("UNKERNEL_VOLUME_RELAY_ORIGIN")
+        .ok()
+        .or_else(origin)
+        .ok_or(Code::SERVICE_UNAVAILABLE)?;
+    let mut callback = url::Url::parse(&origin).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    if callback.scheme() != "https"
+        || callback.origin().ascii_serialization() != origin.trim_end_matches('/')
+    {
+        return Err(Code::SERVICE_UNAVAILABLE);
+    }
+    callback
+        .set_scheme("wss")
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    callback.set_path("/v1/workspaces/volume-access/provider");
+    let ticket = PairTicket(secret());
+    let (send, recv) = tokio::sync::oneshot::channel();
+    {
+        let mut tickets = pending().lock().unwrap();
+        if tickets.len() >= 256 {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
+        tickets.insert(ticket.0.clone(), send);
+    }
+    call(
+        worker,
+        node,
+        json!({"action":"peer","op":"relay","owner":fp,"disk":disk,"instance":instance,
+        "lease":lease,"url":callback.as_str(),"ticket":ticket.0}),
+    )
+    .await?;
+    let mut provider = tokio::time::timeout(Duration::from_secs(8), recv)
+        .await
+        .map_err(|_| Code::GATEWAY_TIMEOUT)?
+        .map_err(|_| Code::BAD_GATEWAY)?;
+    Ok(ws
+        .max_frame_size(DISK_FRAME)
+        .max_message_size(DISK_FRAME)
+        .on_upgrade(move |mut consumer| async move {
+            let mut check = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                let (message, target) = tokio::select! {
+                    v=consumer.next()=>(v,&mut provider),
+                    v=provider.next()=>(v,&mut consumer),
+                    _=check.tick()=>{
+                        if !matches!(link(&b,&token).await,Ok((_,_,_,_,_,None))){break;}
+                        continue;
+                    }
+                };
+                match message {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        if !matches!(
+                            tokio::time::timeout(
+                                Duration::from_secs(30),
+                                target.send(Message::Binary(bytes))
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        ) {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                }
+            }
+        }))
 }

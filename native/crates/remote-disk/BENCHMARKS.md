@@ -38,3 +38,17 @@ cargo run --release -p unkernel-remote-disk --features webtransport --example be
 ```
 
 The [benchmark source](examples/benchmark.rs) uses the same client and file backend as a native guest attachment.
+
+## Cross-worker attachments
+
+Measured December 19, 2026 from the Ubuntu XPS worker adapter to a disposable 1 GiB sparse disk on the Intel MacBook Pro. The legacy HTTP and binary WebSocket paths went through a temporary gateway on Vultr. The direct path used the workers’ Tailscale network. All three paths used the same disk and validated the bytes read back.
+
+| Operation | Legacy HTTP | Binary relay | Direct |
+| --- | ---: | ---: | ---: |
+| Read 4 KiB | 132.38 ms | 144.14 ms | 4.60 ms |
+| Read 128 KiB | 459.41 ms | 595.12 ms | 22.43 ms |
+| Write 4 KiB | 124.38 ms | 152.28 ms | 4.85 ms |
+| Write 4 KiB and flush | 281.85 ms | 308.20 ms | 16.41 ms |
+| Four concurrent 4 KiB reads, whole batch | 584.58 ms | 180.53 ms | 6.86 ms |
+
+Each cell is the upper median of ten timed samples following two warm-ups. Reads targeted a previously written 1 MiB region. These timings include the worker adapter and provider, and exclude guest filesystem overhead. On this route the binary relay improved concurrent reads, while individual operations took longer than on the legacy path. The small sample measures warm latency only.

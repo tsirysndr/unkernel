@@ -94,7 +94,31 @@ volumes from the same or different servers. Attaching stops a running sandbox.
 Detach disks while stopped. On workerd Linux the first managed disk is `/dev/wdc`,
 followed by the others in attachment order. Only format a newly
 created blank disk. An existing filesystem can be mounted again in another
-stopped disk-capable sandbox after detaching. The picker polls registered providers, including your enrolled private workers. Private servers are visible only to their enrolling SSH key. A cross-worker attachment relays bounded block requests through the HTTPS gateway using a capability scoped to one volume and sandbox. The provider uses its existing worker control connection, including the outbound BYOC tunnel. Local attachments use the direct UKDISK socket. Removing a sandbox leaves
+stopped disk-capable sandbox after detaching. The picker polls registered providers, including your enrolled private workers. Private servers are visible only to their enrolling SSH key. Local attachments use the UKDISK loopback socket.
+
+For cross-worker attachments, the gateway authorizes the volume and sandbox and
+the provider acquires its exclusive writer lease. Where both machines have a
+running Tailscale TUN interface, the compute worker first tries the registered
+shared provider's Tailscale IPv4 address and a one-use ticket on an ephemeral
+port. Allow worker-to-worker TCP on the tailnet to use this path. If the
+direct connection cannot be established, both workers open outbound secure
+WebSockets to the gateway. BYOC disk servers reached through an SSH tunnel use
+this relay. The guest uses the same block device in either case.
+
+Both paths carry binary frames on a persistent stream. Up to four reads can be
+outstanding. Writes and flushes wait for earlier replies. The provider requires
+a grant renewal every 15 seconds and cuts off access when its 45-second grant
+expires. Losing an established stream fails the attachment and preserves the
+writer fence. The worker never retries a possibly acknowledged write on a new
+connection. Older workers negotiate the per-request HTTPS/JSON protocol.
+
+Set `UNKERNEL_DISK_DIRECT=0` on the compute disk manager to force the binary
+relay on the next open. With multiple public gateways behind a load balancer,
+set `UNKERNEL_VOLUME_RELAY_ORIGIN` on each gateway to its own routable HTTPS
+origin so the provider callback reaches the instance that accepted the compute
+connection. The default is `UNKERNEL_WORKSPACE_ORIGIN`.
+
+Removing a sandbox leaves
 its volumes available. Checkpoints contain only the sandbox system disk. A live
 RAM fork is unavailable while an external disk is attached.
 

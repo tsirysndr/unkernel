@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
+import { serveLease } from "./volume-stream.js";
 import { connectVolume, listenVolume, peerCall } from "./volume-peer.js";
 import { Database } from "bun:sqlite";
 import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, statfsSync, statSync, unlinkSync } from "node:fs";
@@ -75,7 +76,14 @@ export function volumeManager(directory, executable) {
 						db.query("UPDATE remote_bindings SET state='attached' WHERE instance=? AND node=? AND disk=?").run(instance,selected.node,selected.disk);
 					} else if (action==="open") {
 						if(binding.state!=="attached") return fail(409,"attachment incomplete");
-						const conn=await listenVolume(remote,await peerCall(remote,{op:"open"}));
+						const opened=await peerCall(remote,{op:"open",stream:1});
+						let conn;
+						try {conn=await listenVolume(remote,opened);}
+						catch(error) {
+							// No endpoint was handed to the guest and no guest I/O was issued.
+							await peerCall(remote,{op:"release",lease:opened.lease});
+							throw error;
+						}
 						connections.set(conn.token,Object.assign(conn,{instance,node:selected.node,disk:selected.disk}));
 						return Response.json({uri:conn.uri,token:conn.token});
 					} else if (action==="release") {
@@ -107,17 +115,28 @@ export function volumeManager(directory, executable) {
 				const {uri,token}=await opened.json();
 				const peer=await connectVolume(uri,token);
 				peers.set(token,peer);
+				if (body.stream===1) {
+					peer.stream=serveLease(peer,peer.size);
+					return Response.json({lease:token,size:peer.size,stream:1,direct:await peer.stream.direct(body.bind)});
+				}
 				return Response.json({lease:token,size:peer.size});
 			}
 			const peer=peers.get(body.lease);
 			if (!peer || row.lease!==body.lease) return fail(409,"volume requires recovery");
+			if (body.op==="renew") return peer.stream?.renew() ? empty() : fail(409,"stream expired");
+			if (body.op==="relay") {
+				if (!peer.stream) return fail(409,"stream unavailable");
+				await peer.stream.relay(body.url,body.ticket);
+				return empty();
+			}
 			if (body.op==="release") {
+				await peer.stream?.finish();
 				await peer.request("flush",0,0);
 				peer.close();
 				peers.delete(body.lease);
 				return manage("release",{instance,token:body.lease},true);
 			}
-			if (!["read","write","flush"].includes(body.op)) return fail(400,"invalid operation");
+			if (peer.stream || !["read","write","flush"].includes(body.op)) return fail(400,"invalid operation");
 			const {offset,length}=body;
 			if (!Number.isSafeInteger(offset)||!Number.isInteger(length)||offset<0||length<0||length>262144||offset>row.size-length ||
 				(body.op==="flush" && (offset||length))) return fail(400,"invalid range");

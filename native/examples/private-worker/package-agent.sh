@@ -11,7 +11,7 @@ trap 'rm -rf "$pkg"' EXIT
 install -m 755 "$binary" "$pkg/unkernel-worker-agent"
 install -m 755 "$(dirname "$binary")/unkernel-remote-disk" "$pkg/unkernel-remote-disk"
 sdk=$pkg/sdk
-for file in native/examples/private-worker/storage.js native/examples/workerd/serve.sh native/examples/workerd/worker.capnp native/examples/workerd/runtime/host.js native/examples/workerd/runtime/volumes.js native/examples/workerd/runtime/volume-peer.js native/crates/api/src/monitor.sh native/crates/api/guest/herder-setup.sh native/crates/api/guest/herder-control; do
+for file in native/examples/private-worker/storage.js native/examples/workerd/serve.sh native/examples/workerd/worker.capnp native/examples/workerd/runtime/host.js native/examples/workerd/runtime/volumes.js native/examples/workerd/runtime/volume-peer.js native/examples/workerd/runtime/volume-stream.js native/crates/api/src/monitor.sh native/crates/api/guest/herder-setup.sh native/crates/api/guest/herder-control; do
     mkdir -p "$sdk/$(dirname "$file")"
     cp "$file" "$sdk/$file"
 done

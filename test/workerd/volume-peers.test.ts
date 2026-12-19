@@ -22,7 +22,7 @@ test("a second worker writes and releases an owner-scoped remote volume", async 
 	globalThis.fetch=async (url,init)=>{
 		expect(url).toBe(remote.url);
 		expect(init.headers.Authorization).toBe("Bearer "+remote.token);
-		const res=await source("peer",{...JSON.parse(init.body),...body});
+		const res=await source("peer",{...JSON.parse(init.body),stream:undefined,...body});
 		return res.status===204?Response.json(null):res;
 	};
 	try {
@@ -52,7 +52,7 @@ test("local and remote disks keep independent leases and attachment order", asyn
 	const local = {owner,instance,disk:id()}, remote = {owner,instance,disk:id()};
 	const original = globalThis.fetch;
 	globalThis.fetch = async (_,init) => {
-		const res = await source("peer",{...JSON.parse(init.body),...remote});
+		const res = await source("peer",{...JSON.parse(init.body),stream:undefined,...remote});
 		return res.status === 204 ? Response.json(null) : res;
 	};
 	try {

@@ -21,6 +21,8 @@ flowchart LR
     Backend --> Custom["Application backend"]
 ```
 
+The provider can execute four independent reads concurrently on one connection and returns their replies in request order. A write or flush waits for preceding reads. Existing clients that send one request at a time use the same wire protocol.
+
 For self-hosted workerd, see [remote block disks](../../examples/workerd/README.md#remote-block-disks).
 
 ## Attach a disk
@@ -105,7 +107,7 @@ device and the unprivileged mount helper.
 
 ## Ordering and failure semantics
 
-- The synchronous native callback holds a connection mutex during each frame. This keeps the guest thread model intact and avoids nesting Tokio runtimes. The server handles different clients on independent Tokio tasks. Each connection permits one outstanding request, so a small read costs one network round trip.
+- The synchronous native client assigns FIFO tickets and permits four outstanding reads on a connection. The client returns each reply to the issuing caller and waits for earlier replies before sending a write or flush. The FUSE adapter uses four reader threads with the same mutation barriers. A single dependent read still costs one network round trip.
 - Reads can share an export. One connection at a time can acquire the write lease. The lease lasts until its server task exits. Readers can observe ongoing writes. Use an immutable export for a reproducible base or snapshot. Run one provider per writable backing image.
 - Writes acknowledge backend completion. Flush waits for all earlier writes on that connection and calls the backend durability barrier. File I/O runs on Tokio’s blocking pool using positional reads and writes. Normal writes can complete in the host page cache.
 - The server limits active connections to 64 and transfers to 1 MiB per request. It reuses a buffer per connection, validates offset arithmetic and rejects out-of-range operations. Larger client calls split into frames. An error can leave preceding frames applied.
