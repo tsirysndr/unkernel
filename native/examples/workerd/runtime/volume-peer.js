@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { connect } from "node:net";
 import { CHUNK, openStream } from "./volume-stream.js";
+import { Operation, encodeRequest, decodeResponse } from "./volume-control.js";
 import { once } from "node:events";
 
 // The native provider retains the file lock and implements durable flushes.
@@ -59,10 +60,30 @@ export async function connectVolume(uri, token) {
 // Only the worker holds the gateway capability. The provider can stay behind NAT.
 import { createServer } from "node:net";
 import { randomBytes } from "node:crypto";
+const protobuf = "application/protobuf";
+// Negotiate on the first ordinary JSON call. Old gateways ignore Accept.
+// Bind the hint to the endpoint, since each lease reloads its capability.
+// Bound the cache for long-lived workers that serve many private endpoints.
+const protobufEndpoints = new Set();
 export async function peerCall(remote, body) {
-	const res=await fetch(remote.url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(30000),
-		headers:{Authorization:"Bearer "+remote.token,"Content-Type":"application/json"},body:JSON.stringify(body)});
-	if (!res.ok) throw Object.assign(Error("storage worker rejected "+body.op),{status:res.status});
+	const operation = Operation[body.op.toUpperCase()];
+	const binary = operation > 0 && protobufEndpoints.has(remote.url);
+	const headers = {Authorization:"Bearer "+remote.token, "Content-Type":binary ? protobuf : "application/json"};
+	if (operation > 0) headers.Accept = protobuf;
+	const payload = binary ? encodeRequest({operation, lease:body.lease, stream:body.stream}) : JSON.stringify(body);
+	const res = await fetch(remote.url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(30000),headers,body:payload});
+	if (!res.ok) {
+		if (res.status === 415) protobufEndpoints.delete(remote.url);
+		throw Object.assign(Error("storage worker rejected "+body.op),{status:res.status});
+	}
+	if (operation > 0 && res.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === protobuf) {
+		const opened = decodeResponse(new Uint8Array(await res.arrayBuffer()));
+		if (!protobufEndpoints.has(remote.url)) {
+			if (protobufEndpoints.size >= 128) protobufEndpoints.delete(protobufEndpoints.values().next().value);
+			protobufEndpoints.add(remote.url);
+		}
+		return opened ?? null;
+	}
 	return res.json();
 }
 

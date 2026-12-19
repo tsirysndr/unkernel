@@ -8,6 +8,8 @@ import { Database } from "bun:sqlite";
 import { volumeManager } from "../../native/examples/workerd/runtime/volumes.js";
 import { connectVolume } from "../../native/examples/workerd/runtime/volume-peer.js";
 
+import { Operation, encodeRequest, decodeResponse } from "../../native/examples/workerd/runtime/volume-control.js";
+
 const temp = process.argv[2],
 	provider = resolve("target/release/unkernel-remote-disk");
 const id = () => randomBytes(32).toString("hex");
@@ -104,6 +106,34 @@ try {
 		"INSERT INTO ssh_volume_links(token,seed,owner,node,disk,instance,slot) VALUES(?,?,?,?,?,?,'test')",
 	).run(createHash("sha256").update(token).digest(), token, owner, node, disk, instance);
 	assert.equal((await source("create", { ...body, gib: 1, name: "test" })).status, 204);
+	const control = (payload: Uint8Array, capability = token) => fetch(remote.url, {
+		method: "POST",
+		headers: { Authorization: "Bearer " + capability, "Content-Type": "application/protobuf" },
+		body: payload,
+	});
+	const binaryCall = async (operation: number, lease?: string) => {
+		const reply = await control(encodeRequest({operation, lease, stream: operation === Operation.OPEN ? 1 : 0}));
+		assert.equal(reply.status, 200);
+		assert.equal(reply.headers.get("content-type"), "application/protobuf");
+		return decodeResponse(new Uint8Array(await reply.arrayBuffer()));
+	};
+	assert.equal((await control(encodeRequest({operation: Operation.ATTACH}), id())).status, 401);
+	assert.equal((await control(new Uint8Array([0xff]))).status, 400);
+	assert.equal((await control(encodeRequest({operation: 99}))).status, 400);
+	assert.equal((await control(new Uint8Array(4097))).status, 413);
+	assert.equal(await binaryCall(Operation.ATTACH), undefined);
+	const legacyReply = await fetch(remote.url, {
+		method:"POST", headers:{Authorization:"Bearer "+token, "Content-Type":"application/json"},
+		body:JSON.stringify({op:"attach"}),
+	});
+	assert.equal(legacyReply.status, 200);
+	assert.equal(await legacyReply.json(), null);
+	const descriptor = await binaryCall(Operation.OPEN);
+	assert.equal(descriptor.size, 2 ** 30);
+	assert.equal(descriptor.stream, 1);
+	assert.match(descriptor.lease, /^[a-f0-9]{64}$/);
+	assert.equal(await binaryCall(Operation.RENEW, descriptor.lease), undefined);
+	assert.equal(await binaryCall(Operation.RELEASE, descriptor.lease), undefined);
 	assert.equal((await target("attach", { ...body, remote })).status, 204);
 	for (const mode of local ? ["direct", "relay"] : ["relay"]) {
 		process.env.UNKERNEL_DISK_DIRECT = mode === "direct" ? "1" : "0";
@@ -147,6 +177,8 @@ try {
 		await Bun.sleep(1000);
 	}
 	assert(closed, "revoked stream remained usable");
+	assert.equal((await control(encodeRequest({operation: Operation.OPEN}))).status, 401);
+	assert.equal(await binaryCall(Operation.DETACH), undefined);
 	active.close();
 	// The intentionally unclean test session stays fenced. Close its real
 	// provider explicitly for teardown, without making the volume available.

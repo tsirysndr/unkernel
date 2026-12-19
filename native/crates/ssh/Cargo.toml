@@ -31,3 +31,4 @@ sha2.workspace = true
 subtle = "2"
 unkernel-ui = { path = "../ui" }
 base64 = "0.22"
+prost = "0.14.4"

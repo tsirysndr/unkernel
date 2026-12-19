@@ -81,3 +81,23 @@ test("local and remote disks keep independent leases and attachment order", asyn
 		expect(await (await target("assignments",{instance})).json()).toEqual([assignments[1]]);
 	} finally {globalThis.fetch=original;rmSync(dir,{recursive:true,force:true});}
 });
+
+test("control negotiation carries across leases and never replays a rejected mutation", async () => {
+	const {peerCall} = await import("../../native/examples/workerd/runtime/volume-peer.js");
+	const remote = {url:"https://negotiation.test/v1/workspaces/volume-access",token:randomBytes(32).toString("hex")};
+	const formats: string[] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = async (_, init) => {
+		formats.push(init.headers["Content-Type"]);
+		if (formats.length === 1) return new Response(new Uint8Array(), {headers:{"Content-Type":"application/protobuf"}});
+		if (formats.length === 2) return new Response(null, {status:415});
+		return Response.json(null);
+	};
+	try {
+		await peerCall(remote,{op:"attach"});
+		await expect(peerCall({...remote},{op:"detach"})).rejects.toThrow();
+		expect(formats).toEqual(["application/json","application/protobuf"]);
+		await peerCall({...remote},{op:"attach"});
+		expect(formats.at(-1)).toBe("application/json");
+	} finally {globalThis.fetch=original;}
+});

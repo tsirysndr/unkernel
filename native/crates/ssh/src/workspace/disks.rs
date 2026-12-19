@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 use super::*;
+use axum::extract::{FromRequest, Request};
+
+#[path = "disk_control_wire.rs"]
+mod wire;
+const PROTOBUF: &str = "application/protobuf";
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -220,10 +225,63 @@ async fn change(
     Ok(Code::NO_CONTENT)
 }
 
+fn decode_control(bytes: &[u8]) -> Api<Value> {
+    use prost::Message;
+    use wire::control_request::Operation;
+    let request = wire::ControlRequest::decode(bytes).map_err(|_| Code::BAD_REQUEST)?;
+    let operation = Operation::try_from(request.operation).map_err(|_| Code::BAD_REQUEST)?;
+    if operation == Operation::Unspecified {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(json!({"op": operation.as_str_name().to_ascii_lowercase(), "lease": request.lease, "stream": request.stream}))
+}
+
+fn control_response(binary: bool, result: Value) -> Api<Response> {
+    if !binary {
+        return Ok(([("cache-control", "no-store")], Json(result)).into_response());
+    }
+    use prost::Message;
+    // Empty replies acknowledge mutations. Only OPEN returns a descriptor.
+    let opened = if result.is_null() {
+        None
+    } else {
+        let direct = result.get("direct").filter(|v| !v.is_null()).map(|v| {
+            Ok::<_, Code>(wire::DirectEndpoint {
+                host: v["host"].as_str().ok_or(Code::BAD_GATEWAY)?.into(),
+                port: u16::try_from(v["port"].as_u64().ok_or(Code::BAD_GATEWAY)?)
+                    .map_err(|_| Code::BAD_GATEWAY)?.into(),
+                ticket: v["ticket"].as_str().ok_or(Code::BAD_GATEWAY)?.into(),
+            })
+        }).transpose()?;
+        Some(wire::OpenedVolume {
+            lease: result["lease"].as_str().ok_or(Code::BAD_GATEWAY)?.into(),
+            size: result["size"].as_u64().ok_or(Code::BAD_GATEWAY)?,
+            stream: if result["stream"] == 1 { 1 } else { 0 },
+            direct,
+        })
+    };
+    let bytes = wire::ControlResponse { opened }.encode_to_vec();
+    Ok(([("content-type", PROTOBUF), ("cache-control", "no-store")], bytes).into_response())
+}
+
 // Provider and volume identities are resolved from the capability on every call.
-async fn access(State(b): State<App>, h: HeaderMap, Json(input): Json<Value>) -> Api<Response> {
-    let token = bearer(&h)?;
-    let (fp,node,disk,instance,slot,revoked)=link(&b,token).await?;
+async fn access(State(b): State<App>, request: Request) -> Api<Response> {
+    let h = request.headers();
+    let token = bearer(h)?.to_owned();
+    let binary = h.get("content-type").and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(PROTOBUF));
+    let prefers_binary = h.get("accept").and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case(PROTOBUF));
+    let input = if binary {
+        let bytes = axum::body::to_bytes(request.into_body(), 4096).await.map_err(|_| Code::PAYLOAD_TOO_LARGE)?;
+        decode_control(&bytes)?
+    } else {
+        match Json::<Value>::from_request(request, &b).await {
+            Ok(Json(value)) => value,
+            Err(rejection) => return Ok(rejection.into_response()),
+        }
+    };
+    let (fp,node,disk,instance,slot,revoked)=link(&b,&token).await?;
     let op = input["op"].as_str().ok_or(Code::BAD_REQUEST)?;
     if !matches!(
         op,
@@ -231,9 +289,10 @@ async fn access(State(b): State<App>, h: HeaderMap, Json(input): Json<Value>) ->
     ) {
         return Err(Code::BAD_REQUEST);
     }
+    let binary = binary || (prefers_binary && matches!(op, "attach" | "detach" | "open" | "release" | "renew"));
     if revoked.is_some() {
         return if op == "detach" {
-            Ok(Json(Value::Null).into_response())
+            control_response(binary, Value::Null)
         } else {
             Err(Code::UNAUTHORIZED)
         };
@@ -256,12 +315,12 @@ async fn access(State(b): State<App>, h: HeaderMap, Json(input): Json<Value>) ->
     }
     if op == "detach" {
         sqlx::query("UPDATE ssh_volume_links SET revoked=unixepoch() WHERE token=?")
-            .bind(hash(token))
+            .bind(hash(&token))
             .execute(db(&b)?)
             .await
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     }
-    Ok(([("cache-control", "no-store")], Json(result)).into_response())
+    control_response(binary, result)
 }
 
 fn bearer(h: &HeaderMap) -> Api<&str> {

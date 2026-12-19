@@ -114,6 +114,26 @@ device and the unprivileged mount helper.
 - A transport error invalidates the client connection. An interrupted write has an unknown outcome. Reopen explicitly after recovery. Per-guest snapshot writes use the existing private RAM overlay. Persisted native machine checkpoints still require local images.
 - Implement `Backend` with stable size, access mode and asynchronous read, write and flush methods. The server lends ownership of a reusable buffer to the backend across each await. A read must return exactly the requested length. See the custom backend in [provider.rs](tests/provider.rs).
 
+## Gateway control messages
+
+Disk clients can POST an `unkernel.disk.v1.ControlRequest` to
+`/v1/workspaces/volume-access` with `Content-Type: application/protobuf` and
+the attachment's bearer capability. The gateway returns a binary
+`ControlResponse` on HTTP 200. Open returns the lease, size in bytes, stream
+version, and optional direct endpoint. Attach, detach, renew, and release
+return an empty message. Errors use the existing HTTP status codes.
+The wire types and field numbers are defined in [control.proto](proto/control.proto).
+
+The endpoint also accepts the existing JSON API. Workers start with JSON and
+request a Protobuf response using `Accept: application/protobuf`. Once the
+gateway replies in Protobuf, subsequent control requests to that endpoint
+can use binary encoding. A JSON-only gateway continues to receive JSON.
+Disk reads, writes, and flushes keep their existing transport.
+
+To regenerate the checked-in worker and gateway bindings after a schema change,
+install protoc, Bun and `protoc-gen-prost` 0.5.0, then run
+`native/crates/remote-disk/proto/generate.sh` from the repository root.
+
 ## Wire format
 
 `UKDISK01` identifies a private protocol. Linux NBD tools require their own NBD protocol. Integers use unsigned big-endian encoding.

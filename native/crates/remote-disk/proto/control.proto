@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Tsiry Sandratraina
+syntax = "proto3";
+package unkernel.disk.v1;
+
+// POST /v1/workspaces/volume-access. The bearer capability selects the volume.
+message ControlRequest {
+  enum Operation {
+    UNSPECIFIED = 0;
+    ATTACH = 1;
+    DETACH = 2;
+    OPEN = 3;
+    RENEW = 4;
+    RELEASE = 5;
+  }
+  Operation operation = 1;
+  string lease = 2; // Required for RENEW and RELEASE.
+  uint32 stream = 3; // OPEN: request binary stream version 1, or 0 for legacy I/O.
+}
+
+message DirectEndpoint {
+  string host = 1;
+  uint32 port = 2;
+  string ticket = 3;
+}
+
+message OpenedVolume {
+  string lease = 1;
+  uint64 size = 2; // Bytes.
+  uint32 stream = 3;
+  DirectEndpoint direct = 4;
+}
+
+// Successful mutations return an empty message. HTTP status conveys errors.
+message ControlResponse {
+  OpenedVolume opened = 1;
+}
