@@ -51,11 +51,14 @@ region and omit the endpoint override. For a local HTTP test endpoint only, set
 `AWS_ALLOW_HTTP=true`. Supply credentials through the provider environment.
 
 ```sh
-# First launch: create a sparse blank 1 GiB disk.
-target/release/unkernel-remote-disk s3://my-bucket/volumes/dev --write --create-size 1073741824
+# First launch: create a blank sparse disk using the configured capacity.
+export UKDISK_DEFAULT_SIZE=500GiB
+target/release/unkernel-remote-disk s3://my-bucket/volumes/dev --write --create
 # Subsequent launches: open the same disk. Omit --write for read-only access.
 target/release/unkernel-remote-disk s3://my-bucket/volumes/dev --write
 ```
+
+The built-in default for `--create` is 500 GiB. Use `--create-size 2GiB` instead for a per-volume override. Both settings accept bytes, MiB or GiB. Opening an existing volume uses its recorded capacity.
 
 Attach `ukdisk://127.0.0.1:10809` as usual. Creation requires a positive byte size
 divisible by 512. Format the blank disk for its intended use or populate it through
