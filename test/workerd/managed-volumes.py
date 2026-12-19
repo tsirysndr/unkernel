@@ -32,7 +32,7 @@ def main():
         def volume(action, **kwargs):
             return call("/v1/workspace-disks", {"action": action, "owner": owner, "disk": disk, **kwargs})
 
-        def guest_io(target, write=False):
+        def guest_io(target, write=False, another=False):
             path = "/v1/machines/" + target["instance"]
             call(path + "/start", {})
             for _ in range(240):
@@ -44,6 +44,8 @@ def main():
             cmd = "sudo head -c 12 /dev/wdc"
             if write:
                 cmd = "printf volume-probe | sudo dd of=/dev/wdc conv=fsync,notrunc && " + cmd
+            if another:
+                cmd = 'test "$(cat /sys/block/wdd/size)" = 4194304 && ' + cmd
             result = call(path + "/exec", {"command": "/bin/sh", "args": ["-c", cmd]})
             assert result["exit_code"] == 0 and result["stdout"] == "volume-probe", result
             call(path + "/stop", {})
@@ -75,7 +77,12 @@ def main():
                 winners = list(pool.map(attach, guests))
             assert sum(winners) == 1
             first, second = guests[winners.index(True)], guests[winners.index(False)]
-            guest_io(first, True)
+            other_disk = secrets.token_hex(32)
+            volume("create", disk=other_disk, name="second", gib=2)
+            volume("attach", disk=other_disk, **first)
+            guest_io(first, True, another=True)
+            volume("detach", disk=other_disk, **first)
+            volume("delete", disk=other_disk)
             volume("detach", **first)
             volume("attach", **second)
             guest_io(second)

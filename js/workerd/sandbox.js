@@ -117,18 +117,22 @@ export class Sandbox {
 			this.rootDisk = disk;
 			if (image.kexts) disks.push(new BaseDisk(await openImage(image.kexts)));
 			const writable = this.env.WRITABLE_DISKS?.[spec.instance];
-			this.extraDisk = writable ? (await openRemote(writable, true)).asWritableDevice() : undefined;
+			this.extraDisks = [];
+			if (writable) this.extraDisks.push((await openRemote(writable,true)).asWritableDevice());
 			if (this.env.VOLUMES === "1" && !writable) {
-				const response = await this.volume("open", {instance:spec.instance});
-				if (!response.ok) throw Error("attached disk unavailable or requires recovery");
-				if (response.status !== 204) {
+				const instance = spec.instance;
+				const list = await this.volume("assignments",{instance});
+				if (!list.ok) throw Error("cannot list assigned disks");
+				for (const assignment of await list.json()) {
+					const response = await this.volume("open",{instance,...assignment});
+					if (!response.ok) throw Error("attached disk unavailable or requires recovery");
 					const {uri,token} = await response.json();
-					const disk = await openRemote(uri, true, token);
-					disk.managed = {token,instance:spec.instance};
-					this.extraDisk = disk.asWritableDevice();
+					const disk = await openRemote(uri,true,token);
+					disk.managed = {token,instance};
+					this.extraDisks.push(disk.asWritableDevice());
 				}
 			}
-			if (this.extraDisk) disks.push(this.extraDisk);
+			disks.push(...this.extraDisks);
 		}
 		if (await this.ctx.storage.get("diskBytes") !== this.diskBytes)
 			await this.ctx.storage.put("diskBytes", this.diskBytes);
@@ -222,7 +226,7 @@ export class Sandbox {
 		if (url.pathname === "/cold-import") return importDisk(this, await request.json());
 		if (url.pathname.startsWith("/import/")) return importCheckpoint(storage, url.pathname, request);
 		if (url.pathname.startsWith("/fork/")) {
-			if (this.extraDisk || !this.kernel || this.error || !this.kernel.exports?.kw_resume || this.system === "zircon")
+			if (this.extraDisks?.length || !this.kernel || this.error || !this.kernel.exports?.kw_resume || this.system === "zircon")
 				return new Response("running guest does not support a live checkpoint", { status: 409 });
 			const child = this.env.SANDBOX.get(this.env.SANDBOX.idFromName(url.pathname.slice(6)));
 			try {

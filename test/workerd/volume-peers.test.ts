@@ -42,3 +42,42 @@ test("a second worker writes and releases an owner-scoped remote volume", async 
 		expect((await source("delete",body)).status).toBe(204);
 	} finally {globalThis.fetch=original;rmSync(dir,{recursive:true,force:true});}
 },20000);
+
+test("local and remote disks keep independent leases and attachment order", async () => {
+	const dir = mkdtempSync(join(tmpdir(),"ukdisk-multi-"));
+	const id = () => randomBytes(32).toString("hex");
+	const owner = id(), instance = id();
+	const target = volumeManager(join(dir,"target"),resolve("target/release/unkernel-remote-disk"));
+	const source = volumeManager(join(dir,"source"),resolve("target/release/unkernel-remote-disk"));
+	const local = {owner,instance,disk:id()}, remote = {owner,instance,disk:id()};
+	const original = globalThis.fetch;
+	globalThis.fetch = async (_,init) => {
+		const res = await source("peer",{...JSON.parse(init.body),...remote});
+		return res.status === 204 ? Response.json(null) : res;
+	};
+	try {
+		for (const [manager,body] of [[target,local],[source,remote]] as const)
+			expect((await manager("create",{...body,name:"data",gib:1})).status).toBe(204);
+		expect((await target("attach",local)).status).toBe(204);
+		expect((await target("attach",{...remote,remote:{node:"source",url:"https://gateway.test",token:id()}})).status).toBe(204);
+		const assignments = await (await target("assignments",{instance})).json();
+		expect(assignments).toEqual([{disk:local.disk,node:""},{disk:remote.disk,node:"source"}]);
+		expect((await target("open",{instance})).status).toBe(409);
+		const clients = [];
+		for (const assignment of assignments) {
+			const {uri,token} = await (await target("open",{instance,...assignment})).json();
+			const client = await connectVolume(uri,token);
+			const bytes = randomBytes(512);
+			await client.request("write",0,512,bytes);
+			clients.push({client,token,bytes});
+		}
+		for (const {client,token,bytes} of clients) {
+			expect(await client.request("read",0,512)).toBe(bytes.toString("base64"));
+			await client.request("flush",0,0);
+			client.close();
+			expect((await target("release",{instance,token})).status).toBe(204);
+		}
+		expect((await target("detach",local)).status).toBe(204);
+		expect(await (await target("assignments",{instance})).json()).toEqual([assignments[1]]);
+	} finally {globalThis.fetch=original;rmSync(dir,{recursive:true,force:true});}
+});

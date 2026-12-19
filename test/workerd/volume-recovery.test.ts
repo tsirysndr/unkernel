@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
 import { test, expect } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -34,5 +35,28 @@ test("a crashed attachment stays fenced across a manager restart", async () => {
 		const recovered = volumeManager(directory,provider);
 		expect((await (await recovered("list",body)).json())[0].state).toBe("recovery required");
 		for (const op of ["open","detach","retire","delete"]) expect((await recovered(op,body)).status).toBe(409);
+	} finally { await rm(directory,{recursive:true}); }
+});
+
+test("upgrading a single-slot database preserves assignments and outstanding writer leases", async () => {
+	const directory = await mkdtemp(join(tmpdir(),"uk-volume-migrate-"));
+	const id = () => randomBytes(32).toString("hex");
+	const owner = id(), instance = id(), first = id(), second = id();
+	try {
+		const legacy = new Database(join(directory,"volumes.sqlite"));
+		legacy.exec("CREATE TABLE volumes(id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, instance TEXT UNIQUE, lease TEXT)");
+		const insert = legacy.query("INSERT INTO volumes VALUES(?,?,?,1073741824,?,?)");
+		insert.run(first,owner,"data",instance,id());
+		insert.run(second,owner,"data",null,null);
+		legacy.close();
+		const manager = volumeManager(directory,"unused");
+		expect((await manager("open",{instance,disk:first})).status).toBe(409);
+		expect((await manager("attach",{owner,instance,disk:second})).status).toBe(204);
+		expect(await (await manager("assignments",{instance})).json()).toEqual([
+			{disk:first,node:""},{disk:second,node:""}
+		]);
+		expect((await manager("retire",{instance})).status).toBe(409);
+		expect((await manager("detach",{owner,instance,disk:second})).status).toBe(204);
+		expect((await manager("detach",{owner,instance,disk:first})).status).toBe(409);
 	} finally { await rm(directory,{recursive:true}); }
 });

@@ -316,7 +316,7 @@ struct Runtime {
     root_overlay: Option<PathBuf>,
     docker_disk: Option<PathBuf>,
     bsd_disk: Option<PathBuf>,
-    volume: Option<(String,String)>,
+    volumes: Vec<(String,String)>,
     pvh_libs: Option<std::ffi::OsString>,
 }
 
@@ -338,9 +338,7 @@ impl Runtime {
         cmd.env_remove("BSDKRUN_EXTERNAL_BSD_DISK");
         cmd.env_remove("BSDKRUN_EXTERNAL_ROOT_OVERLAY");
         cmd.env_remove("BSDKRUN_MANAGED_DISK").env_remove("BSDKRUN_MANAGED_TOKEN");
-        if let Some((uri,token))=&self.volume {
-            cmd.env("BSDKRUN_MANAGED_DISK",uri).env("BSDKRUN_MANAGED_TOKEN",token);
-        }
+        cmd.env("BSDKRUN_MANAGED_DISKS", serde_json::to_string(&self.volumes).expect("serializable disk list"));
         if let Some(root) = &self.root {
             cmd.env("BSDKRUN_EXTERNAL_ROOTFS", root);
         }
@@ -479,7 +477,7 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
         Some(sparse_ext4(disk, ROOT_OVERLAY_BYTES).await?)
     };
     let mut runtime = Runtime {
-        volume: None,
+        volumes: Vec::new(),
         state,
         name,
         socket,
@@ -493,9 +491,13 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
     runtime.stop().await?;
     let instance=std::env::var("UNKERNEL_VOLUME_INSTANCE").ok();
     if let Some(id)=&instance && super::volumes::enabled() {
-        let response=super::volumes::call("open",&serde_json::json!({"instance":id})).await.map_err(|e|anyhow::anyhow!(e.1))?;
-        if !response.is_null(){
-            runtime.volume=Some((response["uri"].as_str().context("invalid disk URI")?.into(),
+        let assignments = super::volumes::call("assignments",&serde_json::json!({"instance":id}))
+            .await.map_err(|e|anyhow::anyhow!(e.1))?;
+        for assignment in assignments.as_array().context("invalid disk assignments")? {
+            let response = super::volumes::call("open",&serde_json::json!({
+                "instance":id, "disk":assignment["disk"], "node":assignment["node"]
+            })).await.map_err(|e|anyhow::anyhow!(e.1))?;
+            runtime.volumes.push((response["uri"].as_str().context("invalid disk URI")?.into(),
                 response["token"].as_str().context("missing disk capability")?.into()));
         }
     }
@@ -540,8 +542,10 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
     let stopped = runtime.stop().await;
     link.abort();
     stopped?;
-    if clean_stop && result.is_ok() && let Some((_,token))=&runtime.volume {
+    if clean_stop && result.is_ok() {
+        for (_,token) in &runtime.volumes {
         super::volumes::call("release",&serde_json::json!({"instance":instance,"token":token})).await.map_err(|e|anyhow::anyhow!(e.1))?;
+        }
     }
     drop(network);
     result?;

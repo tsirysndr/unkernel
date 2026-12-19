@@ -133,9 +133,9 @@ export async function syncGuest(box) {
 		const sync = box.kernel.requestSync();
 		// Older kernels only issue the sync IRQ's flush for mounted filesystems.
 		// An attached raw disk also needs to acknowledge the host's barrier.
-		if (box.extraDisk) await box.extraDisk.flush();
+		for (const disk of box.extraDisks ?? []) await disk.flush();
 		if (!await sync) return false;
-		if (box.extraDisk) await box.extraDisk.flush();
+		for (const disk of box.extraDisks ?? []) await disk.flush();
 		return true;
 	}
 	// The BSD kernels do not service the Linux host-sync IRQ.
@@ -144,7 +144,7 @@ export async function syncGuest(box) {
 		await login.pty.write("sync && echo UKSYNC_''DONE\r");
 		await login.waitFor(/(?:^|\n)UKSYNC_DONE\n/);
 		await box.rootDisk.flush();
-		if (box.extraDisk) await box.extraDisk.flush();
+		for (const disk of box.extraDisks ?? []) await disk.flush();
 		return true;
 	} finally {
 		login.close();

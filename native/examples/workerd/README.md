@@ -89,11 +89,13 @@ Set `UNKERNEL_WORKERD_VOLUME_PROVIDER` to the absolute path of the release-built
 capability. Dashboard disks are separate from operator-configured exports.
 
 Select a disk server in **Disks** to create an unformatted sparse volume
-(1–32 GiB, up to eight per SSH owner on that worker). Stop the sandbox to attach
-or detach. On Linux, the attached device is `/dev/wdc`. Only format a newly
+(1–32 GiB, up to eight per SSH owner on that worker). A sandbox can attach multiple
+volumes from the same or different servers. Attaching stops a running sandbox.
+Detach disks while stopped. On workerd Linux the first managed disk is `/dev/wdc`,
+followed by the others in attachment order. Only format a newly
 created blank disk. An existing filesystem can be mounted again in another
 stopped disk-capable sandbox after detaching. The picker polls registered providers, including your enrolled private workers. Private servers are visible only to their enrolling SSH key. A cross-worker attachment relays bounded block requests through the HTTPS gateway using a capability scoped to one volume and sandbox. The provider uses its existing worker control connection, including the outbound BYOC tunnel. Local attachments use the direct UKDISK socket. Removing a sandbox leaves
-its volume available. Checkpoints contain only the sandbox system disk. A live
+its volumes available. Checkpoints contain only the sandbox system disk. A live
 RAM fork is unavailable while an external disk is attached.
 
 The capacity helper stores private raw files and an ownership and assignment
@@ -102,9 +104,9 @@ directory). Preserve this directory together with worker state. Disk creation
 leaves a GiB of free space and accounts for unwritten capacity in this volume
 directory. Other applications on the host can still consume space.
 
-At boot the helper starts a single-attachment Rust provider on an ephemeral
-loopback port. Its connection capability stays inside the worker. A unique
-instance assignment, an exclusive OS file lock, and a persistent writer lease
+At boot the helper starts a Rust provider on a separate loopback port for each
+attached disk. Each connection capability stays inside the worker. A single
+sandbox assignment per disk, an exclusive OS file lock, and a persistent writer lease
 prevent competing writers. A clean stop syncs the guest, flushes the external
 disk and waits for the provider to exit before releasing its lease. An uncertain
 shutdown leaves the volume in **Recovery required**. For operator recovery,

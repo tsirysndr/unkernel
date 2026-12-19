@@ -21,30 +21,62 @@ export function volumeManager(directory, executable) {
 	const processes = new Map();
 	const image = key => join(directory, key + ".raw");
 	db.exec("CREATE TABLE IF NOT EXISTS remote_bindings(instance TEXT PRIMARY KEY,owner TEXT NOT NULL,disk TEXT NOT NULL,node TEXT NOT NULL,remote TEXT NOT NULL,state TEXT NOT NULL)");
+	// Replace the original single-slot constraints without changing writer leases or disk files.
+	db.transaction(() => {
+		if (db.query("PRAGMA table_info(volumes)").all().some(c => c.name === "position")) return;
+		db.exec(`ALTER TABLE volumes RENAME TO old_volumes;
+			CREATE TABLE volumes(id TEXT PRIMARY KEY,owner TEXT NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,instance TEXT,lease TEXT,position INTEGER NOT NULL DEFAULT 0);
+			INSERT INTO volumes SELECT *,0 FROM old_volumes;
+			DROP TABLE old_volumes;
+			CREATE INDEX volumes_instance ON volumes(instance);
+			ALTER TABLE remote_bindings RENAME TO old_bindings;
+			CREATE TABLE remote_bindings(instance TEXT NOT NULL,owner TEXT NOT NULL,disk TEXT NOT NULL,node TEXT NOT NULL,remote TEXT NOT NULL,state TEXT NOT NULL,position INTEGER NOT NULL,PRIMARY KEY(instance,node,disk));
+			INSERT INTO remote_bindings SELECT *,0 FROM old_bindings;
+			DROP TABLE old_bindings;`);
+	}).immediate();
+	const assignments = db.query(`SELECT id AS disk,'' AS node,position FROM volumes WHERE instance=$instance
+		UNION ALL SELECT disk,node,position FROM remote_bindings WHERE instance=$instance ORDER BY position,node,disk`);
+	const disksFor = instance => assignments.all({$instance:instance});
+	const nextPosition = instance => (disksFor(instance).at(-1)?.position ?? -1) + 1;
 	const connections=new Map();
 	const peers = new Map();
 	async function manage(action, body, providerOnly=false) {
 		const {owner, instance, disk} = body;
 		if (!providerOnly && action!=="peer" && id(instance)) {
-			const binding=db.query("SELECT * FROM remote_bindings WHERE instance=?").get(instance);
-			if (body.remote || binding) {
-				if (binding && (owner && owner!==binding.owner || disk && disk!==binding.disk || body.remote && body.remote.node!==binding.node))
-					return fail(409,"instance already has another disk");
-				if (!binding && action!=="attach") return fail(409,"unknown remote binding");
+			const rows = disksFor(instance);
+			if (action === "assignments") return Response.json(rows.map(({disk,node}) => ({disk,node})));
+			if (action === "retire" && !body.single) {
+				// Refuse before changing any local assignment with a live or fenced writer.
+				if (db.query("SELECT 1 FROM volumes WHERE instance=? AND lease IS NOT NULL").get(instance))
+					return fail(409,"volume requires recovery");
+				for (const row of rows) {
+					const result = await manage("retire",{instance,...row,single:true});
+					if (!result.ok) return result;
+				}
+				return empty();
+			}
+			const active = connections.get(body.token);
+			if (action === "release" && active && active.instance !== instance) return fail(409,"writer changed");
+			const selected = action === "release" ? active : body.remote ? {disk,node:body.remote.node}
+				: body.node !== undefined ? body : action === "open" && !disk && rows.length === 1 ? rows[0] : null;
+			if (action === "open" && !disk && rows.length > 1) return fail(409,"select a disk");
+			if (selected?.node) {
+				const binding = db.query("SELECT * FROM remote_bindings WHERE instance=? AND node=? AND disk=?").get(instance,selected.node,selected.disk);
+				if (binding && owner && owner !== binding.owner) return fail(409,"disk owner changed");
+				if (!binding && action !== "attach") return fail(409,"unknown remote binding");
 				if (!binding) {
 					if(!id(owner)||!id(disk)||!id(body.remote.token)||new URL(body.remote.url).protocol!=="https:") return fail(400,"invalid disk capability");
-					if(db.query("SELECT id FROM volumes WHERE instance=?").get(instance)) return fail(409,"detach current disk first");
-					db.query("INSERT INTO remote_bindings VALUES(?,?,?,?,?,'pending')").run(instance,owner,disk,body.remote.node,JSON.stringify(body.remote));
+					db.query("INSERT INTO remote_bindings VALUES(?,?,?,?,?,'pending',?)").run(instance,owner,disk,body.remote.node,JSON.stringify(body.remote),nextPosition(instance));
 				}
 				const remote=binding ? JSON.parse(binding.remote) : body.remote;
 				try {
 					if (action==="attach") {
 						await peerCall(remote,{op:"attach"});
-						db.query("UPDATE remote_bindings SET state='attached' WHERE instance=?").run(instance);
+						db.query("UPDATE remote_bindings SET state='attached' WHERE instance=? AND node=? AND disk=?").run(instance,selected.node,selected.disk);
 					} else if (action==="open") {
 						if(binding.state!=="attached") return fail(409,"attachment incomplete");
 						const conn=await listenVolume(remote,await peerCall(remote,{op:"open"}));
-						connections.set(conn.token,conn);
+						connections.set(conn.token,Object.assign(conn,{instance,node:selected.node,disk:selected.disk}));
 						return Response.json({uri:conn.uri,token:conn.token});
 					} else if (action==="release") {
 						const conn=connections.get(body.token);
@@ -52,13 +84,13 @@ export function volumeManager(directory, executable) {
 						await peerCall(remote,{op:"release",lease:conn.lease}); connections.delete(body.token);
 					} else if (action==="detach"||action==="retire") {
 						await peerCall(remote,{op:"detach"});
-						db.query("DELETE FROM remote_bindings WHERE instance=?").run(instance);
+						db.query("DELETE FROM remote_bindings WHERE instance=? AND node=? AND disk=?").run(instance,selected.node,selected.disk);
 					} else return fail(400,"invalid remote operation");
 					return empty();
 				} catch(error) {
 					// A definitive refusal never acquired an assignment. An ambiguous timeout stays fenced.
 					if(action==="attach" && !binding && [404,409].includes(error.status))
-						db.query("DELETE FROM remote_bindings WHERE instance=? AND state='pending'").run(instance);
+						db.query("DELETE FROM remote_bindings WHERE instance=? AND node=? AND disk=? AND state='pending'").run(instance,selected.node,selected.disk);
 					return fail(error.status || 503,"remote storage unavailable");
 				}
 			}
@@ -95,8 +127,8 @@ export function volumeManager(directory, executable) {
 		}
 		if (action === "open") {
 			if (!id(instance)) return fail(400, "invalid instance");
-			const row = db.query("SELECT id,lease FROM volumes WHERE instance=?").get(instance);
-			if (!row) return empty();
+			const row = db.query("SELECT id,lease FROM volumes WHERE instance=? AND (? IS NULL OR id=?)").get(instance,disk ?? null,disk ?? null);
+			if (!row) return disk ? fail(409,"disk assignment changed") : empty();
 			const token = randomBytes(32).toString("hex");
 			if (!db.query("UPDATE volumes SET lease=? WHERE id=? AND instance=? AND lease IS NULL").run(token,row.id,instance).changes)
 				return fail(409,"volume requires recovery");
@@ -122,9 +154,9 @@ export function volumeManager(directory, executable) {
 		}
 		if (action === "retire") {
 			if (!id(instance)) return fail(400,"invalid instance");
-			const row = db.query("SELECT lease FROM volumes WHERE instance=?").get(instance);
+			const row = db.query("SELECT lease FROM volumes WHERE instance=? AND id=?").get(instance,disk);
 			if (row?.lease) return fail(409,"volume requires recovery");
-			db.query("UPDATE volumes SET instance=NULL WHERE instance=? AND lease IS NULL").run(instance);
+			db.query("UPDATE volumes SET instance=NULL WHERE instance=? AND id=? AND lease IS NULL").run(instance,disk);
 			return empty();
 		}
 		if (!id(owner)) return fail(400,"invalid owner");
@@ -169,7 +201,7 @@ export function volumeManager(directory, executable) {
 		if (!id(instance)) return fail(400,"invalid instance");
 		if (action === "attach" && !row.lease) {
 			if (row.instance === instance) return empty();
-			if (db.query("UPDATE OR IGNORE volumes SET instance=? WHERE id=? AND owner=? AND instance IS NULL AND lease IS NULL").run(instance,disk,owner).changes) return empty();
+			if (db.query("UPDATE OR IGNORE volumes SET instance=?,position=? WHERE id=? AND owner=? AND instance IS NULL AND lease IS NULL").run(instance,nextPosition(instance),disk,owner).changes) return empty();
 		}
 		if (action === "detach" && db.query("UPDATE volumes SET instance=NULL WHERE id=? AND owner=? AND instance=? AND lease IS NULL").run(disk,owner,instance).changes) return empty();
 		return fail(409,"volume busy or recovery required");
