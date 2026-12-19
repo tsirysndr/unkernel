@@ -23,7 +23,7 @@ fn valid_token(token: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-async fn worker(b: &App, slot: &str) -> Api<App> {
+pub(super) async fn worker(b: &App, slot: &str) -> Api<App> {
     let (api, identity, token): (String, String, Option<String>) =
         sqlx::query_as("SELECT api,identity,token FROM ssh_workers WHERE slot=?")
             .bind(slot)

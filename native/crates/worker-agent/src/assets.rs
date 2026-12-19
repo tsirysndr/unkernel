@@ -157,6 +157,18 @@ fn ensure_ssh() -> Result<()> {
     Ok(())
 }
 pub fn prepare(state: &Path, work: &Path, runtime: &str, home: &Path) -> Result<Command> {
+    if runtime == "storage" {
+        ensure_ssh()?;
+        let bun=which("bun").context("storage workers require Bun on PATH")?;
+        let provider=env::var_os("UNKERNEL_WORKERD_VOLUME_PROVIDER").map(PathBuf::from)
+            .or_else(||which("unkernel-remote-disk")).context("install unkernel-remote-disk on PATH or set UNKERNEL_WORKERD_VOLUME_PROVIDER")?.canonicalize()?;
+        checked(Command::new(&provider).arg("--help").stdout(Stdio::null()))?;
+        let script=env::current_exe()?.parent().context("agent installation")?.join("sdk/native/examples/private-worker/storage.js");
+        ensure!(script.is_file(),"missing packaged storage worker");
+        let mut cmd=Command::new(bun);
+        cmd.env("UNKERNEL_WORKERD_VOLUME_PROVIDER",provider).arg(script).arg(state.join("storage"));
+        return Ok(cmd)
+    }
     let tagfile = state.join("assets-release");
     let tag = if tagfile.exists() {
         fs::read_to_string(&tagfile)?.trim().to_owned()

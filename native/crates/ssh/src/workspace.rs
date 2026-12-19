@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
+mod disks;
 mod private_workers;
 mod shares;
 mod sdk;
@@ -294,7 +295,7 @@ fn sandbox_summary(key: &str, os: &str, usage: &Value, name: Option<&str>, login
         "can_share": usage["can_share"].as_bool().unwrap_or(false), "can_branch": usage["can_branch"].as_bool().unwrap_or(false),
         "parent_id": usage["parent_id"], "name": name.map_or_else(|| usage["name"].clone(), |name| json!(name)), "sdk_name": name,
         "cpus": usage["cpus"].as_u64(), "memory_mib": usage["memory_mib"].as_u64(),
-        "disk_bytes": usage["disk_bytes"].as_u64(), "network": usage["network"]
+        "disk_node": usage["disk_node"], "disk_bytes": usage["disk_bytes"].as_u64(), "network": usage["network"]
     })
 }
 #[derive(Deserialize)]
@@ -903,6 +904,7 @@ pub(super) fn routes(b: App, profiles: super::Profiles) -> Router {
         .merge(private_workers::routes())
         .merge(tabs::routes(&b))
         .merge(shares::routes())
+        .merge(disks::routes())
         .merge(sdk::routes(profiles))
         .route("/v1/workspaces/{id}/guests", get(list))
         .route("/v1/workspaces/{id}/events", get(events))

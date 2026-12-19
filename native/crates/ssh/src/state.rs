@@ -103,6 +103,17 @@ impl State {
             CREATE TABLE IF NOT EXISTS ssh_worker_weights (slot TEXT PRIMARY KEY REFERENCES ssh_workers(slot), weight INTEGER NOT NULL CHECK(weight > 0));
             CREATE TABLE IF NOT EXISTS ssh_moves(owner TEXT PRIMARY KEY,transfer TEXT NOT NULL UNIQUE,source TEXT NOT NULL,destination TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_placements (fingerprint TEXT PRIMARY KEY, slot TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ssh_storage_only(slot TEXT PRIMARY KEY REFERENCES ssh_private_workers(slot) ON DELETE CASCADE);
+            CREATE VIEW IF NOT EXISTS ssh_disk_servers AS
+                SELECT w.slot,w.identity,w.api,w.token,w.slot AS name,NULL AS owner FROM ssh_workers w
+                WHERE NOT EXISTS(SELECT 1 FROM ssh_private_workers p WHERE p.slot=w.slot)
+                UNION ALL SELECT p.slot,p.identity,'http://127.0.0.1:'||p.port,p.token,p.name,p.owner
+                FROM ssh_private_workers p WHERE p.public_key IS NOT NULL AND p.port IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM ssh_workers w WHERE w.identity=p.identity AND w.slot!=p.slot)
+                AND NOT EXISTS(SELECT 1 FROM ssh_private_workers other WHERE other.owner=p.owner AND other.identity=p.identity AND other.slot!=p.slot);
+            CREATE TABLE IF NOT EXISTS ssh_volume_links(token BLOB PRIMARY KEY,seed TEXT NOT NULL,owner TEXT NOT NULL,node TEXT NOT NULL,disk TEXT NOT NULL,instance TEXT NOT NULL,slot TEXT NOT NULL,revoked INTEGER);
+            CREATE UNIQUE INDEX IF NOT EXISTS ssh_volume_link_disk ON ssh_volume_links(owner,node,disk,instance) WHERE revoked IS NULL;
+            CREATE TABLE IF NOT EXISTS ssh_volume_nodes(owner TEXT NOT NULL,slot TEXT NOT NULL,node TEXT NOT NULL,PRIMARY KEY(owner,slot,node));
             CREATE TABLE IF NOT EXISTS ssh_workspaces(id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, ticket BLOB, session BLOB, expires INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS ssh_workspace_keys(
                 workspace TEXT PRIMARY KEY REFERENCES ssh_workspaces(id) ON DELETE CASCADE,

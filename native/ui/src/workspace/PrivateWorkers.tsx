@@ -5,7 +5,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { IconChevronLeft, IconChevronRight, IconPlus, IconSearch, IconX } from "@tabler/icons-react";
 import { workspace } from "./session";
 
-type Worker = { slot: string; name: string; enrolled: boolean };
+type Worker = { slot: string; name: string; enrolled: boolean; storage_only?:boolean };
 type Props = {
   request: (path: string, init?: RequestInit) => Promise<Response>;
   command: (value: string) => ReactNode;
@@ -48,12 +48,14 @@ function CapacityCells({ worker, request }: { worker: Worker; request: Props["re
   if (report.isError) return <td colSpan={3}>Resources unavailable</td>;
   if (!report.data) return <td colSpan={3}>Loading resources…</td>;
   const r = report.data;
+  if(worker.storage_only) return <><td>—</td><td>—</td><td>{resourceSize(r.disk_bytes)}</td></>;
   return <><td>{r.cpus}{r.cpu_overcommit && " · overcommit"}</td><td>{resourceSize(r.memory_bytes)}</td><td>{resourceSize(r.disk_bytes)}</td></>;
 }
 
 const pageSize = 5;
 
 export function PrivateWorkers({ request, command }: Props) {
+  const [storageOnly,setStorageOnly]=useState(false);
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
@@ -114,7 +116,7 @@ export function PrivateWorkers({ request, command }: Props) {
       <div className="ws-worker-scroll"><table aria-label="Private workers">
         <thead><tr><th>Worker</th><th>Status</th><th>Available vCPUs</th><th>Available memory</th><th>Available disk</th><th aria-label="Actions"/></tr></thead>
         <tbody>{filtered.slice(first, first + pageSize).map(w => <tr key={w.slot}>
-          <th scope="row">{w.name}</th><td>{w.enrolled ? "Enrolled" : "Pending"}</td>
+          <th scope="row">{w.name}</th><td>{w.storage_only ? "Disk server" : w.enrolled ? "Enrolled" : "Pending"}</td>
           <CapacityCells worker={w} request={request}/>
           <td>{!w.enrolled && <button type="button" aria-label={"Cancel enrollment for " + w.name} title="Cancel enrollment"
             disabled={cancel.isPending} onClick={() => cancel.mutate(w)}><IconX size={16}/></button>}</td>
@@ -132,9 +134,11 @@ export function PrivateWorkers({ request, command }: Props) {
     <section className={"ws-guide ws-private-workers" + (showForm ? "" : " ws-placement-only")}>
     {showForm && <div id="worker-enrollment">
       <h2>Connect a worker</h2>
-      <p>Run sandboxes on your own machine. Only this workspace can place sandboxes on it.</p>
-      <p>Run this command on a 64-bit Linux or macOS worker. It installs the tools and prepares the Linux images. Generate a token below when the agent asks for one.</p>
-      {command(`curl -fsSL ${location.origin}/agent.sh | sh`)}
+      <label>Worker role <select value={storageOnly?"storage":"compute"} onChange={e=>setStorageOnly(e.target.value==="storage")}>
+        <option value="compute">Sandbox worker</option><option value="storage">Private disk server</option>
+      </select></label>
+      {storageOnly ? <p>Install Bun, OpenSSH and unkernel-remote-disk on your server. Run the command there, then enter the enrollment token. Your server will appear in Disks.</p> : <p>Run this command on a 64-bit Linux or macOS worker. It installs the tools and prepares the Linux images. Generate a token below when the agent asks for one.</p>}
+      {command(`curl -fsSL ${location.origin}/agent.sh | sh${storageOnly?" -s -- --runtime storage":""}`)}
       <form className="ws-enrollment-form" onSubmit={e => { e.preventDefault(); register.mutate(); }}>
         <label htmlFor="ws-worker-name">Worker name</label>
         <input id="ws-worker-name" required maxLength={64} value={name} onChange={e => setName(e.target.value)} placeholder="Home server" />
@@ -151,7 +155,7 @@ export function PrivateWorkers({ request, command }: Props) {
       <form onSubmit={e => { e.preventDefault(); place.mutate(); }}>
         <label>Worker<select value={slot} onChange={e => {setSlot(e.target.value);setLogin("");}}>
           <option value="">Shared cluster</option>
-          {list.data?.map(w => <option key={w.slot} value={w.slot} disabled={!w.enrolled}>{w.name}</option>)}
+          {list.data?.filter(w=>!w.storage_only).map(w => <option key={w.slot} value={w.slot} disabled={!w.enrolled}>{w.name}</option>)}
         </select></label>
         <label>Operating system<select value={os} onChange={e => {setOs(e.target.value);setLogin("");}}>
           {systems.map(system => <option key={system}>{system}</option>)}

@@ -49,7 +49,7 @@ class DisposableMachine(BaseHTTPRequestHandler):
             self.reply(404)  # This fixture does not implement a terminal.
             return
         assert self.path.startswith("/v1/ssh-machines/")
-        self.reply(200, {"id": self.instance, "state": self.state, "remaining_seconds": 3600})
+        self.reply(200, {"id": self.instance, "state": self.state, "disk_node":"c"*32,"remaining_seconds":3600})
 
     def do_PUT(self):
         assert self.path.startswith("/v1/ssh-machines/")
@@ -58,6 +58,15 @@ class DisposableMachine(BaseHTTPRequestHandler):
         self.reply(200, {"id": self.instance})
 
     def do_POST(self):
+        if self.path == "/v1/workspace-disks":
+            params=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if params["action"]=="attach":
+                type(self).remote=params["remote"]
+                self.reply(204)
+                return
+            assert params["action"]=="list"
+            self.reply(200,[])
+            return
         assert self.path == f"/v1/machines/{self.instance}/stop"
         self.operations.append("stop")
         type(self).state = "exited"
@@ -118,6 +127,57 @@ def rex_control(client, requests):
         finally:
             tunnel.terminate()
             tunnel.wait(timeout=10)
+
+
+def check_private_disk(root, gateway, alice, cookie, owner, worker_port):
+    import socket
+    import time
+    with closing(socket.socket()) as sock:
+        sock.bind(("127.0.0.1",0))
+        port=sock.getsockname()[1]
+    token=os.urandom(32).hex()
+    env=dict(os.environ,UNKERNEL_API_TOKEN=token,UNKERNEL_WORKERD_VOLUME_PROVIDER=os.path.abspath(os.environ["UKDISK_TEST_PROVIDER"]))
+    with subprocess.Popen(["bun","native/examples/private-worker/storage.js",root/"provider","--listen",f"127.0.0.1:{port}"],env=env) as proc:
+        try:
+            for _ in range(100):
+                try:
+                    status,_,body=request(f"http://127.0.0.1:{port}/v1/ssh-node",Authorization="Bearer "+token)
+                    if status==200: break
+                except OSError: pass
+                time.sleep(.05)
+            node=json.loads(body)["id"]
+            with closing(sqlite3.connect(root/"gateway.sqlite")) as db,db:
+                db.execute("INSERT INTO ssh_private_workers(slot,owner,name,expires,public_key,identity,token,port) VALUES(?,?,?,?,?,?,?,?)",
+                           ("private-storage",owner,"Home storage",0,"test-key",node,token,port))
+                db.execute("INSERT OR REPLACE INTO ssh_workers(slot,identity,api) VALUES(?,?,?)",("primary","c"*32,f"http://127.0.0.1:{worker_port}"))
+            def dashboard(payload):
+                return request(alice+"/disks","POST",json.dumps(payload).encode(),Origin=ORIGIN,Cookie=cookie,**{"Content-Type":"application/json"})[0]
+            assert dashboard({"action":"create","node":node,"name":"demo","disk":"d"*64,"gib":1})==204
+            rows=json.loads(request(alice+"/disks",Cookie=cookie)[2])
+            disk=next(row["disks"][0]["id"] for row in rows if row["node"]==node)
+            assert dashboard({"action":"attach","key":owner,"instance":DisposableMachine.instance,"node":node,"disk":disk})==204
+            link=DisposableMachine.remote
+            def block(op,**args):
+                return request("http://"+gateway+"/v1/workspaces/volume-access","POST",json.dumps(dict(op=op,**args)).encode(),
+                               Authorization="Bearer "+link["token"],**{"Content-Type":"application/json"})
+            assert block("attach")[0]==200
+            status,_,body=block("open")
+            assert status==200,body
+            lease=json.loads(body)["lease"]
+            data=base64.b64encode(os.urandom(131072)).decode()
+            assert block("write",lease=lease,offset=4096,length=131072,data=data)[0]==200
+            assert block("flush",lease=lease,offset=0,length=0)[0]==200
+            assert json.loads(block("read",lease=lease,offset=4096,length=131072)[2])==data
+            assert block("release",lease=lease)[0]==200
+            assert block("detach")[0]==200
+            assert block("open")[0]==401
+            assert dashboard({"action":"delete","node":node,"disk":disk})==204
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            with closing(sqlite3.connect(root/"gateway.sqlite")) as db,db:
+                db.execute("DELETE FROM ssh_workers WHERE slot='primary'")
+                db.execute("DELETE FROM ssh_private_workers WHERE slot='private-storage'")
 
 
 def check(directory):
@@ -204,6 +264,24 @@ def check(directory):
             assert request(bob + "/events", Cookie=cookie_a)[0] == 401
             assert request(bob + f"/guests/{owner}/stop", "POST", Origin=ORIGIN, Cookie=cookie_b)[0] == 404
             assert request(alice + f"/guests/{owner}/stop", "POST", Origin="https://other.test", Cookie=cookie_a)[0] == 403
+            disk_body = json.dumps({"action":"attach","key":owner,"instance":DisposableMachine.instance,
+                                    "disk":"d"*64,"node":"e"*32}).encode()
+            with closing(sqlite3.connect(root / "gateway.sqlite")) as db, db:
+                db.execute("INSERT INTO ssh_private_workers(slot,owner,name,expires,public_key,identity,token,port) VALUES(?,?,?,?,?,?,?,?)",
+                           ("private-alice",owner,"Alice disk",0,"enrolled","alice-storage","worker-token",worker.server_port))
+            alice_servers=json.loads(request(alice + "/disks", Cookie=cookie_a)[2])
+            bob_servers=json.loads(request(bob + "/disks", Cookie=cookie_b)[2])
+            assert any(server["name"]=="Alice disk" for server in alice_servers), alice_servers
+            assert all(server["name"]!="Alice disk" for server in bob_servers), bob_servers
+            assert request(bob + "/disks","POST",json.dumps({"action":"create","node":"alice-storage","disk":"1"*64,"name":"scratch","gib":1}).encode(),
+                           Cookie=cookie_b,Origin=ORIGIN,**{"Content-Type":"application/json"})[0]==404
+            assert request(alice + "/disks", Cookie=cookie_b)[0] == 401
+            assert request(bob + "/disks", "POST", disk_body, Origin=ORIGIN, Cookie=cookie_b,
+                           **{"Content-Type":"application/json"})[0] == 404
+            assert request(alice + "/disks", "POST", disk_body, Origin="https://other.test", Cookie=cookie_a,
+                           **{"Content-Type":"application/json"})[0] == 403
+            if os.environ.get("UKDISK_TEST_PROVIDER"):
+                check_private_disk(root,http,alice,cookie_a,owner,worker.server_port)
             client = ["ssh", "-F", "/dev/null", "-T", "-i", root / "alice", "-o", "BatchMode=yes",
                       "-o", "IdentitiesOnly=yes", "-o", f"UserKnownHostsFile={root}/known_hosts",
                       "-p", port, "alpine@127.0.0.1"]

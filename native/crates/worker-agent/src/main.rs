@@ -29,7 +29,7 @@ struct Args {
     origin: String,
     #[arg(long)]
     state: Option<PathBuf>,
-    #[arg(long,value_parser=["wasmtime","workerd"])]
+    #[arg(long,value_parser=["wasmtime","workerd","storage"])]
     runtime: Option<String>,
     #[arg(long)]
     workdir: Option<PathBuf>,
@@ -197,7 +197,7 @@ fn run() -> Result<()> {
     let home = PathBuf::from(env::var_os("HOME").context("HOME")?);
     let state = args
         .state
-        .unwrap_or_else(|| home.join(".local/state/unkernel-private"));
+        .unwrap_or_else(|| home.join(if args.runtime.as_deref()==Some("storage"){".local/state/unkernel-storage"}else{".local/state/unkernel-private"}));
     fs::create_dir_all(&state)?;
     let state = state.canonicalize()?;
     let lock = File::options()
@@ -228,7 +228,7 @@ fn run() -> Result<()> {
         .or(prev.as_deref())
         .unwrap_or("workerd");
     ensure!(
-        matches!(runtime, "workerd" | "wasmtime") && prev.as_deref().is_none_or(|s| s == runtime),
+        matches!(runtime, "workerd" | "wasmtime" | "storage") && prev.as_deref().is_none_or(|s| s == runtime),
         "Existing worker runtime must be preserved"
     );
     let location = state.join("asset-directory");
@@ -247,7 +247,7 @@ fn run() -> Result<()> {
     atomic(&runtime_file, runtime.as_bytes(), 0o600)?;
     atomic(&location, work.as_os_str().as_encoded_bytes(), 0o600)?;
     if args.prepare_only {
-        println!("Worker tools and Linux assets are ready.");
+        println!("Worker preparation complete.");
         return Ok(());
     }
     let install = !args.foreground;
@@ -336,7 +336,7 @@ fn run() -> Result<()> {
         let pubkey = fs::read_to_string(key.with_extension("pub"))?;
         loop {
             let ticket = rpassword::prompt_password("Single-use enrollment token: ")?;
-            let body = json!({"ticket":ticket.trim(),"identity":identity,"token":token,"public_key":pubkey.trim()});
+            let body = json!({"ticket":ticket.trim(),"storage_only":runtime=="storage","identity":identity,"token":token,"public_key":pubkey.trim()});
             match http(15)
                 .post(
                     origin

@@ -40,11 +40,11 @@ pub(super) async fn reserve(
 
 async fn workers(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api<Json<Value>> {
     let (fp, _) = owner(&b, &id, &h).await?;
-    let rows:Vec<(String,String,bool)> = sqlx::query_as("SELECT slot,name,public_key IS NOT NULL FROM ssh_private_workers WHERE owner=? AND (public_key IS NOT NULL OR expires>unixepoch()) ORDER BY name")
+    let rows:Vec<(String,String,bool,bool)> = sqlx::query_as("SELECT slot,name,public_key IS NOT NULL,slot IN (SELECT slot FROM ssh_storage_only) FROM ssh_private_workers WHERE owner=? AND (public_key IS NOT NULL OR expires>unixepoch()) ORDER BY name")
         .bind(fp).fetch_all(db(&b)?).await.map_err(unavailable)?;
     Ok(Json(json!(
         rows.into_iter()
-            .map(|(slot, name, enrolled)| json!({ "slot":slot,"name":name,"enrolled":enrolled }))
+            .map(|(slot, name, enrolled, storage)| json!({ "slot":slot,"name":name,"enrolled":enrolled,"storage_only":storage }))
             .collect::<Vec<_>>()
     )))
 }
@@ -163,6 +163,8 @@ async fn cancel(
 
 #[derive(Deserialize)]
 struct Enrollment {
+    #[serde(default)]
+    storage_only:bool,
     ticket: String,
     public_key: String,
     identity: String,
@@ -208,7 +210,8 @@ async fn enroll(State(b): State<App>, Json(v): Json<Enrollment>) -> Api<Response
         return Err(Code::INSUFFICIENT_STORAGE);
     }
     sqlx::query("UPDATE ssh_private_workers SET ticket=NULL,public_key=?,identity=?,token=?,port=? WHERE slot=?")
-        .bind(public_key).bind(v.identity).bind(v.token).bind(port).bind(slot).execute(&mut *tx).await.map_err(unavailable)?;
+        .bind(public_key).bind(v.identity).bind(v.token).bind(port).bind(&slot).execute(&mut *tx).await.map_err(unavailable)?;
+    if v.storage_only { sqlx::query("INSERT INTO ssh_storage_only VALUES(?)").bind(&slot).execute(&mut *tx).await.map_err(unavailable)?; }
     tx.commit().await.map_err(unavailable)?;
     Ok((
         [("cache-control", "no-store")],
@@ -230,7 +233,7 @@ async fn select(
     same_origin(&h)?;
     let (fp, _) = owner(&b, &id, &h).await?;
     super::super::config::Guest::from_str(&v.os, false).map_err(|_| Code::BAD_REQUEST)?;
-    let row:Option<(u16,String,String)>=sqlx::query_as("SELECT port,identity,token FROM ssh_private_workers WHERE slot=? AND owner=? AND public_key IS NOT NULL")
+    let row:Option<(u16,String,String)>=sqlx::query_as("SELECT port,identity,token FROM ssh_private_workers WHERE slot NOT IN (SELECT slot FROM ssh_storage_only) AND slot=? AND owner=? AND public_key IS NOT NULL")
         .bind(&slot).bind(&fp).fetch_optional(db(&b)?).await.map_err(unavailable)?;
     let (port, identity, token) = row.ok_or(Code::NOT_FOUND)?;
     let mut profile = (*b).clone();

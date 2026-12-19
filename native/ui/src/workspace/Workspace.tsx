@@ -12,6 +12,7 @@ import {
   IconDotsVertical,
   IconChartBar,
   IconServer,
+  IconDatabase,
   IconTrash,
   IconChevronLeft,
   IconChevronRight,
@@ -41,6 +42,7 @@ import { Skeleton } from "../shared/Skeleton";
 import { cancelWarmMonitor, forgetMonitor, warmMonitor } from "../machines/monitor/connection";
 import { MachineMonitor } from "../machines/monitor/MachineMonitor";
 import { ShellProbe } from "./ShellProbe";
+import { Disks } from "./Disks";
 import { PrivateWorkers } from "./PrivateWorkers";
 import { ApiKeys } from "./ApiKeys";
 import { Usage } from "./Usage";
@@ -55,6 +57,7 @@ type Guest = {
   sdk_name?: string;
   ssh_login?: string;
   network?: { hostname: string; ip: string };
+  disk_node?: string;
   can_branch?: boolean;
   can_share?: boolean;
   name?: string;
@@ -92,6 +95,16 @@ async function request(path: string, init?: RequestInit) {
     throw new Error(
       "The gateway denied this operation. Check your sandbox quota.",
     );
+  if (path === "/disks" && !result.ok) {
+    const errors: Record<number,string> = {
+      404:"The disk or sandbox is no longer available.",
+      409:"The disk assignment changed, the sandbox is running, or the disk requires recovery. Refresh the disk list.",
+      422:"Enter a disk name and a size between 1 and 32 GiB.",
+      429:"This workspace has reached its disk limit on this worker.",
+      507:"The worker has insufficient space for this disk.",
+    };
+    throw new Error(errors[result.status] ?? "The disk worker is unavailable (" + result.status + ").");
+  }
   if (!result.ok)
     throw new Error(
       "The gateway could not complete the request (" + result.status + ").",
@@ -356,7 +369,8 @@ export function Workspace() {
       await client.invalidateQueries({ queryKey: listKey });
     },
   });
-  const [view, setView] = useState<"list" | "access" | "key" | "usage" | "workers" | "api-keys">("list");
+  const [diskGuest,setDiskGuest] = useState("");
+  const [view, setView] = useState<"disks" | "list" | "access" | "key" | "usage" | "workers" | "api-keys">("list");
   const identity = useQuery<{ fingerprint: string }>({
     queryKey: ["workspace-identity", workspace],
     enabled: view === "key",
@@ -583,6 +597,7 @@ export function Workspace() {
           <IconCube />
           Sandboxes
         </button>
+        <button aria-current={view === "disks" ? "page" : undefined} onClick={() => setView("disks")}><IconDatabase />Disks</button>
         <button aria-current={view === "workers" ? "page" : undefined} onClick={() => setView("workers")}>
           <IconServer />Private workers
         </button>
@@ -612,7 +627,7 @@ export function Workspace() {
       <div className="ws-content" ref={content}>
       <main className="ws-main">
         <div className="ws-heading">
-          <h1>{view === "workers" ? "Private workers" : view === "usage" ? "Usage" : view === "key" ? "SSH fingerprint" : view === "access" ? "SSH access" : view === "api-keys" ? "API keys" : "Sandboxes"}</h1>
+          <h1>{view === "disks" ? "Disks" : view === "workers" ? "Private workers" : view === "usage" ? "Usage" : view === "key" ? "SSH fingerprint" : view === "access" ? "SSH access" : view === "api-keys" ? "API keys" : "Sandboxes"}</h1>
           {view === "access" && runningCounter}
         </div>
           {view === "list" && (
@@ -653,6 +668,7 @@ export function Workspace() {
             {guests.error.message}
           </p>
         )}
+        {view === "disks" && <Disks guests={items} initialKey={diskGuest} request={request} />}
         {view === "workers" && <PrivateWorkers request={request} command={command} />}
         {view === "usage" && <Usage request={request} />}
         {view === "api-keys" && <ApiKeys request={request} />}
@@ -786,6 +802,7 @@ export function Workspace() {
                               </button>
                             </>
                           )}
+                          {g.disk_node && <button onClick={() => {setDiskGuest(g.key); setView("disks");}}><IconDatabase />Attach disk…</button>}
                           <button aria-label={(g.os.endsWith("-vm") ? "Branch disks " : "Live branch ") + g.os}
                             title={g.os.endsWith("-vm")
                               ? (g.can_branch ? "Copy the saved disks. Start the branch to boot a fresh VM." : "Stop the VM to branch its disks.")
@@ -927,7 +944,7 @@ export function Workspace() {
         <span>
           <IconTerminal2 />
           workspace /{" "}
-          {view === "usage" ? "usage" : view === "key" ? "fingerprint" : view === "access" ? "ssh" : view === "api-keys" ? "api keys" : "sandboxes"}
+          {view === "disks" ? "disks" : view === "usage" ? "usage" : view === "key" ? "fingerprint" : view === "access" ? "ssh" : view === "api-keys" ? "api keys" : "sandboxes"}
         </span>
         <span>
           <i className={live ? "on" : ""} />
