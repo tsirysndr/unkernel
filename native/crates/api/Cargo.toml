@@ -23,6 +23,9 @@ tokio = { workspace = true, features = ["process", "io-util", "io-std", "net", "
 unkernel-net.workspace = true
 unkernel-client = { path = "../client" }
 unkernel-vsock = { path = "../vsock" }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 base64 = "0.22"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }

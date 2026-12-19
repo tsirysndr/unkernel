@@ -24,6 +24,13 @@ default_dir="$repo/vendor/build/workerd"
 [ "$os" = linux ] || default_dir="$default_dir-$os"
 [ -z "$cluster_addr" ] || default_dir="$default_dir-cluster"
 runtime=${UNKERNEL_WORKERD_DIR:-"$default_dir"}
+export UNKERNEL_WORKERD_VOLUMES=0
+if [ -n "${UNKERNEL_WORKERD_VOLUME_PROVIDER:-}" ]; then
+    [ -x "$UNKERNEL_WORKERD_VOLUME_PROVIDER" ] && [ -z "$cluster_addr" ] || { echo "Local disks require a local worker and executable provider" >&2; exit 1; }
+    export UNKERNEL_WORKERD_VOLUMES=1
+elif [ -e "$runtime/volumes/volumes.sqlite" ]; then
+    echo "Configured volumes require UNKERNEL_WORKERD_VOLUME_PROVIDER" >&2; exit 1
+fi
 mkdir -p "$runtime/state" "$runtime/imports"
 runtime=$(cd "$runtime" && pwd)
 if [ -n "${UNKERNEL_WORKERD_BUNDLE:-}" ]; then

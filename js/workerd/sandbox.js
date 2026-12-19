@@ -29,11 +29,21 @@ export class Sandbox {
 		this.offset = 0;
 		this.run = Date.now();
 	}
+	volume(action, body) {
+		return this.env.CAPACITY.fetch("http://capacity/volumes/" + action, {method:"POST", body:JSON.stringify(body)});
+	}
 	async start() {
+		this.cleanVolumeStop = false;
 		const attachments = [];
 		const close = () => Promise.all(attachments.map(async disk => {
 			await disk.tail;
-			await disk.close();
+			try {
+				if (disk.managed && this.cleanVolumeStop) await disk.asWritableDevice().flush();
+			} finally { await disk.close(); }
+			if (disk.managed && this.cleanVolumeStop) {
+				const result = await this.volume("release", disk.managed);
+				if (!result.ok) throw Error("volume requires recovery");
+			}
 		}));
 		try {
 			await this.boot(attachments, close);
@@ -51,8 +61,8 @@ export class Sandbox {
 		const cpus = Number(this.env.CPUS);
 		let { cmdline, initrd, datadisk } = bundledBoot(kernelModule);
 		const disks = [];
-		const openRemote = async (uri, writable) => {
-			const disk = await RemoteDisk.open(this.env.DISK_NET, uri, writable);
+		const openRemote = async (uri, writable, token) => {
+			const disk = await RemoteDisk.open(this.env.DISK_NET, uri, writable, token);
 			attachments.push(disk);
 			return disk;
 		};
@@ -108,6 +118,16 @@ export class Sandbox {
 			if (image.kexts) disks.push(new BaseDisk(await openImage(image.kexts)));
 			const writable = this.env.WRITABLE_DISKS?.[spec.instance];
 			this.extraDisk = writable ? (await openRemote(writable, true)).asWritableDevice() : undefined;
+			if (this.env.VOLUMES === "1" && !writable) {
+				const response = await this.volume("open", {instance:spec.instance});
+				if (!response.ok) throw Error("attached disk unavailable or requires recovery");
+				if (response.status !== 204) {
+					const {uri,token} = await response.json();
+					const disk = await openRemote(uri, true, token);
+					disk.managed = {token,instance:spec.instance};
+					this.extraDisk = disk.asWritableDevice();
+				}
+			}
 			if (this.extraDisk) disks.push(this.extraDisk);
 		}
 		if (await this.ctx.storage.get("diskBytes") !== this.diskBytes)
@@ -193,7 +213,7 @@ export class Sandbox {
 			if (writeback) await this.rootDisk.flush();
 			return;
 		}
-		await syncGuest(this).catch(() => false);
+		this.cleanVolumeStop = await syncGuest(this).catch(() => false);
 		this.kernel.stop({ reason: "daily running time exhausted" });
 	}
 	async fetch(request) {
@@ -246,14 +266,30 @@ export class Sandbox {
 			await storage.put("spec", await request.json());
 			return new Response(null, { status: 204 });
 		}
-		if (["/claim","/stop","/restart","/start"].includes(url.pathname)) {
+		if (["/claim","/stop","/restart","/start","/volume","/retire"].includes(url.pathname)) {
 			const action = (this.action ?? Promise.resolve()).then(async () => {
+				if (url.pathname === "/volume") {
+					const body = await request.json();
+					const spec = await storage.get("spec");
+					if (spec?.instance !== body.instance || spec.owner !== body.key || this.env.WRITABLE_DISKS?.[spec.instance] ||
+						(this.kernel && !this.error) || this.env.CATALOG[spec.guest]?.system === "zircon")
+						return new Response("stop this sandbox first", {status:409});
+					if (this.finished) await this.finished;
+					if (body.action === "attach" && storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='checkpoint'").toArray().length)
+						return new Response("boot the saved checkpoint first", {status:409});
+					return this.volume(body.action, body);
+				}
 				if (url.pathname === "/claim") await storage.put("spec", await request.json());
-				if (url.pathname === "/stop" || url.pathname === "/restart") {
+				if (url.pathname === "/stop" || url.pathname === "/restart" || url.pathname === "/retire") {
 					if (this.kernel && !this.error) {
 						if (!await syncGuest(this).catch(() => false)) return new Response("disk sync timed out", { status: 409 });
+						this.cleanVolumeStop = true;
 						this.kernel.stop();
 						await this.finished;
+					}
+					if (url.pathname === "/retire") {
+						if (this.finished) await this.finished;
+						return this.env.VOLUMES === "1" ? this.volume("retire",{instance:(await storage.get("spec")).instance}) : new Response(null,{status:204});
 					}
 					if (url.pathname === "/stop") return new Response(null, { status: 204 });
 				}

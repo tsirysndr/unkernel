@@ -80,6 +80,39 @@ For remote-only Linux images, point `UNKERNEL_WORKERD_IMAGES` at an existing emp
 
 On Linux the remote data disk appears as `/dev/wdc`, after the distro and SQLite-backed system disks. Guest writes and flushes go to the assigned provider. Stop the sandbox before changing its disk assignment and restart the worker to reload the file. Manage the volume's backups and lifetime at the provider. Branching and disk sharing are disabled for instances with an assigned writable export because SQLite checkpoints exclude this external volume.
 
+### Dashboard-managed disk servers
+
+Set `UNKERNEL_WORKERD_VOLUME_PROVIDER` to the absolute path of the release-built
+`unkernel-remote-disk` executable before starting a standalone worker with
+`serve.sh`. Register the worker with the SSH coordinator. The gateway advertises
+**Disks** and a sandbox’s **Attach disk…** action when that worker reports the
+capability. Dashboard disks are separate from operator-configured exports.
+
+Select a disk server in **Disks** to create an unformatted sparse volume
+(1–32 GiB, up to eight per SSH owner on that worker). Stop the sandbox to attach
+or detach. On Linux, the attached device is `/dev/wdc`. Only format a newly
+created blank disk. An existing filesystem can be mounted again in another
+stopped disk-capable sandbox after detaching. The picker polls registered providers, including your enrolled private workers. Private servers are visible only to their enrolling SSH key. A cross-worker attachment relays bounded block requests through the HTTPS gateway using a capability scoped to one volume and sandbox. The provider uses its existing worker control connection, including the outbound BYOC tunnel. Local attachments use the direct UKDISK socket. Removing a sandbox leaves
+its volume available. Checkpoints contain only the sandbox system disk. A live
+RAM fork is unavailable while an external disk is attached.
+
+The capacity helper stores private raw files and an ownership and assignment
+database under `$UNKERNEL_WORKERD_DIR/volumes` (or the default runtime
+directory). Preserve this directory together with worker state. Disk creation
+leaves a GiB of free space and accounts for unwritten capacity in this volume
+directory. Other applications on the host can still consume space.
+
+At boot the helper starts a single-attachment Rust provider on an ephemeral
+loopback port. Its connection capability stays inside the worker. A unique
+instance assignment, an exclusive OS file lock, and a persistent writer lease
+prevent competing writers. A clean stop syncs the guest, flushes the external
+disk and waits for the provider to exit before releasing its lease. An uncertain
+shutdown leaves the volume in **Recovery required**. For operator recovery,
+stop the worker and its volume providers, back up the raw file and its metadata,
+check or repair the guest filesystem offline, then clear only the verified
+volume’s lease in `volumes.sqlite` before restarting the worker. Clearing a
+lease on a live worker is unsafe.
+
 Use loopback or a private encrypted route for raw TCP. The provider also offers an authenticated WebTransport bridge that exposes a local TCP endpoint. See the [remote disk architecture](../../crates/remote-disk/ARCHITECTURE.md).
 
 With the provider binary, local Alpine test image, Bun and workerd available, run `python3 test/workerd/remote-disk.py` from the repository root to exercise a guest write, flush, clean stop and cold readback.
@@ -171,3 +204,15 @@ Stage the resulting directory under `$UNKERNEL_WORKERD_DIR/imports/OWNER/INSTANC
 During staging, an empty `imports/pause-admission` file defers new SSH placements. Existing allocated owners and the authenticated importer can still use the worker.
 
 For rollback, use `runtime/cold_disk.py export [--template] BASE SQLITE NEW_RAW` with a consistent SQLite snapshot of the stopped object's disk, including its WAL. For a cluster-backed object, verify recovery from object storage into a fresh local cache before relying on a rollback copy. Verify the exported filesystem and boot the restored disk under Wasmtime before changing a production route.
+
+### Bring your own disk server
+
+In **Private workers**, select **Private disk server**. Run the displayed
+enrollment command on your Linux or macOS storage host with Bun, the OpenSSH
+client and `unkernel-remote-disk` on PATH. Use an agent release that includes
+the storage runtime. The agent installs the usual background service and opens
+an outbound SSH tunnel. Storage-only enrollment skips guest kernels and OS
+images. In **Disks**, select the enrolled server by name, create a volume, and
+attach it to a stopped sandbox. Keep the disk server online while attached.
+Storage-only agents keep volumes under
+`~/.local/state/unkernel-storage/storage/volumes` by default.

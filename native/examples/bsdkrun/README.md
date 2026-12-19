@@ -102,3 +102,16 @@ independent copy of the VM's disks. Each branch consumes additional space on
 filesystems without reflinks.
 
 Relocation and dashboard Herder setup require backend-specific integration.
+
+### Dashboard disk attachments
+
+Install the managed-disk build of bsdkrun and `unkernel-disk-mount` on the worker PATH, with working FUSE support. Run a dedicated volume manager under the worker account. Its parent supervisor should keep its state directory across restarts and create its socket directory with mode 0700.
+
+```sh
+export UNKERNEL_WORKERD_VOLUME_PROVIDER=/absolute/path/to/unkernel-remote-disk
+export UNKERNEL_BSDKRUN_VOLUME_SOCKET="$state_dir/manager.sock"
+mkdir -p -m 700 "$state_dir/state"
+bun native/examples/workerd/runtime/host.js resources "$UNKERNEL_BSDKRUN_VOLUME_SOCKET" "$state_dir/state" "$$"
+```
+
+Set the same `UNKERNEL_BSDKRUN_VOLUME_SOCKET` on the bsdkrun API service. Use a separate state directory per worker identity. Stop a sandbox before choosing its volume in **Disks**. A clean shutdown releases its writer lease. The guest sees a separate raw virtio block device and its filesystem remains on the selected storage worker when the VM is deleted.

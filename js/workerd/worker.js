@@ -20,6 +20,7 @@ export class Registry {
 		this.sql = ctx.storage.sql;
 		this.env = env;
 		this.checkpointOperations = new Set();
+		this.machineActions = new Map();
 		this.sql.exec("CREATE TABLE IF NOT EXISTS checkpoints (id TEXT PRIMARY KEY, disk TEXT NOT NULL, guest TEXT NOT NULL, ready INTEGER NOT NULL)");
 		this.memoryMiB = Number(env.MEMORY_MIB);
 		this.slots = Number(env.SLOTS);
@@ -55,9 +56,40 @@ export class Registry {
 	async fetch(request) {
 		const path = new URL(request.url).pathname;
 		const { method } = request;
+		// Keep registry identity checks and destructive lifecycle calls in order
+		// with assignments. Re-read the registry when the preceding call ends.
+		if (this.env.VOLUMES === "1" && method !== "GET") {
+			let key = /^\/v1\/ssh-machines\/([a-f0-9]{64})$/.exec(path)?.[1];
+			const target = /^\/v1\/machines\/([a-f0-9]{32}|[a-f0-9]{64})(?:\/(?:start|stop|restart|purge))?$/.exec(path)?.[1];
+			if (target) key = this.sql.exec("SELECT owner FROM machines WHERE instance=? OR (id=? AND instance=id||id)",target,target).toArray()[0]?.owner;
+			if (path === "/v1/workspace-disks") {
+				const body = await request.clone().json();
+				if (body.action === "attach" || body.action === "detach") key = body.key;
+			}
+			if (key) {
+				const previous = this.machineActions.get(key) ?? Promise.resolve();
+				const pending = previous.catch(() => {}).then(() => this.dispatch(request,path,method));
+				this.machineActions.set(key,pending);
+				try { return await pending; }
+				finally { if (this.machineActions.get(key) === pending) this.machineActions.delete(key); }
+			}
+		}
+		return this.dispatch(request,path,method);
+	}
+	async dispatch(request,path,method) {
 		const [{ id: node }] = this.sql.exec("SELECT id FROM node WHERE slot = 1");
 		const expected = request.headers.get("x-unkernel-node");
 		if (expected && expected !== node) return failure(409, "worker identity changed");
+		if (path === "/v1/workspace-disks" && method === "POST" && this.env.VOLUMES === "1") {
+			const body = await request.json();
+			if (!/^[a-f0-9]{64}$/.test(body.owner)) return failure(400,"invalid owner");
+			if (["list","create","delete","peer"].includes(body.action))
+				return this.env.CAPACITY.fetch("http://capacity/volumes/" + body.action, {method:"POST",body:JSON.stringify(body)});
+			if (!["attach","detach"].includes(body.action)) return failure(400,"invalid disk operation");
+			const [m] = this.sql.exec("SELECT id FROM machines WHERE owner=? AND instance=? AND pending=0",body.key,body.instance);
+			if (!m) return failure(404,"unknown sandbox");
+			return this.sandbox(m.id).fetch("http://sandbox/volume",{method:"POST",body:JSON.stringify(body)});
+		}
 		const share = /^\/v1\/disk-checkpoints\/([a-f0-9]{64})(?:\/(capture|fork))?$/.exec(path);
 		if (share && (share[2] ? method === "POST" : method === "DELETE")) {
 			const [, id, op = "delete"] = share;
@@ -111,6 +143,7 @@ export class Registry {
 			if (!machine.instance) return Response.json({ id: null, state: null });
 			const status = await this.sandbox(machine.id).fetch("http://sandbox/status");
 			return Response.json({ id: machine.instance, parent_id: machine.parent, name: machine.name ?? (machine.guest + "-" + machine.id.slice(0, 16)),
+				disk_node: this.env.VOLUMES === "1" && this.env.CATALOG[machine.guest]?.system !== "zircon" && !this.env.WRITABLE_DISKS?.[machine.instance] ? node : null,
 				cpus: this.cpus, memory_mib: this.memoryMiB, ...await status.json() });
 		}
 		const fork = /^\/v1\/ssh-machines\/([a-f0-9]{64})\/instances\/([a-f0-9]{64})\/branches\/([a-f0-9]{64})$/.exec(path);
@@ -147,7 +180,7 @@ export class Registry {
 			if (!m) return failure(404, "unknown instance");
 			const box = this.sandbox(m.id);
 			if (method === "DELETE" && (!op || op === "purge")) {
-				const stopped = await box.fetch("http://sandbox/stop");
+				const stopped = await box.fetch("http://sandbox/retire");
 				if (!stopped.ok) return stopped;
 				if (m.parent || op === "purge") {
 					const purged = await box.fetch("http://sandbox/purge");

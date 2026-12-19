@@ -23,6 +23,11 @@ pub struct FileBackend {
 impl FileBackend {
     pub fn open(path: impl AsRef<Path>, writable: bool) -> io::Result<Self> {
         let file = File::options().read(true).write(writable).open(path)?;
+        if writable {
+            file.try_lock()?;
+        } else {
+            file.try_lock_shared()?;
+        }
         let meta = file.metadata()?;
         if !meta.is_file() {
             return Err(io::Error::new(

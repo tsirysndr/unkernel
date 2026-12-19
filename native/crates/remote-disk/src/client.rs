@@ -17,6 +17,16 @@ pub struct Client {
 
 impl Client {
     pub fn connect(authority: &str, writable: bool) -> io::Result<Self> {
+        Self::connect_with_token(authority, writable, None)
+    }
+    pub fn connect_with_token(
+        authority: &str,
+        writable: bool,
+        token: Option<&str>,
+    ) -> io::Result<Self> {
+        if token.is_some_and(|v| v.len() != 64 || !v.bytes().all(|c| c.is_ascii_hexdigit())) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let deadline = Duration::from_secs(10);
         let mut last = io::Error::new(io::ErrorKind::InvalidInput, "expected host:port");
         for addr in authority.to_socket_addrs()? {
@@ -33,6 +43,9 @@ impl Client {
             let mut request = [0; 9];
             request[..8].copy_from_slice(MAGIC);
             request[8] = u8::from(writable);
+            if let Some(token) = token {
+                stream.write_all(token.as_bytes())?;
+            }
             stream.write_all(&request)?;
             let mut hello = [0; 17];
             stream.read_exact(&mut hello)?;

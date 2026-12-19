@@ -300,6 +300,10 @@ pub(crate) async fn probe() -> Result<()> {
         result.status.success() && result.stdout == b"bsdkrun-root-overlay-v1\n",
         "bsdkrun must provide external virtio networking and writable root overlays"
     );
+    if super::volumes::enabled() {
+        let supported=command().arg("probe").env("BSDKRUN_PROBE_MANAGED_DISK","1").output().await?;
+        ensure!(supported.status.success() && supported.stdout==b"bsdkrun-managed-disk-v1\n","install bsdkrun with managed disk support");
+    }
     Ok(())
 }
 
@@ -312,6 +316,7 @@ struct Runtime {
     root_overlay: Option<PathBuf>,
     docker_disk: Option<PathBuf>,
     bsd_disk: Option<PathBuf>,
+    volume: Option<(String,String)>,
     pvh_libs: Option<std::ffi::OsString>,
 }
 
@@ -332,6 +337,10 @@ impl Runtime {
         cmd.env_remove("BSDKRUN_EXTERNAL_ROOTFS");
         cmd.env_remove("BSDKRUN_EXTERNAL_BSD_DISK");
         cmd.env_remove("BSDKRUN_EXTERNAL_ROOT_OVERLAY");
+        cmd.env_remove("BSDKRUN_MANAGED_DISK").env_remove("BSDKRUN_MANAGED_TOKEN");
+        if let Some((uri,token))=&self.volume {
+            cmd.env("BSDKRUN_MANAGED_DISK",uri).env("BSDKRUN_MANAGED_TOKEN",token);
+        }
         if let Some(root) = &self.root {
             cmd.env("BSDKRUN_EXTERNAL_ROOTFS", root);
         }
@@ -469,7 +478,8 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
         let disk = state.join("volumes").join(&name).join("root-overlay.img");
         Some(sparse_ext4(disk, ROOT_OVERLAY_BYTES).await?)
     };
-    let runtime = Runtime {
+    let mut runtime = Runtime {
+        volume: None,
         state,
         name,
         socket,
@@ -481,12 +491,21 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
         pvh_libs,
     };
     runtime.stop().await?;
+    let instance=std::env::var("UNKERNEL_VOLUME_INSTANCE").ok();
+    if let Some(id)=&instance && super::volumes::enabled() {
+        let response=super::volumes::call("open",&serde_json::json!({"instance":id})).await.map_err(|e|anyhow::anyhow!(e.1))?;
+        if !response.is_null(){
+            runtime.volume=Some((response["uri"].as_str().context("invalid disk URI")?.into(),
+                response["token"].as_str().context("missing disk capability")?.into()));
+        }
+    }
     let sockets = std::env::var_os("UNKERNEL_API_CONSOLE_SOCKET")
         .context("missing worker socket directory")?;
     let ready = PathBuf::from(sockets).with_file_name("bsdkrun-agent");
     let mut link = tokio::spawn(bridge(frames, ethernet));
     let mut pipe = tokio::io::stdin();
     let mut replies = tokio::io::stdout();
+    let mut clean_stop=false;
     let management = async {
         runtime.start(&profile).await?;
         let boot = supervise(&runtime, &ready, profile.name == "netbsd-vm");
@@ -500,6 +519,7 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
             ensure!(len <= crate::worker::MAX_INPUT, "oversized worker request");
             pipe.read_exact(&mut vec![0; len]).await?;
             if op == b's' {
+                clean_stop=true;
                 replies.write_all(b"ok\n").await?;
                 replies.flush().await?;
                 break Ok(());
@@ -520,6 +540,9 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
     let stopped = runtime.stop().await;
     link.abort();
     stopped?;
+    if clean_stop && result.is_ok() && let Some((_,token))=&runtime.volume {
+        super::volumes::call("release",&serde_json::json!({"instance":instance,"token":token})).await.map_err(|e|anyhow::anyhow!(e.1))?;
+    }
     drop(network);
     result?;
     Ok(0)

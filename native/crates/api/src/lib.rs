@@ -11,6 +11,7 @@ mod ssh;
 mod store;
 mod terminals;
 mod worker;
+mod volumes;
 pub use worker::Worker;
 
 /// Check the worker's guest profile exclusions before allocating guest resources.
@@ -428,6 +429,9 @@ async fn remove(
         file.try_lock().map_err(|_| Error::conflict("sandbox disk is busy"))?;
         Some(file)
     } else { None };
+    if state.bsdkrun && m.ssh_account && volumes::enabled() {
+        volumes::call("retire",&serde_json::json!({"instance":m.status.id})).await?;
+    }
     let branch_account = if checkpoint.is_some() && m.ssh_account {
         let (owner, guest): (String, String) = sqlx::query_as(
             "SELECT fingerprint,guest FROM ssh_accounts WHERE machine_id=?",
@@ -671,6 +675,7 @@ pub async fn serve(options: Options, validate: Validator, describe: Describe) ->
             "/v1/ssh-relocations/{key}/{id}/{op}",
             post(relocation::handle).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
+        .route("/v1/workspace-disks", post(volumes::manage).layer(DefaultBodyLimit::max(512*1024)))
         .route("/v1/ssh-node/resources", get(ssh::resources))
         .route("/v1/ssh-node", get(ssh::inventory).post(ssh::admission))
         .route("/v1/ssh-machines/{key}", get(ssh::usage).put(ssh::connect))

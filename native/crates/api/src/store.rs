@@ -197,6 +197,7 @@ impl Machine {
         let mut worker = Command::new(std::env::current_exe()?);
         worker.arg("api-worker").arg("--lock").arg(locks.join(self.row_id.to_string()));
         if self.spec.args.first().is_some_and(|arg| arg.starts_with("bsdkrun:")) {
+            worker.env("UNKERNEL_VOLUME_INSTANCE",&self.status.id);
             worker.arg("--bsdkrun-state").arg(locks.join("bsdkrun"));
         }
         worker.arg("--")

@@ -14,12 +14,29 @@ struct Args {
     export: common::Export,
     #[arg(long, default_value = "127.0.0.1:10809")]
     listen: SocketAddr,
+    /// Serve one worker-managed connection using UKDISK_ATTACHMENT_TOKEN.
+    #[arg(long)]
+    attachment: bool,
 }
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let args = Args::parse();
     let listener = TcpListener::bind(args.listen).await?;
+    if args.attachment {
+        let token = std::env::var("UKDISK_ATTACHMENT_TOKEN").unwrap_or_default();
+        if !args.listen.ip().is_loopback()
+            || token.len() != 64
+            || !token.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(io::Error::other(
+                "attachment requires loopback and a 64-digit hex capability",
+            ));
+        }
+        let disk = args.export.file()?;
+        println!("{}", listener.local_addr()?.port());
+        return unkernel_remote_disk::serve_attachment(listener, disk, token.as_bytes()).await;
+    }
     #[cfg(feature = "s3")]
     if let Some(disk) = args.export.s3().await? {
         eprintln!("Serving ukdisk://{}", listener.local_addr()?);

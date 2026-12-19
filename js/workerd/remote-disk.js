@@ -13,11 +13,12 @@ function check(status) {
 // One ordered stream per attachment. A failed request poisons the connection:
 // replaying a write after losing its acknowledgement would be ambiguous.
 export class RemoteDisk {
-	static async open(network, uri, writable = false) {
+	static async open(network, uri, writable = false, token) {
 		const socket = network.connect(uri.slice("ukdisk://".length));
 		socket.closed.catch(() => {});
 		const disk = new RemoteDisk(socket);
 		await disk.enqueue(async () => {
+			if (token) await disk.writer.write(new TextEncoder().encode(token));
 			await disk.writer.write(Uint8Array.of(...magic, Number(writable)));
 			const reply = await disk.receive(17);
 			if (!magic.every((value, index) => reply[index] === value)) throw Error("invalid remote disk greeting");

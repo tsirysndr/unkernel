@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tsiry Sandratraina
+import { test, expect } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { connect } from "node:net";
+import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import { volumeManager } from "../../native/examples/workerd/runtime/volumes.js";
+
+test("a crashed attachment stays fenced across a manager restart", async () => {
+	const directory = await mkdtemp(join(tmpdir(),"uk-volume-"));
+	const provider = resolve("target/release/unkernel-remote-disk");
+	const id = () => randomBytes(32).toString("hex");
+	const body = {owner:id(),disk:id(),instance:id(),name:"recovery",gib:1};
+	const manager = volumeManager(directory, provider);
+	try {
+		expect((await manager("create",body)).status).toBe(204);
+		expect((await manager("attach",body)).status).toBe(204);
+		const {uri,token} = await (await manager("open",body)).json();
+		const port = Number(new URL(uri).port);
+		const unauthorized = connect(port,"127.0.0.1");
+		unauthorized.end("0".repeat(64));
+		await once(unauthorized,"close");
+		const socket = connect(port,"127.0.0.1");
+		socket.write(Buffer.concat([Buffer.from(token+"UKDISK01"),Buffer.from([1])]));
+		const [hello] = await once(socket,"data");
+		expect(hello[8]).toBe(0);
+		const competing = Bun.spawn([provider,join(directory,body.disk+".raw"),"--listen","127.0.0.1:0","--write"],{stderr:"ignore"});
+		expect(await competing.exited).not.toBe(0);
+		socket.destroy();
+		await once(socket,"close");
+		const recovered = volumeManager(directory,provider);
+		expect((await (await recovered("list",body)).json())[0].state).toBe("recovery required");
+		for (const op of ["open","detach","retire","delete"]) expect((await recovered(op,body)).status).toBe(409);
+	} finally { await rm(directory,{recursive:true}); }
+});

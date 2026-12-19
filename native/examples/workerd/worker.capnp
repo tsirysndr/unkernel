@@ -20,6 +20,7 @@ const config :Workerd.Config = (
         (name = "IMPORTS", service = "imports"),
         (name = "IMAGES", service = "images"),
         (name = "DISK_NET", service = "disk-net"),
+        (name = "VOLUMES", fromEnvironment = "UNKERNEL_WORKERD_VOLUMES"),
         (name = "WRITABLE_DISKS", json = embed "writable-disks.json"),
         (name = "CATALOG", json = embed "images.json"),
         (name = "MONITOR", text = embed "monitor.sh"),

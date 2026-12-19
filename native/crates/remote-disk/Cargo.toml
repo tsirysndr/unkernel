@@ -13,7 +13,11 @@ getrandom = { workspace = true, optional = true }
 object_store = { version = "0.12", default-features = false, features = ["aws", "tls-webpki-roots"], optional = true }
 tokio = { workspace = true, features = ["net", "io-util", "rt-multi-thread"] }
 
+libc = { version = "0.2", optional = true }
+tempfile = { workspace = true, optional = true }
+
 [features]
+mount = ["dep:fuser","dep:libc","dep:tempfile"]
 s3 = ["dep:object_store", "dep:getrandom"]
 webtransport = ["dep:wtransport"]
 
@@ -28,3 +32,14 @@ required-features = ["webtransport"]
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[bin]]
+name = "unkernel-disk-mount"
+path = "src/bin/mount.rs"
+required-features = ["mount"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fuser = { version = "0.15", optional = true, default-features = false, features = ["abi-7-31"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fuser = { version = "0.15", optional = true, features = ["abi-7-31"] }

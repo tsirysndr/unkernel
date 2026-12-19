@@ -119,3 +119,30 @@ pub(crate) async fn session(
         .await??;
     }
 }
+
+/// Accept one capability-authenticated attachment, then release the file on EOF.
+/// The deadline also reaps an unused listener if the worker dies during boot.
+pub async fn serve_attachment(
+    listener: TcpListener,
+    backend: FileBackend,
+    token: &[u8],
+) -> io::Result<()> {
+    let stream = timeout(Duration::from_secs(30), async {
+        loop {
+            let (mut stream, _) = listener.accept().await?;
+            let mut supplied = [0; 64];
+            if matches!(
+                timeout(Duration::from_secs(2), stream.read_exact(&mut supplied)).await,
+                Ok(Ok(_))
+            ) && supplied.as_slice() == token
+            {
+                return Ok::<_, io::Error>(stream);
+            }
+        }
+    })
+    .await??;
+    drop(listener);
+    stream.set_nodelay(true)?;
+    let (read, write) = stream.into_split();
+    session(read, write, Arc::new(backend), Arc::new(Semaphore::new(1))).await
+}

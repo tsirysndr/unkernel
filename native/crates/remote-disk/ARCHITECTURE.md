@@ -91,6 +91,18 @@ target/release/unkernel-disk-wt bridge 127.0.0.1:10810 https://storage.example.o
 
 Attach the runner to `ukdisk://127.0.0.1:10810`. The bridge exchanges a bearer credential during HTTP/3 CONNECT and carries disk frames on a bidirectional stream. The local TCP socket grants access to processes that can reach it. Use a trusted runner host. Plain TCP is intended for loopback or a separately authenticated tunnel. The WebTransport endpoint currently serves native clients. The Try browser disk driver uses its own storage path.
 
+## bsdkrun host adapter
+
+Build `unkernel-disk-mount` with the `mount` feature and put it on the host
+PATH. A bsdkrun build with URI attachment support starts the helper for each
+`--attach-disk ukdisk://HOST:PORT[:ro]`. The helper mounts a single fixed-size
+file in a private temporary FUSE directory. libkrun opens that file as its
+ordinary raw virtio-blk backing. Reads, writes and fsyncs use the synchronous
+UKDISK client; the image is never downloaded. The guest needs only its block
+driver. VM process exit closes a control pipe, which unmounts the file and
+releases the connection. macOS requires macFUSE; Linux uses the host FUSE
+device and the unprivileged mount helper.
+
 ## Ordering and failure semantics
 
 - The synchronous native callback holds a connection mutex during each frame. This keeps the guest thread model intact and avoids nesting Tokio runtimes. The server handles different clients on independent Tokio tasks. Each connection permits one outstanding request, so a small read costs one network round trip.
