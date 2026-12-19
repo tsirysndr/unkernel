@@ -7,8 +7,10 @@ import type { KernelHandle, Pty } from "../../../../js/core/index.ts";
 import { try$, tryGuestReady } from "../gateway/session.ts";
 import { bindTerminal, setTermFont, TERM_OPTIONS, termPixels } from "./term.ts";
 
+import launchCursor from "./launch-cursor.sh?raw";
+
 const codingTools = new Map([
-    ["Claude", "claude"], ["Codex", "codex"], ["Grok", "grok"], ["Antigravity", "agy"], ["Pi", "pi"],
+    ["Claude", "claude"], ["Codex", "codex"], ["Cursor", "cursor-agent"], ["Grok", "grok"], ["Antigravity", "agy"], ["Pi", "pi"],
     ["Crush", "crush"], ["fx", "fx"], ["Kiro", "kiro-cli"], ["Amp", "amp"],
     ["OpenCode", "opencode"], ["Devin", "devin"],
 ]);
@@ -69,7 +71,8 @@ async function openShell(el: HTMLElement, signal: AbortSignal, vm: KernelHandle,
         if (signal.aborted) return;
         const options = { cols: term.cols, rows: term.rows, timeout: 120000, signal };
         if (command) {
-            const launch = 'if [ -n "$2" ]; then cd "/proc/$2/cwd" 2>/dev/null || cd "$HOME"; else cd "$HOME"; fi; exec "$1"';
+            const cwd = 'if [ -n "$2" ]; then cd "/proc/$2/cwd" 2>/dev/null || cd "$HOME"; else cd "$HOME"; fi;';
+            const launch = cwd + "\n" + (command === "cursor-agent" ? launchCursor : 'exec "$1"');
             const pid = sourcePid && /^\d+$/.test(sourcePid) ? sourcePid : "";
             session = await vm.spawn("/bin/sh", ["-c", launch, "coding-tool", command, pid], {
                 ...options, env: { _kw_neofetch: "1" },
