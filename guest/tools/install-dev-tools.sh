@@ -73,6 +73,24 @@ with zipfile.ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[2]) as src, 
 PY
 chmod 755 "$bin"/{rg,fzf,bun}
 ln -sfn bun "$bin/bunx"
+# The ARM64 Cursor bundle includes a private glibc for Alpine and NixOS.
+# Keep the versioned program and its native modules together.
+if [[ $platform == linux || $platform == linux-musl ]]; then
+    cursor_version=2026.12.15-99da7c2
+    cursor_digest=c5532ce6ae0d3c4f4a492b3bbfbf0e4e0c25f1793a4b4d103bfe673c2b3463e0
+    cursor_file=cursor-$cursor_digest.tar.gz
+    cursor_root=/usr/local/libexec/cursor
+    fetch_verified "https://try-images.tsiry-sandratraina.com/tools/$cursor_file" \
+        "$vendor/downloads/$cursor_file" "$cursor_digest"
+    mkdir -p "$dest$cursor_root"
+    tar -xzf "$vendor/downloads/$cursor_file" -C "$dest$cursor_root"
+    cat >"$bin/cursor-agent" <<SH
+#!/bin/sh
+exec "$cursor_root/cursor-$cursor_version/cursor-agent" "\$@"
+SH
+    chmod 755 "$bin/cursor-agent"
+    ln -sfn cursor-agent "$bin/agent"
+fi
 if [[ $platform != darwin ]]; then
     herder_dir=herder-0.27.3-aarch64-unknown-linux-musl
     release_file herder-sh/herder v0.27.3 "$herder_dir.tar.gz" 5bba540a6e8c68129804765f884a44b70150db74d65a5ee111feda26e6062e55
