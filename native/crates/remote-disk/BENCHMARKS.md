@@ -3,6 +3,28 @@
 
 # Remote disk benchmarks
 
+## Cross-worker dashboard attachments
+
+Measured December 19, 2026 from the Ubuntu XPS worker adapter to a disposable 1 GiB sparse disk on the Intel MacBook Pro. The legacy HTTP and binary WebSocket paths went through a temporary gateway on Vultr. The direct path used a binary WebSocket over the workers’ encrypted Tailscale network. All three paths used the same disk and validated the bytes read back.
+
+| Operation | Legacy HTTP | WebSocket via Vultr | WebSocket over Tailscale |
+| --- | ---: | ---: | ---: |
+| Read 4 KiB | 132.38 ms | 144.14 ms | 4.60 ms |
+| Read 128 KiB | 459.41 ms | 595.12 ms | 22.43 ms |
+| Write 4 KiB | 124.38 ms | 152.28 ms | 4.85 ms |
+| Write 4 KiB and flush | 281.85 ms | 308.20 ms | 16.41 ms |
+| Four concurrent 4 KiB reads, whole batch | 584.58 ms | 180.53 ms | 6.86 ms |
+
+Each cell is the upper median of ten timed samples following two warm-ups. Reads targeted a previously written 1 MiB region. These timings include the worker adapter and provider, and exclude guest filesystem overhead.
+
+On this route, a direct 4 KiB read completed about **29× faster** than over legacy HTTP. A 4 KiB write followed by a flush completed **17× faster**. The WebSocket relay completed the batch of four reads **3.2× faster** than legacy HTTP, although every single-operation workload took longer over the relay. Sustained throughput and p95 latency remain unmeasured on this route.
+
+### Production verification
+
+After deployment, the Ubuntu XPS wrote, flushed, and read back test data on disposable disks hosted by the Intel MacBook Pro and Orange Pi. Both the direct connection and the forced gateway relay returned the expected bytes on each host. A Debian VM then read the same data after boot. These checks verified correctness without collecting latency samples.
+
+## Same-host file, TCP, and WebTransport (QUIC) benchmarks
+
 Measured December 14, 2026 on an Apple M4 running macOS 15.6 with Rust 1.100.0 in release mode. The client, bridge and provider used the same host. The table reports the median of three runs for each metric.
 
 | Path | Operation | Block | IOPS | MiB/s | p50 µs | p95 µs | p99 µs |
@@ -23,13 +45,13 @@ Measured December 14, 2026 on an Apple M4 running macOS 15.6 with Rust 1.100.0 i
 | webtransport via bridge | write | 128 KiB | 2,297 | 287.1 | 433.1 | 468.2 | 532.8 |
 | webtransport via bridge | write+flush | 4 KiB | 208 | 0.8 | 4,945.0 | 6,022.3 | 7,321.6 |
 
-## Workload
+### Workload
 
 Each run creates a 16 MiB temporary file, fills it and syncs it before measurement. It runs local positional file I/O, then the native TCP client, then the same client through the authenticated WebTransport bridge. The QUIC benchmark pins an ephemeral certificate and includes encryption and both loopback hops. Setup and TLS negotiation finish before sampling.
 
 Each workload has one outstanding operation, with 32 warm-up operations excluded. The benchmark performs 2,000 deterministic random 4 KiB accesses, 512 sequential 128 KiB accesses wrapping over the file, and 128 random 4 KiB write-plus-flush operations per path. Timing uses the caller’s monotonic clock. A write-plus-flush sample includes both calls and both remote round trips. Sequential throughput measures warm host cache and transport performance. Storage-medium reads, WAN round trips, packet loss and guest filesystem overhead need separate measurements.
 
-## Reproduce
+### Reproduce
 
 From the repository root, run the following command three times. Each invocation prints its own latency distribution. Omit the feature flag to measure just the local and TCP paths.
 
@@ -38,17 +60,3 @@ cargo run --release -p unkernel-remote-disk --features webtransport --example be
 ```
 
 The [benchmark source](examples/benchmark.rs) uses the same client and file backend as a native guest attachment.
-
-## Cross-worker attachments
-
-Measured December 19, 2026 from the Ubuntu XPS worker adapter to a disposable 1 GiB sparse disk on the Intel MacBook Pro. The legacy HTTP and binary WebSocket paths went through a temporary gateway on Vultr. The direct path used the workers’ Tailscale network. All three paths used the same disk and validated the bytes read back.
-
-| Operation | Legacy HTTP | Binary relay | Direct |
-| --- | ---: | ---: | ---: |
-| Read 4 KiB | 132.38 ms | 144.14 ms | 4.60 ms |
-| Read 128 KiB | 459.41 ms | 595.12 ms | 22.43 ms |
-| Write 4 KiB | 124.38 ms | 152.28 ms | 4.85 ms |
-| Write 4 KiB and flush | 281.85 ms | 308.20 ms | 16.41 ms |
-| Four concurrent 4 KiB reads, whole batch | 584.58 ms | 180.53 ms | 6.86 ms |
-
-Each cell is the upper median of ten timed samples following two warm-ups. Reads targeted a previously written 1 MiB region. These timings include the worker adapter and provider, and exclude guest filesystem overhead. On this route the binary relay improved concurrent reads, while individual operations took longer than on the legacy path. The small sample measures warm latency only.
