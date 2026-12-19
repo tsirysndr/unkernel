@@ -70,18 +70,24 @@ async fn list(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api
             let fp = fp.clone();
             async move {
                 let result = async {
-                    call(
-                        server(&b, &fp, &slot).await?,
-                        node.clone(),
-                        json!({"action":"list","owner":fp}),
-                    )
-                    .await
-                }
-                .await;
-                match result {
-                    Ok(rows) if rows.is_array() => {
-                        Some(json!({"node":node,"name":name,"disks":rows}))
+                    let worker = server(&b, &fp, &slot).await?;
+                    let rows = call(worker.clone(), node.clone(), json!({"action":"list","owner":fp})).await?;
+                    if !rows.is_array() {
+                        return Err(Code::BAD_GATEWAY);
                     }
+                    let space = tokio::task::spawn_blocking(move || {
+                        let url = worker.api.join("/v1/ssh-node/resources").ok()?;
+                        let report: Value = worker.http.get(url.as_str())
+                            .header("Authorization", format!("Bearer {}", worker.token))
+                            .header("X-Unkernel-Node", worker.node_id.as_deref()?)
+                            .config().timeout_global(Some(Duration::from_secs(3))).build()
+                            .call().ok()?.body_mut().with_config().limit(4096).read_json().ok()?;
+                        report["disk_bytes"].as_u64()
+                    }).await.unwrap_or(None);
+                    Ok(json!({"node":node,"name":name,"disks":rows,"available_bytes":space}))
+                }.await;
+                match result {
+                    Ok(group) => Some(group),
                     _ if known => Some(json!({"node":node,"name":name,"disks":null})),
                     _ => None,
                 }
@@ -156,6 +162,7 @@ async fn change(
         )
         .await?;
     } else {
+        let _guard = b.state.sandbox_lock(&key).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
         let (worker, guest) = machine(&b, &fp, &key).await?;
         let compute = worker.node_id.clone().ok_or(Code::CONFLICT)?;
         if guest["id"] != instance || guest["disk_node"] != compute {
@@ -163,18 +170,29 @@ async fn change(
         }
         let mut body =
             json!({"action":action,"owner":fp,"key":key,"instance":instance,"disk":disk});
-        if node != compute {
-            // A worker only receives a capability for this owner's one volume.
-            if action == "attach" {
-                let disks =
-                    call(provider, node.clone(), json!({"action":"list","owner":fp})).await?;
-                if !disks
-                    .as_array()
-                    .is_some_and(|rows| rows.iter().any(|row| row["id"] == disk))
-                {
-                    return Err(Code::NOT_FOUND);
-                }
+        if action == "attach" {
+            let disks = call(provider, node.clone(), json!({"action":"list","owner":fp})).await?;
+            let disk_row = disks.as_array().and_then(|rows| rows.iter().find(|row| row["id"] == disk))
+                .ok_or(Code::NOT_FOUND)?;
+            if !disk_row["instance"].is_null() && disk_row["instance"] != instance {
+                return Err(Code::CONFLICT);
             }
+            match guest["state"].as_str() {
+                Some("running" | "paused") => worker_action(worker.clone(), &instance, "stop").await?,
+                Some("stopping" | "exited" | "stopped" | "created") => (),
+                _ => return Err(Code::CONFLICT),
+            }
+            b.state.set_sandbox_stopped(&key, true).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+            let mut state = guest;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+            while !matches!(state["state"].as_str(), Some("exited" | "stopped" | "created")) {
+                if tokio::time::Instant::now() >= deadline { return Err(Code::GATEWAY_TIMEOUT); }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                state = usage(worker.clone(), key.clone()).await?;
+                if state["id"] != instance { return Err(Code::CONFLICT); }
+            }
+        }
+        if node != compute {
             let seed = secret();
             let mut tx = db(&b)?
                 .begin()

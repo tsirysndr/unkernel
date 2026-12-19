@@ -351,6 +351,21 @@
   grid-template-columns: 1fr 1fr;
   background: #0d0d0e;
 }
+.ws-disks {
+  padding: clamp(16px, 3vw, 32px);
+  gap: 12px 20px;
+}
+.ws-disks > label {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  margin-bottom: 8px;
+}
+.ws-disks > label select {
+  width: 100%;
+  min-width: 0;
+}
 .ws-guide > div {
   padding: clamp(18px, 3vw, 40px);
 }

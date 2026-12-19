@@ -683,34 +683,24 @@ async fn guest_action(b: App, fp: &str, key: String, op: String) -> Api<Code> {
             // SSH account connect applies the worker's capacity and relocation checks.
             claimed_id(worker, key.clone()).await?;
         } else {
-            let url = worker
-                .api
-                .join(&format!(
-                    "/v1/machines/{}/{op}",
-                    machine_id(&worker, &key, &current).await?
-                ))
-                .map_err(|_| Code::BAD_GATEWAY)?;
-            tokio::task::spawn_blocking(move || {
-                let r = worker
-                    .http
-                    .post(url.as_str())
-                    .header("Authorization", format!("Bearer {}", worker.token))
-                    .send_empty()
-                    .map_err(|_| Code::BAD_GATEWAY)?;
-                if r.status().is_success() {
-                    Ok(())
-                } else {
-                    Err(Code::from_u16(r.status().as_u16()).unwrap_or(Code::BAD_GATEWAY))
-                }
-            })
-            .await
-            .map_err(|_| Code::BAD_GATEWAY)??;
+            let id = machine_id(&worker, &key, &current).await?;
+            worker_action(worker, &id, &op).await?;
         }
         b.state.set_sandbox_stopped(&key, op == "stop").await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
         Ok(Code::NO_CONTENT)
     })
     .await
     .map_err(|_| Code::BAD_GATEWAY)?
+}
+async fn worker_action(worker: App, instance: &str, op: &str) -> Api<()> {
+    let url = worker.api.join(&format!("/v1/machines/{instance}/{op}")).map_err(|_| Code::BAD_GATEWAY)?;
+    tokio::task::spawn_blocking(move || {
+        let reply = worker.http.post(url.as_str())
+            .header("Authorization", format!("Bearer {}", worker.token))
+            .send_empty().map_err(|_| Code::BAD_GATEWAY)?;
+        if reply.status().is_success() { Ok(()) }
+        else { Err(Code::from_u16(reply.status().as_u16()).unwrap_or(Code::BAD_GATEWAY)) }
+    }).await.map_err(|_| Code::BAD_GATEWAY)?
 }
 // Worker event streams also include the entire worker inventory. Forward only
 // monitor events for the machine resolved from the authenticated guest account.
