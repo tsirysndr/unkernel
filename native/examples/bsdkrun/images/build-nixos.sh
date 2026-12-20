@@ -67,6 +67,7 @@ if [[ ! -d "$stage/lib" || -L "$stage/lib" ]]; then
     mkdir -p "$stage/lib"
 fi
 cp -L "$output/alpine-vm/lib/ld-musl-x86_64.so.1" "$stage/lib/ld-musl-x86_64.so.1"
+"$repo/guest/tools/install-vcs-tools.sh" "$stage" x86_64
 patchelf=$(nix build --no-link --print-out-paths "$ref#patchelf")/bin/patchelf
 PATCHELF="$patchelf" "$repo/guest/tools/install-coding-agents.sh" "$stage" x86_64 nixos
 cp -a "$output/debian-vm/usr/local/share/oh-my-tmux" "$stage/usr/local/share/"

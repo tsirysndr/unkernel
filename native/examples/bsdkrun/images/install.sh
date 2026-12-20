@@ -3,6 +3,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 set -eu
 distro=$1
+/src/guest/tools/install-vcs-tools.sh / x86_64 /var/cache/unkernel-coding-agents/vcs
 /src/guest/tools/install-agent-tools.sh / x86_64
 agents_platform=glibc
 if [ "$distro" = alpine ]; then agents_platform=musl; fi

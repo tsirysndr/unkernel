@@ -9,6 +9,7 @@
 !guest/tools/homebrew-profile.sh
 !guest/tools/install-blesh.sh
 !guest/tools/install-agent-tools.sh
+!guest/tools/install-vcs-tools.sh
 !guest/tools/install-coding-agents.sh
 !kernel/tools/env.sh
 !native/examples/cloudflare/image/README
