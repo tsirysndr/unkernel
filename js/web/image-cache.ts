@@ -37,12 +37,34 @@ export async function cachedImageBytes(image: CacheImage, store = caches) {
 	return (await inventory(image, store)).bytes;
 }
 
+// Both the foreground disk reader and the background saver can request a part.
+// Recheck storage inside its lock so the winner publishes before waiters read it.
+async function fillPart(image: CacheImage, i: number, store: CacheStorage, transport: typeof fetch, init: RequestInit) {
+	const name = imageCacheName(image), url = partUrl(image, i), length = partLength(image, i);
+	const fill = async () => {
+		const existing = await store.match(url, { cacheName: name });
+		if (existing) return existing;
+		const cache = await store.open(name);
+		const res = await transport(url, { ...init, credentials: "omit", cache: "default" });
+		if (res.status !== 200 || Number(res.headers.get("content-length")) !== length) {
+			await res.body?.cancel();
+			throw new Error("Incomplete CDN response for disk part " + (i + 1));
+		}
+		const blob = await res.blob();
+		if (blob.size !== length) throw new Error("Incomplete disk part " + (i + 1));
+		init.signal?.throwIfAborted();
+		const saved = new Response(blob, { headers: { "content-length": String(length) } });
+		await cache.put(url, saved.clone());
+		return saved;
+	};
+	const locks = globalThis.navigator?.locks;
+	return locks ? locks.request(name + "/" + i, { signal: init.signal ?? undefined }, fill) : fill();
+}
 /** Caller serializes writes and removal across tabs with a per-image Web Lock. */
 export async function saveImage(image: CacheImage, signal: AbortSignal, progress: (n: number) => void, store = caches, transport = fetch, priority: "background" | "normal" = "normal") {
 	let { bytes, missing } = await inventory(image, store);
 	progress(bytes);
 	if (!missing.length) return;
-	const cache = await store.open(imageCacheName(image));
 	const stop = new AbortController();
 	const cancel = AbortSignal.any([signal, stop.signal]);
 	let next = 0;
@@ -50,23 +72,19 @@ export async function saveImage(image: CacheImage, signal: AbortSignal, progress
 		while (next < missing.length) {
 			cancel.throwIfAborted();
 			const i = missing[next++]!, length = partLength(image, i);
-			const url = partUrl(image, i);
-			const res = await transport(url, { signal: cancel, credentials: "omit", cache: "no-store", priority: priority === "background" ? "low" : "auto" });
-			if (res.status !== 200 || Number(res.headers.get("content-length")) !== length) {
-				await res.body?.cancel();
-				throw new Error("Incomplete CDN response for disk part " + (i + 1));
-			}
-			const blob = await res.blob();
-			if (blob.size !== length) throw new Error("Incomplete disk part " + (i + 1));
-			cancel.throwIfAborted();
-			await cache.put(url, new Response(blob, { headers: { "content-length": String(length) } }));
+			await fillPart(image, i, store, transport, { signal: cancel, priority: priority === "background" ? "low" : "auto" });
 			bytes += length;
 			progress(bytes);
 		}
 	}
-	const tasks = Array.from({ length: Math.min(priority === "background" ? 1 : 3, missing.length) }, download);
-	try { await Promise.all(tasks); }
-	finally { stop.abort(); await Promise.allSettled(tasks); }
+	const run = async () => {
+		const tasks = Array.from({ length: Math.min(priority === "background" ? 1 : 3, missing.length) }, download);
+		try { await Promise.all(tasks); }
+		finally { stop.abort(); await Promise.allSettled(tasks); }
+	};
+	const locks = globalThis.navigator?.locks;
+	if (locks) await locks.request(imageCacheName(image) + "/filling", { signal }, run);
+	else await run();
 }
 
 /** Reuse a saved part for any range. An evicted or unreadable part falls back to the CDN. */
@@ -78,7 +96,18 @@ export function savedPartFetch(image: CacheImage, transport: typeof fetch, store
 		const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init?.headers).get("range") ?? "");
 		if (range && url.startsWith(image.url + ".parts/") && init?.cache !== "reload" && init?.cache !== "no-store") {
 			try {
-				const res = await (store ?? globalThis.caches)?.match(url, { cacheName });
+				const storage = store ?? globalThis.caches;
+				let res = await storage?.match(url, { cacheName });
+				const locks = globalThis.navigator?.locks;
+				if (!res && storage && locks) {
+					// Promote a boot read ahead of the sequential saver. Only fetch
+					// the entire part while this version is already being downloaded.
+					const i = Number(url.slice(image.url.length + ".parts/".length, -4));
+					if (Number.isSafeInteger(i) && i >= 0 && i * PART < image.size && partUrl(image, i) === url &&
+						(await locks.query()).held?.some(lock => lock.name === cacheName + "/filling")) {
+						res = await fillPart(image, i, storage, transport, { signal: init?.signal });
+					}
+				}
 				if (res) {
 					const blob = await res.blob(), start = Number(range[1]), end = Number(range[2]);
 					if (start <= end && end < blob.size) return new Response(blob.slice(start, end + 1), {
