@@ -127,6 +127,7 @@ if [[ $platform != glibc ]]; then
         > "$dest$private/lib/libstdc++.so.6"
 fi
 
+
 put() {
     local cmd=$1
     test -s "$temp/tool"
@@ -196,6 +197,7 @@ exec "$cursor_root/cursor-agent" "\$@"
 SH
 chmod 755 "$bin/cursor-agent"
 ln -sfn cursor-agent "$bin/agent"
+COPILOT_NODE="$cursor_root/node" "$(dirname "$0")/install-copilot.sh" "$dest" "$arch" "$platform" "$cache"
 
 asset=amp-linux-$upstream.gz
 get "amp-$amp_version-$upstream.gz" "https://static.ampcode.com/cli/$amp_version/$asset" "$amp_sum"
