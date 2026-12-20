@@ -1263,6 +1263,8 @@ export function readDistroHeader(head: Uint8Array, size?: number): DistroHeader 
 }
 
 export interface HttpBaseOptions {
+	/** Optional host transport (e.g. a read-only workerd disk binding). */
+	fetch?: typeof fetch;
 	/** Fetch granularity (power of two), default 256 KiB. */
 	chunkSize?: number;
 	/**
@@ -1373,6 +1375,7 @@ export interface HttpBaseStats {
 }
 
 export class HttpBase implements DiskBase {
+	#fetch: typeof fetch = (url, init) => fetch(url, init);
 	url = "";
 	size = 0;
 	identity = "";
@@ -1400,10 +1403,10 @@ export class HttpBase implements DiskBase {
 	 * prefetch, if any, starts (see HttpBaseOptions.prefetch), and the
 	 * background tier waits for its turn (HttpBaseOptions.background).
 	 */
-	static async open(url: string, { chunkSize = 256 * 1024, maxRequest = 4 * 1024 * 1024, readAhead = 4 * 1024 * 1024, strict = false, ignoreValidator = false, prefetch, background, cacheTurns = false, log }: HttpBaseOptions = {}): Promise<HttpBase> {
+	static async open(url: string, { fetch: request, chunkSize = 256 * 1024, maxRequest = 4 * 1024 * 1024, readAhead = 4 * 1024 * 1024, strict = false, ignoreValidator = false, prefetch, background, cacheTurns = false, log }: HttpBaseOptions = {}): Promise<HttpBase> {
 		// The one request that asks the server (a cached copy is revalidated):
 		// its validator is what every later, cached response is held to.
-		const r = await fetch(url, { headers: { range: `bytes=0-${chunkSize - 1}` }, cache: "no-cache" });
+		const r = await (request ?? fetch)(url, { headers: { range: `bytes=0-${chunkSize - 1}` }, cache: "no-cache" });
 		if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
 		if (r.status !== 206) {
 			void r.body?.cancel().catch(() => {});
@@ -1413,6 +1416,7 @@ export class HttpBase implements DiskBase {
 		const head = new Uint8Array(await r.arrayBuffer());
 		const b = new HttpBase();
 		b.url = url;
+		if (request) b.#fetch = request;
 		b.size = size;
 		if (log) b.log = log;
 		const validator = ignoreValidator ? "" : r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
@@ -1519,16 +1523,16 @@ export class HttpBase implements DiskBase {
 	async #get(url: string, headers: Record<string, string> | undefined, ok: (r: Response) => void, cached: boolean): Promise<Response> {
 		const init: RequestInit = headers ? { headers } : {};
 		if (!cached || !this.#seen) {
-			const r = await fetch(url, cached ? init : { ...init, cache: "no-store" });
+			const r = await this.#fetch(url, cached ? init : { ...init, cache: "no-store" });
 			ok(r);
 			return r;
 		}
-		const c = await fetch(url, { ...init, cache: "force-cache" });
+		const c = await this.#fetch(url, { ...init, cache: "force-cache" });
 		try {
 			ok(c);
 			return c;
 		} catch {}
-		const r = await fetch(url, { ...init, cache: "reload" });
+		const r = await this.#fetch(url, { ...init, cache: "reload" });
 		ok(r);
 		return r;
 	}
