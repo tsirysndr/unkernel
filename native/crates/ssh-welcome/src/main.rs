@@ -236,6 +236,14 @@ async fn welcome(headers: HeaderMap) -> Response {
       link.target = inApp ? "_self" : "_blank";
     }}
   }}
+  document.querySelector(".try-group").addEventListener("click", (event) => {{
+    const link = event.target.closest("a[href]");
+    if (!link || link.target !== "_self" || event.defaultPrevented || event.button !== 0 ||
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    // A standalone launch replaces the welcome screen in the app's history.
+    event.preventDefault();
+    location.replace(link.href);
+  }});
   updateTryLinks();
   standalone.addEventListener("change", updateTryLinks);
   if ("serviceWorker" in navigator) {{
