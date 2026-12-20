@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 # Called once at boot. Run both services as the account that owns the sessions.
 set -eu
-if [ "${1:-}" != --user ] && [ -x /run/kw-lower/bin/busybox ]; then
+if [ "${1:-}" != --user ] && [ "${1:-}" != --check ] && [ -x /run/kw-lower/bin/busybox ]; then
     bb=/run/kw-lower/bin/busybox
     user=user
     read -r cmdline </proc/cmdline
@@ -20,5 +20,27 @@ cd "$HOME"
 umask 077
 state=${XDG_STATE_HOME:-$HOME/.local/state}/unkernel-tern
 mkdir -p "$state"
+# Check the new listener asynchronously so a relay outage cannot block login.
+# The authorized client verifies endpoint registration with a real window list.
+check_listener() {
+    attempt=0
+    while [ "$attempt" -lt 6 ]; do
+        if timeout 10 /usr/local/bin/tern remote doctor --host --mode user >"$state/doctor.log" 2>&1 &&
+           grep -Eq '^ok[[:space:]]+udp[[:space:]]' "$state/doctor.log" &&
+           grep -Eq '^ok[[:space:]]+relay[[:space:]]' "$state/doctor.log"; then
+            echo "Listener and relay HTTPS checks passed"
+            return 0
+        fi
+        attempt=$((attempt + 1))
+        sleep 3
+    done
+    echo "Tern readiness timed out; see doctor.log"
+    return 1
+}
+if [ "${1:-}" = --check ]; then
+    check_listener
+    exit $?
+fi
 /usr/local/bin/tern daemon </dev/null >"$state/daemon.log" 2>&1 &
 /usr/local/bin/tern remote serve --user </dev/null >"$state/remote.log" 2>&1 &
+check_listener </dev/null >"$state/readiness.log" 2>&1 &
