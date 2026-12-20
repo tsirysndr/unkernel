@@ -33,10 +33,10 @@ calls.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig  | 289 ++++++++++++++++++++++++++++++++
+ arch/wasm/configs/kw_defconfig  | 290 ++++++++++++++++++++++++++++++++
  arch/wasm/configs/kw_smp.config |  47 ++++++
  arch/wasm/configs/kw_zfs.config |   3 +
- 3 files changed, 339 insertions(+)
+ 3 files changed, 340 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
  create mode 100644 arch/wasm/configs/kw_zfs.config
@@ -45,7 +45,7 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,290 @@
 +# unkernel: wasm64 kernel, emulated arm64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
@@ -260,6 +260,7 @@ new file mode 100644
 +# CONFIG_DRM_PANEL_BRIDGE is not set
 +# CONFIG_NET_DEVMEM is not set
 +# CONFIG_VHOST_MENU is not set
++CONFIG_BTRFS_FS=y
 +CONFIG_EXT4_FS=y
 +CONFIG_EXT4_FS_POSIX_ACL=y
 +CONFIG_EXT4_FS_SECURITY=y
