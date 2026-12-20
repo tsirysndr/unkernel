@@ -74,6 +74,8 @@ export interface HttpDiskSpec extends SpecCommon {
 	chunkSize?: number;
 	/** Browsers: keep the overlay in IndexedDB under this name (openHttpDisk's `name`); else it is in memory. */
 	persist?: string;
+	/** Refuse to overwrite a saved overlay when the base image has changed. */
+	onMismatch?: "clear" | "refuse";
 	/** No overlay: the guest's writes fail (EROFS), and every range must come from the image first seen (HttpBase strict). `persist` is ignored. */
 	readOnly?: boolean;
 	/** Bytes to fetch ahead at open (HttpBaseOptions.prefetch); default: what the image's distro header says; false: none. */

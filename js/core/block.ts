@@ -1179,14 +1179,18 @@ export class CowDisk implements BlockDevice {
 	// --- export --------------------------------------------------------------
 
 	/** Freeze all modified blocks over an immutable base at this event-loop turn. */
-	exportOverlay(): Blob {
-		if (this.store) throw new Error("expected a volatile disk overlay");
-		const keys = [...this.mem.keys()].sort((a, b) => a - b);
+	async exportOverlay(): Promise<Blob> {
+		// Capture dirty memory before yielding, and queue one read transaction
+		// for the committed records before later writes can reach the store.
+		const memory = new Map(Array.from(this.mem, ([key, bytes]) => [key, bytes.slice()]));
+		const keys = [...new Set([...this.stored, ...memory.keys()])].sort((a, b) => a - b);
+		const persisted = await this.store?.getBlocks(keys.filter(key => !memory.has(key)));
 		const zero = new Uint8Array(BLOCK);
 		const parts: BlobPart[] = [kwsparseHeader(this.size, BLOCK, keys) as Uint8Array<ArrayBuffer>];
 		for (const key of keys) {
-			const bytes = this.mem.get(key)!;
-			parts.push(bytes === ZERO ? zero : bytes.slice());
+			const bytes = memory.get(key) ?? persisted?.get(key);
+			if (!bytes) throw new Error("Branch overlay block unavailable");
+			parts.push(bytes.length ? bytes as Uint8Array<ArrayBuffer> : zero);
 		}
 		return new Blob(parts);
 	}

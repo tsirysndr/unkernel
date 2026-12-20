@@ -170,10 +170,23 @@ test("a branch keeps explicit zeros and excludes subsequent parent writes", asyn
 	await wr(parent, 2 * B, fill(8));
 	const captured = parent.exportOverlay();
 	await wr(parent, 2 * B, fill(9));
-	const changes = decodeKwsparse(new Uint8Array(await captured.arrayBuffer())).map();
+	const changes = decodeKwsparse(new Uint8Array(await (await captured).arrayBuffer())).map();
 	assert.deepEqual([...changes.keys()], [1, 2]);
 	assert.deepEqual(changes.get(1), fill(0));
 	assert.deepEqual(changes.get(2), fill(8));
+});
+
+test("a branch captures committed overlay records and pending writes together", async () => {
+	const base = new SparseBase(8 * B, new Map([[1, fill(7)]]));
+	const { d } = await openDisk({ 1: new Uint8Array(), 2: fill(5) }, base);
+	await wr(d, 3 * B, fill(6));
+	const capture = d.exportOverlay();
+	await wr(d, 3 * B, fill(8));
+	const changes = decodeKwsparse(await (await capture).arrayBuffer()).map();
+	assert.deepEqual([...changes.keys()], [1, 2, 3]);
+	assert.deepEqual(changes.get(1), fill(0));
+	assert.deepEqual(changes.get(2), fill(5));
+	assert.deepEqual(changes.get(3), fill(6));
 });
 
 test("reads combine memory, the store (one batched request) and the base", async () => {
