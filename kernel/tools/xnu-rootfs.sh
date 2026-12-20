@@ -225,12 +225,14 @@ if [ -d /opt/homebrew/.git ]; then
 fi
 "$here/../../guest/tools/install-console-tools.sh" "$mnt" darwin /private/var/root "/Users/$user"
 "$here/../../guest/tools/darwin-console-tools.sh" "$mnt"
+"$here/../../guest/tools/install-autosuggestions.sh" "$mnt" zsh
 cat >> "$mnt/private/etc/zshrc" <<'ZSHRC'
 
 if [[ -o interactive ]]; then
     command -v eza >/dev/null 2>&1 && alias ls='eza -l'
     eval "$(/usr/local/bin/atuin init zsh)"
     eval "$(/usr/local/bin/zoxide init zsh)"
+    . /usr/local/share/zsh-autosuggestions/zsh-autosuggestions.zsh
 fi
 ZSHRC
 # Install neofetch for on-demand use without delaying guest console logins.

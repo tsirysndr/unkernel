@@ -210,6 +210,7 @@ FSTAB
 	install -m 755 "$root/guest/bsd/freebsd-neofetch" "$stage/usr/libexec/kw-neofetch"
 	printf '%s\n' "alias neofetch=/usr/libexec/kw-neofetch" >> "$stage/root/.profile"
 	"$root/guest/bsd/install-herder.sh" "$stage" freebsd
+	"$root/guest/tools/install-autosuggestions.sh" "$stage" zsh
 	"$root/guest/bsd/install-crush.sh" "$stage" freebsd arm64
 	"$root/guest/bsd/install-pi.sh" "$stage" freebsd
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
