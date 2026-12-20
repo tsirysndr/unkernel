@@ -165,3 +165,23 @@ test("reopens a missing cache entry and retries with fresh bytes without downloa
 	const hit = await store.match(image.url + ".parts/0.bin", {cacheName: imageCacheName(image)});
 	assert.equal(await hit?.text(), "abc");
 });
+
+test("a disconnected part body retries the same range and an interrupted cache fill resumes", async () => {
+	const image = { url: "https://cdn.example/distros/test-0123456789abcdef.img", size: 3 };
+	const store = memoryStore();
+	let reads = 0;
+	const read = savedPartFetch(image, async (_url, init) => {
+		assert.equal(new Headers(init?.headers).get("range"), "bytes=1-2");
+		const body = ++reads === 1 ? new ReadableStream({ start(c) { c.error(new TypeError("connection lost")); } }) : "bc";
+		return new Response(body, { status: 206, headers: { "content-range": "bytes 1-2/3", "content-length": "2" } });
+	}, store);
+	assert.equal(await (await read(image.url + ".parts/0.bin", { headers: { range: "bytes=1-2" } })).text(), "bc");
+	assert.equal(reads, 2);
+	let saves = 0;
+	await saveImage(image, new AbortController().signal, () => {}, store, async () => {
+		if (++saves === 1) return new Response(null, { status: 503 });
+		return new Response("abc", { headers: { "content-length": "3" } });
+	});
+	assert.equal(await cachedImageBytes(image, store), 3);
+	assert.equal(saves, 2);
+});

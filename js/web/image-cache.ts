@@ -24,6 +24,43 @@ export async function olderImageCaches(image: CacheImage, store = caches) {
 const partUrl = (image: CacheImage, i: number) => image.url + ".parts/" + i + ".bin";
 const partLength = (image: CacheImage, i: number) => Math.min(PART, image.size - i * PART);
 
+// A fetch may resolve at the headers and still lose the connection mid-body.
+// Keep retries below the cache layer so only complete parts can be published.
+function retryPartDownloads(transport: typeof fetch): typeof fetch {
+	return async (input, init) => {
+		const signal = init?.signal;
+		for (let attempt = 0; ; attempt++) {
+			signal?.throwIfAborted();
+			try {
+				const res = await transport(input, init);
+				if (res.status === 200 || res.status === 206) {
+					const body = await res.blob();
+					return new Response(body, { status: res.status, headers: res.headers });
+				}
+				if (attempt === 3 || ![408, 502, 503, 504].includes(res.status)) return res;
+				await res.body?.cancel();
+			} catch (error) {
+				signal?.throwIfAborted();
+				if (attempt === 3 || !(error instanceof TypeError || (error instanceof DOMException && error.name === "NetworkError"))) throw error;
+			}
+			await new Promise<void>((resolve, reject) => {
+				const delay = (navigator.onLine === false ? 2000 : 350) * 2 ** attempt;
+				const timer = setTimeout(done, delay + Math.random() * 250);
+				function done() {
+					signal?.removeEventListener("abort", abort);
+					resolve();
+				}
+				function abort() {
+					clearTimeout(timer);
+					reject(signal?.reason);
+				}
+				signal?.addEventListener("abort", abort, { once: true });
+				if (signal?.aborted) abort();
+			});
+		}
+	};
+}
+
 async function inventory(image: CacheImage, store: CacheStorage) {
 	const name = imageCacheName(image);
 	const saved = new Set((await store.has(name) ? await (await store.open(name)).keys() : []).map(r => r.url));
@@ -130,6 +167,7 @@ async function fillPart(image: CacheImage, i: number, store: CacheStorage, trans
 }
 /** Caller serializes writes and removal across tabs with a per-image Web Lock. */
 export async function saveImage(image: CacheImage, signal: AbortSignal, progress: (n: number) => void, store = caches, transport = fetch, priority: "background" | "normal" = "normal") {
+	transport = retryPartDownloads(transport);
 	let { bytes, missing } = await inventory(image, store);
 	progress(bytes);
 	if (!missing.length) return;
@@ -168,6 +206,7 @@ export function savedPartFetch(image: CacheImage, transport: typeof fetch, store
 	let donors: ReturnType<typeof donorInventory> | undefined;
 	let refreshed = 0;
 	try { cacheName = imageCacheName(image); } catch { return transport; }
+	transport = retryPartDownloads(transport);
 	return async (input, init) => {
 		const url = String(input);
 		const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init?.headers).get("range") ?? "");
