@@ -89,6 +89,7 @@ fetch_verified() {
 		return 0
 	fi
 	mkdir -p "$(dirname "$file")"
+	echo "Downloading ${url%%\?*}" >&2
 	curl -fL --retry 3 --retry-all-errors -o "$file.part" "$url"
 	local got
 	got="$(sha256_of "$file.part")"

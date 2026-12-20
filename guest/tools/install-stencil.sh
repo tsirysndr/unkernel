@@ -41,7 +41,8 @@ esac
 tern=Tern-0.9.61-$abi-$tern_arch.tar.gz
 omp=omp-$abi-$omp_arch
 base=https://build.stencil.so/d
-fetch_verified "$base/tern/20261219-182237-d3d3ba0/$tern" "$cache/$tern" "$tern_sum"
+tern_release=https://github.com/tsirysndr/unkernel-assets/releases/download/image-tools-tern-0.9.61
+fetch_verified "$tern_release/$tern" "$cache/$tern" "$tern_sum"
 fetch_verified "$base/omp/20261220-034856-d2bc257/$omp" "$cache/19.8.6-$omp" "$omp_sum"
 
 bin=$dest/usr/local/bin
