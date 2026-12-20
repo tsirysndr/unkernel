@@ -365,11 +365,12 @@ of acceptance. An authenticated session releases its slot and can stay open.
 Configure the pool with `--max-unauthenticated` and the deadline with
 `--auth-timeout-seconds`, or the corresponding TOML keys.
 
-Two token buckets protect admission. `--connections-per-minute` defaults to 60
+Token buckets protect admission. `--connections-per-minute` defaults to 60
 TCP connections per peer IP, checked before SSH negotiation. `--shells-per-minute`
-defaults to 20 shell requests per verified key, checked before contacting the machine
-API. The Rex control and terminal channels on one authenticated SSH transport share
-one admission. Interactive SSH shells each use their own admission. Each bucket starts with a full minute of capacity and refills continuously.
+gives each verified key 20 interactive logins per minute and a separate allowance of
+20 control or forwarding connections per minute by default. The gateway checks these
+limits before contacting the machine API. Rex control and terminal channels on one
+authenticated SSH transport share one admission. Each bucket starts with a full minute of capacity and refills continuously.
 Rate-limit state survives gateway restarts. Behind the example Caddy TCP proxy,
 connections share Caddy's peer-IP bucket. The per-key limit still applies individually.
 

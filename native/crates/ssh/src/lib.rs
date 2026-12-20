@@ -494,11 +494,14 @@ impl Client {
             tokio::spawn(async move {
                 let exec = operation.is_some();
                 let result = async {
+                    // Background control sessions and forwards can reconnect in bursts.
+                    // Reserve a separate per-key allowance for interactive logins.
+                    let scope = if exec { "key" } else { "shell" };
                     let admit = || async {
                         ensure!(
                             backend
                                 .state
-                                .admit("key", &key, backend.shells_per_minute)
+                                .admit(scope, &key, backend.shells_per_minute)
                                 .await
                                 .context("SSH admission unavailable")?,
                             "SSH shell rate limit reached"

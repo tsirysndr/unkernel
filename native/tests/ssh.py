@@ -222,13 +222,18 @@ def check_gateway(root, template):
             assert refused.returncode == 255 and "exec request failed" in refused.stdout
             with closing(sqlite3.connect(isolated / "gateway.sqlite")) as db, db:
                 assert db.execute("SELECT COUNT(*) FROM ssh_placements").fetchone() == (0,)
+                # Simulate a burst of reconnecting control clients for Alice's key.
+                db.execute("""INSERT INTO ssh_rate_limits(scope,subject,next_ms)
+                              SELECT 'key', fingerprint, CAST(unixepoch('subsec')*1000 AS INTEGER)+60000
+                              FROM ssh_events WHERE event='authenticated' LIMIT 1""")
             with ThreadPoolExecutor(2) as pool:
                 attempts = list(pool.map(lambda _: ssh(isolated, port, "alice", "echo PRIVATE_'OUTPUT'; exit\n"), range(2)))
             assert sorted(r.returncode for r in attempts) == [0, 1]
             assert any("shell rate limit reached" in r.stdout for r in attempts)
         with gateway(server, isolated, template, *limits) as port:
             assert "shell rate limit reached" in ssh(isolated, port, "alice").stdout
-            assert ssh(isolated, port, "bob", "exit\n").returncode == 0
+            other = ssh(isolated, port, "bob", "exit\n")
+            assert other.returncode == 0, other.stdout
         with closing(sqlite3.connect(isolated / "gateway.sqlite")) as db, db:
             events = db.execute("SELECT event,reason,fingerprint,machine_id FROM ssh_events").fetchall()
             assert any(r[:2] == ("rate_limited", "public_key") and r[2] for r in events)
