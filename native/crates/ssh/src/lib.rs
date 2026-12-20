@@ -13,6 +13,7 @@ mod coordinator;
 pub use config::Options;
 mod state;
 mod terminal;
+mod tern;
 mod wisp;
 use state::{Connection, State};
 
@@ -445,6 +446,7 @@ impl Drop for Client {
     }
 }
 enum ExecOperation {
+    TernSetup,
     Rex(&'static str),
     Herdr(herdr::Operation),
 }
@@ -516,6 +518,7 @@ impl Client {
                     }
                     if let Some(operation) = operation {
                         return match operation {
+                            ExecOperation::TernSetup => tern::serve(&mut ch, backend.clone(), &key, &public_key, &trace).await,
                             ExecOperation::Rex(op) => rex_boot::serve(
                                 &mut ch, backend.clone(), &key, &public_key, trace.clone(), op,
                             ).await,
@@ -727,6 +730,12 @@ impl server::Handler for Client {
         Ok(())
     }
     async fn exec_request(&mut self, id: ChannelId, command: &[u8], s: &mut Session) -> Result<()> {
+        if command == b"/bin/sh -s" && !self.workspace_login
+            && self.backend.quota["guest"].as_str().is_some_and(|name|
+                !matches!(name.trim_end_matches("-vm"), "freebsd" | "netbsd" | "openbsd" | "xnu" | "zircon"))
+        {
+            return self.begin_session(id, s, Some(ExecOperation::TernSetup));
+        }
         // Herdr Core opens an SSH control connection with `exit` before dialing the guest.
         if command == b"exit" && !self.workspace_login && herdr::supported(&self.backend) {
             if self.pending.remove(&id).is_some() {
