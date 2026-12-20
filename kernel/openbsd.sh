@@ -290,6 +290,7 @@ RC
 	done
 	install -m 644 "$root/guest/lib/console-neofetch.sh" "$stage/usr/libexec/console-neofetch.sh"
 	"$root/guest/bsd/install-herder.sh" "$stage" openbsd
+	"$root/guest/bsd/install-crush.sh" "$stage" openbsd arm64
 	"$root/guest/tools/install-console-tools.sh" "$stage" bsd /root
 	install -m 700 "$root/guest/bsd/setup-console-user" "$stage/usr/libexec/setup-console-user"
 	python3 -I "$root/kernel/tools/openbsd-spec.py" "$stage" \
