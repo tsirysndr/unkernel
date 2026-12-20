@@ -5,6 +5,9 @@ set -euo pipefail
 . "$(dirname "$0")/../../kernel/tools/env.sh"
 dest=$(abspath "${1:?image root required}")
 arch=${2:?expected aarch64, x86_64 or zsh}
+if [[ -f $dest/etc/gentoo-release && $arch != zsh ]]; then
+    "$(dirname "$0")/install-gentoo-bash.sh" "$dest" "$arch"
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cache=$vendor/downloads/autosuggestions
