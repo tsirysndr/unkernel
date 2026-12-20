@@ -91,6 +91,11 @@ exec "$cursor_root/cursor-$cursor_version/cursor-agent" "\$@"
 SH
     chmod 755 "$bin/cursor-agent"
     ln -sfn cursor-agent "$bin/agent"
+    copilot_platform=glibc
+    if [[ $platform == linux-musl ]]; then copilot_platform=musl; fi
+    if [[ -d $dest/nix/store ]]; then copilot_platform=nixos; fi
+    COPILOT_NODE="$cursor_root/cursor-$cursor_version/node" COPILOT_GLIBC_DIR="$cursor_root/lib" \
+        "$(dirname "$0")/install-copilot.sh" "$dest" aarch64 "$copilot_platform"
 fi
 if [[ $platform != darwin ]]; then
     herder_dir=herder-0.27.3-aarch64-unknown-linux-musl
