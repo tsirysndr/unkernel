@@ -245,13 +245,7 @@ for dp, dns, fns in os.walk(stage):
             print(f"./{r} type=file {own} mode={mode:04o}")
 PY
 	make_disk
-	local status
-	install_pkgs 1500 && return 0
-	status=$?
-	[ "$status" -eq 124 ] || return "$status"
-	cp "$out/pkgs.log" "$out/pkgs-first.log"
-	echo "image: retrying timed-out package installation on a fresh disk with --no-jit" >&2
-	make_disk
+	# JIT provisioning can stall before pkg completes.
 	install_pkgs 3600 --no-jit
 }
 
