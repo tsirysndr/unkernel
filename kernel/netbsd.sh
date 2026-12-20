@@ -331,8 +331,9 @@ make_disk() {
 	rm -f "$out/netbsd.img"
 	# density: an inode per 8 KiB (makefs otherwise makes just enough inodes
 	# for the staged files, and pkgin's installs then fail with "no inodes
-	# free"). Allow room for Pi, Node.js and the package downloads.
-	"$tools/bin/nbmakefs" -t ffs -B le -o version=2,density=8192 -s 1536m -N "$stage/etc" \
+	# free"). Keep room for the LazyVim bundle and concurrent pkgin downloads
+	# while the installed packages are being unpacked.
+	"$tools/bin/nbmakefs" -t ffs -B le -o version=2,density=8192 -s 2048m -N "$stage/etc" \
 		-F "$out/image.spec" "$out/netbsd.img" "$stage"
 	ls -l "$out/netbsd.img"
 }
