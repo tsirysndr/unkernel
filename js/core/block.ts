@@ -1178,6 +1178,19 @@ export class CowDisk implements BlockDevice {
 
 	// --- export --------------------------------------------------------------
 
+	/** Freeze all modified blocks over an immutable base at this event-loop turn. */
+	exportOverlay(): Blob {
+		if (this.store) throw new Error("expected a volatile disk overlay");
+		const keys = [...this.mem.keys()].sort((a, b) => a - b);
+		const zero = new Uint8Array(BLOCK);
+		const parts: BlobPart[] = [kwsparseHeader(this.size, BLOCK, keys) as Uint8Array<ArrayBuffer>];
+		for (const key of keys) {
+			const bytes = this.mem.get(key)!;
+			parts.push(bytes === ZERO ? zero : bytes.slice());
+		}
+		return new Blob(parts);
+	}
+
 	/**
 	 * The disk's current content as a kwsparse image (uncompressed), in
 	 * parts (Blobs, so a browser can keep large exports out of the JS heap;

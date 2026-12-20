@@ -66,6 +66,8 @@ export interface FileDiskSpec extends SpecCommon {
 
 /** An image served over HTTP with Range support, read lazily, under a copy-on-write overlay. */
 export interface HttpDiskSpec extends SpecCommon {
+	/** Browser: sparse changed blocks captured over this immutable image. */
+	overlay?: Blob;
 	kind: "http";
 	/** An absolute URL (a relative one is resolved against the page before it crosses to a worker). */
 	url: string;

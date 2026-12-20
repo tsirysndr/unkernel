@@ -1189,7 +1189,7 @@ export class WorkerKernel implements KernelHandle {
 		return this.#skipped;
 	}
 
-	#diskOp(index: number, op: "detach" | "export"): Promise<unknown> {
+	#diskOp(index: number, op: "detach" | "export" | "overlay"): Promise<unknown> {
 		if (this.#result) return Promise.reject(new Error(`the kernel has exited (${this.#result.reason})`));
 		const id = this.#nextSync++;
 		return new Promise((resolve, reject) => {
@@ -1212,6 +1212,11 @@ export class WorkerKernel implements KernelHandle {
 	/** Disk `index`'s current content as a kwsparse image in parts (CowDisk or OpfsDisk exportParts(); gzipBlob() compresses them). */
 	exportDisk(index: number): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
 		return this.#diskOp(index, "export") as Promise<{ size: number; blocks: number; parts: BlobPart[] }>;
+	}
+
+	/** Copy the changed blocks of a volatile HTTP disk, including explicit zero blocks. */
+	exportOverlay(index: number): Promise<Blob> {
+		return this.#diskOp(index, "overlay") as Promise<Blob>;
 	}
 
 	/** With the profile option: the samples so far (a round trip), or after the exit the worker's last report. */
