@@ -249,7 +249,7 @@ async fn admit(
 ) -> Result<Json<bool>, StatusCode> {
     let limit = match a.scope.as_str() {
         "ip" => c.connections,
-        "key" | "shell" | "herdr" => c.backend.shells_per_minute,
+        "key" | "shell" | "herdr" | "rex" => c.backend.shells_per_minute,
         "ip_notice" => 1,
         _ => return Err(StatusCode::BAD_REQUEST),
     };

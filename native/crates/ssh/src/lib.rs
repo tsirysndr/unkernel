@@ -498,7 +498,8 @@ impl Client {
                     // Reserve a separate per-key allowance for interactive logins.
                     let (scope, subject) = match &operation {
                         Some(ExecOperation::Herdr(_)) => ("herdr", format!("{}:{}", key, backend.owner_key(&key))),
-                        Some(_) => ("key", key.clone()),
+                        Some(ExecOperation::Rex(_)) => ("rex", format!("{}:{}", key, backend.owner_key(&key))),
+                        Some(ExecOperation::TernSetup) => ("key", key.clone()),
                         None => ("shell", key.clone()),
                     };
                     let admit = || async {
