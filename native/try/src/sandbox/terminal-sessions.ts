@@ -11,7 +11,7 @@ import launchCursor from "./launch-cursor.sh?raw";
 
 const codingTools = new Map([
     ["Claude", "claude"], ["Codex", "codex"], ["GitHub Copilot", "copilot"],
-    ["Cursor", "cursor-agent"], ["Grok", "grok"], ["Antigravity", "agy"], ["Pi", "pi"], ["OMP", "omp"],
+    ["Cursor", "cursor-agent"], ["Grok", "grok"], ["Antigravity", "agy"], ["Pi", "pi"], ["Omp", "omp"],
     ["Crush", "crush"], ["fx", "fx"], ["Kiro", "kiro-cli"], ["Amp", "amp"],
     ["OpenCode", "opencode"], ["Devin", "devin"],
 ]);
