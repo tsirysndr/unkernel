@@ -188,7 +188,13 @@ SH
         chmod 755 "$dest$cursor_root/$name"
     done
 fi
-ln -sfn "$cursor_root/cursor-agent" "$bin/cursor-agent"
+# The VM root filesystem can hide absolute host-backed symlinks from a guest.
+rm -f "$bin/cursor-agent"
+cat >"$bin/cursor-agent" <<SH
+#!/bin/sh
+exec "$cursor_root/cursor-agent" "\$@"
+SH
+chmod 755 "$bin/cursor-agent"
 ln -sfn cursor-agent "$bin/agent"
 
 asset=amp-linux-$upstream.gz
