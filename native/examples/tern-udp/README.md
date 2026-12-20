@@ -3,11 +3,30 @@
 
 # Direct Tern connections
 
-Each systemd instance publishes one UDP port for one sandbox. Tern clients connect to the public host and port. The guest's Tern daemon authenticates the client and supplies the same host key it uses on the relay. SSH continues to serve interactive sessions and setup requests.
+The gateway publishes one IPv6 address per enrolled VM. All VM addresses listen on UDP 8376. One systemd service, network namespace, Headscale node and NGINX stream listener serve the VMs belonging to one SSH fingerprint. The address selects the VM. Tern authenticates the SSH key inside that VM. IPv4-only clients can use the guest’s Tern relay endpoint ID.
 
-The service creates a private network namespace, enrolls a dedicated Tailscale node under the sandbox owner's Headscale identity, and forwards UDP to the owner-only Tern listener on port 18377 in the guest. Before refreshing the forwarding rule, the gateway reuses the enrollment broker to validate the SSH account, worker slot and live instance. The enrolled hostname, controller user, stable node ID and IP must also match the peer. Check both before configuring the service. A recreated sandbox may need a new mapping and a newly verified Tern host key.
+## Shared IPv6 listener
 
-## Gateway configuration
+The public interface must have a provider-assigned IPv6 /64 that permits additional addresses. The service creates an IPvlan L2 interface in the owner's namespace, with a dedicated link-local address and an IPv6 default route. nftables restricts public UDP to the verified VM addresses and port. NGINX selects the private guest endpoint using the destination address of each datagram. Each guest's direct listener runs on UDP 18377 inside its private network.
+
+Set the following in the instance's root-owned environment file.
+
+| Setting | Value |
+| --- | --- |
+| OWNER_FINGERPRINT | Full SSH fingerprint in the gateway database's hex format |
+| OWNER_ROUTES | Absolute path to a root-owned JSON array. Each entry provides INSTANCE_ID, SSH_ACCOUNT, WORKER_SLOT, GUEST_ID and GUEST_IP |
+| PUBLIC_PREFIX | Assigned public IPv6 /64 |
+| PUBLIC_INTERFACE and PUBLIC_ROUTER | Uplink interface and its IPv6 next hop |
+| CONTROLLER | HTTPS URL of the sandbox Headscale controller |
+| NGINX_BINARY and NGINX_STREAM_MODULE | Absolute paths to NGINX and its matching stream module |
+
+Install ipv6.py as /usr/local/libexec/unkernel-tern-ipv6.py. The public address combines the prefix and the low 64 bits of the immutable VM instance ID. Duplicate addresses or target IPs within the route list prevent startup. Each refresh checks the authoritative placement, running VM ID, SSH owner, enrollment record, online node ID, controller user, hostname and private IP. Rules expire within 30 seconds of their last successful refresh. A stopped VM keeps its assigned address and becomes unreachable through that route. Replacing a VM requires updating the mapping and checking its new Tern host key.
+
+On an IPv6 client, use `tern remote doctor 'root@[VM_ADDRESS]:8376'` to verify both the host key and owner login. A client on the owner's UDP-capable private network can use the guest's private address directly. The relay remains available by endpoint ID. A raw public IPv4 connection to one shared port does not carry the SSH account name.
+
+## Single-port IPv4 configuration
+
+The forwarding service also supports a dedicated public IPv4 UDP port per VM for installations without a routed IPv6 prefix. The same owner and instance checks apply.
 
 The Linux gateway needs systemd, bash, Python 3.12 or newer with os.setns, iproute2, nftables, util-linux, slirp4netns with TAP descriptor and seccomp support, Tailscale, and a system user and group named uk-tern-slirp. Install serve at /usr/local/libexec/unkernel-tern-udp and the template unit in /etc/systemd/system.
 

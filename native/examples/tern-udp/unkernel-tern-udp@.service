@@ -12,6 +12,8 @@ StateDirectoryMode=0700
 RuntimeDirectory=unkernel-tern-udp-%i
 RuntimeDirectoryMode=0700
 PrivateMounts=yes
+TemporaryFileSystem=/run/netns:rw,nodev,nosuid,mode=0755
+KillMode=mixed
 TemporaryFileSystem=/tmp:rw,nodev,nosuid,mode=1777
 ExecStart=/usr/local/libexec/unkernel-tern-udp %i
 Restart=on-failure

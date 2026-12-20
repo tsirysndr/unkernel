@@ -12,7 +12,8 @@ ts() { nsrun tailscale --socket="$sock" "$@"; }
 ip netns add "$ns"
 cleanup() {
     trap - EXIT TERM INT
-    for pid in ${ts_pid:-} ${slirp_pid:-}; do kill "$pid" 2>/dev/null || true; done
+    if [[ -n "${OWNER_ROUTES:-}" ]]; then ip -n "$ns" link del edge6 2>/dev/null || true; fi
+    for pid in ${ingress_pid:-} ${ts_pid:-} ${slirp_pid:-}; do kill "$pid" 2>/dev/null || true; done
     wait || true
     ip netns del "$ns"
 }
@@ -52,6 +53,12 @@ args=(--login-server="$CONTROLLER" --hostname="$ns" --accept-dns=false --accept-
 if [[ -s "$STATE_DIRECTORY/authkey" ]]; then args+=(--auth-key="file:$STATE_DIRECTORY/authkey"); fi
 ts up "${args[@]}" --timeout=45s
 if [[ -f "$STATE_DIRECTORY/authkey" ]]; then unlink "$STATE_DIRECTORY/authkey"; fi
+if [[ -n "${OWNER_ROUTES:-}" ]]; then
+    python3 /usr/local/libexec/unkernel-tern-ipv6.py "$ns" &
+    ingress_pid=$!
+    wait -n "$ingress_pid" "$ts_pid" "$slirp_pid" || true
+    exit 1
+fi
 # Filter every forwarded packet, including established flows. Only a verified
 # peer is admitted; nft expires the set if the peer disappears or checks stop.
 nsrun nft -f - <<RULES
