@@ -10,14 +10,14 @@ out="$root/vendor/build/zircon"
 case "${1:-}" in
   kernel|kernel-core|kernel-smp)
     flavor=core
-    emu_flags=()
+    emu_flags=(-Dkwemu-jit=true)
     module=zircon
-    link_flags=()
+    link_flags=(--export-table)
     if [[ $1 == kernel-smp ]]; then
       export KW_ZIRCON_SMP=1
       flavor=smp
       module=zircon-smp
-      emu_flags+=(-Dkwemu-jit=true -Dkwemu-atomics=true)
+      emu_flags+=(-Dkwemu-atomics=true)
       link_flags+=(--shared-memory --max-memory=4294967296 --export=__wasm_init_memory_flag --export=kw_secondary_entry)
     else
       export KW_ZIRCON_SMP=0
