@@ -36,11 +36,12 @@ test("resume missing immutable parts and read across their boundary offline from
 	assert.equal(await cachedImageBytes(image, store), PART);
 	await assert.rejects(saveImage(image, signal, () => {}, store, async () => new Response("x", { headers: { "content-length": "3" } })), /Incomplete disk part/);
 	assert.equal(await cachedImageBytes(image, store), PART);
-	await saveImage(image, signal, () => {}, store, async (url) => {
+	await saveImage(image, signal, () => {}, store, async (url, init) => {
+		assert.equal(init?.priority, "low");
 		assert.equal(url, image.url + ".parts/1.bin");
 		requests++;
 		return new Response(Uint8Array.of(1, 2, 3), { headers: { "content-length": "3" } });
-	});
+	}, "background");
 	assert.equal(requests, 1);
 	assert.equal(await cachedImageBytes(image, store), image.size);
 	const offline = async () => { throw new Error("offline"); };
