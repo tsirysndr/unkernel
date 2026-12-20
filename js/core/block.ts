@@ -502,6 +502,24 @@ export interface DiskBase {
 	read(off: number, len: number): MaybePromise<Uint8Array>;
 }
 
+/** Expose an immutable image on a larger, zero-filled device without fetching beyond EOF. */
+export function paddedDiskBase(base: DiskBase, size = base.size): DiskBase {
+	if (size === base.size) return base;
+	if (!Number.isSafeInteger(size) || size < base.size || size % 512) throw new RangeError("invalid disk capacity");
+	return {
+		size, identity: base.identity,
+		read(off, len) {
+			if (off + len <= base.size) return base.read(off, len);
+			const result = new Uint8Array(len);
+			if (off >= base.size) return result;
+			return Promise.resolve(base.read(off, base.size - off)).then(bytes => {
+				result.set(bytes);
+				return result;
+			});
+		},
+	};
+}
+
 /** What OverlayStore.open() found. */
 export interface StoreIndex {
 	/** Block numbers that have a record. */

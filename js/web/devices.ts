@@ -15,7 +15,7 @@
 // passes mode "snapshot" when another tab holds it (IndexedDB only; with
 // OPFS it attaches no data disk then).
 
-import { BaseDisk, CowDisk, HttpBase } from "../core/block.ts";
+import { BaseDisk, CowDisk, paddedDiskBase, HttpBase } from "../core/block.ts";
 import { bundledBoot } from "../core/kernel.ts";
 import { coreDevices, extendDevices, type DataDiskSpec, type DeviceContext, type DeviceRegistry, type HttpDiskSpec } from "../core/devices.ts";
 import { IdbStore, openDataDisk } from "./disk.ts";
@@ -41,7 +41,8 @@ export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 			const opts = { chunkSize: spec.chunkSize, prefetch: spec.prefetch, parallelRanges: spec.parallelRanges,
 				fetch: browserDiskFetch(spec.url, spec.cacheRanges, spec.segmentedSize, spec.sharedSources), ignoreValidator: spec.ignoreValidator, cacheTurns: spec.cacheTurns ?? true, log: ctx.log };
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
-			const base = await HttpBase.open(spec.url, opts);
+			const published = await HttpBase.open(spec.url, opts);
+			const base = paddedDiskBase(published, spec.capacity);
 			const store = spec.persist && typeof indexedDB !== "undefined" ? new IdbStore(spec.persist, { log: ctx.log }) : null;
 			if (spec.writeThrough && !store) throw new Error("Persistent disk storage is unavailable");
 			const Disk = spec.writeThrough ? WriteThroughDisk : CowDisk;
@@ -49,14 +50,14 @@ export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 			const disk = await new Disk(base, { store, log: ctx.log, onError: (e) => ctx.onDiskError(ctx.index, e) }).open(options);
 			if (spec.overlay) {
 				const image = decodeKwsparse(await spec.overlay.arrayBuffer());
-				if (disk.stored.size || image.size !== disk.size || image.blockSize !== 4096) throw new Error("incompatible branch overlay");
+				if (disk.stored.size || image.size < published.size || image.size > disk.size || image.blockSize !== 4096) throw new Error("incompatible branch overlay");
 				if (store) {
 					// IndexedDB clones the backing buffer of a typed-array view.
 					// Store each block on its own buffer, never the whole image per row.
 					const records = function* (): Iterable<[number, Uint8Array]> {
 						for (const [i, key] of image.indices.entries()) yield [key, image.block(i).slice()];
 					};
-					await store.seed(records(), base.identity);
+					await store.seed(records(), base.identity ?? "", {capacity: disk.size});
 					await disk.open(options);
 				} else {
 					for (const [i, block] of image.indices.entries()) await disk.write(block * image.blockSize, [image.block(i)]);

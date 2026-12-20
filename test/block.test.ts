@@ -14,7 +14,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { CowDisk, DirectBlocks, HttpBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
+import { CowDisk, DirectBlocks, HttpBase, paddedDiskBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { decodeSnapshot, encodeSnapshot, restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
 import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
 import { createKernel } from "../js/node.ts";
@@ -26,6 +26,18 @@ import { openDisks } from "../js/core/distro.ts";
 import { persistentRangeFetch } from "../js/web/range-cache.ts";
 
 const B = 4096;
+
+test("a padded image reads its original bytes and never fetches its sparse tail", async () => {
+	const base: DiskBase = {size: 512, identity: "image", read(off, len) {
+		assert.ok(off + len <= 512);
+		return new Uint8Array(len).fill(42);
+	}};
+	const padded = paddedDiskBase(base, 1024);
+	assert.equal(padded.identity, base.identity);
+	assert.deepEqual(await padded.read(510, 4), Uint8Array.of(42, 42, 0, 0));
+	assert.deepEqual(await padded.read(900, 2), Uint8Array.of(0, 0));
+	assert.throws(() => paddedDiskBase(base, 0), RangeError);
+});
 
 function deferred<T = void>() {
 	let resolve!: (v: T) => void, reject!: (e: unknown) => void;

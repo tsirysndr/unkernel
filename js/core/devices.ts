@@ -32,7 +32,7 @@
 //          tunnel's packets to the owner, net-tunnel.ts RemoteTunnel)
 
 import { segmentedDiskFetch } from "./disk-segments.ts";
-import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats } from "./block.ts";
+import { BaseDisk, CowDisk, F_RO, HttpBase, paddedDiskBase, type BlockDevice, type CowDiskStats } from "./block.ts";
 import { OpfsDisk, type OpfsDiskStats } from "./opfs-disk.ts";
 import { BootError } from "./load.ts";
 import { NetStack, type NetBackend, type NetTunnel } from "./net.ts";
@@ -66,6 +66,8 @@ export interface FileDiskSpec extends SpecCommon {
 
 /** An image served over HTTP with Range support, read lazily, under a copy-on-write overlay. */
 export interface HttpDiskSpec extends SpecCommon {
+	/** Logical capacity of a writable device. Bytes past the HTTP image read as zeros. */
+	capacity?: number;
 	/** Browser: sparse changed blocks captured over this immutable image. */
 	overlay?: Blob;
 	kind: "http";
@@ -205,7 +207,7 @@ export const coreDevices: DeviceRegistry = {
 		async http(spec: HttpDiskSpec, ctx: DeviceContext) {
 			const opts = { chunkSize: spec.chunkSize, prefetch: spec.prefetch, parallelRanges: spec.parallelRanges, fetch: spec.segmentedSize === undefined ? undefined : segmentedDiskFetch(spec.url, spec.segmentedSize), ignoreValidator: spec.ignoreValidator, cacheTurns: spec.cacheTurns, log: ctx.log };
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
-			return new CowDisk(await HttpBase.open(spec.url, opts), { log: ctx.log });
+			return new CowDisk(paddedDiskBase(await HttpBase.open(spec.url, opts), spec.capacity), { log: ctx.log });
 		},
 	},
 	backends: {

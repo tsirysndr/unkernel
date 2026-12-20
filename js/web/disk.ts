@@ -206,17 +206,29 @@ export class IdbStore implements OverlayStore {
 	}
 
 	/** One transaction: replace everything with these blocks and mark the store initialized (a new uid, generation 0). Returns the uid. */
-	async seed(entries: Iterable<[number, Uint8Array]>, identity: string): Promise<string> {
+	async seed(entries: Iterable<[number, Uint8Array]>, identity: string, options?: {capacity: number; expected?: {uid?: string; gen?: number}}): Promise<string> {
 		const uid = newUid();
-		await this.#run(["blocks", "meta"], "readwrite", (tx) => {
+		await this.#run(["blocks", "meta"], "readwrite", async (tx) => {
 			const s = tx.objectStore("blocks"), meta = tx.objectStore("meta");
-			s.clear();
-			for (const [b, v] of entries) s.put(v, b);
-			meta.put(identity, "identity");
-			meta.put(true, "initialized");
-			meta.put(uid, "uid");
-			meta.delete("gen");
-			meta.delete("reset");
+			try {
+				if (options?.expected) {
+					const [savedUid, gen] = await Promise.all([reqP(meta.get("uid")), reqP(meta.get("gen"))]);
+					if (savedUid !== options.expected.uid || (gen ?? 0) !== (options.expected.gen ?? 0))
+						throw new Error("Disk changed during resize");
+				}
+				s.clear();
+				for (const [b, v] of entries) s.put(v, b);
+				meta.put(identity, "identity");
+				meta.put(true, "initialized");
+				meta.put(uid, "uid");
+				if (options) meta.put(options.capacity, "httpCapacity");
+				else meta.delete("httpCapacity");
+				meta.delete("gen");
+				meta.delete("reset");
+			} catch (error) {
+				tx.abort();
+				throw error;
+			}
 		});
 		return uid;
 	}
@@ -258,12 +270,12 @@ export class IdbStore implements OverlayStore {
 	}
 
 	/** The meta record, read-only (nothing created but the empty database). */
-	async meta(): Promise<{ identity?: string; initialized: boolean; uid?: string; gen: number; reset: boolean; fenced?: string }> {
+	async meta(): Promise<{ httpCapacity?: number; identity?: string; initialized: boolean; uid?: string; gen: number; reset: boolean; fenced?: string }> {
 		return this.#run("meta", "readonly", async (tx) => {
 			const meta = tx.objectStore("meta");
-			const [id, init, uid, gen, reset, fenced] = await Promise.all(["identity", "initialized", "uid", "gen", "reset", "fenced"].map((k) => reqP(meta.get(k))));
+			const [id, init, uid, gen, reset, fenced, capacity] = await Promise.all(["identity", "initialized", "uid", "gen", "reset", "fenced", "httpCapacity"].map((k) => reqP(meta.get(k))));
 			return {
-				identity: id === undefined ? undefined : String(id), initialized: !!init, uid: typeof uid === "string" ? uid : undefined,
+				httpCapacity: typeof capacity === "number" ? capacity : undefined, identity: id === undefined ? undefined : String(id), initialized: !!init, uid: typeof uid === "string" ? uid : undefined,
 				gen: typeof gen === "number" ? gen : 0, reset: !!reset, fenced: typeof fenced === "string" ? fenced : undefined,
 			};
 		});
