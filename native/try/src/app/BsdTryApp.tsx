@@ -12,6 +12,7 @@ import { webPlatform } from "../../../../js/web/platform.ts";
 import type { TryConfig } from "./config.ts";
 import { bindTerminal, setTermFont, TERM_OPTIONS } from "../sandbox/term.ts";
 
+import { prepareBsdDisk } from "../sandbox/bsd-resize.ts";
 import { warmHerdr } from "../sandbox/bsdHerdr.ts";
 import { TryBar } from "./TryApp.tsx";
 import {
@@ -33,6 +34,7 @@ type BsdGuest = keyof typeof guests;
 
 interface ConsoleImage {
     kernel: string;
+    kernelSmp?: string;
     disk: string;
     size: number;
     segmented?: boolean;
@@ -77,13 +79,12 @@ export function BsdTryApp({ name, cfg, core, bootResult }: { name: BsdGuest; cfg
             if (lifetime.signal.aborted) return;
             term.write("[host] Opening the " + guest.label + " console…\r\n");
             if (!cfg.coarse) term.focus();
-            const { kernel, disk, segmented, size } = await consoleImage(name, lifetime.signal);
+            const { kernel, kernelSmp, disk, segmented, size } = await consoleImage(name, lifetime.signal);
             if (lifetime.signal.aborted) return;
             setImageUrl(disk);
             if (segmented) setDiskImage({ url: disk, size });
-            // FreeBSD history workers can stall on SMP, blocking the login shell.
-            const cpus = name === "freebsd" ? 1 : cfg.cpus;
-            startTry({ ...cfg, cpus }, { system: name, memoryMiB: cfg.memMiB, diskBytes: size });
+            const cpus = cfg.cpus;
+            startTry(cfg, { system: name, memoryMiB: cfg.memMiB, diskBytes: size });
             const servers = cfg.wisp.map((server) => {
                 const url = new URL(server, location.href);
                 if (url.protocol === "https:") url.protocol = "wss:";
@@ -94,13 +95,18 @@ export function BsdTryApp({ name, cfg, core, bootResult }: { name: BsdGuest; cfg
             const diskName = await tryDataDiskName();
             if (branch && !diskName) throw new Error("A new persistent disk is required to restore this copy");
             const persist = diskName + "-" + name;
+            const resized = await prepareBsdDisk(name, {kernel, disk, size, segmented}, persist,
+                (cfg.bsdDiskGiB ?? 0) * 1073741824, branch?.disk, guest.cmdline, cfg.worker, lifetime.signal,
+                () => term.write("[host] Growing the BSD filesystem on a temporary disk copy…\r\n"));
+            startTry(cfg, {system: name, memoryMiB: cfg.memMiB, diskBytes: resized.capacity});
             mirror.register(try$.get().link);
             const tailscale = await tryTailscaleSpec();
-            vm = await createKernelOn(webPlatform(new URL(kernel)), {
+            const selectedKernel = cpus > 1 && kernelSmp ? new URL(kernelSmp, new URL(import.meta.env.BASE_URL, location.href)).href : kernel;
+            vm = await createKernelOn(webPlatform(new URL(selectedKernel)), {
                 worker: cfg.worker,
                 cpus,
                 jit: cfg.jit,
-                kernel,
+                kernel: selectedKernel,
                 initrd: null,
                 cmdline: guest.cmdline,
                 memoryMiB: cfg.memMiB,
@@ -111,7 +117,8 @@ export function BsdTryApp({ name, cfg, core, bootResult }: { name: BsdGuest; cfg
                         persist,
                         writeThrough: true,
                         onMismatch: "refuse",
-                        overlay: branch?.disk,
+                        capacity: resized.capacity,
+                        overlay: resized.overlay,
                         segmentedSize: segmented ? size : undefined,
                         cacheRanges: true,
                         parallelRanges: 4,

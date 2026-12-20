@@ -93,7 +93,7 @@ document.addEventListener("try-edit-resources", event => {
     const os = bsd ?? cfg.distro.name;
     const disk = vm instanceof WorkerKernel ? vm.disks.find(d => d.index === 0)
         : vm instanceof KernelInstance ? vm.kernel.block.disks[bsd ? 0 : 1] : undefined;
-    const current: Resources = {cpus: vm.stats().cpus, mem: vm.memoryMiB, ...(!bsd && {diskGiB: disk ? disk.size / 1073741824 : cfg.dataSizeGiB})};
+    const current: Resources = {cpus: vm.stats().cpus, mem: vm.memoryMiB, diskGiB: disk ? disk.size / 1073741824 : cfg.dataSizeGiB};
     async function apply(values: Resources) {
         if (!vm || !link || vm !== try$.get().vm || rollingBack) throw Error("Reopen the editor for the current sandbox.");
         if (values.cpus === current.cpus && values.mem === current.mem && values.diskGiB === current.diskGiB) return;
@@ -113,14 +113,27 @@ document.addEventListener("try-edit-resources", event => {
             window.parent.document.dispatchEvent(new CustomEvent("sandbox-reset-terminals", {detail: document}));
             flushSync(() => root.render(null));
             detachTry();
-            await openSandbox(undefined, true);
+            try {
+                await openSandbox(undefined, true);
+            } catch (error) {
+                if (!bsd) throw error;
+                // A failed offline grow leaves the saved disk available. Resume
+                // with the previous settings instead of retrying it on every visit.
+                const previous = new URL(location.href);
+                for (const [key, value] of Object.entries(current)) previous.searchParams.set(key, String(value));
+                localStorage.setItem("try.resources." + link, JSON.stringify(current));
+                history.replaceState(history.state, "", previous);
+                flushSync(() => root.render(null));
+                await openSandbox(undefined, true);
+                throw Error("Reopened the sandbox after the resource update failed. " + String(error));
+            }
         } finally {
             resettingConsole(false);
             rollingBack = false;
         }
     }
     window.parent.document.dispatchEvent(new CustomEvent("try-customize-resources", {
-        detail: {titles: (event as CustomEvent).detail.titles, catalog: {[os]: {size: disk?.size ?? 0}}, os, current, apply},
+        detail: {titles: (event as CustomEvent).detail.titles, catalog: {[os]: {size: disk?.size ?? 0}}, os, worker: cfg.worker, current, apply},
     }));
 });
 

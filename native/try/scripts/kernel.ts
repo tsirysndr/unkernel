@@ -186,7 +186,7 @@ export function tryKernelPlugin(): Plugin {
 		// `size`) the standalone BSD consoles, as web/vite.config.ts wrote it before this project existed.
 		async generateBundle() {
 			const s = await trySource();
-			const catalog: Record<string, { disk: string; size: number; segmented?: boolean; kernel?: string }> = {};
+			const catalog: Record<string, { disk: string; size: number; segmented?: boolean; kernel?: string; kernelSmp?: string }> = {};
 			for (const d of s.distros) catalog[d.name] = { disk: d.url, size: d.size, segmented: d.segmented };
 			const consoles = process.env.KW_TRY_BSD_MANIFEST;
 			if (consoles) {
@@ -198,6 +198,13 @@ export function tryKernelPlugin(): Plugin {
 						|| !Number.isSafeInteger(guest.size) || guest.size <= 0)
 						throw new Error(`KW_TRY_BSD_MANIFEST: invalid console image for ${name}`);
 					catalog[name] = { disk: new URL(guest.disk, s.distrosUrl).href, kernel: new URL(guest.kernel, s.distrosUrl).href, size: guest.size, segmented: guest.segmented === true };
+					if (name === "freebsd") {
+						const module = await readFile(process.env.KW_TRY_FREEBSD_SMP_KERNEL ?? path.join(ROOT, "vendor/build/freebsd/freebsd-mp32.wasm"));
+						const hash = createHash("sha256").update(module).digest("hex").slice(0, 16);
+						const fileName = `assets/freebsd-smp-${hash}.wasm`;
+						this.emitFile({type: "asset", fileName, source: module});
+						catalog[name].kernelSmp = fileName;
+					}
 				}
 			}
 			this.emitFile({ type: "asset", fileName: "guests.json", source: JSON.stringify(catalog) });

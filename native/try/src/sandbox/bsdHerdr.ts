@@ -5,8 +5,8 @@ import { spawnLoginPty } from "../../../../js/core/tty.ts";
 import bridge from "../../../crates/ssh/src/herdr/bridge.pl?raw";
 import type { TunnelSocket } from "../gateway/tunnel.ts";
 
-async function login(vm: KernelHandle, lifetime: AbortSignal) {
-    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(180000)]);
+async function login(vm: KernelHandle, lifetime: AbortSignal, sessionTimeout = 180000) {
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(sessionTimeout)]);
     const pty = await spawnLoginPty(vm.vsock!, { cols: 240, rows: 30, timeout: 180000, signal });
 
     const close = () => {
@@ -76,6 +76,20 @@ async function login(vm: KernelHandle, lifetime: AbortSignal) {
     } catch (error) {
         close();
         throw error;
+    }
+}
+
+/** Run a maintenance script in a disposable guest using the base image's login. */
+export async function runBsdMaintenance(vm: KernelHandle, script: string, signal: AbortSignal) {
+    const {pty, until, close} = await login(vm, signal, 1200000);
+    try {
+        await pty.write("stty -echo; exec /bin/sh\r");
+        await pty.write("sudo -n /bin/sh -c '" + script.replaceAll("'", "'\\''").replaceAll("\n", "\r") +
+            "'; printf '\\036RESIZED=%s\\037' $?\r");
+        const output = await until(/[\s\S]*?\x1eRESIZED=\d+\x1f/);
+        if (!output.endsWith("\x1eRESIZED=0\x1f")) throw Error(output.replace(/[\x00-\x08\x0e-\x1f]/g, "").slice(-1200));
+    } finally {
+        close();
     }
 }
 
