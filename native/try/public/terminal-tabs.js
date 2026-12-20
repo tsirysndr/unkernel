@@ -414,7 +414,7 @@ function mountTabs() {
         if (focus) tab.button.focus({preventScroll:true});
     }
 
-    function create(os, primary = false, ownerPane = null, tool = null, repository = null, service = null, environment = null, runtime = null) {
+    function create(os, primary = false, ownerPane = null, tool = null, repository = null, service = null, environment = null, runtime = null, resources = null) {
         const number = (counts.get(os) || 0) + 1;
         counts.set(os, number);
         let label = service ? service.name + " · " + service.version : repository?.slug.split("/").at(-1) || tool || (titles[os] || os) + (number > 1 ? " " + number : "");
@@ -430,6 +430,7 @@ function mountTabs() {
             const url = new URL(location.pathname, location.origin);
             url.searchParams.set("try", "1");
             url.searchParams.set("distro", os);
+            if (resources) for (const [key, value] of Object.entries(resources)) url.searchParams.set(key, String(value));
             if (environment) url.searchParams.set("dev", environment);
             if (runtime) {
                 url.searchParams.set("runtime", runtime.id);
@@ -460,7 +461,7 @@ function mountTabs() {
             if (repository) {
                 if (repository.link) {
                     const saved = new URLSearchParams(repository.search);
-                    for (const key of ["worker", "cpus", "mem", "jit", "shared-copy", "baseImage", "layers"]) {
+                    for (const key of ["worker", "cpus", "mem", "diskGiB", "jit", "shared-copy", "baseImage", "layers"]) {
                         if (saved.has(key)) url.searchParams.set(key, saved.get(key));
                     }
                     // Only a selection in this same-origin picker may initialize a missing checkout
@@ -577,6 +578,9 @@ function mountTabs() {
         toolsButton.setAttribute("aria-expanded", "true");
         toolsList.firstElementChild?.focus();
     };
+    document.addEventListener("try-create-sized-sandbox", ({detail}) => {
+        create(detail.os, false, null, null, null, null, null, null, detail.resources);
+    });
     let loaded = false;
     picker.onclick = async () => {
         if (!popup.hidden) { dismiss(); return; }
@@ -592,6 +596,23 @@ function mountTabs() {
                 if (!reply.ok) throw Error();
                 const catalog = await reply.json();
                 options.replaceChildren();
+                const customize = document.createElement("button");
+                customize.type = "button";
+                customize.textContent = "Customize resources…";
+                customize.onclick = () => {
+                    dismiss();
+                    document.dispatchEvent(new CustomEvent("try-customize-resources", { detail: {
+                        catalog, titles, os: active.os,
+                    }}));
+                };
+                const edit = document.createElement("button");
+                edit.type = "button";
+                edit.textContent = "Edit current sandbox resources…";
+                edit.onclick = () => {
+                    dismiss();
+                    guestDocument(active.pane)?.dispatchEvent(new CustomEvent("try-edit-resources", {detail: {catalog, titles}}));
+                };
+                options.append(edit, customize);
                 for (const os of Object.keys(catalog)) {
                     const item = document.createElement("button");
                     item.type = "button";
@@ -602,6 +623,7 @@ function mountTabs() {
                 loaded = true;
             } catch { options.textContent = "Couldn’t load operating systems. Reopen to retry."; }
         }
+        if (loaded) options.firstElementChild.disabled = !guestDocument(active.pane)?.documentElement.dataset.editResources;
         if (!popup.hidden) options.querySelector("button")?.focus();
     };
     devPanel.onkeydown = toolsPanel.onkeydown = popup.onkeydown = event => {

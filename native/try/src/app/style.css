@@ -442,3 +442,12 @@ body > .machine-monitor::backdrop {
 .repo-picker li[aria-selected="true"] { background: var(--chrome-hover, #262729); }
 .repo-picker li span { display: block; color: var(--chrome-muted, #aaa); overflow-wrap: anywhere; }
 .repo-picker p { padding: .75rem 1rem 1rem; }
+
+.sandbox-resource-dialog { margin: auto; width: min(23rem, 92vw); max-height: 90dvh; overflow: auto; padding: 1.25rem; color: var(--chrome-fg, #eee); background: var(--chrome-bg, #101112); border: 1px solid #45464a; font: 14px/1.45 system-ui, sans-serif; }
+.sandbox-resource-dialog::backdrop { background: #0009; }
+.sandbox-resource-dialog h2 { margin: 0 0 1rem; font-size: 1.15rem; }
+.sandbox-resource-dialog label { display: grid; gap: .25rem; margin: .75rem 0; }
+.sandbox-resource-dialog :is(select,input,output,button) { padding: .45rem .65rem; background: var(--chrome-strip, #191b1d); color: inherit; border: 1px solid #424648; }
+.sandbox-resource-dialog footer { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1.25rem; }
+.sandbox-resource-dialog button { cursor: pointer; }
+.sandbox-resource-dialog button[type=submit] { color: #00ffd7; }

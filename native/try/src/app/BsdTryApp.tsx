@@ -24,9 +24,9 @@ import {
 } from "../gateway/session.ts";
 
 const guests = {
-    freebsd: { label: "FreeBSD", memoryMiB: 1024, cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },
-    openbsd: { label: "OpenBSD", memoryMiB: 1024, cmdline: "" },
-    netbsd: { label: "NetBSD", memoryMiB: 512, cmdline: "root=ld0a" },
+    freebsd: { label: "FreeBSD", cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0" },
+    openbsd: { label: "OpenBSD", cmdline: "" },
+    netbsd: { label: "NetBSD", cmdline: "root=ld0a" },
 };
 
 type BsdGuest = keyof typeof guests;
@@ -83,7 +83,7 @@ export function BsdTryApp({ name, cfg, core, bootResult }: { name: BsdGuest; cfg
             if (segmented) setDiskImage({ url: disk, size });
             // FreeBSD history workers can stall on SMP, blocking the login shell.
             const cpus = name === "freebsd" ? 1 : cfg.cpus;
-            startTry({ ...cfg, cpus }, { system: name, memoryMiB: guest.memoryMiB, diskBytes: size });
+            startTry({ ...cfg, cpus }, { system: name, memoryMiB: cfg.memMiB, diskBytes: size });
             const servers = cfg.wisp.map((server) => {
                 const url = new URL(server, location.href);
                 if (url.protocol === "https:") url.protocol = "wss:";
@@ -103,7 +103,7 @@ export function BsdTryApp({ name, cfg, core, bootResult }: { name: BsdGuest; cfg
                 kernel,
                 initrd: null,
                 cmdline: guest.cmdline,
-                memoryMiB: guest.memoryMiB,
+                memoryMiB: cfg.memMiB,
                 disks: [
                     {
                         kind: "http",

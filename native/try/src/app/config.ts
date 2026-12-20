@@ -54,7 +54,7 @@ export interface TryConfig {
     cpus: number;
     memMiB: number;
     memWhy: string;
-    /** The data disk's size in GiB (the template's 4 GiB). */
+    /** Logical size of the sparse Linux data disk, in GiB. */
     dataSizeGiB: number;
     /** Where the data disk is kept: OPFS in worker mode (cross-origin isolated pages), else IndexedDB. */
     worker: boolean;
@@ -67,8 +67,28 @@ export interface TryConfig {
 export const DISTROS_OFFERED: readonly TryDistro[] = DISTROS;
 const LINK_RE = /^[0-9a-f]{32}$/;
 
+export function maxSandboxCpus(worker = true) {
+    return worker && kernelSmpUrl && !webCpuBlocker({ worker: true })
+        ? Math.max(1, Math.min(MAX_CPUS, navigator.hardwareConcurrency || 1)) : 1;
+}
+
+export const MAX_DISK_GIB = 64;
+function integerResource(value: string | null, min: number, max: number) {
+    const n = Number(value);
+    return Number.isInteger(n) && n >= min && n <= max ? n : undefined;
+}
+
 export function readConfig(search: string = location.search): TryConfig {
     const url = new URLSearchParams(search);
+    const savedLink = url.get("id");
+    if (savedLink && LINK_RE.test(savedLink)) {
+        try {
+            const saved = JSON.parse(localStorage.getItem("try.resources." + savedLink) || "null");
+            for (const key of ["cpus", "mem", "diskGiB"]) {
+                if (Number.isInteger(saved?.[key])) url.set(key, String(saved[key]));
+            }
+        } catch { /* Browser storage can be unavailable. */ }
+    }
     const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
     const mobile = coarse || /Mobi|Android|iPhone|iPad/.test(navigator.userAgent);
     const asked = url.get("distro") || "debian";
@@ -147,7 +167,7 @@ export function readConfig(search: string = location.search): TryConfig {
             url: new URL(file, imageUrl).href, size: disks[file]!.size, runs,
         }))};
     }
-    const memParam = Number(url.get("mem"));
+    const memParam = integerResource(url.get("mem"), 64, 4096);
     const auto = autoMemoryMiB({ mobile });
     const id = url.get("id");
     const worker = url.get("worker") !== "0" && typeof Worker === "function" && crossOriginIsolated === true;
@@ -155,10 +175,7 @@ export function readConfig(search: string = location.search): TryConfig {
     const askedCpus = url.has("cpus")
         ? Math.floor(Number(url.get("cpus"))) || 1
         : Math.max(1, Math.min(2, Math.floor(hardware / 2)));
-    const cpus =
-        worker && kernelSmpUrl && !webCpuBlocker({ worker: true })
-            ? Math.max(1, Math.min(MAX_CPUS, hardware, askedCpus))
-            : 1;
+    const cpus = Math.max(1, Math.min(maxSandboxCpus(worker), askedCpus));
     return {
         kernelUrl,
         kernelSmpUrl,
@@ -174,9 +191,9 @@ export function readConfig(search: string = location.search): TryConfig {
         id: id && LINK_RE.test(id) ? id : null,
         jit: url.get("jit") !== "0",
         cpus,
-        memMiB: memParam > 0 ? memParam : auto.mib,
-        memWhy: memParam > 0 ? `set to ${memParam} MiB` : auto.why,
-        dataSizeGiB: url.get("profile") === "services" && url.get("diskGiB") === "8" ? 8 : 4,
+        memMiB: memParam ?? (asked === "netbsd" ? 512 : asked === "openbsd" || asked === "freebsd" ? 1024 : auto.mib),
+        memWhy: memParam ? `set to ${memParam} MiB` : auto.why,
+        dataSizeGiB: integerResource(url.get("diskGiB"), 4, MAX_DISK_GIB) ?? 4,
         worker,
         wisp: [...__KW_WISP__],
         coarse,

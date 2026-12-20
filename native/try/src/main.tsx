@@ -9,6 +9,8 @@ import { GhosttyCore } from "@wterm/ghostty";
 import "./app/style.css";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { WorkerKernel } from "../../../js/core/worker-host.ts";
+import { KernelInstance } from "../../../js/core/instance.ts";
 import { checkSupport } from "../../../js/core/index.ts";
 import { enableTerminalSessions } from "./sandbox/terminal-sessions.ts";
 import { boot, host } from "./sandbox/boot.ts";
@@ -19,6 +21,7 @@ import { LINK_RE } from "./gateway/registration.ts";
 import { runtimeChoices } from "./environments/runtime.ts";
 import { readConfig } from "./app/config.ts";
 import { dataDiskNameFor, detachTry, startTry, try$ } from "./gateway/session.ts";
+import { SandboxResources, type Resources } from "./app/SandboxResources.tsx";
 import { RepositoryPicker } from "./app/RepositoryPicker.tsx";
 import { TryApp } from "./app/TryApp.tsx";
 
@@ -32,7 +35,7 @@ const root = createRoot(document.getElementById("root")!);
 if (window === window.top) {
     const picker = document.createElement("div");
     document.body.append(picker);
-    createRoot(picker).render(<RepositoryPicker />);
+    createRoot(picker).render(<><RepositoryPicker /><SandboxResources /></>);
 }
 
 function requestedBsd() {
@@ -82,7 +85,46 @@ async function rollback(link: string, state: Branch) {
     }
 }
 
-async function openSandbox(state?: Branch) {
+document.addEventListener("try-edit-resources", event => {
+    const { vm, link } = try$.get();
+    if (!vm || !link || rollingBack) return;
+    const cfg = readConfig();
+    const bsd = requestedBsd();
+    const os = bsd ?? cfg.distro.name;
+    const disk = vm instanceof WorkerKernel ? vm.disks.find(d => d.index === 0)
+        : vm instanceof KernelInstance ? vm.kernel.block.disks[bsd ? 0 : 1] : undefined;
+    const current: Resources = {cpus: vm.stats().cpus, mem: vm.memoryMiB, ...(!bsd && {diskGiB: disk ? disk.size / 1073741824 : cfg.dataSizeGiB})};
+    async function apply(values: Resources) {
+        if (!vm || !link || vm !== try$.get().vm || rollingBack) throw Error("Reopen the editor for the current sandbox.");
+        if (values.cpus === current.cpus && values.mem === current.mem && values.diskGiB === current.diskGiB) return;
+        rollingBack = true;
+        try {
+            if (!disk?.persistent) throw Error("A saved writable disk is required before restarting.");
+            if (bsd) await (await import("./sandbox/bsdHerdr.ts")).syncBsd(vm);
+            else {
+                if (!(await vm.sync({timeout: 30000}))) throw Error("Disk sync timed out. Your sandbox is still running.");
+            }
+            const url = new URL(location.href);
+            for (const [key, value] of Object.entries(values)) url.searchParams.set(key, String(value));
+            localStorage.setItem("try.resources." + link, JSON.stringify(values));
+            history.replaceState(history.state, "", url);
+            resettingConsole(true);
+            await vm.stop();
+            window.parent.document.dispatchEvent(new CustomEvent("sandbox-reset-terminals", {detail: document}));
+            flushSync(() => root.render(null));
+            detachTry();
+            await openSandbox(undefined, true);
+        } finally {
+            resettingConsole(false);
+            rollingBack = false;
+        }
+    }
+    window.parent.document.dispatchEvent(new CustomEvent("try-customize-resources", {
+        detail: {...(event as CustomEvent).detail, os, current, apply},
+    }));
+});
+
+async function openSandbox(state?: Branch, resizing = false) {
     const cfg = readConfig();
     if (state?.ram) {
         cfg.cpus = state.cpus ?? cfg.cpus;
@@ -93,10 +135,10 @@ async function openSandbox(state?: Branch) {
     const unavailable = bsdName ? null : cfg.distroWhy;
     const core = unavailable ? null : await loadTerminalCore();
     if (!unavailable && !core) {
-        if (state) throw new Error("Could not reopen the terminal engine.");
+        if (state || resizing) throw new Error("Could not reopen the terminal engine.");
         return;
     }
-    const bsdBoot = bsd && state ? Promise.withResolvers<void>() : undefined;
+    const bsdBoot = bsd && (state || resizing) ? Promise.withResolvers<void>() : undefined;
     flushSync(() =>
         root.render(
             <RestartFromSnapshot.Provider value={rollback}>
@@ -136,7 +178,7 @@ async function openSandbox(state?: Branch) {
     } catch (error) {
         host(`the boot failed: ${(error as Error).message ?? error}`, "err");
         console.error(error);
-        if (state) throw error;
+        if (state || resizing) throw error;
     }
 }
 document.documentElement.dataset.runtimeChoices = JSON.stringify(runtimeChoices);
@@ -151,7 +193,7 @@ if (share) {
             start={async (m, state) => {
                 const url = new URL(location.pathname, location.origin);
                 url.searchParams.set("distro", m.distro);
-                for (const key of ["dev", "runtime", "version", "jdk", "otp", "profile", "diskGiB"]) {
+                for (const key of ["dev", "runtime", "version", "jdk", "otp", "profile", "diskGiB", "cpus", "mem"]) {
                     const value = params.get(key);
                     if (value) url.searchParams.set(key, value);
                 }

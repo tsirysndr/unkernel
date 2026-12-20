@@ -26,7 +26,7 @@ export function importShare(state: Branch) {
     incoming = state;
     importingShare = true;
 }
-const ticket = location.hash.match(/^#branch=([a-f0-9-]{36})$/)?.[1];
+let ticket = location.hash.match(/^#branch=([a-f0-9-]{36})$/)?.[1];
 export const branching = !!ticket;
 let resumedTerminal: string | undefined;
 
@@ -184,6 +184,7 @@ export function receiveBranch(system: string, image: string): Promise<Branch | u
 
 export function branchStarted() {
     if (ticket) {
+        ticket = undefined;
         const { name, instance } = try$.get();
         recordBranch({
             id: instance,

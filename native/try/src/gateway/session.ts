@@ -216,13 +216,16 @@ export function tryDataDiskName(): Promise<string> {
 
 /** main.tsx: register, open the tunnel and serve (once). */
 export function startTry(cfg: TryConfig, bsd?: BsdFacts): void {
-    if (started) return;
-    started = true;
     bsdGuest = !!bsd;
     if (cfg.distroWhy) log(`[try] ${cfg.distroWhy}`);
     machineFacts = bsd
         ? { cpus: cfg.cpus, ...bsd }
         : { cpus: cfg.cpus, memoryMiB: cfg.memMiB, diskBytes: cfg.dataSizeGiB * 1073741824 };
+    if (started) {
+        if (box && reg) box.info = Machine.infoFrom(reg, machineFacts);
+        return;
+    }
+    started = true;
     // A deliberate close lets the gateway release this slot promptly. The link survives.
     addEventListener("pagehide", () => {
         pageClosed.resolve();
@@ -470,6 +473,7 @@ export function tryGuestReady(vm: KernelHandle): Promise<KernelHandle> {
 /** boot.ts: the kernel runs (the gateway's waiting terminals get their shells once the guest is set up). */
 export function attachTry(vm: KernelHandle): void {
     commitSlot(try$.get().link);
+    document.documentElement.dataset.editResources = "1";
     pendingVm = vm;
     set({ vm });
     box?.attach(vm, tryGuestReady(vm));
@@ -483,6 +487,7 @@ export function attachTry(vm: KernelHandle): void {
         });
     }
     void vm.exited.then(() => {
+        if (try$.get().vm === vm) delete document.documentElement.dataset.editResources;
         if (try$.get().tailnet.state === "running") setTailnet({ state: "off" });
     });
 }

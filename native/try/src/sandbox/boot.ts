@@ -149,7 +149,7 @@ function sandboxInitrd(cfg: TryConfig, initrd: Uint8Array | undefined) {
 
 function workspaceDiskRequired(): boolean {
     const params = new URLSearchParams(location.search);
-    return params.get("profile") === "services" || params.get("services") === "clients" || params.has("dev") || params.has("runtime") || !!(window.frameElement as HTMLIFrameElement | null)?.dataset.serviceName;
+    return params.has("diskGiB") || params.get("profile") === "services" || params.get("services") === "clients" || params.has("dev") || params.has("runtime") || !!(window.frameElement as HTMLIFrameElement | null)?.dataset.serviceName;
 }
 
 /** Boot the sandbox's machine; resolves with the kernel once it runs (user space comes later: TryApp.tsx waits for the shell). */

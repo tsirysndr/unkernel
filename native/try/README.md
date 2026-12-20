@@ -18,6 +18,8 @@ same ssh name and its files: the guest's data disk is per link
 (`kwdata-try-<first 16 hex>`, in OPFS, or IndexedDB where the page is not
 cross-origin isolated), made from the kernel bundle's template on first use.
 
+To size a new sandbox, open the chevron beside **+**, select **Customize resources…**, and choose the OS, vCPUs, memory in MiB, and Linux writable disk in GiB. Linux disks are sparse and consume browser storage as data is written. BSD uses the size of its published disk image. FreeBSD uses one vCPU. Choose **Edit current sandbox resources…** to change a running sandbox. Applying a change syncs its files and restarts that sandbox with the same disk and link. A Linux disk can grow. **+** opens another terminal on the current sandbox.
+
 The [Chrome and Firefox extensions](../browser-extension/README.md) open a public repository from a supported Git host in a fresh NixOS (root `flake.nix`) or Debian sandbox. The default action clones the repository to disk. The extension’s **⋮ → Mount** option uses ArtifactFS. Both open the shell at `~/repos/<repo>`. Use **Recent repositories** in the tab strip to filter saved workspaces by repository, sandbox name or Git branch at last open. Select a workspace to resume its sandbox, or choose **Open fresh** for a separate checkout.
 
 Repository sandboxes start Bash with Neofetch, zoxide and Atuin disabled. Run `source /etc/unkernel-extras.bash` to enable all three for the current shell. Debian repository shells also use plain `ls` until you source the extras file to enable `ls='eza -l'`. Debian and NixOS reuse their usual cached disk images.
