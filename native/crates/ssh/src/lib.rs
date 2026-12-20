@@ -496,12 +496,16 @@ impl Client {
                 let result = async {
                     // Background control sessions and forwards can reconnect in bursts.
                     // Reserve a separate per-key allowance for interactive logins.
-                    let scope = if exec { "key" } else { "shell" };
+                    let (scope, subject) = match &operation {
+                        Some(ExecOperation::Herdr(_)) => ("herdr", format!("{}:{}", key, backend.owner_key(&key))),
+                        Some(_) => ("key", key.clone()),
+                        None => ("shell", key.clone()),
+                    };
                     let admit = || async {
                         ensure!(
                             backend
                                 .state
-                                .admit(scope, &key, backend.shells_per_minute)
+                                .admit(scope, &subject, backend.shells_per_minute)
                                 .await
                                 .context("SSH admission unavailable")?,
                             "SSH shell rate limit reached"
