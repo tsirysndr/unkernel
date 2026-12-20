@@ -1,0 +1,25 @@
+From f4e06c6a48da40f9ad4f6be5348b8bcb9dbd3a46 Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 20 Dec 2026 18:27:48 +0300
+Subject: [PATCH] openzfs: recognize the wasm64 LP64 kernel ABI
+
+---
+ sys/contrib/openzfs/include/os/freebsd/spl/sys/isa_defs.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/sys/contrib/openzfs/include/os/freebsd/spl/sys/isa_defs.h b/sys/contrib/openzfs/include/os/freebsd/spl/sys/isa_defs.h
+index 73731472..e30a1a81 100644
+--- a/sys/contrib/openzfs/include/os/freebsd/spl/sys/isa_defs.h
++++ b/sys/contrib/openzfs/include/os/freebsd/spl/sys/isa_defs.h
+@@ -105,7 +105,7 @@ extern "C" {
+ #define	_ILP32
+ #endif
+ 
+-#elif defined(__aarch64__)
++#elif defined(__aarch64__) || defined(__wasm64__)
+ 
+ /*
+  * Define the appropriate "implementation choices"
+-- 
+2.50.1 (Apple Git-155)
+
