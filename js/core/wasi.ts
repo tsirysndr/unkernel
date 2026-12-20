@@ -24,6 +24,18 @@
 
 import type { Kernel } from "./kernel.ts";
 
+// Worker clocks have separate origins and can disagree after conversion to
+// guest time. Publish their maximum so migration cannot reverse guest time.
+export function publishMonotonicNs(floor: BigInt64Array, sample: bigint): bigint {
+	let previous = Atomics.load(floor, 0);
+	while (sample > previous) {
+		const observed = Atomics.compareExchange(floor, 0, previous, sample);
+		if (observed === previous) return sample;
+		previous = observed;
+	}
+	return previous;
+}
+
 export const ERRNO = {
 	SUCCESS: 0,
 	AGAIN: 6,
@@ -211,7 +223,9 @@ export class WasiHost {
 
 	/** The guest's monotonic clock (ms). */
 	monotonicMs(): number {
-		return (this.k.opts.monotonicNow?.() ?? performance.now()) + this.monoOffset;
+		const ms = (this.k.opts.monotonicNow?.() ?? performance.now()) + this.monoOffset;
+		const floor = this.k.clockFloor;
+		return floor ? Number(publishMonotonicNs(floor, BigInt(Math.round(ms * 1e6)))) / 1e6 : ms;
 	}
 
 	clockNs(id: number): bigint {
@@ -368,7 +382,7 @@ export class WasiHost {
 
 			// Hot: the kernel's clocksource (every guest clock_gettime, no vDSO).
 			// The monotonic value is written as two u32 halves, without a
-			// BigInt (exact below 2^53 ns, 104 days of uptime). Process and
+			// BigInt conversion on UP (exact below 2^53 ns). Process and
 			// thread CPU time are monotonic: the kernel is the only thread.
 			clock_time_get(id: number, _precision: bigint, time: number): number {
 				const dv = w.dv();

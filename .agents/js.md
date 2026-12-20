@@ -841,10 +841,9 @@ parts that are easy to get wrong.
   on `cpu-entry.ts`, unref'd) with a `CpuInit`: the compiled module, the
   shared memory, the idle task, the CPU count, the address of
   `__wasm_init_memory_flag` (the module's export) and `epochMs`, so that
-  the CPU's monotonic clock, `performance.timeOrigin +
-  performance.now() - epochMs`, is CPU 0's (one clock across Node's
-  threads: a worker's value never ran ahead of the main thread's,
-  2026-11-16). In worker mode the kernel worker starts the CPU threads
+  each CPU can convert its local clock to guest time. Node and browser
+  CPUs publish the maximum sample through a shared atomic nanosecond
+  counter, keeping the guest clock monotonic across CPU migrations. In worker mode the kernel worker starts the CPU threads
   itself (`ServeKernelOptions.spawnCpu`). The first `wasm_cpu_start`
   also starts the threads of the CPUs after it, which instantiate the
   module and wait on their `CpuInit.go` (a SharedArrayBuffer: the flag,

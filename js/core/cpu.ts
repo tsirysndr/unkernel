@@ -24,7 +24,7 @@
 import { DirectBlocks, type DirectDisk, type DirectReader, type DirectReadSpec } from "./block.ts";
 import { ConsoleRing, type ConsoleBatch, type ConsoleFull } from "./console-ring.ts";
 import { JitHost } from "./jit.ts";
-import { ERRNO, STACK_DROPPED, dropStack, never, stackDropped, yieldToEventLoop } from "./wasi.ts";
+import { ERRNO, STACK_DROPPED, dropStack, never, publishMonotonicNs, stackDropped, yieldToEventLoop } from "./wasi.ts";
 import { errorText } from "./output.ts";
 
 /**
@@ -104,6 +104,7 @@ export interface CpuInit {
 	 * point (every CPU held, none reading it).
 	 */
 	clock?: Float64Array;
+	clockFloor?: BigInt64Array;
 	/** Offer kwemu's JIT tier on this CPU (KernelConfig.jit). */
 	jit: boolean;
 	/** The memory is a memory64 one (the JIT's modules import it as such). */
@@ -268,7 +269,8 @@ export async function runCpu(init: CpuInit, port: CpuPort, hooks: CpuHooks = {})
 				return ERRNO.SUCCESS;
 			}
 			if (id > CLOCK_THREAD_CPUTIME) return ERRNO.INVAL;
-			const ns = Math.round((performance.timeOrigin + performance.now() - (clock ? clock[0]! : init.epochMs)) * 1e6);
+			const sample = Math.round(((performance.timeOrigin - (clock ? clock[0]! : init.epochMs)) + performance.now()) * 1e6);
+			const ns = init.clockFloor ? Number(publishMonotonicNs(init.clockFloor, BigInt(sample))) : sample;
 			const v = dv();
 			v.setUint32(time, ns >>> 0, true);
 			v.setUint32(time + 4, Math.floor(ns / 4294967296), true);
