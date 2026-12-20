@@ -4,6 +4,7 @@
 set -eu
 PATH=/usr/pkg/sbin:/usr/local/sbin:/usr/sbin:/usr/pkg/bin:/usr/local/bin:/usr/bin:/bin
 export PATH
+btop --version
 for tool in hc herdr herder; do
     "/usr/local/bin/$tool" --version
 done
@@ -35,6 +36,7 @@ done
 # Create the rc as its owner so the user can customize it after first login.
 su unkernel -c 'cat >> /home/unkernel/.zshrc' <<'ZSHRC'
 
+export LANG="${LANG:-C.UTF-8}"
 typeset -U path
 path=(/usr/local/bin /usr/pkg/bin $path)
 command -v eza >/dev/null 2>&1 && alias ls='eza -l'

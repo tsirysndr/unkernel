@@ -1,0 +1,94 @@
+From c2977e35c1ea4b68f7c6bd6c110fcb26cf1bde6a Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sat, 12 Dec 2026 22:12:16 +0300
+Subject: [PATCH] wasm: Size the console tty from the host
+
+---
+ sys/arch/wasm/dev/kwcons.c | 36 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/sys/arch/wasm/dev/kwcons.c b/sys/arch/wasm/dev/kwcons.c
+index 0cc338f0..2e17099d 100644
+--- a/sys/arch/wasm/dev/kwcons.c
++++ b/sys/arch/wasm/dev/kwcons.c
+@@ -14,6 +14,7 @@
+ #include <sys/device.h>
+ #include <sys/fcntl.h>
+ #include <sys/proc.h>
++#include <sys/signalvar.h>
+ #include <sys/tty.h>
+ 
+ #include <dev/cons.h>
+@@ -22,6 +23,36 @@
+ #include <machine/kwbus.h>
+ #include <machine/machdep.h>
+ 
++uint32_t wasm_driver_console_size(void)
++    __attribute__((import_module("unkernel"), import_name("wasm_driver_console_size")));
++
++/* Device imports belong to CPU 0. A login may open the tty on another CPU. */
++static uint32_t kwcons_size;
++
++static void
++kwcons_sample_size(void)
++{
++	__atomic_store_n(&kwcons_size, wasm_driver_console_size(), __ATOMIC_RELAXED);
++}
++
++static void
++kwcons_resize(struct tty *tp)
++{
++	uint32_t size = __atomic_load_n(&kwcons_size, __ATOMIC_RELAXED);
++	struct winsize ws = { .ws_row = size >> 16, .ws_col = size & 0xffff };
++
++	if (ws.ws_row == 0 || ws.ws_col == 0) {
++		if (tp->t_winsize.ws_row && tp->t_winsize.ws_col)
++			return;
++		ws.ws_row = 24;
++		ws.ws_col = 80;
++	}
++	if (memcmp(&tp->t_winsize, &ws, sizeof(ws)) != 0) {
++		tp->t_winsize = ws;
++		pgsignal(tp->t_pgrp, SIGWINCH, 1);
++	}
++}
++
+ cdev_decl(kwcons);
+ 
+ int	kwcons_match(struct device *, void *, void *);
+@@ -89,6 +120,7 @@ kwcons_attach(struct device *parent, struct device *self, void *aux)
+ {
+ 	struct kwcons_softc *sc = (struct kwcons_softc *)self;
+ 
++	kwcons_sample_size();
+ 	printf(": console\n");
+ 	sc->sc_si = softintr_establish(IPL_SOFTTTY, kwcons_softintr, sc);
+ 	if (sc->sc_si == NULL)
+@@ -151,6 +183,7 @@ kwconsopen(dev_t dev, int flag, int mode, struct proc *p)
+ 		s = spltty();
+ 		kwcons_param(tp, &tp->t_termios);
+ 		ttsetwater(tp);
++		kwcons_resize(tp);
+ 		/* No carrier detect. */
+ 		SET(tp->t_state, TS_CARR_ON);
+ 		splx(s);
+@@ -292,6 +325,7 @@ kwcons_intr(void *arg)
+ {
+ 	struct kwcons_softc *sc = arg;
+ 
++	kwcons_sample_size();
+ 	softintr_schedule(sc->sc_si);
+ }
+ 
+@@ -303,6 +337,8 @@ kwcons_softintr(void *arg)
+ 	char buf[128];
+ 	ssize_t n;
+ 
++	if (tp != NULL)
++		kwcons_resize(tp);
+ 	while ((n = wasi_console_read(buf, sizeof(buf))) > 0) {
+ 		if (tp == NULL || !ISSET(tp->t_state, TS_ISOPEN))
+ 			continue;
+-- 
+2.53.0
+

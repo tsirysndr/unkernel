@@ -328,8 +328,8 @@ linearises each mbuf chain into one buffer (`m_copydata`) for
 `rx_len`/`recv` into a buffer and queues `m_devget` copies with
 `if_percpuq_enqueue`. No offload is claimed, so NetBSD computes its
 checksums; the host computes those of the frames it sends. The
-multicast filter is the host's business (ENETRESET is ignored). Not
-there yet: the window size (`wasm_driver_console_size`).
+multicast filter is the host's business (ENETRESET is ignored). The console
+reads its window size from `wasm_driver_console_size` on open and console IRQs.
 
 ## The MI patches and why (kernel/patches/netbsd/)
 
