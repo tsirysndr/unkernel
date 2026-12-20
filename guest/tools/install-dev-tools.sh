@@ -91,6 +91,8 @@ if [[ $platform == linux || $platform == linux-musl ]]; then
         17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c \
         "$herdr_version-herdr-linux-aarch64"
     install -m 755 "$archive" "$bin/herdr"
+    mkdir -p "$dest/usr/local/libexec"
+    install -m 755 "$(dirname "$0")/start-herdr.sh" "$dest/usr/local/libexec/start-herdr"
     herdr_license=$vendor/downloads/$herdr_version-herdr-tui-LICENSE
     fetch_verified "https://raw.githubusercontent.com/herdrdev/herdr/$herdr_version/LICENSE" "$herdr_license" \
         c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
