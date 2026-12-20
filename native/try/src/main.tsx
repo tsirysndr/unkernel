@@ -120,7 +120,7 @@ document.addEventListener("try-edit-resources", event => {
         }
     }
     window.parent.document.dispatchEvent(new CustomEvent("try-customize-resources", {
-        detail: {...(event as CustomEvent).detail, os, current, apply},
+        detail: {titles: (event as CustomEvent).detail.titles, catalog: {[os]: {size: disk?.size ?? 0}}, os, current, apply},
     }));
 });
 

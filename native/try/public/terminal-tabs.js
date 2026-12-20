@@ -19,6 +19,9 @@ function mountTabs() {
       <div class="sandbox-os-list" role="dialog" aria-label="New sandbox" hidden>
         <strong>New sandbox</strong><div class="sandbox-options"></div>
       </div>
+      <button type="button" class="sandbox-picker sandbox-cpu" aria-label="Edit sandbox resources" title="Edit sandbox resources" aria-haspopup="dialog" disabled>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></svg>
+      </button>
       <button type="button" class="sandbox-picker sandbox-dev-trigger" aria-label="Development environments" title="Development environments" aria-expanded="false" aria-controls="sandbox-dev" aria-haspopup="dialog">
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-4-14-3 18"/></svg>
       </button>
@@ -55,6 +58,7 @@ function mountTabs() {
     const picker = strip.querySelector(".sandbox-picker");
     const popup = strip.querySelector(".sandbox-os-list");
     const options = strip.querySelector(".sandbox-options");
+    const cpu = strip.querySelector(".sandbox-cpu");
     const folder = strip.querySelector(".sandbox-folder");
     const toolsButton = strip.querySelector(".sandbox-tools-trigger");
     const toolsPanel = strip.querySelector("#sandbox-tools");
@@ -184,6 +188,10 @@ function mountTabs() {
         }
         doc.documentElement.dataset.openServices = "1";
         doc.dispatchEvent(new Event("try-services"));
+    };
+    cpu.onclick = () => {
+        dismiss();
+        guestDocument(active.pane)?.dispatchEvent(new CustomEvent("try-edit-resources", {detail: {titles}}));
     };
     folder.onclick = () => {
         dismiss();
@@ -374,6 +382,7 @@ function mountTabs() {
     const guestDocument = pane => pane === root ? document : pane.contentDocument;
     function updateAdd() {
         const state = guestDocument(active.pane)?.documentElement?.dataset;
+        cpu.disabled = !state?.editResources;
         folder.hidden = !state?.localFolder;
         folder.disabled = state?.localFolder !== "ready";
         add.disabled = state?.shellTabs !== "ready";
@@ -605,14 +614,7 @@ function mountTabs() {
                         catalog, titles, os: active.os,
                     }}));
                 };
-                const edit = document.createElement("button");
-                edit.type = "button";
-                edit.textContent = "Edit current sandbox resources…";
-                edit.onclick = () => {
-                    dismiss();
-                    guestDocument(active.pane)?.dispatchEvent(new CustomEvent("try-edit-resources", {detail: {catalog, titles}}));
-                };
-                options.append(edit, customize);
+                options.append(customize);
                 for (const os of Object.keys(catalog)) {
                     const item = document.createElement("button");
                     item.type = "button";
@@ -623,7 +625,6 @@ function mountTabs() {
                 loaded = true;
             } catch { options.textContent = "Couldn’t load operating systems. Reopen to retry."; }
         }
-        if (loaded) options.firstElementChild.disabled = !guestDocument(active.pane)?.documentElement.dataset.editResources;
         if (!popup.hidden) options.querySelector("button")?.focus();
     };
     devPanel.onkeydown = toolsPanel.onkeydown = popup.onkeydown = event => {

@@ -474,6 +474,7 @@ export function tryGuestReady(vm: KernelHandle): Promise<KernelHandle> {
 export function attachTry(vm: KernelHandle): void {
     commitSlot(try$.get().link);
     document.documentElement.dataset.editResources = "1";
+    window.parent.dispatchEvent(new Event("sandbox-shell-availability"));
     pendingVm = vm;
     set({ vm });
     box?.attach(vm, tryGuestReady(vm));
@@ -487,7 +488,10 @@ export function attachTry(vm: KernelHandle): void {
         });
     }
     void vm.exited.then(() => {
-        if (try$.get().vm === vm) delete document.documentElement.dataset.editResources;
+        if (try$.get().vm === vm) {
+            delete document.documentElement.dataset.editResources;
+            window.parent.dispatchEvent(new Event("sandbox-shell-availability"));
+        }
         if (try$.get().tailnet.state === "running") setTailnet({ state: "off" });
     });
 }
