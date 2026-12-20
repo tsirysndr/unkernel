@@ -10,5 +10,7 @@ if [ "${1-}" = __internal ] && [ "${2-}" = autostart-status ]; then
     if (umask 077 && mkdir -p "$run"); then
         /usr/sbin/daemon -f /usr/bin/lockf -s -t 0 "$run/health.lock" /usr/local/libexec/rex-health
     fi
+    # Allow an emulated cold start to complete before discovery retries.
+    set -- --timeout 4m "$@"
 fi
 exec /usr/local/libexec/rex "$@"
