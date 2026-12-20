@@ -166,3 +166,15 @@ can run `brew` without sudo.
    and `npx unkernel --distro NAME` find it.
 
 Alpine, Fedora and Ubuntu include Docker Engine and its CLI. Docker starts automatically at boot. The default console user can run the CLI directly. Use `docker run --network host` or `--network none` on these images. Debian starts its packaged daemon at boot through the `docker` launcher.
+
+Linux distro images include ArtifactFS and its FUSE mount helper. As the console
+user, register a Git repository and start the daemon in a terminal:
+
+```sh
+mkdir -p "$HOME/repos"
+artifact-fs add-repo --name workers-sdk --remote https://github.com/cloudflare/workers-sdk.git --ref refs/heads/main --mount-root "$HOME/repos"
+artifact-fs daemon --root "$HOME/repos"
+```
+
+Open `~/repos/workers-sdk` in a second terminal. ArtifactFS keeps each user's
+state under `$XDG_DATA_HOME/artifact-fs`, defaulting to `~/.local/share/artifact-fs`.
