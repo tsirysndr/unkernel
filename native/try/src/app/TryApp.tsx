@@ -203,7 +203,9 @@ function runTerminal(el: HTMLElement, cfg: TryConfig, core: GhosttyCore): () => 
             write(`\r\n[host] Enable ${extras} with: source /etc/unkernel-extras.bash\r\n`);
             write(cfg.repositoryMode === "clone" ? "\r\n[host] Cloning public repository…\r\n" : "\r\n[host] Mounting public repository with ArtifactFS…\r\n");
             try {
-                cwd = await openPublicRepository(vm, cfg.repository, !cfg.id, cfg.repositoryMode, write);
+                const selection = (window.frameElement as HTMLElement | null)?.dataset.repositorySelection;
+                const initialize = !cfg.id || selection === JSON.stringify([cfg.id, cfg.repository, cfg.repositoryMode]);
+                cwd = await openPublicRepository(vm, cfg.repository, initialize, cfg.repositoryMode, write);
                 const { link, name } = try$.get();
                 const visit: RepositoryVisit = { slug: cfg.repository, distro: cfg.distro.name === "nixos" ? "nixos" : "debian",
                     mode: cfg.repositoryMode, time: Date.now(), link, name, search: location.search };

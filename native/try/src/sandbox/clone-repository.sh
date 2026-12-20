@@ -14,9 +14,21 @@ elif [ "$3" != new ]; then
     echo "Open the repository in a fresh sandbox" >&2
     exit 1
 fi
-[ ! -e "$dest" ] && [ ! -L "$dest" ] || { echo "Repository destination already exists" >&2; exit 1; }
+# A legacy checkout can predate the launcher marker. Reuse its files only
+# when the local origin matches the requested public repository.
+existing=false
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if [ ! -L "$dest" ] && [ -d "$dest/.git" ] && [ ! -L "$dest/.git" ] &&
+       [ "$(git config --no-includes --file "$dest/.git/config" --get remote.origin.url)" = "$remote" ]; then
+        existing=true
+    else
+        echo "Repository destination already exists" >&2
+        exit 1
+    fi
+fi
 printf '%s\n' "$remote" > "$state/remote.tmp"
 mv "$state/remote.tmp" "$state/remote"
+if [ "$existing" = true ]; then exit 0; fi
 export HOME="$state/anonymous" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
 mkdir -p "$HOME"
 cd "$HOME"

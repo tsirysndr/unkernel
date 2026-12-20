@@ -2,6 +2,11 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openPublicRepository } from "../src/sandbox/repository.ts";
 
 test("reject untrusted hosts and malformed repository paths before guest execution", async () => {
@@ -70,4 +75,24 @@ test("repository history merges prior sandbox links with recent successful check
         values["kw.try.lineage.second"] = JSON.stringify({ link: other, deletion: "done" });
         assert.deepEqual(repositoryHistory().map(r => r.link), [link]);
     } finally { delete globalThis.localStorage; }
+});
+
+test("resume a legacy checkout only with picker authorization and a matching origin", t => {
+    const home = mkdtempSync(join(tmpdir(), "try-history-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const dest = join(home, "repos", "demo");
+    mkdirSync(dest, { recursive: true });
+    const remote = "https://github.com/example/demo.git";
+    assert.equal(spawnSync("git", ["init", "-q", dest]).status, 0);
+    assert.equal(spawnSync("git", ["-C", dest, "remote", "add", "origin", remote]).status, 0);
+    writeFileSync(join(dest, "notes"), "local edits");
+    const script = fileURLToPath(new URL("../src/sandbox/clone-repository.sh", import.meta.url));
+    const open = (url, permission) => spawnSync("sh", [script, url, "demo", permission], {
+        env: { ...process.env, HOME: home }, encoding: "utf8",
+    });
+    assert.match(open(remote, "resume").stderr, /fresh sandbox/);
+    assert.match(open("https://github.com/other/demo.git", "new").stderr, /already exists/);
+    assert.equal(open(remote, "new").status, 0);
+    assert.equal(open(remote, "resume").status, 0);
+    assert.equal(readFileSync(join(dest, "notes"), "utf8"), "local edits");
 });

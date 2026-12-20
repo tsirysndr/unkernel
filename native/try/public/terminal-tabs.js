@@ -460,9 +460,12 @@ function mountTabs() {
             if (repository) {
                 if (repository.link) {
                     const saved = new URLSearchParams(repository.search);
-                    for (const key of ["worker", "cpus", "mem", "jit", "shared-copy"]) {
+                    for (const key of ["worker", "cpus", "mem", "jit", "shared-copy", "baseImage", "layers"]) {
                         if (saved.has(key)) url.searchParams.set(key, saved.get(key));
                     }
+                    // Only a selection in this same-origin picker may initialize a missing checkout
+                    // on a saved disk. A pasted URL with an id stays resume-only.
+                    pane.dataset.repositorySelection = JSON.stringify([repository.link, repository.slug, repository.mode]);
                     url.searchParams.set("id", repository.link);
                     url.hash = "view";
                 }
