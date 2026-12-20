@@ -520,7 +520,7 @@ export function encodeSnapshot(s: KernelSnapshot): Uint8Array {
 	return out;
 }
 
-export function decodeSnapshot(bytes: Uint8Array): KernelSnapshot {
+export function decodeSnapshot(bytes: Uint8Array, maxMemoryBytes = Number.MAX_SAFE_INTEGER): KernelSnapshot {
 	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	if (decoder.decode(bytes.subarray(0, MAGIC.length)) !== MAGIC) throw new Error("not an unkernel snapshot");
 	let p = MAGIC.length;
@@ -529,6 +529,13 @@ export function decodeSnapshot(bytes: Uint8Array): KernelSnapshot {
 	const h = JSON.parse(decoder.decode(bytes.subarray(p, p + hlen)));
 	p += hlen;
 	if (h.version !== 1 && h.version !== 2) throw new Error(`unsupported snapshot version ${h.version}`);
+	// Version 2 carries the disks' overlays after the memory chunks (below), so only version 1 ends with them.
+	const body = p + h.inputBytes + h.chunks * (4 + CHUNK);
+	if (!Number.isSafeInteger(h.memoryBytes) || h.memoryBytes <= 0 || h.memoryBytes % CHUNK || h.memoryBytes > maxMemoryBytes ||
+		!Number.isSafeInteger(h.inputBytes) || h.inputBytes < 0 || !Number.isSafeInteger(h.chunks) || h.chunks < 0 ||
+		h.chunks > h.memoryBytes / CHUNK || (h.version === 1 ? body !== bytes.length : body > bytes.length)) {
+		throw new Error("Invalid snapshot dimensions");
+	}
 	const input = bytes.slice(p, p + h.inputBytes);
 	p += h.inputBytes;
 	const memory = newSnapshotMemory(h.memoryBytes);

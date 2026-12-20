@@ -76,6 +76,7 @@ export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 			try {
 				return await openDataDisk({ ...common, backend: opfs ? "opfs" : "idb", onError: (e) => ctx.onDiskError(ctx.index, e) });
 			} catch (e) {
+				if (spec.requirePersistent) throw e;
 				const err = e as Error;
 				ctx.log(`[host] data disk: not attached persistently: ${err.name}: ${err.message}`);
 				// Memory only, from the template (never a copy of an OPFS disk: that is the other holder's).
