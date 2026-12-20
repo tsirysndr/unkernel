@@ -8,7 +8,8 @@ case $- in
                 . /usr/local/share/zsh-autosuggestions/zsh-autosuggestions.zsh
         elif [ -n "${BASH_VERSION-}" ] && ! type bash_autosuggestions >/dev/null 2>&1; then
             if [ -f /etc/gentoo-release ] && [ -x /usr/local/bin/bash ] &&
-               [ "$BASH" != /usr/local/bin/bash ]; then
+               [ "$BASH" != /usr/local/bin/bash ] &&
+               [ "$BASH" != /usr/local/lib/unkernel-bash/bash ]; then
                 # Preserve login startup and bash -ic commands across the handoff.
                 if [ -n "${BASH_EXECUTION_STRING+x}" ]; then
                     if shopt -q login_shell; then exec /usr/local/bin/bash -lic "$BASH_EXECUTION_STRING" "$0" "$@"; fi
