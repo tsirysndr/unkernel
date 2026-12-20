@@ -76,6 +76,8 @@ export interface HttpDiskSpec extends SpecCommon {
 	persist?: string;
 	/** Refuse to overwrite a saved overlay when the base image has changed. */
 	onMismatch?: "clear" | "refuse";
+	/** Commit each completed guest write when the guest does not issue disk flushes. */
+	writeThrough?: boolean;
 	/** No overlay: the guest's writes fail (EROFS), and every range must come from the image first seen (HttpBase strict). `persist` is ignored. */
 	readOnly?: boolean;
 	/** Bytes to fetch ahead at open (HttpBaseOptions.prefetch); default: what the image's distro header says; false: none. */
