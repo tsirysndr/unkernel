@@ -1,49 +1,118 @@
 {
-  "alpine": {
-    "sha256": "16356c9cebcca058bccfdb88ceffe65966d2f21e3fff451623fcd4ffcf5aa46a",
-    "size": 1511444480
-  },
-  "arch": {
-    "sha256": "ac1f548fcd2f0f258f6be20b23d38c54d0e42f7c04243cfa5d866c584053c6f8",
-    "size": 1733664768
-  },
-  "debian": {
-    "sha256": "ceebda8ca076508d086c009b5ec07ef8aa59b0666e553d2515b79e39dcfeb400",
-    "size": 1694191616
-  },
-  "fedora": {
-    "sha256": "58314b9e3c5960dd6a4d950dd42c9e111b3dc8135a181f415a19a646f7f487d9",
-    "size": 1722834944
-  },
-  "gentoo": {
-    "sha256": "ff3a770592e8e39ca543c4098604e53345348d1f0d819748237b99f5774a77aa",
-    "size": 1872355328
-  },
-  "nixos": {
-    "sha256": "06bef744e1235e795da73edafa4dfe196abafc1549bd1544b6336698d548e03d",
-    "size": 2073935872
-  },
-  "slackware": {
-    "sha256": "7e8e29dc2afe74ddd1c8d8d63b7e8dada97a6ae35bacfcb6c23dd14eac9fe797",
-    "size": 1640529920
-  },
-  "ubuntu": {
-    "sha256": "effdaeef54f07548c220f2ebad0d668181e40314ac324b409a2f4835f12f2fc1",
-    "size": 1591029760
-  },
-  "debian-dev": {
-    "size": 1804845056,
-    "sha256": "07efe86bb178261a3d84815261484072302a6053b2f8b7b88c37c669fa4e70f9",
-    "imageId": "debian-dev-07efe86bb178261a"
-  },
-  "nixos-dev": {
-    "size": 2547449856,
-    "sha256": "b6a2039be7a364917d49e4331146f8f32fa151c8a4fa1026db5a4d54979edd50",
-    "imageId": "nixos-dev-b6a2039be7a36491"
-  },
-  "debian-services": {
-    "size": 1907236864,
-    "sha256": "acd6b8524f008b8240972285d559cb0efc4cfe6474914bb399f5a371f87aed8f",
-    "imageId": "services-debian-brew-7.0.20-6b66dc757165"
-  }
+  "alpine": [
+    {
+      "sha256": "16356c9cebcca058bccfdb88ceffe65966d2f21e3fff451623fcd4ffcf5aa46a",
+      "size": 1511444480
+    },
+    {
+      "sha256": "5ae1595c198976d989e5d1478cbf603bd56312f39eb3806fba4958f16c1879fa",
+      "size": 1685663744
+    }
+  ],
+  "arch": [
+    {
+      "sha256": "ac1f548fcd2f0f258f6be20b23d38c54d0e42f7c04243cfa5d866c584053c6f8",
+      "size": 1733664768
+    },
+    {
+      "sha256": "5260332c41fa7927fb23f188c2a6c7039a4d0360bac3368c5a305d007025e779",
+      "size": 1905664000
+    }
+  ],
+  "debian": [
+    {
+      "sha256": "ceebda8ca076508d086c009b5ec07ef8aa59b0666e553d2515b79e39dcfeb400",
+      "size": 1694191616
+    },
+    {
+      "sha256": "ce06e2876e48680e7099ad6f8ba514065d879e285e91c3f6021ffe835e5dd871",
+      "size": 1866190848
+    }
+  ],
+  "fedora": [
+    {
+      "sha256": "58314b9e3c5960dd6a4d950dd42c9e111b3dc8135a181f415a19a646f7f487d9",
+      "size": 1722834944
+    },
+    {
+      "sha256": "dd9a817d42c492c4ab83dedec33740ac02ed077081a05c4f6d8bc05273cd486a",
+      "size": 1894834176
+    }
+  ],
+  "gentoo": [
+    {
+      "sha256": "ff3a770592e8e39ca543c4098604e53345348d1f0d819748237b99f5774a77aa",
+      "size": 1872355328
+    },
+    {
+      "sha256": "f6bdde2eaa0be181a18a8a8317c8ba4e80a631b6b997eb3ca6477f8bde042916",
+      "size": 2044354560
+    }
+  ],
+  "nixos": [
+    {
+      "sha256": "06bef744e1235e795da73edafa4dfe196abafc1549bd1544b6336698d548e03d",
+      "size": 2073935872
+    },
+    {
+      "sha256": "30959f70cc95095c4804d1719d2401bccd6737740afacaefe555c135ebb24393",
+      "size": 2248155136
+    }
+  ],
+  "slackware": [
+    {
+      "sha256": "7e8e29dc2afe74ddd1c8d8d63b7e8dada97a6ae35bacfcb6c23dd14eac9fe797",
+      "size": 1640529920
+    },
+    {
+      "sha256": "8e3b7aa2c84cc69dee317bfd9f4853eb83a42851d7c71d5644f3c95e3e1de57c",
+      "size": 1812529152
+    }
+  ],
+  "ubuntu": [
+    {
+      "sha256": "effdaeef54f07548c220f2ebad0d668181e40314ac324b409a2f4835f12f2fc1",
+      "size": 1591029760
+    },
+    {
+      "sha256": "093663a266c14c69ac5ecd521cb40e166b4d880dda2c552b4b88c0d571019460",
+      "size": 1763028992
+    }
+  ],
+  "debian-dev": [
+    {
+      "size": 1804845056,
+      "sha256": "07efe86bb178261a3d84815261484072302a6053b2f8b7b88c37c669fa4e70f9",
+      "imageId": "debian-dev-07efe86bb178261a"
+    },
+    {
+      "sha256": "e96e967dc311552752c615ee222bb5425fe8ddfe96d065a170cabd223fa3f629",
+      "size": 1976844288,
+      "imageId": "debian-dev-07efe86bb178261a"
+    }
+  ],
+  "nixos-dev": [
+    {
+      "size": 2547449856,
+      "sha256": "b6a2039be7a364917d49e4331146f8f32fa151c8a4fa1026db5a4d54979edd50",
+      "imageId": "nixos-dev-b6a2039be7a36491"
+    },
+    {
+      "sha256": "430a836ecb74766e686b0e57a4e23d02e4fbc9142713234c7d57294faf8c127f",
+      "size": 2721669120,
+      "imageId": "nixos-dev-b6a2039be7a36491"
+    }
+  ],
+  "debian-services": [
+    {
+      "size": 1907236864,
+      "sha256": "acd6b8524f008b8240972285d559cb0efc4cfe6474914bb399f5a371f87aed8f",
+      "imageId": "services-debian-brew-7.0.20-6b66dc757165"
+    },
+    {
+      "sha256": "7d21d0ba0824e5741f25b4109b8334aa9e54eca9201014014cb06f06e91670f4",
+      "size": 2079236096,
+      "imageId": "services-debian-brew-7.0.20-6b66dc757165"
+    }
+  ]
 }
