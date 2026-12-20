@@ -41,7 +41,7 @@ done
 ln -sfn /run/wrappers/bin/sudo "$stage/usr/bin/sudo"
 # Use the same glibc as the system shell. The upstream /lib loader is a stub.
 "$guest/tools/install-console-tools.sh" "$stage" linux /root /home/user /etc/skel
-"$guest/tools/install-dev-tools.sh" "$stage" linux
+"$guest/tools/install-dev-tools.sh" "$stage" linux-nixos
 "$guest/tools/install-rex.sh" "$stage" linux-arm64
 shell=$(readlink "$stage/bin/bash")
 loader=$(patchelf --print-interpreter "$stage$shell")

@@ -16,7 +16,7 @@ case "$platform" in
         fzf_sum=1e76698eb481436e42119bea6aa6e2bd9552ff090789d769c286e3c3a4e0ded6
         bun_target=darwin-aarch64
         bun_sum=b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10 ;;
-    linux|linux-musl|starnix)
+    linux|linux-musl|linux-nixos|starnix)
         rg_target=aarch64-unknown-linux-musl
         rg_sum=374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110
         fzf_target=linux_arm64
@@ -73,8 +73,14 @@ with zipfile.ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[2]) as src, 
 PY
 chmod 755 "$bin"/{rg,fzf,bun}
 ln -sfn bun "$bin/bunx"
-if [[ $platform == linux || $platform == linux-musl ]]; then
+if [[ $platform == linux || $platform == linux-musl || $platform == linux-nixos ]]; then
     "$(dirname "$0")/install-agent-tools.sh" "$dest" aarch64 "$vendor/downloads"
+    agents_platform=glibc
+    case "$platform" in
+        linux-musl) agents_platform=musl ;;
+        linux-nixos) agents_platform=nixos ;;
+    esac
+    "$(dirname "$0")/install-coding-agents.sh" "$dest" aarch64 "$agents_platform"
     hc_version=0.1.23
     hc_archive=herdr-core-linux-aarch64.tar.gz
     archive=$vendor/downloads/herdr-core-$hc_version-linux-aarch64.tar.gz
