@@ -48,9 +48,10 @@ else
     actual=$(sha256 -q "$archive")
 fi
 [ "${actual%% *}" = "$sum" ] || { echo "Crush archive checksum mismatch" >&2; exit 1; }
-tar -xzOf "$archive" "$dir/crush" > "$tmp/crush"
-tar -xzOf "$archive" "$dir/LICENSE.md" > "$tmp/LICENSE.md"
-chmod 755 "$tmp/crush"
-chmod 644 "$tmp/LICENSE.md"
-mv -f "$tmp/LICENSE.md" "$docs/LICENSE.md"
-mv -f "$tmp/crush" "$prefix/bin/crush"
+tar -xzf "$archive" -C "$tmp" "$dir/crush" "$dir/LICENSE.md"
+test -s "$tmp/$dir/crush"
+test -s "$tmp/$dir/LICENSE.md"
+chmod 755 "$tmp/$dir/crush"
+chmod 644 "$tmp/$dir/LICENSE.md"
+mv -f "$tmp/$dir/LICENSE.md" "$docs/LICENSE.md"
+mv -f "$tmp/$dir/crush" "$prefix/bin/crush"
