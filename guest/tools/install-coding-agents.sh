@@ -15,6 +15,8 @@ opencode_version=2.5.1
 codex_version=0.174.0
 claude_version=2.1.332
 devin_version=3000.17.16
+pi_version=1.9.1
+node_version=24.23.0
 glibc_version=2.41-12+deb13u5
 libgcc_version=14.2.0-19
 
@@ -33,6 +35,9 @@ case "$arch" in
         claude_sum=b76015ad1663566187a721e5641f6190722c0d2f95bfc35ff42ef4781fae0fa3
         claude_musl_sum=03aecafd85b1f8668bb50bbb18ca5745e68b83c7ba38064dd2acce5d6e0afa5f
         devin_sum=1e79ca5f3ecb7d122c701d26d5dfd61fa43d1d5e831e83c6726c5e2a0f997cde
+        node_sum=2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b
+        node_musl_sum=6baa6960de9189c37938a220e9c05cb6c712797b2b263e08dae760ed35d3939d
+        libstdc_sum=6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee
         glibc_sum=0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5
         libgcc_sum=1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851
         gcc_base_sum=34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594 ;;
@@ -50,6 +55,9 @@ case "$arch" in
         claude_sum=e9f53728e093fb9bea7e9c75094b6cfd7e6a82ee3791efbbf22238d6695f6220
         claude_musl_sum=d8af975627cf41dea803f68aa04890949cb622d197a5306566489f72ee757553
         devin_sum=5cba0c2d804949ef864fc6933efd61fddfd0b413fbc4d66e8c9a966895f6b9f1
+        node_sum=2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369
+        node_musl_sum=8bec239bb1d4f6eb4fce80a4d36d73aa639e5ef4a30e9c4bd10e4a041468f2b3
+        libstdc_sum=ab1fa05837aa7a92aae748fd07a18a35f7d18bb4a71c4724fe2bbf0e32089de0
         glibc_sum=b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf
         libgcc_sum=3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150
         gcc_base_sum=5b6825de4263824b78c4c51f6476414f3b4e89c2ab63e81dc8b9b5501e867cf6 ;;
@@ -64,6 +72,7 @@ esac
 bin=$dest/usr/local/bin
 private=/usr/local/libexec/unkernel-coding-agents
 mkdir -p "$bin" "$cache"
+cache=$(cd "$cache" && pwd)
 temp=$(mktemp -d "$cache/.install.XXXXXXXX")
 trap 'rm -rf "$temp"' EXIT
 
@@ -156,3 +165,62 @@ tar -xzf "$archive" -C "$temp/devin" bin/devin libexec/devin-telemetry share/dev
 install -m 755 "$temp/devin/bin/devin" "$bin/devin"
 install -m 755 "$temp/devin/libexec/devin-telemetry" "$dest/usr/local/libexec/devin-telemetry"
 cp -R "$temp/devin/share/devin/." "$dest/usr/local/share/devin/"
+
+# Use the same package and locked dependencies as the Pi installer. Keep its
+# Node runtime private so distro packages and other guests can choose their own.
+node_origin=https://nodejs.org/dist
+if [[ $platform == musl ]]; then
+    node_origin=https://unofficial-builds.nodejs.org/download/release
+    node_sum=$node_musl_sum
+fi
+node_release=node-v$node_version-linux-$upstream$suffix
+asset=$node_release.tar.xz
+get "$asset" "$node_origin/v$node_version/$asset" "$node_sum"
+pi_root=$private/pi
+pi_stage=$temp/pi
+mkdir -p "$pi_stage"
+tar -xJf "$archive" -C "$pi_stage" --strip-components=1 \
+    "$node_release/bin/node" "$node_release/lib/node_modules/npm" "$node_release/LICENSE"
+ln -s ../lib/node_modules/npm/bin/npm-cli.js "$pi_stage/bin/npm"
+ln -s ../lib/node_modules/npm/bin/npx-cli.js "$pi_stage/bin/npx"
+
+pi_origin=https://pi.dev/api/installer/releases/$pi_version
+get "pi-$pi_version-package.json" "$pi_origin/package.json" \
+    addb6e39eb3b0abd9097dbff178fe59a3391506f1d43e99acb0943f872419c56
+cp "$archive" "$pi_stage/package.json"
+get "pi-$pi_version-package-lock.json" "$pi_origin/package-lock.json" \
+    0313595e5e2c9fb490f1b2aeb2612e33c46070d2e83f9cec95d74428f397ded8
+cp "$archive" "$pi_stage/package-lock.json"
+
+# The host Node handles cross-builds. Native builders without a system Node
+# can use the runtime they just unpacked.
+build_node=$(command -v node || printf '%s\n' "$pi_stage/bin/node")
+(
+    cd "$pi_stage"
+    "$build_node" lib/node_modules/npm/bin/npm-cli.js ci \
+        --cache "$cache/pi-npm" --omit=dev --include=optional --ignore-scripts \
+        --min-release-age=0 --no-audit --no-fund
+)
+
+if [[ $platform == nixos ]]; then
+    deb=libstdc++6_${libgcc_version}_$deb_arch.deb
+    get "$deb" "https://deb.debian.org/debian/pool/main/g/gcc-14/$deb" "$libstdc_sum"
+    # Patch the search path first. Changing both fields in one invocation
+    # breaks the ARM64 release ELF with the builder's patchelf.
+    ar p "$archive" data.tar.xz | tar -xJOf - "./usr/lib/$arch-linux-gnu/libstdc++.so.6.0.33" \
+        > "$dest$private/lib/libstdc++.so.6"
+    "${PATCHELF:-patchelf}" --set-rpath "$private/lib" "$pi_stage/bin/node"
+    "${PATCHELF:-patchelf}" --set-interpreter "$private/lib/$loader" "$pi_stage/bin/node"
+fi
+
+test -f "$pi_stage/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+# A Debian-derived profile can already carry Pi from its base image.
+mkdir -p "$dest$private"
+rm -rf "$dest$pi_root"
+mv "$pi_stage" "$dest$pi_root"
+cat >"$temp/wrapper" <<SH
+#!/bin/sh
+export PATH="$pi_root/bin:\$PATH"
+exec "$pi_root/bin/node" "$pi_root/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" "\$@"
+SH
+install -m 755 "$temp/wrapper" "$bin/pi"
