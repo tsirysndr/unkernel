@@ -10,6 +10,7 @@ arch=${2:?guest architecture required}
 platform=${3:?expected glibc, musl or nixos}
 cache=${4:-"$vendor/downloads/coding-agents"}
 grok_version=2.0.21
+cursor_version=2026.12.15-99da7c2
 amp_version=0.0.1796961643-g2f103c
 agy_release=1.5.28-5974023193100288
 opencode_version=2.5.1
@@ -24,6 +25,7 @@ libgcc_version=14.2.0-19
 case "$arch" in
     aarch64)
         grok_sum=8f2f086ffa707f7780f8633f0ef25257d963e41f353a768a0f079709180dc825
+        cursor_sum=9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c
         glow_arch=arm64
         glow_sum=909b02376eafd60480e19b2549aded0ee7e5533c438aa0bdabafcb144bc16991
         leaf_sum=f07a87be4c6ccbabd2864bc61c1d72aa249d832cf1b2a01bed980529b19ef125
@@ -48,6 +50,7 @@ case "$arch" in
         gcc_base_sum=34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594 ;;
     x86_64)
         grok_sum=c2e1e0e9b2fdc73e22ca750b739661e937f235ae5813dd2c4549c350f55bc08a
+        cursor_sum=af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343
         glow_arch=x86_64
         glow_sum=cd7d25a9dda31e658b543b22628838f84fb4752d531ddbef882c3ef8133096d7
         leaf_sum=4037cbe69a24820921ad56f2c43595c52563ec57ffce80e9b9cf53d2e2c40cf7
@@ -102,7 +105,7 @@ if [[ $platform != glibc ]]; then
     # These are the only glibc files needed by the wrapped CLIs.
     lib=./usr/lib/$arch-linux-gnu
     ar p "$archive" data.tar.xz | tar -xJf - -C "$temp/libc" \
-        "$lib/$loader" "$lib/libc.so.6" "$lib/libpthread.so.0" "$lib/libdl.so.2" "$lib/libm.so.6" "$lib/librt.so.1" \
+        "$lib/$loader" "$lib/libc.so.6" "$lib/libpthread.so.0" "$lib/libdl.so.2" "$lib/libm.so.6" "$lib/librt.so.1" "$lib/libutil.so.1" \
         ./usr/share/doc/libc6/copyright
     cp "$temp/libc/$lib/"* "$dest$private/lib/"
     ln -sfn libc.so.6 "$dest$private/lib/libc.so"
@@ -118,6 +121,10 @@ if [[ $platform != glibc ]]; then
     get "$deb" "https://deb.debian.org/debian/pool/main/g/gcc-14/$deb" "$gcc_base_sum"
     ar p "$archive" data.tar.xz | tar -xJOf - ./usr/share/doc/gcc-14-base/copyright \
         >"$dest/usr/local/share/doc/unkernel-coding-agents/libgcc-copyright"
+    deb=libstdc++6_${libgcc_version}_$deb_arch.deb
+    get "$deb" "https://deb.debian.org/debian/pool/main/g/gcc-14/$deb" "$libstdc_sum"
+    ar p "$archive" data.tar.xz | tar -xJOf - "./usr/lib/$arch-linux-gnu/libstdc++.so.6.0.33" \
+        > "$dest$private/lib/libstdc++.so.6"
 fi
 
 put() {
@@ -156,6 +163,33 @@ install -m 644 "$archive" "$dest/usr/local/share/doc/leaf/LICENSE"
 asset=agent-host-$grok_version-linux-$arch
 get "grok-$grok_version-$arch" "https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/$asset" "$grok_sum"
 install -m 755 "$archive" "$bin/grok"
+
+# Keep Cursor's own launcher, native modules and worker together. It discovers
+# its resources relative to the resolved launcher path.
+get "cursor-$cursor_version-linux-$upstream.tar.gz" \
+    "https://downloads.cursor.com/lab/$cursor_version/linux/$upstream/agent-cli-package.tar.gz" "$cursor_sum"
+cursor_root=$private/cursor-$cursor_version
+mkdir -p "$dest$cursor_root"
+tar -xzf "$archive" --strip-components=1 -C "$dest$cursor_root"
+if [[ $platform != glibc ]]; then
+    # Use the guest's private glibc for the dynamic executables. Leave
+    # bundled single-executable Node payloads byte-for-byte intact.
+    # Let Cursor detect the libc loaded by Node instead of probing the host ldd.
+    sed 's|"/usr/bin/ldd"|"/usr/local/libexec/unkernel-coding-agents/lib/ldd"|g' "$dest$cursor_root/index.js" >"$temp/cursor-index.js"
+    cat "$temp/cursor-index.js" >"$dest$cursor_root/index.js"
+    executables=(node cursor-agent-sea cursor-agent-worker-sea)
+    if [[ $arch == aarch64 ]]; then executables+=(cursorsandbox); fi
+    for name in "${executables[@]}"; do
+        mv -f "$dest$cursor_root/$name" "$dest$cursor_root/$name.bin"
+        cat >"$dest$cursor_root/$name" <<SH
+#!/bin/sh
+exec $private/lib/$loader --argv0 "\$0" --library-path $private/lib $cursor_root/$name.bin "\$@"
+SH
+        chmod 755 "$dest$cursor_root/$name"
+    done
+fi
+ln -sfn "$cursor_root/cursor-agent" "$bin/cursor-agent"
+ln -sfn cursor-agent "$bin/agent"
 
 asset=amp-linux-$upstream.gz
 get "amp-$amp_version-$upstream.gz" "https://static.ampcode.com/cli/$amp_version/$asset" "$amp_sum"
@@ -232,12 +266,8 @@ build_node=$(command -v node || printf '%s\n' "$pi_stage/bin/node")
 )
 
 if [[ $platform == nixos ]]; then
-    deb=libstdc++6_${libgcc_version}_$deb_arch.deb
-    get "$deb" "https://deb.debian.org/debian/pool/main/g/gcc-14/$deb" "$libstdc_sum"
     # Patch the search path first. Changing both fields in one invocation
     # breaks the ARM64 release ELF with the builder's patchelf.
-    ar p "$archive" data.tar.xz | tar -xJOf - "./usr/lib/$arch-linux-gnu/libstdc++.so.6.0.33" \
-        > "$dest$private/lib/libstdc++.so.6"
     "${PATCHELF:-patchelf}" --set-rpath "$private/lib" "$pi_stage/bin/node"
     "${PATCHELF:-patchelf}" --set-interpreter "$private/lib/$loader" "$pi_stage/bin/node"
 fi
