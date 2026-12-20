@@ -27,7 +27,7 @@
 #                             by the image's apt at build time (needs the
 #                             base bundle and node; else left out)
 #   curl, wget, ca-certificates, unzip, procps, less, vim-tiny, xz-utils, zstd,
-#   iproute2, htop, tmux, sudo, libatomic1, sysv-rc, dbus-daemon installed
+#   iproute2, iputils-ping, htop, tmux, sudo, libatomic1, sysv-rc, dbus-daemon installed
 #                             (DEBIAN_PACKAGES, below; needs the same)
 #   /usr/lib/kw-commands      "NAME PACKAGE" per command of main, for
 #                             kw-apt-install (command not found:
@@ -237,7 +237,7 @@ chmod 755 "$stage/usr/lib/kw/xwayland-satellite"
 # starts at boot (the system bus is the package dbus).
 # libxcb-cursor0, libfontconfig1: xwayland-satellite's libraries (with
 # fontconfig's DejaVu fonts, about 7 MiB installed).
-DEBIAN_PACKAGES="curl wget ca-certificates unzip procps less vim-tiny xz-utils zstd iproute2 htop tmux sudo libatomic1 sysv-rc dbus-daemon libxcb-cursor0 libfontconfig1 docker.io docker-cli crun git tig perl file"
+DEBIAN_PACKAGES="curl wget ca-certificates unzip procps less vim-tiny xz-utils zstd iproute2 iputils-ping htop tmux sudo libatomic1 sysv-rc dbus-daemon libxcb-cursor0 libfontconfig1 docker.io docker-cli crun git tig perl file"
 # Both are made by the image's own programs: the tree as it is at that
 # point becomes a first image (erofs, uncompressed), which boots on the
 # distroless bundle (guest/tools/vm-run.ts); files come out over exec's
