@@ -13,3 +13,5 @@ tmp/
 /gleam/build/
 /purescript/.spago/
 /purescript/output/
+
+.DS_Store
