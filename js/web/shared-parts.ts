@@ -15,6 +15,18 @@ export async function withSharedParts<T>(mode: LockMode, run: () => Promise<T>):
 	const locks = globalThis.navigator?.locks;
 	return locks ? locks.request(GC_LOCK, { mode }, run) : run();
 }
+// A response from CacheStorage can depend on the very disk entry being moved.
+// Keep one part in memory until the write commits, including across a stale handle retry.
+export async function putImagePart(store: CacheStorage, name: string, key: string | Request, source: Response) {
+	const bytes = await source.arrayBuffer();
+	const write = async () => (await store.open(name)).put(key, new Response(bytes, { headers: source.headers }));
+	try {
+		await write();
+	} catch (error) {
+		if (!(error instanceof Error) || (error.name !== "NotFoundError" && !/entry was not found/i.test(error.message))) throw error;
+		await write();
+	}
+}
 function references(res: Response): Reference[] { return JSON.parse(res.headers.get(HEADER) ?? "[]"); }
 
 async function donorSlice(store: CacheStorage, ref: Reference, start: number, end: number, loaded: Map<string, Blob>) {
@@ -187,7 +199,7 @@ export async function removeImageCache(name: string, store = caches) {
 			for (const key of await removed.keys()) {
 				if (!needed.has(key.url) || await retained.match(key)) continue;
 				const source = await removed.match(key);
-				if (source) await retained.put(key, source);
+				if (source) await putImagePart(store, RETAINED, key, source);
 			}
 			await store.delete(name);
 		}

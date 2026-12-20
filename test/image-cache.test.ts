@@ -138,3 +138,30 @@ test("older full copies compact in place and recover if an older tab evicts the 
 	assert.equal(await cachedImageBytes(child, store), 4);
 	assert.equal(await cache.match(url + DELTA), undefined);
 });
+
+test("reopens a missing cache entry and retries with fresh bytes without downloading twice", async () => {
+	const image = { url: "https://cdn.example/distros/cache-0123456789abcdef.img", size: 3 };
+	const store = memoryStore(), open = store.open.bind(store);
+	let writes = 0, downloads = 0;
+	store.open = async name => {
+		const cache = await open(name);
+		const put = cache.put.bind(cache);
+		cache.put = async (key, response) => {
+			if (++writes === 1) {
+				await response.arrayBuffer();
+				await store.delete(name);
+				throw new TypeError("Failed to execute 'put' on 'Cache': Entry was not found.");
+			}
+			return put(key, response);
+		};
+		return cache;
+	};
+	await saveImage(image, new AbortController().signal, () => {}, store, async () => {
+		downloads++;
+		return new Response("abc", {headers: {"content-length": "3"}});
+	});
+	assert.equal(writes, 2);
+	assert.equal(downloads, 1);
+	const hit = await store.match(image.url + ".parts/0.bin", {cacheName: imageCacheName(image)});
+	assert.equal(await hit?.text(), "abc");
+});

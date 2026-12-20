@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { DISK_SEGMENT_BYTES as PART } from "../core/disk-segments.ts";
 
-import { borrowedRanges, donorInventory, DELTA, hasDonors, packLocalPart, packPart, readBorrowedRange, referencedParts, restorePart, withSharedParts, type SharedDiskSource } from "./shared-parts.ts";
+import { borrowedRanges, donorInventory, DELTA, hasDonors, packLocalPart, packPart, putImagePart, readBorrowedRange, referencedParts, restorePart, withSharedParts, type SharedDiskSource } from "./shared-parts.ts";
 
 export interface CacheImage { url: string; size: number; sharedSources?: SharedDiskSource[] }
 export function imageCacheName(image: CacheImage): string {
@@ -75,7 +75,7 @@ export async function compactImage(image: CacheImage, signal: AbortSignal, store
 			if (!full) continue;
 			const blob = await full.blob();
 			if (blob.size !== length) continue;
-			await cache.put(key.url + DELTA, packLocalPart(blob, refs));
+			await putImagePart(store, name, key.url + DELTA, packLocalPart(blob, refs));
 			await cache.delete(key);
 		}
 	});
@@ -102,12 +102,12 @@ async function fillPart(image: CacheImage, i: number, store: CacheStorage, trans
 				// Background saves need only a reference check; never reassemble a
 				// whole donor part just to throw its bytes away.
 				if (knownDonors && await hasDonors(delta, store, new Map())) {
-					await cache.put(url + DELTA, delta);
+					await putImagePart(store, name, url + DELTA, delta);
 					return new Response();
 				}
 				const blob = await restorePart(delta.clone(), store, length);
 				if (blob) {
-					await cache.put(url + DELTA, delta);
+					await putImagePart(store, name, url + DELTA, delta);
 					return new Response(blob);
 				}
 			}
@@ -121,7 +121,7 @@ async function fillPart(image: CacheImage, i: number, store: CacheStorage, trans
 		if (blob.size !== length) throw new Error("Incomplete disk part " + (i + 1));
 		init.signal?.throwIfAborted();
 		const saved = new Response(blob, { headers: { "content-length": String(length) } });
-		await cache.put(url, saved.clone());
+		await putImagePart(store, name, url, saved.clone());
 		if (prior) await cache.delete(url + DELTA);
 		return saved;
 	});
