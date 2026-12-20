@@ -8,8 +8,8 @@ url=
 member=eza
 release=eza-0.23.5
 case "$2" in
-    linux) target=aarch64-unknown-linux-musl; sum=7c52bebf50dbcaf7e55159779013d9bbb862a74d86f28b64038c210b335b8f4d ;;
-    darwin) target=aarch64-apple-darwin; sum=c351f9506f6e30a8efb61701afc2313986004b8813c466c0f8b947db1ae891e9 ;;
+    linux) target=aarch64-unknown-linux-musl; sum=9b980d3da1777cbead7910d35b789db01cf8e562cd9c8ebe8aec8ca137359667 ;;
+    darwin) target=aarch64-apple-darwin; sum=15860aa0daa8f7271ca418a545f0d9f00aed234ec2568cd1e925b46eabdc126d ;;
     starnix)
         # The static musl build cannot start eza's listing thread pool on F25.
         # Use the glibc build without an external libgit2 dependency.
