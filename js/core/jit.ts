@@ -162,6 +162,8 @@ export function sumJitStats(first: JitStats, rest: JitStats[]): JitStats {
 export interface JitHostOptions {
 	/** Offer the JIT (default true); false: kw_host_jit_caps() returns 0. */
 	enabled?: boolean;
+	/** Synchronous Wasm compiler supplied by hosts that restrict the Module constructor. */
+	compileModule?: (bytes: Uint8Array<ArrayBuffer>) => WebAssembly.Module;
 	/** The kernel's memory, read at call time (boot may switch memory types). */
 	memory: () => WebAssembly.Memory;
 	/** Whether that memory is a memory64 one, read at call time. */
@@ -547,7 +549,7 @@ export class JitHost {
 			const hint = tier === "all" || (tier === "hot" && (flags & HOT) !== 0);
 			if (hint) st.hinted++;
 			const bytes = hint ? withOptimizedHint(view) : mem.buffer instanceof ArrayBuffer ? view : view.slice();
-			const module = new WebAssembly.Module(bytes);
+			const module = this.#opts.compileModule ? this.#opts.compileModule(bytes) : new WebAssembly.Module(bytes);
 			const instance = new WebAssembly.Instance(module, { env: { memory: mem, table: table as unknown as WebAssembly.Table } });
 			const f = instance.exports.f;
 			if (typeof f !== "function") throw new Error("the module exports no function f");
