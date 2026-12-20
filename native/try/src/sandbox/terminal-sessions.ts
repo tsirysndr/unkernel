@@ -10,7 +10,8 @@ import { bindTerminal, setTermFont, TERM_OPTIONS, termPixels } from "./term.ts";
 import launchCursor from "./launch-cursor.sh?raw";
 
 const codingTools = new Map([
-    ["Claude", "claude"], ["Codex", "codex"], ["Cursor", "cursor-agent"], ["Grok", "grok"], ["Antigravity", "agy"], ["Pi", "pi"],
+    ["Claude", "claude"], ["Codex", "codex"], ["GitHub Copilot", "copilot"],
+    ["Cursor", "cursor-agent"], ["Grok", "grok"], ["Antigravity", "agy"], ["Pi", "pi"],
     ["Crush", "crush"], ["fx", "fx"], ["Kiro", "kiro-cli"], ["Amp", "amp"],
     ["OpenCode", "opencode"], ["Devin", "devin"],
 ]);
