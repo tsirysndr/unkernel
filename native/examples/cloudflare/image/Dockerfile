@@ -21,7 +21,7 @@ COPY guest/tools/neovim /tmp/kw/guest/tools/neovim
 RUN --mount=type=cache,target=/var/cache/unkernel-neovim /tmp/kw/guest/tools/neovim/install.sh / x86_64 /var/cache/unkernel-neovim
 
 COPY kernel/tools/env.sh /tmp/kw/kernel/tools/
-COPY guest/tools/install-coding-agents.sh guest/tools/install-agent-tools.sh guest/tools/install-vcs-tools.sh guest/tools/install-artifact-fs.sh /tmp/kw/guest/tools/
+COPY guest/tools/install-copilot.sh guest/tools/install-coding-agents.sh guest/tools/install-agent-tools.sh guest/tools/install-vcs-tools.sh guest/tools/install-artifact-fs.sh /tmp/kw/guest/tools/
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/root/go/pkg/mod /tmp/kw/guest/tools/install-artifact-fs.sh / x86_64 \
     && /tmp/kw/guest/tools/install-vcs-tools.sh / x86_64 /tmp/kw/cache \
     && /tmp/kw/guest/tools/install-coding-agents.sh / x86_64 glibc /tmp/kw/cache \
