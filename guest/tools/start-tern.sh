@@ -42,5 +42,13 @@ if [ "${1:-}" = --check ]; then
     exit $?
 fi
 /usr/local/bin/tern daemon </dev/null >"$state/daemon.log" 2>&1 &
-/usr/local/bin/tern remote serve --user </dev/null >"$state/remote.log" 2>&1 &
+policy=${XDG_CONFIG_HOME:-$HOME/.config}/unkernel-tern-owner
+set -- --user
+if [ -d "$policy" ]; then
+    # One policy for both paths. An incomplete enrollment must fail closed.
+    test -s "$policy/access.toml" && test -s "$policy/authorized_keys" || exit 1
+    set -- "$@" --access "$policy/access.toml" --authorized-keys "$policy/authorized_keys"
+    /usr/local/bin/tern remote serve "$@" --listen 0.0.0.0:18377 --relay none </dev/null >"$state/direct.log" 2>&1 &
+fi
+/usr/local/bin/tern remote serve "$@" </dev/null >"$state/remote.log" 2>&1 &
 check_listener </dev/null >"$state/readiness.log" 2>&1 &
