@@ -198,6 +198,7 @@ SH
 chmod 755 "$bin/cursor-agent"
 ln -sfn cursor-agent "$bin/agent"
 COPILOT_NODE="$cursor_root/node" "$(dirname "$0")/install-copilot.sh" "$dest" "$arch" "$platform" "$cache"
+"$(dirname "$0")/install-stencil.sh" "$dest" "$arch" "$platform" "$cache"
 
 asset=amp-linux-$upstream.gz
 get "amp-$amp_version-$upstream.gz" "https://static.ampcode.com/cli/$amp_version/$asset" "$amp_sum"

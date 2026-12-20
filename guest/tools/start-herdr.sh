@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Tsiry Sandratraina
 
+[ ! -x /usr/local/libexec/start-tern ] || /usr/local/libexec/start-tern
+
 herdr=/usr/local/bin/herdr
 [ -x "$herdr" ] || exit 0
 
