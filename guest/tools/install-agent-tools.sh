@@ -36,7 +36,7 @@ verified_archive() {
     url=$2
     checksum=$3
     if [ ! -f "$archive" ] || ! verify "$archive" "$checksum"; then
-        curl -fLsS --retry 3 --connect-timeout 15 --max-time 240 "$url" -o "$tmp/archive"
+        curl -fLsS --retry 3 --retry-all-errors --connect-timeout 15 --max-time 240 "$url" -o "$tmp/archive"
         verify "$tmp/archive" "$checksum"
         mv -f "$tmp/archive" "$archive"
     fi
