@@ -1,0 +1,23 @@
+From b369d16abeebe689bc0aab62c68f2e4332e37cdc Mon Sep 17 00:00:00 2001
+From: Tsiry Sandratraina <tsiry.sndr@rocksky.app>
+Date: Sun, 20 Dec 2026 18:24:00 +0300
+Subject: [PATCH] wasm: build ZFS into the UP and SMP kernels
+
+---
+ sys/wasm/conf/GENERIC | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/sys/wasm/conf/GENERIC b/sys/wasm/conf/GENERIC
+index d79eee42..f8fe4e2b 100644
+--- a/sys/wasm/conf/GENERIC
++++ b/sys/wasm/conf/GENERIC
+@@ -38,4 +38,6 @@ device		bpf			# Berkeley packet filter (dhclient)
+ device		md			# Memory "disks"
+ device		pty			# BSD-style compatibility pseudo ttys
+ options 	MAXPHYS=(128*1024)	# each pager buffer's KVA is real memory here
++options ZFS
++options ZSTDIO
+ options P9FS
+-- 
+2.50.1 (Apple Git-155)
+
