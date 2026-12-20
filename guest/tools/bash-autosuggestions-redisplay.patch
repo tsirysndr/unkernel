@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+--- a/src/bash_autosuggestions.c
++++ b/src/bash_autosuggestions.c
+@@ -54,6 +54,7 @@
+ static size_t bas_async_output_len;
+ 
+ static rl_hook_func_t *bas_original_event_hook;
++static rl_voidfunc_t *bas_original_redisplay;
+ static rl_vintfunc_t *bas_original_prep_term_function;
+ static int bas_original_keyboard_timeout = -1;
+ static int bas_in_prep_terminal;
+@@ -1170,13 +1171,14 @@
+   return rows;
+ }
+ 
+-static void bas_move_cursor(FILE *out, int from_row, int to_row, int to_col) {
++static void bas_move_cursor(FILE *out, int from_row, int from_col, int to_row, int to_col) {
+   if (to_row < from_row) {
+     fprintf(out, "\033[%dA", from_row - to_row);
+   } else if (to_row > from_row) {
+     fprintf(out, "\033[%dB", to_row - from_row);
+   }
+-  fprintf(out, "\033[%dG", to_col + 1);
++  if (from_col < to_col) fprintf(out, "\033[%dC", to_col - from_col);
++  if (from_col > to_col) fprintf(out, "\033[%dD", from_col - to_col);
+ }
+ 
+ static void bas_clear_drawn_suggestion(FILE *out) {
+@@ -1192,14 +1194,14 @@
+   bas_line_position(rl_end, &clear_row, &clear_col);
+   if (clear_row <= bas_drawn_end_row) {
+     int clear_rows = bas_drawn_end_row - clear_row;
+-    bas_move_cursor(out, cursor_row, clear_row, clear_col);
++    bas_move_cursor(out, cursor_row, cursor_col, clear_row, clear_col);
+     for (int row = 0; row <= clear_rows; row++) {
+       fputs("\033[K", out);
+       if (row < clear_rows) {
+         fputs("\033[B\r", out);
+       }
+     }
+-    bas_move_cursor(out, clear_row + clear_rows, cursor_row, cursor_col);
++    bas_move_cursor(out, clear_row + clear_rows, clear_rows ? 0 : clear_col, cursor_row, cursor_col);
+   }
+   bas_drawn_rows = -1;
+ }
+@@ -1227,11 +1229,13 @@
+   bas_line_position(rl_end, &suggestion_row, &suggestion_col);
+   bas_drawn_rows = bas_suffix_rows(bas_suffix);
+   bas_drawn_end_row = suggestion_row + bas_drawn_rows;
+-  bas_move_cursor(out, cursor_row, suggestion_row, suggestion_col);
++  bas_move_cursor(out, cursor_row, cursor_col, suggestion_row, suggestion_col);
++  fputs("\0337", out);
+   fputs(style, out);
+   fputs(bas_suffix, out);
+   fputs("\033[0m", out);
+-  bas_move_cursor(out, bas_drawn_end_row, cursor_row, cursor_col);
++  fputs("\0338", out);
++  bas_move_cursor(out, suggestion_row, suggestion_col, cursor_row, cursor_col);
+   fflush(out);
+ }
+ 
+@@ -1650,15 +1654,20 @@
+   bas_add_readline_functions();
+   bas_bind_defaults();
+ 
+-  if (bas_original_keyboard_timeout < 0) {
+-    bas_original_keyboard_timeout = rl_set_keyboard_input_timeout(10000);
++  if (!bas_async_enabled()) {
++    bas_original_redisplay = rl_redisplay_function;
++    rl_redisplay_function = bas_redisplay;
+   } else {
+-    rl_set_keyboard_input_timeout(10000);
+-  }
+-
+-  if (rl_event_hook != bas_event_hook) {
+-    bas_original_event_hook = rl_event_hook;
+-    rl_event_hook = bas_event_hook;
++    if (bas_original_keyboard_timeout < 0) {
++      bas_original_keyboard_timeout = rl_set_keyboard_input_timeout(10000);
++    } else {
++      rl_set_keyboard_input_timeout(10000);
++    }
++
++    if (rl_event_hook != bas_event_hook) {
++      bas_original_event_hook = rl_event_hook;
++      rl_event_hook = bas_event_hook;
++    }
+   }
+ 
+   if (rl_prep_term_function != bas_prep_terminal) {
+@@ -1676,6 +1685,9 @@
+     return;
+   }
+ 
++  if (rl_redisplay_function == bas_redisplay) {
++    rl_redisplay_function = bas_original_redisplay;
++  }
+   if (rl_event_hook == bas_event_hook) {
+     rl_event_hook = bas_original_event_hook;
+   }
