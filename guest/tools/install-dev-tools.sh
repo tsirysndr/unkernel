@@ -73,30 +73,18 @@ with zipfile.ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[2]) as src, 
 PY
 chmod 755 "$bin"/{rg,fzf,bun}
 ln -sfn bun "$bin/bunx"
-# The ARM64 Cursor bundle includes a private glibc for Alpine and NixOS.
-# Keep the versioned program and its native modules together.
 if [[ $platform == linux || $platform == linux-musl ]]; then
-    "$(dirname "$0")/install-vcs-tools.sh" "$dest" aarch64
-    cursor_version=2026.12.15-99da7c2
-    cursor_digest=c5532ce6ae0d3c4f4a492b3bbfbf0e4e0c25f1793a4b4d103bfe673c2b3463e0
-    cursor_file=cursor-$cursor_digest.tar.gz
-    cursor_root=/usr/local/libexec/cursor
-    fetch_verified "https://try-images.tsiry-sandratraina.com/tools/$cursor_file" \
-        "$vendor/downloads/$cursor_file" "$cursor_digest"
-    mkdir -p "$dest$cursor_root"
-    tar -xzf "$vendor/downloads/$cursor_file" -C "$dest$cursor_root"
-    cat >"$bin/cursor-agent" <<SH
-#!/bin/sh
-exec "$cursor_root/cursor-$cursor_version/cursor-agent" "\$@"
-SH
-    chmod 755 "$bin/cursor-agent"
-    ln -sfn cursor-agent "$bin/agent"
-    copilot_platform=glibc
-    if [[ $platform == linux-musl ]]; then copilot_platform=musl; fi
-    if [[ -d $dest/nix/store ]]; then copilot_platform=nixos; fi
-    COPILOT_NODE="$cursor_root/cursor-$cursor_version/node" COPILOT_GLIBC_DIR="$cursor_root/lib" \
-        "$(dirname "$0")/install-copilot.sh" "$dest" aarch64 "$copilot_platform"
-    STENCIL_GLIBC_DIR="$cursor_root/lib" "$(dirname "$0")/install-stencil.sh" "$dest" aarch64 "$copilot_platform"
+    hc_version=0.1.23
+    hc_archive=herdr-core-linux-aarch64.tar.gz
+    archive=$vendor/downloads/herdr-core-$hc_version-linux-aarch64.tar.gz
+    fetch_verified "https://releases.herdr.dev/core/$hc_version/$hc_archive" "$archive" \
+        7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d
+    tar -xzOf "$archive" herdr-core > "$bin/herdr-core"
+    chmod 755 "$bin/herdr-core"
+    hc_docs=$dest/usr/local/share/doc/herdr-core
+    mkdir -p "$hc_docs"
+    tar -xzf "$archive" -C "$hc_docs" LICENSE THIRD-PARTY-NOTICES
+    ln -sfn herdr-core "$bin/hc"
 fi
 if [[ $platform != darwin ]]; then
     herder_dir=herder-0.27.3-aarch64-unknown-linux-musl
