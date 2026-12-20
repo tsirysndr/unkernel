@@ -211,7 +211,7 @@ export class WasiHost {
 
 	/** The guest's monotonic clock (ms). */
 	monotonicMs(): number {
-		return performance.now() + this.monoOffset;
+		return (this.k.opts.monotonicNow?.() ?? performance.now()) + this.monoOffset;
 	}
 
 	clockNs(id: number): bigint {
@@ -380,7 +380,7 @@ export class WasiHost {
 				// Worker mode's shared transport looks for input and frame requests here.
 				const p = k.poller;
 				if (p !== null) p.poll();
-				const ns = Math.round((performance.now() + w.monoOffset) * 1e6);
+				const ns = Math.round(w.monotonicMs() * 1e6);
 				dv.setUint32(time, ns >>> 0, true);
 				dv.setUint32(time + 4, Math.floor(ns / 4294967296), true);
 				return ERRNO.SUCCESS;
@@ -506,10 +506,12 @@ export class WasiHost {
 				return new Promise<number>((resolve, reject) => {
 					let timer: ReturnType<typeof setTimeout> | null = null;
 					let settled = false;
+					let cancelIrq: (() => void) | undefined;
 					const done = () => {
 						if (settled) return;
 						settled = true;
 						if (timer !== null) clearTimeout(timer);
+						cancelIrq?.();
 						k.idleWake = null;
 						k.poller?.awake();
 						if (k.result) return reject(STACK_DROPPED); // stopped while idle: unwind, never run again
@@ -518,9 +520,9 @@ export class WasiHost {
 					};
 					k.idleWake = done;
 					if (wait !== Infinity) timer = setTimeout(done, Math.max(0, wait));
-					if (wait >= 1 && wait < SHORT_WAIT_MS) shortWait(done, wait);
+					if (!k.opts.pollSharedMemory && wait >= 1 && wait < SHORT_WAIT_MS) shortWait(done, wait);
 					// SMP: an IPI from another CPU (a change of wasm_host_irqs).
-					k.watchIrqWord(done, wait === Infinity ? 60000 : Math.max(0, wait));
+					cancelIrq = k.watchIrqWord(done, wait === Infinity ? 60000 : Math.max(0, wait));
 				});
 			}),
 			// (JSPI) Let the event loop run while user code is busy.
