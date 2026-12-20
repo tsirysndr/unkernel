@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+"""Check an enrolled Tern relay host, or restore an open window after an outage."""
+import argparse
+import re
+import subprocess
+import sys
+import time
+
+
+def run(*args, timeout=15):
+    return subprocess.run(["tern", "remote", *args], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def windows(endpoint, timeout):
+    result = run("windows", endpoint, timeout=timeout)
+    if result.returncode:
+        raise ConnectionError("Tern could not list remote windows")
+    states = {}
+    for line in result.stdout.splitlines():
+        fields = line.split("\t", 3)
+        if len(fields) >= 3 and fields[0].isdigit():
+            states[int(fields[0])] = fields[2] == "open"
+    return states
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", help="saved SSH alias from 'tern remote hosts'")
+    parser.add_argument("--watch-window", type=int, metavar="N")
+    parser.add_argument("--wait", type=int, default=90, help="one-shot readiness deadline in seconds")
+    args = parser.parse_args()
+    if args.wait < 1 or (args.watch_window is not None and args.watch_window < 1):
+        parser.error("the deadline and window number must be positive")
+    hosts = run("hosts")
+    for line in hosts.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 2 and fields[1] == args.host and re.fullmatch(r"[^@\s]+@[0-9a-fA-F]+", fields[0]):
+            endpoint = fields[0]
+            break
+    else:
+        parser.exit(1, "No saved relay endpoint for this alias. Run tern remote setup first.\n")
+
+    deadline = time.monotonic() + args.wait
+    was_open = False
+    offline = False
+    delay = 2
+    first = True
+    while True:
+        timeout = 15 if args.watch_window else min(15, max(0.1, deadline - time.monotonic()))
+        try:
+            state = windows(endpoint, timeout)
+        except (ConnectionError, subprocess.TimeoutExpired):
+            if not offline:
+                print("Waiting for the authenticated Tern relay connection", flush=True)
+            offline = True
+            if args.watch_window is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return 1
+                time.sleep(min(remaining, delay))
+            else:
+                time.sleep(delay)
+            delay = min(30, delay * 2)
+            continue
+
+        if args.watch_window is None:
+            print("Tern relay login and window listing succeeded")
+            return 0
+        if first or offline:
+            print(f"Tern relay connected; watching window {args.watch_window}", flush=True)
+            first = False
+        if offline and was_open and state.get(args.watch_window) is False:
+            try:
+                # Use the saved name for the GUI. Never create a new window.
+                result = run("attach", args.host, str(args.watch_window))
+                print("Reattach requested" if result.returncode == 0 else "Reattach failed", flush=True)
+            except subprocess.TimeoutExpired:
+                print("Reattach timed out", flush=True)
+        was_open = state.get(args.watch_window, False)
+        offline = False
+        delay = 2
+        time.sleep(30)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -83,6 +83,25 @@ placement rules.
 ssh alpine-vm@ssh.tsiry-sandratraina.com
 ```
 
+After a Linux VM restart, check Tern from a client that has already run
+`tern remote setup` for the sandbox. The check retries for up to 90 seconds
+and succeeds when the client can authenticate and list windows through the
+saved relay endpoint. It also succeeds for a host with no windows.
+
+```sh
+native/scripts/tern-reconnect alpine-vm@ssh.tsiry-sandratraina.com
+```
+
+To reopen window 1 after a detected connection loss, run the watcher on the
+client. It reattaches only if it last observed that window open and finds
+the same window closed on reconnect. Ctrl-C stops the watcher. The guest
+records its own listener and HTTPS relay diagnostics in
+`~/.local/state/unkernel-tern/doctor.log`.
+
+```sh
+native/scripts/tern-reconnect --watch-window 1 alpine-vm@ssh.tsiry-sandratraina.com
+```
+
 The VM's virtio-net device sends Ethernet frames directly to Unkernel's
 in-process network stack. For private DNS and cross-worker access, configure
 `UNKERNEL_SSH_TAILNET_BROKER` with the same sandbox enrollment broker used by
