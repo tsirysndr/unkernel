@@ -186,7 +186,7 @@ do_kw9p() {
 
 # An FFS2 image of STAGE (SIZE), with owners, modes and device nodes from
 # SPEC (makefs -F, kernel/tools/openbsd-spec.py) and a disklabel (rdroot:
-# partition a over the image; OpenBSD opens no disk without one). Blocks
+# partition a over the image for mounting the root filesystem). Blocks
 # and fragments are newfs's defaults, an inode per 8 KiB; rdroot leaves
 # no reserve (minfree=0).
 make_ffs() {
