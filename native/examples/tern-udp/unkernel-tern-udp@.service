@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[Unit]
+Description=Unkernel Tern UDP ingress for %i
+After=network-online.target unkernel-headscale.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/unkernel/tern-udp/%i.conf
+StateDirectory=unkernel-tern-udp-%i
+StateDirectoryMode=0700
+RuntimeDirectory=unkernel-tern-udp-%i
+RuntimeDirectoryMode=0700
+PrivateMounts=yes
+TemporaryFileSystem=/tmp:rw,nodev,nosuid,mode=1777
+ExecStart=/usr/local/libexec/unkernel-tern-udp %i
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

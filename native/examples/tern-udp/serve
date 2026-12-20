@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+# systemd supplies a private state directory, runtime directory and mount namespace.
+set -euo pipefail
+umask 077
+ns="tern-$1"
+sock="$RUNTIME_DIRECTORY/tailscaled.sock"
+api="$RUNTIME_DIRECTORY/slirp/api.sock"
+nsrun() { ip netns exec "$ns" "$@"; }
+ts() { nsrun tailscale --socket="$sock" "$@"; }
+ip netns add "$ns"
+cleanup() {
+    trap - EXIT TERM INT
+    for pid in ${ts_pid:-} ${slirp_pid:-}; do kill "$pid" 2>/dev/null || true; done
+    wait || true
+    ip netns del "$ns"
+}
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+nsrun ip link set lo up
+# Open the TAP in its own namespace, then pass its descriptor to an
+# unprivileged slirp process in the host namespace.
+install -d -m 700 -o uk-tern-slirp "$RUNTIME_DIRECTORY/slirp"
+python3 - "$ns" "$RUNTIME_DIRECTORY/slirp" <<'PYTAP' &
+import fcntl, os, struct, sys
+host = os.open("/proc/self/ns/net", os.O_RDONLY)
+with open("/run/netns/" + sys.argv[1], "rb", buffering=0) as net:
+    os.setns(net.fileno())
+tap = os.open("/dev/net/tun", os.O_RDWR)
+fcntl.ioctl(tap, 0x400454ca, struct.pack("16sH", b"tap0", 0x1002))
+os.set_inheritable(tap, True)
+os.setns(host)
+os.close(host)
+os.chdir(sys.argv[2])
+os.execvp("setpriv", ["setpriv", "--reuid=uk-tern-slirp", "--regid=uk-tern-slirp",
+    "--clear-groups", "--no-new-privs", "--bounding-set=-all", "slirp4netns",
+    "--enable-seccomp", "--mtu=1500", "--disable-host-loopback", "--netns-type=tapfd",
+    "--api-socket=api.sock", str(tap)])
+PYTAP
+slirp_pid=$!
+for ((i=0; i<100; i++)); do [[ -S "$api" ]] && break; sleep .1; done
+[[ -S "$api" ]]
+nsrun ip link set tap0 up
+nsrun ip addr add 10.0.2.100/24 dev tap0
+nsrun ip route add default via 10.0.2.2
+nsrun tailscaled --state="$STATE_DIRECTORY/tailscaled.state" --statedir="$STATE_DIRECTORY" \
+    --socket="$sock" --tun=tailscale0 --port=0 &
+ts_pid=$!
+for ((i=0; i<100; i++)); do [[ -S "$sock" ]] && break; sleep .1; done
+args=(--login-server="$CONTROLLER" --hostname="$ns" --accept-dns=false --accept-routes=false --netfilter-mode=off)
+if [[ -s "$STATE_DIRECTORY/authkey" ]]; then args+=(--auth-key="file:$STATE_DIRECTORY/authkey"); fi
+ts up "${args[@]}" --timeout=45s
+if [[ -f "$STATE_DIRECTORY/authkey" ]]; then unlink "$STATE_DIRECTORY/authkey"; fi
+# Filter every forwarded packet, including established flows. Only a verified
+# peer is admitted; nft expires the set if the peer disappears or checks stop.
+nsrun nft -f - <<RULES
+table ip tern {
+ set peer { type ipv4_addr; flags timeout; timeout 15s; }
+ chain input { type filter hook input priority filter; policy accept; iifname "tailscale0" ct state established,related accept; iifname "tailscale0" drop; }
+ chain forward { type filter hook forward priority filter; policy drop;
+   iifname "tap0" oifname "tailscale0" ip daddr @peer udp dport 18377 accept
+   iifname "tailscale0" oifname "tap0" ip saddr @peer udp sport 18377 ct state established accept
+ }
+ chain preroute { type nat hook prerouting priority dstnat; iifname "tap0" udp dport $PUBLIC_PORT dnat to $GUEST_IP:18377; }
+ chain postroute { type nat hook postrouting priority srcnat; oifname "tailscale0" ip daddr $GUEST_IP udp dport 18377 masquerade; }
+}
+RULES
+nsrun sysctl -qw net.ipv4.ip_forward=1
+python3 - "$api" "$PUBLIC_IP" "$PUBLIC_PORT" <<'PY'
+import json, socket, sys
+path, addr, port = sys.argv[1:]
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(5)
+    s.connect(path)
+    s.sendall(json.dumps({"execute":"add_hostfwd","arguments":{"proto":"udp","host_addr":addr,"host_port":int(port),"guest_addr":"10.0.2.100","guest_port":int(port)}}).encode()+b"\n")
+    s.shutdown(socket.SHUT_WR)
+    if "return" not in json.load(s.makefile()): raise SystemExit("UDP port bind failed")
+PY
+while kill -0 "$ts_pid" "$slirp_pid" 2>/dev/null; do
+    if ts status --json | python3 /usr/local/libexec/unkernel-tern-check-peer.py; then
+        nsrun nft -f - <<RULES
+flush set ip tern peer
+add element ip tern peer { $GUEST_IP timeout 15s }
+RULES
+    else
+        nsrun nft flush set ip tern peer
+    fi
+    sleep 5
+done
+exit 1
