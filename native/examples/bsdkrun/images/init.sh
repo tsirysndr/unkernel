@@ -35,5 +35,6 @@ if [ ! -e /root/.config/herder/daemon.toml ]; then
     printf '%s\n' 'listen = "127.0.0.1:7447"' > /root/.config/herder/daemon.toml
 fi
 herder daemon --config /root/.config/herder/daemon.toml >/var/log/herder.log 2>&1 &
+HOME=/root /usr/local/libexec/start-tern
 herdr server >/var/log/herdr.log 2>&1 &
 wait

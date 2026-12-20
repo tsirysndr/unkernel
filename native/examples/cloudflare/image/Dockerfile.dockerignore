@@ -11,6 +11,8 @@
 !guest/tools/install-agent-tools.sh
 !guest/tools/install-vcs-tools.sh
 !guest/tools/install-copilot.sh
+!guest/tools/install-stencil.sh
+!guest/tools/start-tern.sh
 !guest/tools/install-coding-agents.sh
 !kernel/tools/env.sh
 !native/examples/cloudflare/image/README

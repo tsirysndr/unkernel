@@ -16,7 +16,7 @@ cleanup() {
 trap cleanup EXIT
 (
     cd "$repo"
-    cp --parents kernel/tools/env.sh guest/tools/install-console-tools.sh guest/tools/install-agent-tools.sh guest/tools/install-vcs-tools.sh guest/tools/install-copilot.sh guest/tools/install-coding-agents.sh \
+    cp --parents kernel/tools/env.sh guest/tools/install-console-tools.sh guest/tools/install-agent-tools.sh guest/tools/install-vcs-tools.sh guest/tools/install-copilot.sh guest/tools/install-stencil.sh guest/tools/start-tern.sh guest/tools/install-coding-agents.sh \
         guest/lib/{console-neofetch,console-shell-tools,eza-alias}.sh \
         native/examples/bsdkrun/images/{Dockerfile,install.sh,install-packages.sh,init.sh} "$context"
 )
