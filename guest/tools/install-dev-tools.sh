@@ -96,6 +96,7 @@ SH
     if [[ -d $dest/nix/store ]]; then copilot_platform=nixos; fi
     COPILOT_NODE="$cursor_root/cursor-$cursor_version/node" COPILOT_GLIBC_DIR="$cursor_root/lib" \
         "$(dirname "$0")/install-copilot.sh" "$dest" aarch64 "$copilot_platform"
+    STENCIL_GLIBC_DIR="$cursor_root/lib" "$(dirname "$0")/install-stencil.sh" "$dest" aarch64 "$copilot_platform"
 fi
 if [[ $platform != darwin ]]; then
     herder_dir=herder-0.27.3-aarch64-unknown-linux-musl
