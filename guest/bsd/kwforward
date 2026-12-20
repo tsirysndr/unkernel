@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Tsiry Sandratraina
 #
 # PROVIDE: kwforward
-# REQUIRE: FILESYSTEMS
+# REQUIRE: hostname
 # BEFORE: netif LOGIN
 
 case "$1" in
@@ -12,7 +12,7 @@ start|faststart|quietstart)
     /usr/libexec/kwforward </dev/null &
     if [ -x /usr/local/libexec/rex ] && id unkernel >/dev/null 2>&1; then
         /usr/sbin/daemon -f -u unkernel /usr/bin/env HOME=/home/unkernel \
-            USER=unkernel LOGNAME=unkernel /usr/local/bin/rex __internal autostart-status
+            USER=unkernel LOGNAME=unkernel /usr/local/bin/rex __unkernel_boot
     fi
     ;;
 esac
