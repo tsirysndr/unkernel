@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { DISK_SEGMENT_BYTES as PART } from "../core/disk-segments.ts";
 
-export interface CacheImage { url: string; size: number }
+import { borrowedRanges, donorInventory, DELTA, hasDonors, packLocalPart, packPart, readBorrowedRange, referencedParts, restorePart, withSharedParts, type SharedDiskSource } from "./shared-parts.ts";
+
+export interface CacheImage { url: string; size: number; sharedSources?: SharedDiskSource[] }
 export function imageCacheName(image: CacheImage): string {
 	const url = new URL(image.url);
 	if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
@@ -26,9 +28,12 @@ async function inventory(image: CacheImage, store: CacheStorage) {
 	const name = imageCacheName(image);
 	const saved = new Set((await store.has(name) ? await (await store.open(name)).keys() : []).map(r => r.url));
 	const missing: number[] = [];
+	const listings = new Map<string, Set<string>>();
 	let bytes = 0;
 	for (let i = 0; i < Math.ceil(image.size / PART); i++) {
-		if (saved.has(partUrl(image, i))) bytes += partLength(image, i);
+		const url = partUrl(image, i);
+		const delta = !saved.has(url) && saved.has(url + DELTA) ? await store.match(url + DELTA, { cacheName: name }) : undefined;
+		if (saved.has(url) || (delta && await hasDonors(delta, store, listings))) bytes += partLength(image, i);
 		else missing.push(i);
 	}
 	return { bytes, missing };
@@ -37,14 +42,76 @@ export async function cachedImageBytes(image: CacheImage, store = caches) {
 	return (await inventory(image, store)).bytes;
 }
 
+/** Additional payload bytes needed after reusing complete, locally cached donor parts. */
+export async function imageDownloadBytes(image: CacheImage, store = caches) {
+	const { missing } = await inventory(image, store);
+	const sources = image.sharedSources ?? [];
+	const donors = sources.length ? await donorInventory(sources, store) : new Map<string, Set<string>>();
+	return missing.reduce((total, i) => {
+		const length = partLength(image, i);
+		const refs = borrowedRanges(sources, i, length, donors);
+		return total + length - refs.reduce((n, r) => n + r[4], 0);
+	}, 0);
+}
+
+/** Convert old full copies to references without downloading or disrupting offline readers. */
+export async function compactImage(image: CacheImage, signal: AbortSignal, store = caches) {
+	const sources = image.sharedSources;
+	const name = imageCacheName(image);
+	if (!sources?.length || !await store.has(name)) return;
+	await withSharedParts("exclusive", async () => {
+		const donors = await donorInventory(sources, store);
+		if (!donors.size) return;
+		const needed = await referencedParts(store);
+		const cache = await store.open(name);
+		for (const key of await cache.keys()) {
+			signal.throwIfAborted();
+			const i = Number(key.url.slice((image.url + ".parts/").length, -4));
+			if (!Number.isSafeInteger(i) || key.url !== partUrl(image, i) || needed.has(key.url)) continue;
+			const length = partLength(image, i);
+			const refs = borrowedRanges(sources, i, length, donors);
+			if (!refs.length) continue;
+			const full = await cache.match(key);
+			if (!full) continue;
+			const blob = await full.blob();
+			if (blob.size !== length) continue;
+			await cache.put(key.url + DELTA, packLocalPart(blob, refs));
+			await cache.delete(key);
+		}
+	});
+}
+
 // Both the foreground disk reader and the background saver can request a part.
 // Recheck storage inside its lock so the winner publishes before waiters read it.
-async function fillPart(image: CacheImage, i: number, store: CacheStorage, transport: typeof fetch, init: RequestInit) {
+async function fillPart(image: CacheImage, i: number, store: CacheStorage, transport: typeof fetch, init: RequestInit, knownDonors?: Map<string, Set<string>>) {
 	const name = imageCacheName(image), url = partUrl(image, i), length = partLength(image, i);
-	const fill = async () => {
+	const fill = () => withSharedParts("shared", async () => {
 		const existing = await store.match(url, { cacheName: name });
 		if (existing) return existing;
 		const cache = await store.open(name);
+		const prior = await store.match(url + DELTA, { cacheName: name });
+		if (prior) {
+			const blob = await restorePart(prior, store, length);
+			if (blob) return new Response(blob);
+		}
+		if (image.sharedSources?.length) {
+			const refs = borrowedRanges(image.sharedSources, i, length, knownDonors ?? await donorInventory(image.sharedSources, store));
+			if (refs.length) {
+				const delta = await packPart(url, refs, length, transport, init);
+				init.signal?.throwIfAborted();
+				// Background saves need only a reference check; never reassemble a
+				// whole donor part just to throw its bytes away.
+				if (knownDonors && await hasDonors(delta, store, new Map())) {
+					await cache.put(url + DELTA, delta);
+					return new Response();
+				}
+				const blob = await restorePart(delta.clone(), store, length);
+				if (blob) {
+					await cache.put(url + DELTA, delta);
+					return new Response(blob);
+				}
+			}
+		}
 		const res = await transport(url, { ...init, credentials: "omit", cache: "default" });
 		if (res.status !== 200 || Number(res.headers.get("content-length")) !== length) {
 			await res.body?.cancel();
@@ -55,8 +122,9 @@ async function fillPart(image: CacheImage, i: number, store: CacheStorage, trans
 		init.signal?.throwIfAborted();
 		const saved = new Response(blob, { headers: { "content-length": String(length) } });
 		await cache.put(url, saved.clone());
+		if (prior) await cache.delete(url + DELTA);
 		return saved;
-	};
+	});
 	const locks = globalThis.navigator?.locks;
 	return locks ? locks.request(name + "/" + i, { signal: init.signal ?? undefined }, fill) : fill();
 }
@@ -65,6 +133,7 @@ export async function saveImage(image: CacheImage, signal: AbortSignal, progress
 	let { bytes, missing } = await inventory(image, store);
 	progress(bytes);
 	if (!missing.length) return;
+	const donors = image.sharedSources?.length ? await donorInventory(image.sharedSources, store) : undefined;
 	const stop = new AbortController();
 	const cancel = AbortSignal.any([signal, stop.signal]);
 	let next = 0;
@@ -72,7 +141,7 @@ export async function saveImage(image: CacheImage, signal: AbortSignal, progress
 		while (next < missing.length) {
 			cancel.throwIfAborted();
 			const i = missing[next++]!, length = partLength(image, i);
-			await fillPart(image, i, store, transport, { signal: cancel, priority: priority === "background" ? "low" : "auto" });
+			await fillPart(image, i, store, transport, { signal: cancel, priority: priority === "background" ? "low" : "auto" }, donors);
 			bytes += length;
 			progress(bytes);
 		}
@@ -87,9 +156,17 @@ export async function saveImage(image: CacheImage, signal: AbortSignal, progress
 	else await run();
 }
 
+function rangeResponse(blob: Blob, start: number, end: number, length: number) {
+	return new Response(blob, {status: 206, headers: {
+		"content-length": String(blob.size), "content-range": `bytes ${start}-${end}/${length}`,
+	}});
+}
+
 /** Reuse a saved part for any range. An evicted or unreadable part falls back to the CDN. */
 export function savedPartFetch(image: CacheImage, transport: typeof fetch, store?: CacheStorage): typeof fetch {
 	let cacheName: string;
+	let donors: ReturnType<typeof donorInventory> | undefined;
+	let refreshed = 0;
 	try { cacheName = imageCacheName(image); } catch { return transport; }
 	return async (input, init) => {
 		const url = String(input);
@@ -98,21 +175,39 @@ export function savedPartFetch(image: CacheImage, transport: typeof fetch, store
 			try {
 				const storage = store ?? globalThis.caches;
 				let res = await storage?.match(url, { cacheName });
+				const i = Number(url.slice(image.url.length + ".parts/".length, -4));
+				const start = Number(range[1]), end = Number(range[2]);
+				const valid = Number.isSafeInteger(i) && i >= 0 && partUrl(image, i) === url && start <= end && end < partLength(image, i);
+				if (!res && storage && valid) {
+					const delta = await storage.match(url + DELTA, { cacheName });
+					if (delta) {
+						const length = partLength(image, i);
+						const blob = await restorePart(delta, storage, length, start, end + 1);
+						if (blob) return rangeResponse(blob, start, end, length);
+					}
+					if (image.sharedSources?.length) {
+						if (!donors || Date.now() - refreshed > 10_000) {
+							donors = donorInventory(image.sharedSources, storage);
+							refreshed = Date.now();
+						}
+						const length = partLength(image, i);
+						const refs = borrowedRanges(image.sharedSources, i, length, await donors);
+						const blob = await readBorrowedRange(storage, refs, start, end + 1);
+						if (blob) return rangeResponse(blob, start, end, length);
+					}
+				}
 				const locks = globalThis.navigator?.locks;
 				if (!res && storage && locks) {
 					// Promote a boot read ahead of the sequential saver. Only fetch
 					// the entire part while this version is already being downloaded.
-					const i = Number(url.slice(image.url.length + ".parts/".length, -4));
-					if (Number.isSafeInteger(i) && i >= 0 && i * PART < image.size && partUrl(image, i) === url &&
+					if (valid &&
 						(await locks.query()).held?.some(lock => lock.name === cacheName + "/filling")) {
 						res = await fillPart(image, i, storage, transport, { signal: init?.signal });
 					}
 				}
 				if (res) {
-					const blob = await res.blob(), start = Number(range[1]), end = Number(range[2]);
-					if (start <= end && end < blob.size) return new Response(blob.slice(start, end + 1), {
-						status: 206, headers: { "content-length": String(end - start + 1), "content-range": `bytes ${start}-${end}/${blob.size}` },
-					});
+					const blob = await res.blob();
+					if (start <= end && end < blob.size) return rangeResponse(blob.slice(start, end + 1), start, end, blob.size);
 				}
 			} catch { /* Storage is best effort. */ }
 		}

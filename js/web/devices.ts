@@ -39,7 +39,7 @@ export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 	disks: {
 		async http(spec: HttpDiskSpec, ctx: DeviceContext) {
 			const opts = { chunkSize: spec.chunkSize, prefetch: spec.prefetch, parallelRanges: spec.parallelRanges,
-				fetch: browserDiskFetch(spec.url, spec.cacheRanges, spec.segmentedSize), ignoreValidator: spec.ignoreValidator, cacheTurns: spec.cacheTurns ?? true, log: ctx.log };
+				fetch: browserDiskFetch(spec.url, spec.cacheRanges, spec.segmentedSize, spec.sharedSources), ignoreValidator: spec.ignoreValidator, cacheTurns: spec.cacheTurns ?? true, log: ctx.log };
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
 			const base = await HttpBase.open(spec.url, opts);
 			const store = spec.persist && typeof indexedDB !== "undefined" ? new IdbStore(spec.persist, { log: ctx.log }) : null;

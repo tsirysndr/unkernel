@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tsiry Sandratraina
+import type { SharedDiskSource } from "./shared-parts.ts";
 import { savedPartFetch } from "./image-cache.ts";
 import { segmentedDiskFetch } from "../core/disk-segments.ts";
 // Read-only ranges of published disk images. These entries never hold a
@@ -20,8 +21,8 @@ function slotFor(identity: string): string {
 }
 
 /** CacheStorage rejects status 206. Store the bytes as 200 and restore the range response on read. */
-export function persistentRangeFetch(url: string, transport: typeof fetch = fetch, storage?: Pick<CacheStorage, "open">, segmentedSize?: number): typeof fetch {
-	if (segmentedSize !== undefined) transport = segmentedDiskFetch(url, segmentedSize, savedPartFetch({ url, size: segmentedSize }, transport));
+export function persistentRangeFetch(url: string, transport: typeof fetch = fetch, storage?: Pick<CacheStorage, "open">, segmentedSize?: number, sharedSources?: SharedDiskSource[]): typeof fetch {
+	if (segmentedSize !== undefined) transport = segmentedDiskFetch(url, segmentedSize, savedPartFetch({ url, size: segmentedSize, sharedSources }, transport));
 	const disk = new URL(url);
 	if (disk.protocol !== "https:" || disk.username || disk.password || disk.search || disk.hash || !IMMUTABLE_DISK.test(disk.pathname))
 		return transport;
@@ -73,7 +74,7 @@ export function persistentRangeFetch(url: string, transport: typeof fetch = fetc
 
 
 /** Compose the published layout with optional persistent caching of logical ranges. */
-export function browserDiskFetch(url: string, cacheRanges?: boolean, segmentedSize?: number): typeof fetch | undefined {
-	if (cacheRanges) return persistentRangeFetch(url, fetch, undefined, segmentedSize);
+export function browserDiskFetch(url: string, cacheRanges?: boolean, segmentedSize?: number, sharedSources?: SharedDiskSource[]): typeof fetch | undefined {
+	if (cacheRanges) return persistentRangeFetch(url, fetch, undefined, segmentedSize, sharedSources);
 	if (segmentedSize !== undefined) return segmentedDiskFetch(url, segmentedSize);
 }
