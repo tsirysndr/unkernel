@@ -1,16 +1,16 @@
 {
   "services": {
-    "base": "1f2f76889b35928329f703c2b00e07a681038bc06547f625206a569247ae6820",
+    "base": "bc6c4d434f6dfaafba87f7ba67b5030ff20b437904e0cf54ada7088dd82f4f49",
     "file": "debian-services-tools-1c5fd659018413d1.erofs",
     "size": 274538496
   },
   "workerd": {
-    "base": "72376e53b5f1a08ecf0c6f5e2cbcd66b0ea33a38e2e80af898e5dcae62b3729e",
+    "base": "bd5eb5ab7466bbdf7953a960a2d5cdbcbc1ccd04838cd2aa8a931dbb91aa8b4b",
     "file": "workerd-tools-bf91715d54683bee.erofs",
     "size": 143204352
   },
   "nix": {
-    "base": "84b5d28432a2df1b958064b77d64e66fd278926f478ad219300e3b020e8b1922",
+    "base": "aff1ef4e0a8f66a7e1652c614465a244c476149be3a5963b4f1690d0546386fd",
     "file": "nixos-dev-tools-6fbf25f6c0cde8c4.erofs",
     "size": 450117632
   }
