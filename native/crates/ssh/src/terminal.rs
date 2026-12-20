@@ -253,7 +253,7 @@ where
                 tail.clear();
                 phase = 1;
             }
-            0 | 1 if [b"$ ".as_slice(), b"% ", "⇒ ".as_bytes(), "❯ ".as_bytes(), b"\x1b[?2004h"]
+            0 | 1 if [b"$ ".as_slice(), b"% ", b"# ", b"#\x1b[00m ", "⇒ ".as_bytes(), "❯ ".as_bytes(), b"\x1b[?2004h"]
                 .iter()
                 .any(|p| tail.windows(p.len()).any(|w| w == *p)) =>
             {

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[Unit]
+Description=Verify and enroll an SSH-owned Tern route
+
+[Service]
+ExecStart=/usr/local/libexec/unkernel-tern-enroll
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateTmp=yes
+NoNewPrivileges=yes
+RuntimeMaxSec=40

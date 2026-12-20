@@ -24,6 +24,12 @@ Install ipv6.py as /usr/local/libexec/unkernel-tern-ipv6.py. The public address 
 
 On an IPv6 client, use `tern remote doctor 'root@[VM_ADDRESS]:8376'` to verify both the host key and owner login. A client on the owner's UDP-capable private network can use the guest's private address directly. The relay remains available by endpoint ID. A raw public IPv4 connection to one shared port does not carry the SSH account name.
 
+## Automatic SSH enrollment
+
+Install enroll.py as the root-owned executable /usr/local/libexec/unkernel-tern-enroll and enable unkernel-tern-enroll.socket with the matching service template. The socket accepts requests from the unkernel-gw group. In /etc/unkernel/tern-udp/shared.env set PUBLIC_PREFIX, PUBLIC_INTERFACE, PUBLIC_ROUTER, CONTROLLER, NGINX_BINARY and NGINX_STREAM_MODULE as described above.
+
+During Tern's Linux SSH setup the gateway requests a route for the authenticated key, placement and live instance. The enrollment service verifies ownership and the online Headscale node, then provisions or updates that owner's ingress. The guest configures a direct listener for its SSH owner. The setup report advertises the VM's public IPv6 address for the client to probe and save. Adding a route restarts that owner's ingress. Existing connections may briefly reconnect.
+
 ## Single-port IPv4 configuration
 
 The forwarding service also supports a dedicated public IPv4 UDP port per VM for installations without a routed IPv6 prefix. The same owner and instance checks apply.

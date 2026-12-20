@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+[Unit]
+Description=Tern route enrollment for the SSH gateway
+
+[Socket]
+ListenStream=/run/unkernel-tern-enroll.sock
+SocketMode=0660
+SocketGroup=unkernel-gw
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target
