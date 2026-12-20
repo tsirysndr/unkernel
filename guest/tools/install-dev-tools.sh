@@ -76,6 +76,7 @@ ln -sfn bun "$bin/bunx"
 # The ARM64 Cursor bundle includes a private glibc for Alpine and NixOS.
 # Keep the versioned program and its native modules together.
 if [[ $platform == linux || $platform == linux-musl ]]; then
+    "$(dirname "$0")/install-vcs-tools.sh" "$dest" aarch64
     cursor_version=2026.12.15-99da7c2
     cursor_digest=c5532ce6ae0d3c4f4a492b3bbfbf0e4e0c25f1793a4b4d103bfe673c2b3463e0
     cursor_file=cursor-$cursor_digest.tar.gz
