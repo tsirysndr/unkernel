@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+03ca057fee8d344f55ff739b9f12beef8986f84a6dae36c08d7789c4f3a3b3e2 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/libintl-0.24.1-r1.apk
+113d0121172eab86bcc2de5e7510886915ba3b9513e99c7777dcc2d4b2dd63b6 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/lua5.1-5.1.5-r13.apk
+1254216bc47074090710b97293171c9f81c2a657663543fa8d23a82285d95c3e https://dl-cdn.alpinelinux.org/alpine/v3.23/community/x86_64/libluv-1.51.0.1-r0.apk
+247a7bd6c68325d52dfb3ee45051600e9ce85f36ab2058e8736b4a78db316667 https://dl-cdn.alpinelinux.org/alpine/v3.23/community/x86_64/tree-sitter-0.25.10-r0.apk
+4279d14cbf43311312d3a7d43619f4c15ede2e46d5608ba421ed157ded57c700 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/libgcc-15.2.0-r2.apk
+54dd288a385fc3796bad391cdc35aebddd9c73048b30832abe1e483ade54ee55 https://dl-cdn.alpinelinux.org/alpine/v3.23/community/x86_64/unibilium-2.1.1-r1.apk
+7b6e033cb708c9323135ac444bb66ea6ff3fa0bd90fe4dc8d47b6d971d0ff1d2 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/libuv-1.52.1-r0.apk
+8fb0af060e53f12b5d0c7800c8dd5d081661cfe451f7569cce8818f3a2954472 https://dl-cdn.alpinelinux.org/alpine/v3.23/community/x86_64/lua5.1-lpeg-1.1.0-r0.apk
+950119376d6d5c696c74fda00dc5d15b2fef2432a47fe0b3a6a6aae47d4a41ef https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/luajit-2.1_p20240815-r1.apk
+afdfa70809963567660a2fecd03ee3a12dc8d1ee1db8a3a9b332d546c8b95211 https://dl-cdn.alpinelinux.org/alpine/v3.23/community/x86_64/utf8proc-2.10.0-r0.apk
+c8bc74928cdeca761956b76107572e590ad7ff8e4b427c5f3bc041d7a048d65c https://dl-cdn.alpinelinux.org/alpine/v3.23/community/x86_64/neovim-0.11.7-r0.apk
+d49d703392f1a6d2fe822db1b57e61735063077e1ad846d5f40d79fe507ec727 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/musl-1.2.5-r24.apk
+dfb2eecbc51ec87a637525c4bdb841613bf391335ebf33b07b6c4c07296c1f3f https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/lua5.1-libs-5.1.5-r13.apk
+eceee452857c2fb38523da6c4cdc2dd30f9790490cce8ed268b4d25a03306778 https://dl-cdn.alpinelinux.org/alpine/v3.23/community/x86_64/tree-sitter-vimdoc-4.0.0-r0.apk
