@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
-use crate::{Backend, server::session};
+use crate::{
+    Backend,
+    server::{accept_client, session},
+};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use wtransport::{
@@ -75,14 +78,16 @@ pub async fn bridge(
     let slots = Arc::new(Semaphore::new(64));
     loop {
         let slot = slots.clone().acquire_owned().await.unwrap();
-        let (mut local, _) = listener.accept().await?;
-        local.set_nodelay(true)?;
+        let mut local = accept_client(&listener).await;
         let endpoint = endpoint.clone();
         let request = ConnectOptions::builder(&url)
             .add_header("authorization", &auth)
             .build();
         tokio::spawn(async move {
             let _slot = slot;
+            if local.set_nodelay(true).is_err() {
+                return;
+            }
             let opened = timeout(Duration::from_secs(10), async {
                 let connection = endpoint.connect(request).await.map_err(io::Error::other)?;
                 let (send, recv) = connection

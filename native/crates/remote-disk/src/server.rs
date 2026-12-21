@@ -6,7 +6,7 @@ use futures_util::{StreamExt, stream::FuturesOrdered};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::Semaphore,
     time::timeout,
 };
@@ -24,6 +24,26 @@ async fn send_reply(
     .await?
 }
 
+// A failed accept belongs to this attempt. Keep established disk sessions alive,
+// and give the OS time to recover resources (for example after EMFILE).
+pub(crate) async fn accept_client(listener: &TcpListener) -> TcpStream {
+    let mut delay = Duration::from_millis(25);
+    let mut failures = 0u64;
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => return stream,
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                if failures.is_power_of_two() {
+                    eprintln!("disk listener accept failed ({failures} attempts): {error}");
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
 /// Serve one backend with ordered replies and a bounded window of concurrent reads.
 pub async fn serve(listener: TcpListener, backend: impl Backend) -> io::Result<()> {
     let backend = Arc::new(backend);
@@ -31,7 +51,7 @@ pub async fn serve(listener: TcpListener, backend: impl Backend) -> io::Result<(
     let writer = Arc::new(Semaphore::new(1));
     loop {
         let slot = connections.clone().acquire_owned().await.unwrap();
-        let (stream, _) = listener.accept().await?;
+        let stream = accept_client(&listener).await;
         let backend = backend.clone();
         let writer = writer.clone();
         tokio::spawn(async move {
@@ -168,7 +188,7 @@ pub async fn serve_attachment(
 ) -> io::Result<()> {
     let stream = timeout(Duration::from_secs(30), async {
         loop {
-            let (mut stream, _) = listener.accept().await?;
+            let mut stream = accept_client(&listener).await;
             let mut supplied = [0; 64];
             if matches!(
                 timeout(Duration::from_secs(2), stream.read_exact(&mut supplied)).await,

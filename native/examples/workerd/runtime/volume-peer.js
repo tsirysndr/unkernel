@@ -94,7 +94,7 @@ export async function listenVolume(remote,opened) {
 	const token=randomBytes(32).toString("hex");
 	let resolve;
 	const finished=new Promise(done=>{resolve=done;});
-	let claimed=false;
+	let claimed=false, timer;
 	const server=createServer(async socket=>{
 		let bytes=Buffer.alloc(0);
 		const stream=socket.iterator({destroyOnReturn:false});
@@ -158,8 +158,24 @@ export async function listenVolume(remote,opened) {
 		} catch {socket.destroy();}
 		finally {socket.end();if(accepted){binary?.close();resolve(clean);}}
 	});
-	server.listen(0,"127.0.0.1");
-	await once(server,"listening");
-	const timer=setTimeout(()=>{server.close();binary?.close();resolve(false);},30000);
+	// A listener belongs to one attachment. Release its stream on bind failure
+	// and keep a later server error from becoming an uncaught process error.
+	function abandon() {
+		if (claimed) return;
+		claimed=true;
+		clearTimeout(timer);
+		if (server.listening) server.close();
+		binary?.close();
+		resolve(false);
+	}
+	server.on("error",abandon);
+	try {
+		server.listen(0,"127.0.0.1");
+		await once(server,"listening");
+	} catch (error) {
+		abandon();
+		throw error;
+	}
+	timer=setTimeout(abandon,30000);
 	return {token,uri:"ukdisk://127.0.0.1:"+server.address().port,finished,lease,transport:binary?.transport ?? "legacy"};
 }
