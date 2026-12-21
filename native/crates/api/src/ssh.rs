@@ -515,11 +515,18 @@ async fn available_resources(store: &Store) -> Result<(i128, u64, i128), Error> 
         if store.bsdkrun && super::bsdkrun::has_branch_disks(&store.locks.join("bsdkrun"), &key) {
             continue;
         }
-        let path = imported.map(PathBuf::from).unwrap_or_else(||private_disk(&store.locks,&key,&guest));
+        // The OpenBSD VM expands its template into a private sparse FFS image.
+        // Count its allocated blocks when deciding whether an attach can reboot it.
+        let private_ffs = store.bsdkrun && guest == "openbsd-vm";
+        let path = if private_ffs {
+            super::bsdkrun::openbsd_root_disk(&store.locks.join("bsdkrun"), &key)
+        } else {
+            imported.map(PathBuf::from).unwrap_or_else(|| private_disk(&store.locks, &key, &guest))
+        };
         let allocated = match fs::metadata(path) {
             // A copied BSD or XNU root may share physical extents with the base.
             // Only credit blocks known to belong exclusively to the data disk.
-            Ok(meta) if crate::LINUX_DISTROS.contains(&guest.as_str()) => {
+            Ok(meta) if private_ffs || crate::LINUX_DISTROS.contains(&guest.as_str()) => {
                 meta.blocks().saturating_mul(512)
             }
             Ok(_) => 0,

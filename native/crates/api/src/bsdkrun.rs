@@ -60,6 +60,10 @@ fn data_disk(state: &Path, owner: &str) -> PathBuf {
     state.join("docker-disks").join(format!("uk-{owner}.img"))
 }
 
+pub(super) fn openbsd_root_disk(state: &Path, owner: &str) -> PathBuf {
+    volume(state, owner).join("root.img")
+}
+
 pub(crate) fn has_branch_disks(state: &Path, owner: &str) -> bool {
     let root = volume(state, owner);
     (root.join("rootfs/.bsdkrun-init").is_file() && data_disk(state, owner).is_file())
@@ -554,7 +558,6 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
         let assignments = super::volumes::call("assignments",&serde_json::json!({"instance":id}))
             .await.map_err(|e|anyhow::anyhow!(e.1))?;
         let assignments = assignments.as_array().context("invalid disk assignments")?;
-        ensure!(!openbsd || assignments.is_empty(), "OpenBSD guest does not support additional managed disks");
         for assignment in assignments {
             let response = super::volumes::call("open",&serde_json::json!({
                 "instance":id, "disk":assignment["disk"], "node":assignment["node"]
@@ -621,7 +624,7 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
                     let sealed = tokio::time::timeout(Duration::from_secs(30), async {
                         let mut agent = TcpStream::connect(("127.0.0.1", runtime.agent_port)).await?;
                         start_process(&mut agent, false, &["/bin/sh", "-ec",
-                            "/bin/sync; /sbin/mount -u -r /"]).await?;
+                            "/bin/sync; /sbin/mount -u -f -r /"]).await?;
                         loop {
                             let (channel, data) = read_frame(&mut agent).await?;
                             if channel == 3 {
