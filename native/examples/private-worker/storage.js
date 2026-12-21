@@ -32,7 +32,7 @@ Bun.serve({hostname:"127.0.0.1",port:Number(match[1]),maxRequestBodySize:524288,
 	if (path==="/v1/workspace-disks/control" && req.method==="POST") return providerControl(req,volumes);
 	if (path==="/v1/workspace-disks" && req.method==="POST"){
 		const body=await req.json();
-		if (["list","create","delete","peer"].includes(body.action)) {
+		if (["list","create","create-formatted","delete","peer"].includes(body.action)) {
 			const response = await volumes(body.action,body);
 			response.headers.set("x-unkernel-disk-control","protobuf-v1");
 			return response;

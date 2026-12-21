@@ -317,6 +317,7 @@ struct Runtime {
     docker_disk: Option<PathBuf>,
     bsd_disk: Option<PathBuf>,
     volumes: Vec<(String,String)>,
+    mount_on_boot: Vec<(String,String)>,
     pvh_libs: Option<std::ffi::OsString>,
 }
 
@@ -478,6 +479,7 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
     };
     let mut runtime = Runtime {
         volumes: Vec::new(),
+        mount_on_boot: Vec::new(),
         state,
         name,
         socket,
@@ -497,6 +499,9 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
             let response = super::volumes::call("open",&serde_json::json!({
                 "instance":id, "disk":assignment["disk"], "node":assignment["node"]
             })).await.map_err(|e|anyhow::anyhow!(e.1))?;
+            if let (Some(disk), Some(fs @ ("btrfs" | "zfs" | "ufs" | "ffs"))) = (assignment["disk"].as_str(), assignment["filesystem"].as_str()) {
+                runtime.mount_on_boot.push((disk.to_owned(), fs.to_owned()));
+            }
             runtime.volumes.push((response["uri"].as_str().context("invalid disk URI")?.into(),
                 response["token"].as_str().context("missing disk capability")?.into()));
         }
@@ -521,6 +526,19 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
             ensure!(len <= crate::worker::MAX_INPUT, "oversized worker request");
             pipe.read_exact(&mut vec![0; len]).await?;
             if op == b's' {
+                let mut released = true;
+                for (disk, fs) in &runtime.mount_on_boot {
+                    if !tokio::time::timeout(Duration::from_secs(120), volume_hook(runtime.agent_port, disk, fs, "release"))
+                        .await.is_ok_and(|r| r.is_ok()) {
+                        released = false;
+                        break;
+                    }
+                }
+                if !released {
+                    replies.write_all(b"managed volume is busy or unavailable\n").await?;
+                    replies.flush().await?;
+                    continue;
+                }
                 clean_stop=true;
                 replies.write_all(b"ok\n").await?;
                 replies.flush().await?;
@@ -554,6 +572,7 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
 
 async fn supervise(runtime: &Runtime, ready: &Path, netbsd: bool) -> Result<()> {
     let mut logs = None;
+    let mut ready_this_boot = false;
     loop {
         let Some(vm) = runtime.find().await?.filter(|vm| vm.running) else {
             return Ok(());
@@ -569,7 +588,7 @@ async fn supervise(runtime: &Runtime, ready: &Path, netbsd: bool) -> Result<()> 
                     .spawn()?,
             );
         }
-        if !ready.exists()
+        if !ready_this_boot
             && tokio::time::timeout(
                 Duration::from_secs(2),
                 guest_ready(runtime.agent_port, netbsd),
@@ -581,9 +600,22 @@ async fn supervise(runtime: &Runtime, ready: &Path, netbsd: bool) -> Result<()> 
                 let volume = runtime.state.join("volumes").join(&runtime.name);
                 tokio::fs::write(volume.join(".unkernel-booted"), b"").await?;
             }
+            for (disk, fs) in &runtime.mount_on_boot {
+                match tokio::time::timeout(Duration::from_secs(120), volume_hook(runtime.agent_port, disk, fs, "mount")).await {
+                    Ok(Ok(())) => (),
+                    Ok(Err(e)) => return Err(e.context(format!("mount managed volume {disk}"))),
+                    Err(_) => bail!("managed volume {disk}: mount timed out"),
+                }
+            }
+            let mounted: Vec<_> = runtime.mount_on_boot.iter().map(|(id, _)| id).collect();
+            let mounted_file = ready.with_file_name("bsdkrun-mounted");
+            let staged_mounts = mounted_file.with_extension("next");
+            tokio::fs::write(&staged_mounts, serde_json::to_vec(&mounted)?).await?;
+            tokio::fs::rename(staged_mounts, mounted_file).await?;
             let staged = ready.with_extension("next");
             tokio::fs::write(&staged, runtime.agent_port.to_string()).await?;
             tokio::fs::rename(staged, ready).await?;
+            ready_this_boot = true;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -640,6 +672,23 @@ async fn bridge(
         }
     };
     tokio::select! { result = upstream => result, result = downstream => result }
+}
+
+async fn volume_hook(port: u16, disk: &str, filesystem: &str, operation: &str) -> Result<()> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
+    let script = include_str!("../../../scripts/mount-managed-volume");
+    start_process(&mut stream, false, &["/bin/sh", "-s", "--", disk, filesystem, operation]).await?;
+    write_frame(&mut stream, 0, script.as_bytes()).await?;
+    write_frame(&mut stream, 0, &[]).await?;
+    loop {
+        let (channel, data) = read_frame(&mut stream).await?;
+        if channel == 2 {
+            eprint!("{}", String::from_utf8_lossy(&data));
+        } else if channel == 3 {
+            ensure!(data == 0u32.to_le_bytes(), "guest mount command failed");
+            return Ok(());
+        }
+    }
 }
 
 async fn guest_ready(port: u16, netbsd: bool) -> Result<()> {

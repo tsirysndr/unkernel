@@ -71,7 +71,7 @@ export async function peerCall(remote, body) {
 	const headers = {Authorization:"Bearer "+remote.token, "Content-Type":binary ? protobuf : "application/json"};
 	if (operation > 0) headers.Accept = protobuf;
 	const payload = binary ? encodeRequest({operation, lease:body.lease, stream:body.stream}) : JSON.stringify(body);
-	const res = await fetch(remote.url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(30000),headers,body:payload});
+	const res = await fetch(remote.url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(body.op === "renew" ? 6000 : 30000),headers,body:payload});
 	if (!res.ok) {
 		if (res.status === 415) protobufEndpoints.delete(remote.url);
 		throw Object.assign(Error("storage worker rejected "+body.op),{status:res.status});

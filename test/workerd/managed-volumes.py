@@ -16,6 +16,9 @@ from ssh import ROOT, port, process, ready
 
 
 def main():
+    filesystem = os.environ.get("UNKERNEL_TEST_VOLUME_FS", "raw")
+    assert filesystem in ("raw", "btrfs", "zfs")
+    profile = os.environ.get("UNKERNEL_TEST_VOLUME_GUEST", "alpine")
     with tempfile.TemporaryDirectory() as directory:
         api = port()
         token = secrets.token_hex(32)
@@ -25,7 +28,7 @@ def main():
         def call(path, body=None, method=None):
             req = Request(f"http://127.0.0.1:{api}" + path, data=json.dumps(body).encode() if body is not None else None,
                           method=method, headers={"Authorization": "Bearer " + token})
-            with urlopen(req, timeout=90) as response:
+            with urlopen(req, timeout=120) as response:
                 return json.loads(response.read() or "null")
 
         owner, stranger, disk = [secrets.token_hex(32) for _ in range(3)]
@@ -44,9 +47,18 @@ def main():
             cmd = "sudo head -c 12 /dev/wdc"
             if write:
                 cmd = "printf volume-probe | sudo dd of=/dev/wdc conv=fsync,notrunc && " + cmd
+            if filesystem != "raw":
+                directory = "/data/uk_" + disk
+                # Check the mount before writing. A file in the root overlay
+                # would otherwise produce a false positive on same-guest tests.
+                wait = f"for i in $(seq 1 60); do mount | grep -Fq ' on {directory} ' && break; sleep 1; done; "
+                cmd = wait + f"mount | grep -Fq ' on {directory} ' && "
+                if write:
+                    cmd += f"printf volume-probe | sudo tee {directory}/proof >/dev/null && sync && "
+                cmd += f"sudo cat {directory}/proof"
             if another:
                 cmd = 'test "$(cat /sys/block/wdd/size)" = 4194304 && ' + cmd
-            result = call(path + "/exec", {"command": "/bin/sh", "args": ["-c", cmd]})
+            result = call(path + "/exec", {"command": "/bin/sh", "args": ["-c", cmd], "timeout_ms": 90000})
             assert result["exit_code"] == 0 and result["stdout"] == "volume-probe", result
             call(path + "/stop", {})
 
@@ -55,10 +67,10 @@ def main():
             guests = []
             for _ in range(2):
                 key = secrets.token_hex(32)
-                m = call("/v1/ssh-machines/" + key, {"guest": "alpine", "cpus": 1, "memory_mib": 512, "daily_seconds": 900}, "PUT")
+                m = call("/v1/ssh-machines/" + key, {"guest": profile, "cpus": 1, "memory_mib": 512, "daily_seconds": 900}, "PUT")
                 call("/v1/machines/" + m["id"] + "/stop", {})
                 guests.append({"instance": m["id"], "key": key})
-            volume("create", name="test", gib=1)
+            volume("create" if filesystem == "raw" else "create-formatted", filesystem=filesystem, name="test", gib=1)
             assert volume("list", owner=stranger) == []
             try:
                 volume("attach", owner=stranger, **guests[0])

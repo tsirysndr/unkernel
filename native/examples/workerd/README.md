@@ -88,13 +88,32 @@ Set `UNKERNEL_WORKERD_VOLUME_PROVIDER` to the absolute path of the release-built
 **Disks** and a sandbox’s **Attach disk…** action when that worker reports the
 capability. Dashboard disks are separate from operator-configured exports.
 
-Select a disk server in **Disks** to create an unformatted sparse volume
+Select a disk server in **Disks** to create a sparse volume with a managed filesystem
 (1–32 GiB, up to eight per SSH owner on that worker). A sandbox can attach multiple
-volumes from the same or different servers. Attaching stops a running sandbox.
+volumes from the same or different servers. Attaching starts or restarts the sandbox and waits for its filesystem mount.
 Detach disks while stopped. On workerd Linux the first managed disk is `/dev/wdc`,
 followed by the others in attachment order. Only format a newly
 created blank disk. An existing filesystem can be mounted again in another
 stopped disk-capable sandbox after detaching. The picker polls registered providers, including your enrolled private workers. Private servers are visible only to their enrolling SSH key. Local attachments use the UKDISK loopback socket.
+
+For a tested kernel and guest image, configure the gateway environment with
+`UNKERNEL_VERIFIED_DISK_FORMATS='{"<compute-node-id>":{"<guest-profile>":["zfs","btrfs"]}}'`.
+List only formats that passed a cold boot with that profile, and revalidate on
+kernel or image replacement. Linux defaults to Btrfs. FreeBSD supports ZFS and UFS2. NetBSD and OpenBSD use their native FFS defaults. Creating a disk from the dashboard requires a filesystem supported by both the disk server and the sandbox. Legacy disk servers offer raw disks only through the API. New
+formatted disks receive a one-time marker. Before releasing a marked disk to a guest, the provider checks the backing file for existing data beyond that marker. A disk with ambiguous contents requires inspection. The compute worker initializes the
+matching disk in the guest and mounts it at `/data/uk_<disk-id>` on boot.
+A clean stop unmounts the managed filesystem and exports its ZFS pool before releasing the disk.
+Each disk has its own directory under the existing data mount. Raw volumes and
+existing user-created filesystems keep their previous behavior. If formatting
+is interrupted after the marker is consumed, inspect the disk before recovery.
+**Copy mount command** retries the mount from a guest shell. BSD workerd guests run the mount hook through the login terminal with noninteractive sudo.
+
+The Linux guest needs util-linux (including `wipefs`, `blkid`, `findmnt`,
+and `sfdisk`), plus `btrfs-progs` or OpenZFS tools and the corresponding
+kernel driver. Run `UNKERNEL_TEST_VOLUME_FS=zfs UNKERNEL_TEST_VOLUME_GUEST=alpine
+python3 test/workerd/managed-volumes.py` against a disposable matching workerd
+image, or select `btrfs`. This test checks that the worker mounts the assigned
+filesystem, writes and syncs a file, then detaches and reads it in a fresh guest.
 
 For cross-worker attachments, the gateway authorizes the volume and sandbox and
 the provider acquires its exclusive writer lease. Where both machines have a

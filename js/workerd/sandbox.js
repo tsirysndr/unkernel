@@ -5,6 +5,7 @@ import { savedBsdBase } from "./bsd-base.js";
 import kernelModule from "kernel.wasm";
 import { herdrSocket } from "./herdr.js";
 import { startHerdrTui } from "./herdr-tui.js";
+import mountVolume from "../../native/scripts/mount-managed-volume" with { type: "text" };
 import { sdkOperation } from "./sdk.js";
 import { Kernel, bundledBoot } from "../core/kernel.ts";
 import { BaseDisk, HttpBase, SparseBase } from "../core/block.ts";
@@ -12,13 +13,13 @@ import { readKwsparse } from "../core/kwsparse.ts";
 import { openSqliteDisk } from "./disk.ts";
 
 import { VsockHost } from "../core/vsock.ts";
-import { watchDefaultUser } from "../core/tty.ts";
+import { execSubprocess, watchDefaultUser } from "../core/tty.ts";
 import { copyStoppedDisk, forkSandbox, importCheckpoint, readCheckpoint } from "./branch.js";
 import { spawnCpu, workerdClock } from "./cpu.js";
 import { guestNetwork } from "./network.js";
 import { rexSocket } from "./rex.js";
 import { importDisk, sha256 } from "./cold-import.js";
-import { guestSocket, monitor, setupHerder, syncGuest } from "./dashboard.js";
+import { bsdVolumeHook, guestSocket, monitor, setupHerder, syncGuest } from "./dashboard.js";
 
 export class Sandbox {
 	constructor(ctx, env) {
@@ -61,6 +62,7 @@ export class Sandbox {
 		const cpus = Number(this.env.CPUS);
 		let { cmdline, initrd, datadisk } = bundledBoot(kernelModule);
 		const disks = [];
+		const mountOnBoot = [];
 		const openRemote = async (uri, writable, token) => {
 			const disk = await RemoteDisk.open(this.env.DISK_NET, uri, writable, token);
 			attachments.push(disk);
@@ -130,6 +132,7 @@ export class Sandbox {
 					const disk = await openRemote(uri,true,token);
 					disk.managed = {token,instance};
 					this.extraDisks.push(disk.asWritableDevice());
+					if (assignment.filesystem) mountOnBoot.push(assignment);
 				}
 			}
 			disks.push(...this.extraDisks);
@@ -171,9 +174,35 @@ export class Sandbox {
 				return close();
 			});
 		this.ctx.waitUntil(this.finished);
+		this.managedMounts = mountOnBoot;
+		this.disksReady = !mountOnBoot.length;
+		this.mounting = this.runVolumeHooks("mount").then(ok => this.disksReady = ok);
+		this.ctx.waitUntil(this.mounting);
 		if (this.system === "linux" && !restore) {
 			this.ctx.waitUntil(startHerdrTui(this.host).catch(error => console.warn("Herdr TUI startup:", error.message)));
 		}
+	}
+	async runVolumeHooks(operation) {
+		let ok = true;
+		for (const {disk,filesystem} of this.managedMounts ?? []) {
+			try {
+				if (this.system !== "linux") {
+					await bsdVolumeHook(this, mountVolume, disk, filesystem, operation);
+					continue;
+				}
+				const result = await execSubprocess(this.host, "/bin/sh", ["-s", "--", disk, filesystem, operation],
+					{user:"root", input:mountVolume, timeout:120000, maxBuffer:65536});
+				if (result.exitCode !== 0) throw Error(`exit ${result.exitCode}: ${result.stderr.slice(-512)}`);
+			} catch (error) {
+				console.error("Managed volume", disk, operation, error.message);
+				ok = false;
+			}
+		}
+		return ok;
+	}
+	async prepareVolumeStop() {
+		await this.mounting;
+		return await this.runVolumeHooks("release") && await syncGuest(this);
 	}
 	// Persist the deadline so a worker process restart cannot renew today's allowance.
 	async claim(seconds) {
@@ -195,6 +224,7 @@ export class Sandbox {
 			this.run = now;
 		}
 		await (this.starting ??= this.start().catch(error => { this.error = String(error); throw error; }));
+		if (!await this.mounting) return new Response("Managed disk could not be mounted", {status:503});
 		if (this.system === "freebsd") await this.scheduleAlarm(Math.min(expires, now + 30000));
 		return Response.json({ started: true });
 	}
@@ -217,7 +247,7 @@ export class Sandbox {
 			if (writeback) await this.rootDisk.flush();
 			return;
 		}
-		this.cleanVolumeStop = await syncGuest(this).catch(() => false);
+		this.cleanVolumeStop = await this.prepareVolumeStop().catch(() => false);
 		this.kernel.stop({ reason: "daily running time exhausted" });
 	}
 	async fetch(request) {
@@ -286,7 +316,7 @@ export class Sandbox {
 				if (url.pathname === "/claim") await storage.put("spec", await request.json());
 				if (url.pathname === "/stop" || url.pathname === "/restart" || url.pathname === "/retire") {
 					if (this.kernel && !this.error) {
-						if (!await syncGuest(this).catch(() => false)) return new Response("disk sync timed out", { status: 409 });
+						if (!await this.prepareVolumeStop().catch(() => false)) return new Response("could not release or sync attached disks", { status: 409 });
 						this.cleanVolumeStop = true;
 						this.kernel.stop();
 						await this.finished;
@@ -309,11 +339,13 @@ export class Sandbox {
 				? Math.max(0, Math.ceil((lease.deadline - Date.now()) / 1000)) : (lease?.seconds ?? (await storage.get("spec"))?.seconds);
 			const net = this.tunnel?.status();
 			return Response.json({ network: net?.addresses?.length ? { hostname: net.name, ip: net.addresses[0].split("/")[0] } : null,
-				state: this.kernel && !this.error ? "running" : "exited",
+				mounted_disks: this.kernel && !this.error && this.disksReady ? this.managedMounts.map(m => m.disk) : [],
+				state: this.kernel && !this.error ? (this.disksReady ? "running" : "starting") : "exited",
 				jit: this.kernel?.jitStatsPerCpu(),
 				can_share: !external && (!this.kernel || !!this.error) && storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='disk_meta'").toArray().length > 0, can_branch: !external && this.system !== "zircon" && !!this.kernel?.exports?.kw_resume && !this.error, disk_bytes: this.diskBytes ?? await storage.get("diskBytes"), remaining_seconds: remaining });
 		}
 		if (!this.kernel || this.error) return new Response(this.error || "kernel stopped", { status: 503 });
+		if (this.disksReady === false && !url.pathname.endsWith("/logs")) return new Response("Waiting for managed disk mounts", {status:503});
 		if (/\/(exec|files)$/.test(url.pathname)) return sdkOperation(this, request, url);
 		if (url.pathname === "/monitor") return monitor(this);
 		if (url.pathname === "/herder") return this.system === "linux" ? setupHerder(this) : new Response("Herder requires Linux", { status: 400 });

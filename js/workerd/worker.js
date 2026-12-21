@@ -85,7 +85,7 @@ export class Registry {
 		if (path === "/v1/workspace-disks" && method === "POST" && this.env.VOLUMES === "1") {
 			const body = await request.json();
 			if (!/^[a-f0-9]{64}$/.test(body.owner)) return failure(400,"invalid owner");
-			if (["list","create","delete","peer"].includes(body.action)) {
+			if (["list","create","create-formatted","delete","peer"].includes(body.action)) {
 				const result = await this.env.CAPACITY.fetch("http://capacity/volumes/" + body.action, {method:"POST",body:JSON.stringify(body)});
 				const response = new Response(result.body, result);
 				response.headers.set("x-unkernel-disk-control","protobuf-v1");

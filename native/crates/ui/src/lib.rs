@@ -63,6 +63,10 @@ pub fn routes(index: &'static str) -> Router {
             ),
         )
         .route(
+            "/ui/mount-managed-volume.sh",
+            asset("text/plain; charset=utf-8", include_bytes!("../../../scripts/mount-managed-volume")),
+        )
+        .route(
             "/ui/licenses",
             asset(
                 "text/plain; charset=utf-8",

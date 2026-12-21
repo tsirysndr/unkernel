@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { connect } from "node:net";
@@ -59,4 +59,47 @@ test("upgrading a single-slot database preserves assignments and outstanding wri
 		expect((await manager("detach",{owner,instance,disk:second})).status).toBe(204);
 		expect((await manager("detach",{owner,instance,disk:first})).status).toBe(409);
 	} finally { await rm(directory,{recursive:true}); }
+});
+
+test.each(["ufs","zfs"])("%s volume creation is idempotent and retains mount identity across a manager restart", async (filesystem) => {
+	const dir = await mkdtemp(join(tmpdir(),"uk-volume-format-"));
+	const id = () => randomBytes(32).toString("hex");
+	const body = {owner:id(), disk:id(), instance:id(), name:"data", gib:1, filesystem};
+	try {
+		const manage = volumeManager(dir,"unused");
+		expect((await manage("create",body)).status).toBe(422);
+		expect((await manage("create-formatted",body)).status).toBe(204);
+		const image = Bun.file(join(dir,body.disk+".raw"));
+		const marker = `UNKERNEL-EMPTY-V1 ${filesystem} ${body.disk}`;
+		expect(await image.slice(0,marker.length).text()).toBe(marker);
+		const fd = await open(join(dir,body.disk+".raw"), "r+");
+		try { await fd.write("proof",0,"utf8"); } finally { await fd.close(); }
+		expect((await manage("create-formatted",body)).status).toBe(204);
+		expect(await image.slice(0,5).text()).toBe("proof");
+		expect((await manage("create-formatted",{...body,filesystem:"btrfs"})).status).toBe(409);
+		expect((await manage("attach",body)).status).toBe(204);
+		const reopened = volumeManager(dir,"unused");
+		expect(await (await reopened("assignments",{instance:body.instance})).json()).toEqual([
+			{node:"",disk:body.disk,filesystem}
+		]);
+		const stranger = await (await reopened("list",{owner:id(),include_formats:true})).json();
+		expect(stranger.disks).toEqual([]);
+	} finally { await rm(dir,{recursive:true}); }
+});
+
+test("a blank marker beside existing data cannot authorize formatting", async () => {
+	const dir = await mkdtemp(join(tmpdir(),"uk-marker-"));
+	const id = () => randomBytes(32).toString("hex");
+	const body = {disk:id(), owner:id(), instance:id(), filesystem:"ffs", name:"existing", gib:1};
+	try {
+		const manage = volumeManager(dir,"unused");
+		expect((await manage("create-formatted",body)).status).toBe(204);
+		expect((await manage("attach",body)).status).toBe(204);
+		const file = await open(join(dir,body.disk+".raw"),"r+");
+		try { await file.write("existing content",65536); } finally { await file.close(); }
+		expect((await manage("open",body)).status).toBe(409);
+		const [disk] = await (await manage("list",{owner:body.owner})).json();
+		expect(disk.state).toBe("attached");
+		expect(await Bun.file(join(dir,body.disk+".raw")).slice(65536,65552).text()).toBe("existing content");
+	} finally { await rm(dir,{recursive:true}); }
 });

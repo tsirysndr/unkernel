@@ -3,7 +3,8 @@
 import { serveLease } from "./volume-stream.js";
 import { connectVolume, listenVolume, peerCall } from "./volume-peer.js";
 import { Database } from "bun:sqlite";
-import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, statfsSync, statSync, unlinkSync } from "node:fs";
+import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,6 +13,31 @@ import { spawn } from "node:child_process";
 const id = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const empty = () => new Response(null, {status:204});
 const fail = (status, error) => Response.json({error}, {status});
+
+// Only the exact sparse image initialized by create-formatted may enter the
+// guest's formatting path. A valid filesystem can coexist with a marker in
+// its unused boot sector. Inspect locally, before issuing the writer token.
+async function checkFormatMarker(path, row) {
+	if (!row.filesystem || row.filesystem === "raw") return;
+	const marker = Buffer.from(`UNKERNEL-EMPTY-V1 ${row.filesystem} ${row.id}`);
+	const file = await open(path, "r");
+	try {
+		const header = Buffer.alloc(marker.length);
+		if ((await file.read(header, 0, header.length, 0)).bytesRead !== header.length)
+			throw Error("short volume header");
+		if (!header.equals(marker)) return;
+		if ((await file.stat()).size !== row.size) throw Error("volume size changed");
+		const buffer = Buffer.alloc(2 * 1024 * 1024);
+		const zero = Buffer.alloc(buffer.length);
+		for (let offset = header.length; offset < row.size;) {
+			const length = Math.min(buffer.length, row.size - offset);
+			const {bytesRead} = await file.read(buffer, 0, length, offset);
+			if (!bytesRead || !buffer.subarray(0, bytesRead).equals(zero.subarray(0, bytesRead)))
+				throw Error("marked volume contains existing data");
+			offset += bytesRead;
+		}
+	} finally { await file.close(); }
+}
 
 // Accessible only through the worker's private CAPACITY Unix socket. The SQL
 // assignment survives worker restarts. A writer token survives unclean exits.
@@ -35,8 +61,15 @@ export function volumeManager(directory, executable) {
 			INSERT INTO remote_bindings SELECT *,0 FROM old_bindings;
 			DROP TABLE old_bindings;`);
 	}).immediate();
-	const assignments = db.query(`SELECT id AS disk,'' AS node,position FROM volumes WHERE instance=$instance
-		UNION ALL SELECT disk,node,position FROM remote_bindings WHERE instance=$instance ORDER BY position,node,disk`);
+	db.transaction(() => {
+		for (const table of ["volumes","remote_bindings"]) {
+			if (!db.query(`PRAGMA table_info(${table})`).all().some(c => c.name === "filesystem")) {
+				db.exec(`ALTER TABLE ${table} ADD COLUMN filesystem TEXT NOT NULL DEFAULT 'raw'`);
+			}
+		}
+	}).immediate();
+	const assignments = db.query(`SELECT id AS disk,'' AS node,position,filesystem FROM volumes WHERE instance=$instance
+		UNION ALL SELECT disk,node,position,filesystem FROM remote_bindings WHERE instance=$instance ORDER BY position,node,disk`);
 	const disksFor = instance => assignments.all({$instance:instance});
 	const nextPosition = instance => (disksFor(instance).at(-1)?.position ?? -1) + 1;
 	const connections=new Map();
@@ -45,7 +78,7 @@ export function volumeManager(directory, executable) {
 		const {owner, instance, disk} = body;
 		if (!providerOnly && action!=="peer" && id(instance)) {
 			const rows = disksFor(instance);
-			if (action === "assignments") return Response.json(rows.map(({disk,node}) => ({disk,node})));
+			if (action === "assignments") return Response.json(rows.map(({disk,node,filesystem}) => filesystem === "raw" ? {disk,node} : {disk,node,filesystem}));
 			if (action === "retire" && !body.single) {
 				// Refuse before changing any local assignment with a live or fenced writer.
 				if (db.query("SELECT 1 FROM volumes WHERE instance=? AND lease IS NOT NULL").get(instance))
@@ -67,7 +100,9 @@ export function volumeManager(directory, executable) {
 				if (!binding && action !== "attach") return fail(409,"unknown remote binding");
 				if (!binding) {
 					if(!id(owner)||!id(disk)||!id(body.remote.token)||new URL(body.remote.url).protocol!=="https:") return fail(400,"invalid disk capability");
-					db.query("INSERT INTO remote_bindings VALUES(?,?,?,?,?,'pending',?)").run(instance,owner,disk,body.remote.node,JSON.stringify(body.remote),nextPosition(instance));
+					const filesystem = body.filesystem ?? "raw";
+					if (!["raw","btrfs","zfs","ufs","ffs"].includes(filesystem)) return fail(400,"invalid filesystem");
+					db.query("INSERT INTO remote_bindings(instance,owner,disk,node,remote,state,position,filesystem) VALUES(?,?,?,?,?,'pending',?,?)").run(instance,owner,disk,body.remote.node,JSON.stringify(body.remote),nextPosition(instance),filesystem);
 				}
 				const remote=binding ? JSON.parse(binding.remote) : body.remote;
 				try {
@@ -146,11 +181,18 @@ export function volumeManager(directory, executable) {
 		}
 		if (action === "open") {
 			if (!id(instance)) return fail(400, "invalid instance");
-			const row = db.query("SELECT id,lease FROM volumes WHERE instance=? AND (? IS NULL OR id=?)").get(instance,disk ?? null,disk ?? null);
+			const row = db.query("SELECT id,lease,filesystem,size FROM volumes WHERE instance=? AND (? IS NULL OR id=?)").get(instance,disk ?? null,disk ?? null);
 			if (!row) return disk ? fail(409,"disk assignment changed") : empty();
 			const token = randomBytes(32).toString("hex");
 			if (!db.query("UPDATE volumes SET lease=? WHERE id=? AND instance=? AND lease IS NULL").run(token,row.id,instance).changes)
 				return fail(409,"volume requires recovery");
+			try {
+				await checkFormatMarker(image(row.id), row);
+			} catch {
+				// No writer has been started or given this lease.
+				db.query("UPDATE volumes SET lease=NULL WHERE id=? AND lease=?").run(row.id,token);
+				return fail(409,"could not verify blank volume; automatic formatting refused");
+			}
 			const child = spawn(executable,[image(row.id),"--write","--attachment","--listen","127.0.0.1:0"],
 				{env:{UKDISK_ATTACHMENT_TOKEN:token,TOKIO_WORKER_THREADS:"2"},stdio:["ignore","pipe","inherit"]});
 			const exited = new Promise(resolve => {
@@ -180,18 +222,21 @@ export function volumeManager(directory, executable) {
 		}
 		if (!id(owner)) return fail(400,"invalid owner");
 		if (action === "list") {
-			return Response.json(db.query("SELECT * FROM volumes WHERE owner=? ORDER BY name,id").all(owner).map(row => ({
-				id:row.id,name:row.name,size:row.size,instance:row.instance,
+			const disks = db.query("SELECT * FROM volumes WHERE owner=? ORDER BY name,id").all(owner).map(row => ({
+				id:row.id,name:row.name,size:row.size,instance:row.instance,filesystem:row.filesystem,
 				state:row.lease ? (processes.has(row.lease) && !processes.get(row.lease).finished ? "in use" : "recovery required") : row.instance ? "attached" : "available"
-			})));
+			}));
+			return Response.json(body.include_formats ? {disks, formats:["btrfs","zfs","ufs","ffs"]} : disks);
 		}
 		if (!id(disk)) return fail(400,"invalid disk");
-		if (action === "create") {
+		if (action === "create" || action === "create-formatted") {
+			const filesystem = body.filesystem ?? "raw";
+			if (!(action === "create" ? ["raw"] : ["btrfs","zfs","ufs","ffs"]).includes(filesystem)) return fail(422,"unknown filesystem");
 			if (typeof body.name !== "string" || !body.name.trim() || body.name.length > 80 || !Number.isInteger(body.gib) || body.gib < 1 || body.gib > 32)
 				return fail(422,"choose a name and a size from 1 to 32 GiB");
 			return db.transaction(() => {
-				const existing = db.query("SELECT owner,name,size FROM volumes WHERE id=?").get(disk);
-				if (existing) return existing.owner === owner && existing.name === body.name.trim() && existing.size === body.gib * 2**30 ? empty() : fail(409,"creation request changed");
+				const existing = db.query("SELECT owner,name,size,filesystem FROM volumes WHERE id=?").get(disk);
+				if (existing) return existing.owner === owner && existing.name === body.name.trim() && existing.size === body.gib * 2**30 && existing.filesystem === filesystem ? empty() : fail(409,"creation request changed");
 				if (db.query("SELECT count(*) AS n FROM volumes WHERE owner=?").get(owner).n >= 8) return fail(429,"disk limit reached");
 				const size = body.gib * 2**30;
 				// Account for unwritten portions of existing sparse files too.
@@ -201,8 +246,18 @@ export function volumeManager(directory, executable) {
 					available -= Math.max(0, existing.size - statSync(image(existing.id)).blocks * 512);
 				if (size > available) return fail(507,"insufficient space on the disk worker");
 				const fd = openSync(image(disk),"wx",0o600);
-				try { ftruncateSync(fd,size); fsyncSync(fd); } finally { closeSync(fd); }
-				db.query("INSERT INTO volumes(id,owner,name,size) VALUES(?,?,?,?)").run(disk,owner,body.name.trim(),size);
+				try {
+					ftruncateSync(fd,size);
+					if (filesystem !== "raw") {
+						const marker = Buffer.from(`UNKERNEL-EMPTY-V1 ${filesystem} ${disk}`);
+						if (writeSync(fd,marker) !== marker.length) throw new Error("incomplete volume marker");
+					}
+					fsyncSync(fd);
+					db.query("INSERT INTO volumes(id,owner,name,size,filesystem) VALUES(?,?,?,?,?)").run(disk,owner,body.name.trim(),size,filesystem);
+				} catch (error) {
+					unlinkSync(image(disk));
+					throw error;
+				} finally { closeSync(fd); }
 				return empty();
 			}).immediate();
 		}

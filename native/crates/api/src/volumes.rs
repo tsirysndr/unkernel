@@ -125,7 +125,7 @@ pub(super) async fn manage(
         // Hold the lifecycle lock until the assignment is acknowledged.
         return Ok(Json(call(op, &body).await?).into_response());
     }
-    if !matches!(op, "create" | "delete" | "list" | "peer") {
+    if !matches!(op, "create" | "create-formatted" | "delete" | "list" | "peer") {
         return Err(Error::bad("invalid disk action"));
     }
     drop(store);

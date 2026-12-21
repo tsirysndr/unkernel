@@ -204,6 +204,12 @@ pub(crate) async fn usage(
     let machine = row.and_then(|id| store.machines.get(&id));
     let profile = machine.and_then(|m| m.status.metadata.as_ref());
     Ok(Json(serde_json::json!({
+        "mounted_disks": machine.and_then(|m| m.live.as_ref()).and_then(|live| {
+            let path = live.sockets.path();
+            if !store.bsdkrun || !path.join("bsdkrun-agent").is_file() { return None; }
+            let bytes = std::fs::read(path.join("bsdkrun-mounted")).ok()?;
+            serde_json::from_slice::<Vec<String>>(&bytes).ok()
+        }),
         "disk_node": if store.bsdkrun && super::volumes::enabled() {Some(node_id(&store).await?)}else{None},
         "can_branch": machine.is_some_and(|m| if store.bsdkrun {
             m.live.is_none() && super::bsdkrun::has_branch_disks(&store.locks.join("bsdkrun"), &key)

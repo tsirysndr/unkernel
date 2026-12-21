@@ -1,0 +1,223 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Tsiry Sandratraina
+# Executed as root inside the selected guest, with the server-issued ID.
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+id=$1
+fs=$2
+case "$id" in *[!0-9a-f]*|'') exit 2;; esac
+[ "${#id}" = 64 ] && [ "$(id -u)" = 0 ] || exit 2
+pool=uk_$id
+target=/data/$pool
+marker="UNKERNEL-EMPTY-V1 $fs $id"
+system=$(uname -s)
+case "$system" in
+Linux) devices=$(for path in /sys/block/*; do echo "/dev/${path##*/}"; done);;
+FreeBSD) devices=$(for name in $(sysctl -n kern.disks); do echo "/dev/$name"; done);;
+OpenBSD|NetBSD)
+    [ "$fs" = ffs ] || exit 2
+    if [ "$system" = OpenBSD ]; then
+        names=$(sysctl -n hw.disknames | tr ',' ' ' | sed 's/:[^ ]*//g')
+        whole=c
+    else
+        names=$(sysctl -n hw.disknames)
+        case $(sysctl -n kern.rawpartition) in 2) whole=c;; 3) whole=d;; *) exit 2;; esac
+    fi
+    devices=$(for name in $names; do echo "/dev/r$name$whole"; done)
+    ;;
+*) exit 2;;
+esac
+lock=/var/run/unkernel-volume-$id
+mkdir -p /var/run
+mkdir "$lock" || { echo "Volume setup is already running or needs inspection: $lock" >&2; exit 1; }
+trap 'rmdir "$lock"' EXIT
+trap 'exit 1' HUP INT TERM
+# Compare the entire sector, including padding, with the provider's marker.
+sector_hex() { od -An -v -tx1 | tr -d '[:space:]'; }
+marker_hex() { printf '%s' "$1" | dd bs=512 conv=sync 2>/dev/null | sector_hex; }
+expected=$(marker_hex "$marker")
+if [ "$fs" = ffs ]; then
+    case "$system" in OpenBSD|NetBSD) ;; *) exit 2;; esac
+    ready="UNKERNEL-FFS-V1 $system $id"
+    completed=$(marker_hex "$ready")
+    # Partition a starts at sector 2048. Sector 128 identifies this volume
+    # after disklabel and newfs, independently of the device enumeration.
+    selected=
+    for dev in $devices; do
+        [ -c "$dev" ] || continue
+        initial=$(dd if="$dev" bs=512 count=1 2>/dev/null | sector_hex)
+        saved=$(dd if="$dev" bs=512 skip=128 count=1 2>/dev/null | sector_hex)
+        if [ "$saved" = "$completed" ]; then action=mount
+        elif [ "$initial" = "$expected" ]; then action=format
+        else continue
+        fi
+        [ -z "$selected" ] || { echo "Duplicate volume identity" >&2; exit 1; }
+        selected=$dev
+        pending=$action
+    done
+    [ -n "$selected" ] || { echo "Managed FFS disk missing" >&2; exit 1; }
+    name=${selected#/dev/r}; name=${name%"$whole"}
+    part=/dev/${name}a
+    mounted=$(mount | awk -v t="$target" '$2 == "on" && $3 == t { print $1 }')
+    case "${3:-mount}" in
+    release)
+        [ -z "$mounted" ] || { [ "$mounted" = "$part" ] && umount "$target"; }
+        exit $?;;
+    mount) ;;
+    *) exit 2;;
+    esac
+    [ ! -L /data ] && [ ! -L "$target" ] || exit 1
+    mkdir -p "$target"
+    if [ -n "$mounted" ]; then [ "$pending" = mount ] && [ "$mounted" = "$part" ]; exit $?; fi
+    [ -z "$(ls -A "$target")" ] || exit 1
+    if [ "$pending" = format ]; then
+        command -v newfs >/dev/null
+        label=$(disklabel "$name") || { status=$?; [ "$system" = NetBSD ] && [ "$status" -ge 101 ] || exit "$status"; }
+        # Leave space for the native label and the persistent identity.
+        printf '%s\n' "$label" | awk -v raw="$whole:" '
+            /^total sectors:/ { size=$3 }
+            /^boundend:/ { last=$2 }
+            /^boundstart:/ { first=$2 }
+            /^[[:space:]]*[a-p]:/ { if ($1 == raw) whole=$0; next }
+            { print }
+            END { if (last && last < size) size=last
+                  if (first < 2048) first=2048
+                  if (size <= first || !whole) exit 1
+                  print " a:", size-first, first, "4.2BSD", 2048, 16384, 0
+                  print whole }
+        ' > "$lock/label" || { rm -f "$lock/label"; exit 1; }
+        trap 'rm -f "$lock/label"; rmdir "$lock"' EXIT
+        dd if=/dev/zero of="$selected" bs=512 count=1
+        sync
+        disklabel -R "$name" "$lock/label"
+        newfs "/dev/r${name}a"
+        sync
+        printf '%s' "$ready" | dd of="$selected" bs=512 seek=128 conv=sync,notrunc
+        sync
+    fi
+    mount -t ffs "$part" "$target"
+    exit 0
+fi
+if [ "$fs" = ufs ]; then
+    [ "$system" = FreeBSD ] || exit 2
+    case "${3:-mount}" in mount|release) ;; *) exit 2;; esac
+    ready="UNKERNEL-UFS2-V1 $id"
+    completed=$(marker_hex "$ready")
+    selected=
+    for dev in $devices; do
+        [ -c "$dev" ] || continue
+        sector=$(dd if="$dev" bs=512 count=1 2>/dev/null | sector_hex)
+        case "$sector" in "$expected") pending=format;; "$completed") pending=mount;; *) continue;; esac
+        [ -z "$selected" ] || { echo "Duplicate volume identity" >&2; exit 1; }
+        selected=$dev
+    done
+    [ -n "$selected" ] || { echo "Managed UFS disk missing" >&2; exit 1; }
+    mounted=$(mount -p | awk -v t="$target" '$2 == t {print $1, $3}')
+    if [ -n "$mounted" ]; then
+        [ "$mounted" = "$selected ufs" ] && [ "$pending" = mount ] || exit 1
+        if [ "${3:-mount}" = release ]; then umount "$target"; fi
+        exit 0
+    fi
+    [ "${3:-mount}" != release ] || exit 0
+    [ ! -L /data ] && [ ! -L "$target" ] || exit 1
+    mkdir -p "$target"
+    [ -z "$(ls -A "$target")" ] || exit 1
+    if [ "$pending" = format ]; then
+        for cmd in newfs fstyp gpart; do command -v "$cmd" >/dev/null; done
+        if fstyp "$selected" >/dev/null 2>&1 || gpart show "${selected#/dev/}" >/dev/null 2>&1; then
+            echo "Volume already has a disk signature" >&2; exit 1
+        fi
+        dd if=/dev/zero of="$selected" bs=512 count=1
+        sync
+        newfs -O 2 "$selected"
+        sync
+        # Sector zero is reserved for boot code on a whole-disk UFS2 volume.
+        printf '%s' "$ready" | dd of="$selected" bs=512 conv=sync,notrunc
+        sync
+    fi
+    [ "$(fstyp "$selected")" = ufs ] || exit 1
+    mount -t ufs "$selected" "$target"
+    exit 0
+fi
+case "$fs" in
+btrfs)
+    command -v blkid >/dev/null
+    command -v findmnt >/dev/null
+    uuid=$(printf '%.32s' "$id" | sed 's/^\(........\)\(....\)\(....\)\(....\)/\1-\2-\3-\4-/')
+    ;;
+zfs) command -v zpool >/dev/null; command -v zfs >/dev/null;;
+*) exit 2;;
+esac
+if [ "${3:-mount}" = release ]; then
+    if mount | grep -Fq " on $target "; then
+        if [ "$fs" = btrfs ]; then
+            [ "$(findmnt -n -o UUID -M "$target")" = "$uuid" ] || exit 1
+        else
+            mount | grep -Fq "$pool on $target " || exit 1
+        fi
+        umount "$target"
+    fi
+    if [ "$fs" = zfs ] && zpool list -H "$pool" >/dev/null 2>&1; then zpool export "$pool"; fi
+    exit 0
+fi
+[ "${3:-mount}" = mount ] || exit 2
+# A managed blank marker exists only on an explicitly requested new disk.
+# Consume and flush it before formatting. Interrupted formats require inspection.
+blank=
+for dev in $devices; do
+    [ -c "$dev" ] || [ -b "$dev" ] || continue
+    case "$dev" in /dev/loop*|/dev/ram*|/dev/zram*|/dev/sr*|/dev/cd*) continue;; esac
+    sig=$(dd if="$dev" bs=512 count=1 2>/dev/null | sector_hex)
+    [ "$sig" = "$expected" ] || continue
+    [ -z "$blank" ] || { echo "Duplicate volume identity" >&2; exit 1; }
+    blank=$dev
+done
+if [ -n "$blank" ]; then
+    if [ "$system" = Linux ]; then
+        signatures=$(wipefs --noheadings --output TYPE "$blank")
+        [ -z "$signatures" ] || { echo "Volume already has a disk signature" >&2; exit 1; }
+    else
+        command -v fstyp >/dev/null && command -v gpart >/dev/null || exit 1
+        if fstyp "$blank" >/dev/null 2>&1 || gpart show "${blank#/dev/}" >/dev/null 2>&1; then
+            echo "Volume already has a disk signature" >&2; exit 1
+        fi
+    fi
+    if [ "$fs" = btrfs ]; then
+        command -v mkfs.btrfs >/dev/null
+        grep -qw btrfs /proc/filesystems || modprobe btrfs
+    else
+        zpool list >/dev/null
+        if [ "$system" = Linux ]; then command -v sfdisk >/dev/null; fi
+    fi
+    dd if=/dev/zero of="$blank" bs=512 count=1
+    sync
+    if [ "$fs" = btrfs ]; then
+        mkfs.btrfs -K -U "$uuid" "$blank"
+    else
+        # Whole-disk OpenZFS initialization waits for udev, which minimal
+        # sandboxes may not run. Give it an explicit partition on Linux.
+        if [ "$system" = Linux ]; then
+            printf 'label: dos\ntype=bf\n' | sfdisk --wipe never "$blank"
+            case "$blank" in *[0-9]) blank=${blank}p1;; *) blank=${blank}1;; esac
+            [ -b "$blank" ] || exit 1
+        fi
+        zpool create -o cachefile=none -O mountpoint=legacy "$pool" "$blank"
+    fi
+fi
+[ ! -L /data ] && [ ! -L "$target" ] || exit 1
+mkdir -p "$target"
+if ! mount | grep -Fq " on $target "; then
+    [ -z "$(ls -A "$target")" ] || { echo "Mount directory is not empty" >&2; exit 1; }
+fi
+if [ "$fs" = btrfs ]; then
+    dev=$(blkid -U "$uuid")
+    [ -n "$dev" ] && [ "$(blkid -s TYPE -o value "$dev")" = btrfs ] || exit 1
+    if ! mount | grep -Fq " on $target "; then mount -t btrfs "$dev" "$target"; fi
+    [ "$(findmnt -n -o UUID -M "$target")" = "$uuid" ]
+else
+    zpool list -H "$pool" >/dev/null 2>&1 || zpool import -N -d /dev -o cachefile=none "$pool"
+    if ! mount | grep -Fq " on $target "; then mount -t zfs "$pool" "$target"; fi
+    mount | grep -Fq "$pool on $target "
+fi
+printf 'Mounted %s at %s\n' "$fs" "$target"

@@ -259,7 +259,28 @@ export async function openStream(remote, opened, peerCall) {
 			entry.reject(Error("disk stream closed"));
 		}
 	}
-	const timer = setInterval(() => peerCall(remote, { op: "renew", lease: opened.lease }).catch(close), 15000);
+	// Short control-plane interruptions must not tear down a healthy data
+	// stream. The provider still enforces its 45-second lease independently.
+	let expires = Date.now() + 45000;
+	let renewing = false;
+	const timer = setInterval(async () => {
+		if (closed) return;
+		if (Date.now() >= expires) {
+			console.warn("Disk lease renewal deadline expired", transport);
+			close();
+			return;
+		}
+		if (renewing) return;
+		renewing = true;
+		const sentAt = Date.now();
+		try {
+			await peerCall(remote, { op: "renew", lease: opened.lease });
+			expires = sentAt + 45000;
+		} catch (error) {
+			console.warn("Disk lease renewal failed", transport, error.status ?? error.name);
+			if ([400, 401, 403, 404, 409, 410].includes(error.status)) close();
+		} finally { renewing = false; }
+	}, 8000);
 	timer.unref();
 	ws.onclose = ws.onerror = close;
 	ws.onmessage = (e) => {

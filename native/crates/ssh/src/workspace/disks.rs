@@ -86,6 +86,20 @@ async fn call(worker: App, node: String, body: Value) -> Api<Value> {
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?
 }
 
+pub(super) fn verified_formats(node: &Value, os: &str) -> Vec<String> {
+    let config = std::env::var("UNKERNEL_VERIFIED_DISK_FORMATS").unwrap_or_default();
+    let catalog: Value = serde_json::from_str(&config).unwrap_or(Value::Null);
+    let choices: &[&str] = match os.strip_suffix("-vm").unwrap_or(os) {
+        "freebsd" => &["zfs", "ufs"],
+        "openbsd" | "netbsd" => &["ffs"],
+        _ => &["btrfs", "zfs"],
+    };
+    choices.iter().copied().filter(|format| {
+        catalog[node.as_str().unwrap_or("")][os].as_array()
+            .is_some_and(|formats| formats.iter().any(|entry| entry.as_str() == Some(*format)))
+    }).map(str::to_owned).collect()
+}
+
 async fn list(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api<Response> {
     let (fp, _) = owner(&b, &id, &h).await?;
     let nodes: Vec<(String,String,String,bool)> = sqlx::query_as(
@@ -99,7 +113,10 @@ async fn list(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api
             async move {
                 let result = async {
                     let worker = server(&b, &fp, &slot).await?;
-                    let rows = call(worker.clone(), node.clone(), json!({"action":"list","owner":fp})).await?;
+                    let reply = call(worker.clone(), node.clone(), json!({"action":"list","owner":fp,"include_formats":true})).await?;
+                    let (rows, formats) = if reply.is_array() {
+                        (reply, json!([]))
+                    } else { (reply["disks"].clone(), reply["formats"].clone()) };
                     if !rows.is_array() {
                         return Err(Code::BAD_GATEWAY);
                     }
@@ -112,7 +129,7 @@ async fn list(State(b): State<App>, Path(id): Path<String>, h: HeaderMap) -> Api
                             .call().ok()?.body_mut().with_config().limit(4096).read_json().ok()?;
                         report["disk_bytes"].as_u64()
                     }).await.unwrap_or(None);
-                    Ok(json!({"node":node,"name":name,"disks":rows,"available_bytes":space}))
+                    Ok(json!({"node":node,"name":name,"disks":rows,"formats":formats,"available_bytes":space}))
                 }.await;
                 match result {
                     Ok(group) => Some(group),
@@ -143,6 +160,7 @@ struct Input {
     node: String,
     name: Option<String>,
     gib: Option<u32>,
+    filesystem: Option<String>,
 }
 async fn change(
     State(b): State<App>,
@@ -160,8 +178,9 @@ async fn change(
         node,
         name,
         gib,
+        filesystem,
     } = input;
-    if !matches!(action.as_str(), "create" | "attach" | "detach" | "delete") {
+    if !matches!(action.as_str(), "create" | "create-formatted" | "attach" | "detach" | "delete") {
         return Err(Code::BAD_REQUEST);
     }
     if disk.len() != 64 || !disk.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -170,8 +189,18 @@ async fn change(
     let slot:String=sqlx::query_scalar("SELECT w.slot FROM ssh_disk_servers w WHERE w.identity=? AND (w.owner IS NULL OR w.owner=?)")
         .bind(&node).bind(&fp).fetch_optional(db(&b)?).await.map_err(|_|Code::SERVICE_UNAVAILABLE)?.ok_or(Code::NOT_FOUND)?;
     let provider = server(&b, &fp, &slot).await?;
-    if action == "create" || action == "delete" {
-        let disk = if action == "create" {
+    let filesystem = filesystem.as_deref().unwrap_or("raw");
+    if action == "create-formatted" {
+        let (_, os) = accounts(&b, &fp).await?.into_iter().find(|(k, _)| *k == key).ok_or(Code::NOT_FOUND)?;
+        let (_, guest) = machine(&b, &fp, &key).await?;
+        if guest["id"] != instance || !verified_formats(&guest["disk_node"], &os).iter().any(|f| f == filesystem) {
+            return Err(Code::CONFLICT);
+        }
+    } else if filesystem != "raw" {
+        return Err(Code::BAD_REQUEST);
+    }
+    if matches!(action.as_str(), "create" | "create-formatted" | "delete") {
+        let disk = if action != "delete" {
             sqlx::query("INSERT OR IGNORE INTO ssh_volume_nodes VALUES(?,?,?)")
                 .bind(&fp)
                 .bind(&slot)
@@ -179,14 +208,18 @@ async fn change(
                 .execute(db(&b)?)
                 .await
                 .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-            hex::encode(hash(&format!("volume:{fp}:{disk}")))
+            if action == "create-formatted" {
+                hex::encode(hash(&format!("formatted-volume:{fp}:{node}:{disk}")))
+            } else {
+                hex::encode(hash(&format!("volume:{fp}:{disk}")))
+            }
         } else {
             disk
         };
         call(
             provider,
             node,
-            json!({"action":action,"owner":fp,"disk":disk,"name":name,"gib":gib}),
+            json!({"action":action,"owner":fp,"disk":disk,"name":name,"gib":gib,"filesystem":filesystem}),
         )
         .await?;
     } else {
@@ -204,6 +237,14 @@ async fn change(
                 .ok_or(Code::NOT_FOUND)?;
             if !disk_row["instance"].is_null() && disk_row["instance"] != instance {
                 return Err(Code::CONFLICT);
+            }
+            {
+                let format = disk_row["filesystem"].as_str().filter(|f| *f != "raw").ok_or(Code::CONFLICT)?;
+                let (_, os) = accounts(&b, &fp).await?.into_iter().find(|(k, _)| *k == key).ok_or(Code::NOT_FOUND)?;
+                body["filesystem"] = json!(format);
+                if !verified_formats(&guest["disk_node"], &os).iter().any(|f| f == format) {
+                    return Err(Code::CONFLICT);
+                }
             }
             match guest["state"].as_str() {
                 Some("running" | "paused") => worker_action(worker.clone(), &instance, "stop").await?,
@@ -241,7 +282,21 @@ async fn change(
             let token = seed.unwrap_or_default();
             body["remote"] = json!({"url":format!("{}/v1/workspaces/volume-access",origin().ok_or(Code::SERVICE_UNAVAILABLE)?),"token":token,"node":node});
         }
-        call(worker, compute, body).await?;
+        call(worker.clone(), compute, body).await?;
+        if action == "attach" {
+            worker_action(worker.clone(), &instance, "start").await?;
+            b.state.set_sandbox_stopped(&key, false).await.map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+            loop {
+                let status = usage(worker.clone(), key.clone()).await?;
+                if status["id"] != instance { return Err(Code::CONFLICT); }
+                if status["state"] == "running" && status["mounted_disks"].as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(disk.as_str()))) { break; }
+                if status["state"] == "exited" { return Err(Code::BAD_GATEWAY); }
+                if tokio::time::Instant::now() >= deadline { return Err(Code::GATEWAY_TIMEOUT); }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
     }
     Ok(Code::NO_CONTENT)
 }

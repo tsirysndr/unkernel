@@ -126,6 +126,26 @@ async function loginShell(box, signal) {
 	}
 }
 
+// BSD workers expose a login PTY. Acknowledge each chunk so the terminal's
+// input queue cannot drop bytes before the privileged helper receives them.
+export async function bsdVolumeHook(box, script, disk, fs, operation) {
+	if (!/^[a-f0-9]{64}$/.test(disk) || !["ffs","zfs","ufs"].includes(fs) || !["mount","release"].includes(operation))
+		throw Error("Invalid managed volume request");
+	const { pty, close, waitFor } = await loginShell(box, AbortSignal.timeout(120000));
+	try {
+		const encoded = Array.from(new TextEncoder().encode(script), byte => "\\0" + byte.toString(8).padStart(3, "0")).join("");
+		await pty.write(`exec /bin/sh -c 'stty -echo; echo UKVOL_READY; data=; while IFS= read -r line && [ -n "$line" ]; do data=$data$line; echo UKVOL_NEXT; done; runner=; if [ "$(id -u)" != 0 ]; then if command -v sudo >/dev/null; then runner="sudo -n"; else runner="doas -n"; fi; fi; printf "%b" "$data" | $runner /bin/sh -s -- ${disk} ${fs} ${operation}; echo UKVOL_EXIT_$?'\r`);
+		await waitFor(/(?:^|\n)UKVOL_READY\n/);
+		for (let i = 0; i < encoded.length; i += 224) {
+			await pty.write(encoded.slice(i, i+224) + "\r");
+			await waitFor(/(?:^|\n)UKVOL_NEXT\n/);
+		}
+		await pty.write("\r");
+		const result = await waitFor(/(?:^|\n)UKVOL_EXIT_(\d+)\n/);
+		if (result[1] !== "0") throw Error("BSD managed volume hook exited " + result[1]);
+	} finally { close(); }
+}
+
 export async function syncGuest(box) {
 	// The Starnix boot image has no persistent writable disk.
 	if (box.system === "zircon") return true;
