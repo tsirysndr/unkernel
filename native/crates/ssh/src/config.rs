@@ -50,6 +50,8 @@ pub(super) enum Guest {
     FreebsdVm,
     #[serde(rename = "netbsd-vm")]
     NetbsdVm,
+    #[serde(rename = "openbsd-vm")]
+    OpenbsdVm,
     Debian,
     Nixos,
     Ubuntu,
@@ -441,14 +443,8 @@ impl Options {
             }
         }
         let guest = cli.guest.or(file.guest).unwrap_or(Guest::Alpine);
-        let mut vm_worker = None;
         for (name, pins) in guest_workers.iter().filter(|(name, _)| pinned_profile(name)) {
             ensure!(pins.len() == 1, "{name} requires exactly one pinned worker");
-            let worker = pins.iter().next().unwrap();
-            if name.ends_with("-vm") {
-                ensure!(vm_worker.is_none_or(|id| id == worker), "VM profiles must share one worker");
-                vm_worker = Some(worker);
-            }
         }
         ensure!(
             !pinned_profile(guest.to_possible_value().unwrap().get_name())
@@ -577,7 +573,8 @@ mod tests {
         let a = "0123456789abcdef0123456789abcdef";
         let b = "fedcba9876543210fedcba9876543210";
         let config = resolve(&["--guest-worker", &format!("standard-1={a}"),
-            "--guest-worker", &format!("standard-2={b}"), "--guest-worker", &format!("netbsd-vm={a}")]).unwrap();
+            "--guest-worker", &format!("standard-2={b}"), "--guest-worker", &format!("netbsd-vm={a}"),
+            "--guest-worker", &format!("openbsd-vm={b}")]).unwrap();
         assert_eq!(config.guest_workers["standard-1"].len(), 1);
         assert!(resolve(&["--guest-worker", &format!("basic={a}"), "--guest-worker", &format!("basic={b}")]).is_err());
         assert!(resolve(&["--guest", "basic"]).is_err());

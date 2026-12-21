@@ -186,6 +186,7 @@ pub async fn serve(o: Options) -> Result<()> {
             profile.quota["network"] = serde_json::json!(true);
             let welcome = match name {
                 "freebsd-vm" => "Welcome to Unkernel Sandbox. This is a FreeBSD microVM with Superlogical Rex preinstalled.",
+                "openbsd-vm" => "Welcome to the OpenBSD 8.0 microVM. Its root filesystem lives in RAM and resets when stopped.",
                 "netbsd-vm" => "Welcome to Unkernel Sandbox. This is a NetBSD microVM.",
                 _ => "Welcome to Unkernel Sandbox. This sandbox runs in a Linux microVM with Superlogical Rex preinstalled.",
             };

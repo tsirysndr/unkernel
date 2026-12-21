@@ -29,6 +29,7 @@ fn image(guest: &str) -> Option<&'static str> {
         "slackware-vm" => Some("vbatts/slackware:current"),
         "freebsd-vm" => Some("freebsd"),
         "netbsd-vm" => Some("netbsd"),
+        "openbsd-vm" => Some("openbsd"),
         // NixOS uses a prepared root. This reference labels its bsdkrun record.
         "nixos-vm" => Some("alpine:3.23"),
         _ => None,
@@ -39,6 +40,7 @@ fn bsd(guest: &str) -> Option<&'static str> {
     match guest {
         "freebsd-vm" => Some("FreeBSD"),
         "netbsd-vm" => Some("NetBSD"),
+        "openbsd-vm" => Some("OpenBSD"),
         _ => None,
     }
 }
@@ -180,7 +182,7 @@ pub(crate) fn reservation(guest: &str, network: bool, cpus: u32) -> Result<u64, 
     }
     if bsd(guest).is_some() {
         if std::env::var_os("UNKERNEL_BSDKRUN_PVH_LIBS").is_none()
-            || !prepared_root(guest).is_some_and(|path| path.with_extension("img").is_file())
+            || !prepared_root(guest).is_some_and(|path| path.with_extension(if guest == "openbsd-vm" { "elf" } else { "img" }).is_file())
         {
             return Err(Error::conflict(
                 "the bsdkrun BSD image is still being prepared",
@@ -195,6 +197,9 @@ pub(crate) fn reservation(guest: &str, network: bool, cpus: u32) -> Result<u64, 
             "this profile needs a prepared bsdkrun image",
         ));
     }
+    if guest == "openbsd-vm" && cpus > 32 {
+        return Err(Error::bad("OpenBSD supports up to 32 vCPUs"));
+    }
     if !network {
         return Err(Error::bad(
             "bsdkrun requires guest networking for its agent",
@@ -205,6 +210,7 @@ pub(crate) fn reservation(guest: &str, network: bool, cpus: u32) -> Result<u64, 
     }
     // Filesystems without reflinks copy the prepared root at first boot.
     Ok(match guest {
+        "openbsd-vm" => 0, // The shared PVH kernel contains the entire RAM root.
         "arch-vm" | "fedora-vm" | "opensuse-vm" | "slackware-vm" => 3 * RESERVATION,
         "gentoo-vm" => 5 * RESERVATION,
         "nixos-vm" => 6 * RESERVATION,
@@ -272,10 +278,10 @@ pub(crate) fn describe(args: Vec<String>, _: &Path) -> Option<GuestMetadata> {
         distro: Some(profile.name.into()),
         cpus: profile.cpus,
         memory_mib: Some(profile.memory),
-        disks: vec![DiskMetadata {
+        disks: if profile.name == "openbsd-vm" { vec![] } else { vec![DiskMetadata {
             name: "root".into(),
             bytes: Some(RESERVATION),
-        }],
+        }] },
     })
 }
 
@@ -362,6 +368,23 @@ impl Runtime {
         Ok(machines
             .into_iter()
             .find(|vm| vm.name.as_deref() == Some(&self.name)))
+    }
+
+    fn start_openbsd(&self, profile: &Profile<'_>, state: &Path) -> Result<tokio::process::Child> {
+        use std::os::fd::AsFd;
+        let kernel = prepared_root(profile.name)
+            .context("missing OpenBSD kernel directory")?
+            .with_extension("elf");
+        Ok(self.command()
+            .env("KRUN_PVH", "1")
+            .env("BSDKRUN_STATE", state)
+            .env_remove("BSDKRUN_EXTERNAL_BSD_DISK")
+            .arg("kernel").arg("--kernel").arg(kernel)
+            .arg("--cpus").arg(profile.cpus.to_string())
+            .arg("--mem").arg(profile.memory.to_string())
+            .stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?))
+            .stderr(Stdio::inherit())
+            .spawn()?)
     }
 
     async fn start(&self, profile: &Profile<'_>) -> Result<()> {
@@ -490,12 +513,17 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
         bsd_disk,
         pvh_libs,
     };
-    runtime.stop().await?;
+    let openbsd = profile.name == "openbsd-vm";
+    if !openbsd {
+        runtime.stop().await?;
+    }
     let instance=std::env::var("UNKERNEL_VOLUME_INSTANCE").ok();
     if let Some(id)=&instance && super::volumes::enabled() {
         let assignments = super::volumes::call("assignments",&serde_json::json!({"instance":id}))
             .await.map_err(|e|anyhow::anyhow!(e.1))?;
-        for assignment in assignments.as_array().context("invalid disk assignments")? {
+        let assignments = assignments.as_array().context("invalid disk assignments")?;
+        ensure!(!openbsd || assignments.is_empty(), "OpenBSD RAM guests do not support managed disks");
+        for assignment in assignments {
             let response = super::volumes::call("open",&serde_json::json!({
                 "instance":id, "disk":assignment["disk"], "node":assignment["node"]
             })).await.map_err(|e|anyhow::anyhow!(e.1))?;
@@ -514,8 +542,24 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
     let mut replies = tokio::io::stdout();
     let mut clean_stop=false;
     let management = async {
-        runtime.start(&profile).await?;
-        let boot = supervise(&runtime, &ready, profile.name == "netbsd-vm");
+        // The OpenBSD PVH release embeds its root filesystem. Keep its VM in
+        // the foreground, scoped to this worker process and its private state.
+        let mut foreground = if openbsd {
+            Some(runtime.start_openbsd(&profile, wire.path())?)
+        } else {
+            runtime.start(&profile).await?;
+            None
+        };
+        let boot = async {
+            if let Some(child) = foreground.as_mut() {
+                tokio::select! {
+                    status = child.wait() => { ensure!(status?.success(), "OpenBSD VM exited abnormally"); Ok(()) }
+                    result = supervise(&runtime, &ready, profile.name) => result,
+                }
+            } else {
+                supervise(&runtime, &ready, profile.name).await
+            }
+        };
         tokio::pin!(boot);
         loop {
             let op = tokio::select! {
@@ -557,7 +601,7 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
     let _ = std::fs::remove_file(ready);
     // Keep the network bridge running while bsdkrun syncs the attached disk
     // through the guest agent before powering off.
-    let stopped = runtime.stop().await;
+    let stopped = if openbsd { Ok(()) } else { runtime.stop().await };
     link.abort();
     stopped?;
     if clean_stop && result.is_ok() {
@@ -570,33 +614,35 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
     Ok(0)
 }
 
-async fn supervise(runtime: &Runtime, ready: &Path, netbsd: bool) -> Result<()> {
+async fn supervise(runtime: &Runtime, ready: &Path, guest: &str) -> Result<()> {
     let mut logs = None;
     let mut ready_this_boot = false;
     loop {
-        let Some(vm) = runtime.find().await?.filter(|vm| vm.running) else {
-            return Ok(());
-        };
-        if logs.is_none() {
-            use std::os::fd::AsFd;
-            logs = Some(
-                runtime
-                    .command()
-                    .args(["logs", "-f", &vm.id])
-                    .stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?))
-                    .stderr(Stdio::inherit())
-                    .spawn()?,
-            );
+        if guest != "openbsd-vm" {
+            let Some(vm) = runtime.find().await?.filter(|vm| vm.running) else {
+                return Ok(());
+            };
+            if logs.is_none() {
+                use std::os::fd::AsFd;
+                logs = Some(
+                    runtime
+                        .command()
+                        .args(["logs", "-f", &vm.id])
+                        .stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?))
+                        .stderr(Stdio::inherit())
+                        .spawn()?,
+                );
+            }
         }
         if !ready_this_boot
             && tokio::time::timeout(
                 Duration::from_secs(2),
-                guest_ready(runtime.agent_port, netbsd),
+                guest_ready(runtime.agent_port, guest == "netbsd-vm"),
             )
             .await
             .is_ok_and(|result| result.is_ok())
         {
-            if runtime.pvh_libs.is_some() {
+            if runtime.pvh_libs.is_some() && guest != "openbsd-vm" {
                 let volume = runtime.state.join("volumes").join(&runtime.name);
                 tokio::fs::write(volume.join(".unkernel-booted"), b"").await?;
             }
@@ -763,6 +809,12 @@ pub(crate) async fn relay(
     let rex = matches!(session, Session::Rex(_));
     let herdr = matches!(session, Session::Herdr(_));
     match session {
+        Session::Shell(size) if os == Some("OpenBSD") => {
+            // A login shell sources the installer menu in /.profile.
+            start_process(&mut stream, true, &["/bin/sh", "-c",
+                "export HOME=/root PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin; cd /root || cd /; exec /bin/sh -i"]).await?;
+            resize(&mut stream, size).await?;
+        }
         Session::Shell(size) => {
             let setup = if matches!(os, Some("FreeBSD" | "NetBSD")) {
                 "export HOME=/root TERM=\"${TERM:-xterm}\"; cd \"$HOME\" || exit;"
@@ -778,7 +830,7 @@ pub(crate) async fn relay(
         }
         Session::Tcp(port) => {
             let port = port.to_string();
-            let dial = if matches!(os, Some("FreeBSD" | "NetBSD")) {
+            let dial = if matches!(os, Some("FreeBSD" | "NetBSD" | "OpenBSD")) {
                 "exec /usr/bin/nc 127.0.0.1 \"$1\""
             } else {
                 "exec busybox nc 127.0.0.1 \"$1\""

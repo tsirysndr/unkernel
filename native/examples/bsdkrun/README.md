@@ -6,7 +6,7 @@
 `unkernel serve --bsdkrun` exposes the authenticated worker API using
 bsdkrun/libkrun for `alpine-vm`, `debian-vm`, `ubuntu-vm`, `claude-vm`,
 `codex-vm`, `arch-vm`, `nixos-vm`, `fedora-vm`, `opensuse-vm`, `gentoo-vm`,
-`slackware-vm`, `freebsd-vm`, and `netbsd-vm`. The Ubuntu XPS is the intended host. Use a dedicated state
+`slackware-vm`, `freebsd-vm`, `netbsd-vm`, and `openbsd-vm`. The Ubuntu XPS is the intended host. Use a dedicated state
 directory, an account with access to `/dev/kvm`, host `mkfs.ext4`, libkrun with virtio-net
 support, and a bsdkrun build with the external-network and writable-root
 overlay hooks from the sibling checkout. `UNKERNEL_BSDKRUN` can point to the
@@ -49,6 +49,13 @@ Shut the guest down cleanly, then copy its disk to
 `$UNKERNEL_BSDKRUN_ROOTS/netbsd-vm.img`. FreeBSD includes Rex. NetBSD
 supports SSH and the dashboard terminal.
 
+For `openbsd-vm`, decompress the bsdkrun OpenBSD 8.0 amd64 PVH kernel
+with its embedded guest agent to `$UNKERNEL_BSDKRUN_ROOTS/openbsd-vm.elf`.
+Set `UNKERNEL_BSDKRUN_PVH_LIBS` as above. Pin `openbsd-vm` to the prepared
+XPS worker. Connect with `ssh openbsd-vm@ssh.tsiry-sandratraina.com`.
+Each SSH owner gets a separate VM. Its root filesystem lives in RAM, so
+reconnecting to a running VM preserves files and stopping it clears them.
+
 Run the pilot on loopback first. Set `UNKERNEL_API_TOKEN` through the service's
 private environment file.
 
@@ -74,8 +81,7 @@ forward an SSH TCP connection to a service on the guest's loopback interface.
 
 After validating enrollment and cross-key isolation, register the worker API on
 the coordinator's private network. Add a `guest-worker` pin for each published
-VM username and enable `guest-username` on the public SSH listener. Use the
-same XPS worker ID for every VM profile. Get that ID through the authenticated
+VM username and enable `guest-username` on the public SSH listener. Pin each profile to the XPS worker API that serves it. Get that ID through the authenticated
 `GET /v1/ssh-node` endpoint. The existing usernames still use their normal
 placement rules.
 
