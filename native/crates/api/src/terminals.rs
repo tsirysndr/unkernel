@@ -217,7 +217,7 @@ pub(crate) async fn herdr(
     let id = store.resolve(&selector)?;
     let machine = store.machines.get(&id).ok_or_else(Error::missing)?;
     let os = machine.status.metadata.as_ref().and_then(|meta| meta.os);
-    if !store.bsdkrun || !matches!(os, Some("Linux" | "FreeBSD" | "NetBSD")) {
+    if !store.bsdkrun || !matches!(os, Some("Linux" | "FreeBSD" | "NetBSD" | "OpenBSD")) {
         return Err(Error::missing());
     }
     let live = machine
