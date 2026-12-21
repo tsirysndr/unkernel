@@ -59,10 +59,31 @@ if [ "$fs" = ffs ]; then
     [ -n "$selected" ] || { echo "Managed FFS disk missing" >&2; exit 1; }
     name=${selected#/dev/r}; name=${name%"$whole"}
     part=/dev/${name}a
+    # An administrator can move an initialized OpenBSD disk to /usr.
+    # Match the on-disk identity as well as the disklabel DUID. noauto
+    # leaves the root disk's /usr available if the volume is detached.
+    if [ "$system" = OpenBSD ] && [ "$pending" = mount ]; then
+        duid=$(disklabel "$name" | awk '/^duid:/ {print $2}')
+        if [ "${#duid}" = 16 ] && awk -v dev="$duid.a" '
+            $2 == "/usr" { targets++ }
+            $1 == dev && $2 == "/usr" && $3 == "ffs" && ("," $4 ",") ~ /,noauto,/ { found++ }
+            END { exit found != 1 || targets != 1 }
+        ' /etc/fstab; then
+            target=/usr
+        fi
+    fi
     mounted=$(mount | awk -v t="$target" '$2 == "on" && $3 == t { print $1 }')
     case "${3:-mount}" in
     release)
-        [ -z "$mounted" ] || { [ "$mounted" = "$part" ] && umount "$target"; }
+        [ -n "$mounted" ] || exit 0
+        [ "$mounted" = "$part" ] || exit 1
+        if [ "$target" = /usr ]; then
+            # The guest agent itself runs from /usr. Seal FFS before the
+            # worker stops the VM and releases its exclusive writer lease.
+            sync && mount -u -f -r "$target"
+        else
+            umount "$target"
+        fi
         exit $?;;
     mount) ;;
     *) exit 2;;
@@ -70,6 +91,10 @@ if [ "$fs" = ffs ]; then
     [ ! -L /data ] && [ ! -L "$target" ] || exit 1
     mkdir -p "$target"
     if [ -n "$mounted" ]; then [ "$pending" = mount ] && [ "$mounted" = "$part" ]; exit $?; fi
+    if [ "$target" = /usr ]; then
+        mount "$target"
+        exit $?
+    fi
     [ -z "$(ls -A "$target")" ] || exit 1
     if [ "$pending" = format ]; then
         command -v newfs >/dev/null

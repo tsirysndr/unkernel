@@ -102,6 +102,9 @@ List only formats that passed a cold boot with that profile, and revalidate on
 kernel or image replacement. Linux defaults to Btrfs. FreeBSD supports ZFS and UFS2. NetBSD and OpenBSD use their native FFS defaults. Creating a disk from the dashboard requires a filesystem supported by both the disk server and the sandbox. Legacy disk servers offer raw disks only through the API. New
 formatted disks receive a one-time marker. Before releasing a marked disk to a guest, the provider checks the backing file for existing data beyond that marker. A disk with ambiguous contents requires inspection. The compute worker initializes the
 matching disk in the guest and mounts it at `/data/uk_<disk-id>` on boot.
+On an OpenBSD VM, an initialized FFS disk containing a verified copy of
+`/usr` can instead mount at `/usr` using a single `DUID.a /usr ffs rw,nodev,wxallowed,noauto 0 0`
+entry in the guest’s `/etc/fstab`. The worker mounts it after the guest agent starts.
 A clean stop unmounts the managed filesystem and exports its ZFS pool before releasing the disk.
 Each disk has its own directory under the existing data mount. Raw volumes and
 existing user-created filesystems keep their previous behavior. If formatting
