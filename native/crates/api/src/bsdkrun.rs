@@ -182,7 +182,9 @@ pub(crate) fn reservation(guest: &str, network: bool, cpus: u32) -> Result<u64, 
     }
     if bsd(guest).is_some() {
         if std::env::var_os("UNKERNEL_BSDKRUN_PVH_LIBS").is_none()
-            || !prepared_root(guest).is_some_and(|path| path.with_extension(if guest == "openbsd-vm" { "elf" } else { "img" }).is_file())
+            || !prepared_root(guest).is_some_and(|path| if guest == "openbsd-vm" {
+                path.with_extension("elf").is_file() && path.with_extension("img.gz").is_file()
+            } else { path.with_extension("img").is_file() })
         {
             return Err(Error::conflict(
                 "the bsdkrun BSD image is still being prepared",
@@ -210,7 +212,7 @@ pub(crate) fn reservation(guest: &str, network: bool, cpus: u32) -> Result<u64, 
     }
     // Filesystems without reflinks copy the prepared root at first boot.
     Ok(match guest {
-        "openbsd-vm" => 0, // The shared PVH kernel contains the entire RAM root.
+        "openbsd-vm" => 4 * RESERVATION,
         "arch-vm" | "fedora-vm" | "opensuse-vm" | "slackware-vm" => 3 * RESERVATION,
         "gentoo-vm" => 5 * RESERVATION,
         "nixos-vm" => 6 * RESERVATION,
@@ -278,10 +280,10 @@ pub(crate) fn describe(args: Vec<String>, _: &Path) -> Option<GuestMetadata> {
         distro: Some(profile.name.into()),
         cpus: profile.cpus,
         memory_mib: Some(profile.memory),
-        disks: if profile.name == "openbsd-vm" { vec![] } else { vec![DiskMetadata {
+        disks: vec![DiskMetadata {
             name: "root".into(),
-            bytes: Some(RESERVATION),
-        }] },
+            bytes: Some(if profile.name == "openbsd-vm" { 4 * RESERVATION } else { RESERVATION }),
+        }],
     })
 }
 
@@ -370,16 +372,46 @@ impl Runtime {
             .find(|vm| vm.name.as_deref() == Some(&self.name)))
     }
 
-    fn start_openbsd(&self, profile: &Profile<'_>, state: &Path) -> Result<tokio::process::Child> {
+    async fn start_openbsd(&self, profile: &Profile<'_>, state: &Path) -> Result<tokio::process::Child> {
         use std::os::fd::AsFd;
-        let kernel = prepared_root(profile.name)
-            .context("missing OpenBSD kernel directory")?
-            .with_extension("elf");
+        let template = prepared_root(profile.name).context("missing OpenBSD image directory")?;
+        let kernel = template.with_extension("elf");
+        let directory = self.state.join("volumes").join(&self.name);
+        let disk = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+            use std::io::{Read, Seek, SeekFrom, Write};
+            std::fs::create_dir_all(&directory)?;
+            let path = directory.join("root.img");
+            if path.is_file() { return Ok(path); }
+            let archive = std::fs::File::open(template.with_extension("img.gz"))?;
+            let mut reader = flate2::read::GzDecoder::new(archive);
+            let mut output = tempfile::NamedTempFile::new_in(&directory)?;
+            let mut buffer = vec![0; 64 * 1024];
+            let size = 4 * RESERVATION;
+            let mut offset = 0;
+            loop {
+                let count = reader.read(&mut buffer)?;
+                if count == 0 { break; }
+                offset += count as u64;
+                ensure!(offset <= size, "OpenBSD template exceeds disk size");
+                if buffer[..count].iter().all(|byte| *byte == 0) {
+                    output.seek(SeekFrom::Current(count as i64))?;
+                } else {
+                    output.write_all(&buffer[..count])?;
+                }
+            }
+            ensure!(offset == size, "incomplete OpenBSD root image");
+            output.as_file().set_len(size)?;
+            output.as_file().sync_all()?;
+            output.persist_noclobber(&path)?;
+            std::fs::File::open(directory)?.sync_all()?;
+            Ok(path)
+        }).await??;
         Ok(self.command()
             .env("KRUN_PVH", "1")
             .env("BSDKRUN_STATE", state)
             .env_remove("BSDKRUN_EXTERNAL_BSD_DISK")
             .arg("kernel").arg("--kernel").arg(kernel)
+            .arg("--disk").arg(disk).arg("--persist")
             .arg("--cpus").arg(profile.cpus.to_string())
             .arg("--mem").arg(profile.memory.to_string())
             .stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?))
@@ -522,7 +554,7 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
         let assignments = super::volumes::call("assignments",&serde_json::json!({"instance":id}))
             .await.map_err(|e|anyhow::anyhow!(e.1))?;
         let assignments = assignments.as_array().context("invalid disk assignments")?;
-        ensure!(!openbsd || assignments.is_empty(), "OpenBSD RAM guests do not support managed disks");
+        ensure!(!openbsd || assignments.is_empty(), "OpenBSD guest does not support additional managed disks");
         for assignment in assignments {
             let response = super::volumes::call("open",&serde_json::json!({
                 "instance":id, "disk":assignment["disk"], "node":assignment["node"]
@@ -542,10 +574,10 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
     let mut replies = tokio::io::stdout();
     let mut clean_stop=false;
     let management = async {
-        // The OpenBSD PVH release embeds its root filesystem. Keep its VM in
+        // OpenBSD uses a private persistent FFS root. Keep its VM in
         // the foreground, scoped to this worker process and its private state.
         let mut foreground = if openbsd {
-            Some(runtime.start_openbsd(&profile, wire.path())?)
+            Some(runtime.start_openbsd(&profile, wire.path()).await?)
         } else {
             runtime.start(&profile).await?;
             None
@@ -582,6 +614,27 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
                     replies.write_all(b"managed volume is busy or unavailable\n").await?;
                     replies.flush().await?;
                     continue;
+                }
+                if openbsd {
+                    // The PVH machine cannot signal ACPI poweroff. Let FFS flush
+                    // and downgrade the root mount before dropping the KVM child.
+                    let sealed = tokio::time::timeout(Duration::from_secs(30), async {
+                        let mut agent = TcpStream::connect(("127.0.0.1", runtime.agent_port)).await?;
+                        start_process(&mut agent, false, &["/bin/sh", "-ec",
+                            "/bin/sync; /sbin/mount -u -r /"]).await?;
+                        loop {
+                            let (channel, data) = read_frame(&mut agent).await?;
+                            if channel == 3 {
+                                ensure!(data == 0u32.to_le_bytes(), "OpenBSD root is busy");
+                                return Ok::<_, anyhow::Error>(());
+                            }
+                        }
+                    }).await;
+                    if !sealed.is_ok_and(|result| result.is_ok()) {
+                        replies.write_all(b"OpenBSD root is busy or unavailable\n").await?;
+                        replies.flush().await?;
+                        continue;
+                    }
                 }
                 clean_stop=true;
                 replies.write_all(b"ok\n").await?;
@@ -637,7 +690,7 @@ async fn supervise(runtime: &Runtime, ready: &Path, guest: &str) -> Result<()> {
         if !ready_this_boot
             && tokio::time::timeout(
                 Duration::from_secs(2),
-                guest_ready(runtime.agent_port, guest == "netbsd-vm"),
+                guest_ready(runtime.agent_port, matches!(guest, "netbsd-vm" | "openbsd-vm")),
             )
             .await
             .is_ok_and(|result| result.is_ok())
@@ -737,10 +790,10 @@ async fn volume_hook(port: u16, disk: &str, filesystem: &str, operation: &str) -
     }
 }
 
-async fn guest_ready(port: u16, netbsd: bool) -> Result<()> {
+async fn guest_ready(port: u16, set_clock: bool) -> Result<()> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
-    if netbsd {
-        // The PVH NetBSD kernel has no working time-of-day device. Set the
+    if set_clock {
+        // These PVH guests have no working time-of-day device. Set the
         // guest clock from the host before the shell can make TLS requests.
         let clock = Command::new("/bin/date")
             .args(["-u", "+%Y%m%d%H%M.%S"])
@@ -810,9 +863,9 @@ pub(crate) async fn relay(
     let herdr = matches!(session, Session::Herdr(_));
     match session {
         Session::Shell(size) if os == Some("OpenBSD") => {
-            // A login shell sources the installer menu in /.profile.
+            // Use the native shell and its login configuration.
             start_process(&mut stream, true, &["/bin/sh", "-c",
-                "export HOME=/root PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin; cd /root || cd /; exec /bin/sh -i"]).await?;
+                "export HOME=/root PATH=/usr/local/bin:/usr/local/sbin:/bin:/sbin:/usr/bin:/usr/sbin; cd /root || exit; exec /usr/local/bin/zsh -il"]).await?;
             resize(&mut stream, size).await?;
         }
         Session::Shell(size) => {

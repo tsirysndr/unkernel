@@ -49,12 +49,12 @@ Shut the guest down cleanly, then copy its disk to
 `$UNKERNEL_BSDKRUN_ROOTS/netbsd-vm.img`. FreeBSD includes Rex. NetBSD
 supports SSH and the dashboard terminal.
 
-For `openbsd-vm`, decompress the bsdkrun OpenBSD 8.0 amd64 PVH kernel
-with its embedded guest agent to `$UNKERNEL_BSDKRUN_ROOTS/openbsd-vm.elf`.
-Set `UNKERNEL_BSDKRUN_PVH_LIBS` as above. Pin `openbsd-vm` to the prepared
-XPS worker. Connect with `ssh openbsd-vm@ssh.tsiry-sandratraina.com`.
-Each SSH owner gets a separate VM. Its root filesystem lives in RAM, so
-reconnecting to a running VM preserves files and stopping it clears them.
+For `openbsd-vm`, decompress the **terminal** OpenBSD 8.0 amd64 PVH kernel
+to `$UNKERNEL_BSDKRUN_ROOTS/openbsd-vm.elf` and install its matching compressed
+terminal FFS image at `$UNKERNEL_BSDKRUN_ROOTS/openbsd-vm.img.gz`. The worker
+expands the template once per sandbox into a private sparse 4 GiB disk.
+Set `UNKERNEL_BSDKRUN_PVH_LIBS` as above and pin the profile to the XPS worker.
+Connect with `ssh openbsd-vm@ssh.tsiry-sandratraina.com`.
 
 Run the pilot on loopback first. Set `UNKERNEL_API_TOKEN` through the service's
 private environment file.
