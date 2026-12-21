@@ -1,17 +1,36 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Tsiry Sandratraina
 
+mod cache;
+mod journal;
+mod prefetch;
 use crate::Backend;
+use bytes::Bytes;
+use futures_util::{StreamExt, stream::FuturesUnordered};
+pub use journal::JournalBackend;
 use object_store::{
     ObjectStore, PutMode, UpdateVersion,
     aws::{AmazonS3Builder, S3ConditionalPut},
     path::Path,
 };
 use std::{io, sync::Arc};
+use tokio::sync::{Mutex, Semaphore};
 
 // Part of the on-disk format. Changing the chunk size requires a new version.
 const MAGIC: &[u8; 8] = b"UKS3VOL1";
 const CHUNK: usize = 64 * 1024;
+
+// Direct-mapped, per-volume cache: 16 MiB of clean payload at most.
+// Holding the slot lock across I/O also coalesces simultaneous cache misses.
+const CACHE_SLOTS: usize = 256;
+const FETCH_WINDOW: usize = 8;
+const BOOT_CHUNKS: usize = 32;
+
+enum Chunk {
+    Hole,
+    Data(Bytes, UpdateVersion),
+}
+type Slot = Option<(u64, Chunk)>;
 
 /// A sparse, write-through volume under one bucket prefix.
 pub struct S3Backend {
@@ -19,6 +38,10 @@ pub struct S3Backend {
     chunks: Path,
     size: u64,
     writable: bool,
+    cache: Vec<Mutex<Slot>>,
+    downloads: Semaphore,
+    boot_reads: Option<prefetch::StartupReads>,
+    persistent: Option<cache::DiskCache>,
 }
 
 impl S3Backend {
@@ -104,7 +127,43 @@ impl S3Backend {
             chunks: prefix.child(format!("{id:032x}")),
             size,
             writable,
+            cache: (0..CACHE_SLOTS).map(|_| Mutex::new(None)).collect(),
+            downloads: Semaphore::new(FETCH_WINDOW),
+            boot_reads: Default::default(),
+            persistent: None,
         })
+    }
+
+    pub async fn with_read_cache(self, dir: &std::path::Path, bytes: u64) -> io::Result<Self> {
+        self.with_read_cache_options(dir, bytes, true).await
+    }
+
+    pub async fn with_read_cache_options(
+        mut self,
+        dir: &std::path::Path,
+        bytes: u64,
+        prefetch: bool,
+    ) -> io::Result<Self> {
+        if !self.writable {
+            return Err(io::Error::other(
+                "persistent cache requires the sole writable provider",
+            ));
+        }
+        let (cache, empty) =
+            cache::DiskCache::open(dir, bytes, self.store.as_ref(), &self.chunks).await?;
+        self.persistent = Some(cache);
+        if prefetch && empty {
+            self.boot_reads = Some(
+                prefetch::StartupReads::start(
+                    self.store.clone(),
+                    &self.chunks,
+                    self.size.div_ceil(CHUNK as u64),
+                    BOOT_CHUNKS.min((bytes / CHUNK as u64) as usize),
+                )
+                .await,
+            );
+        }
+        Ok(self)
     }
 
     fn check_range(&self, offset: u64, len: usize) -> io::Result<()> {
@@ -114,8 +173,140 @@ impl S3Backend {
         Ok(())
     }
 
-    fn key(&self, offset: u64) -> Path {
-        self.chunks.child(format!("{:016x}", offset / CHUNK as u64))
+    fn key(&self, index: u64) -> Path {
+        self.chunks.child(format!("{index:016x}"))
+    }
+
+    async fn remember(&self, index: u64, chunk: &Chunk) {
+        if let Some(cache) = self.persistent.as_ref().filter(|c| c.enabled())
+            && let Err(error) = cache.remember(&self.chunks, index, chunk).await
+        {
+            cache.bypass(error);
+        }
+    }
+
+    async fn fetch(&self, index: u64) -> io::Result<Chunk> {
+        if let Some(cache) = self.persistent.as_ref().filter(|c| c.enabled()) {
+            match cache.get(index).await {
+                Ok(Some(chunk)) => return Ok(chunk),
+                Ok(None) => {}
+                Err(error) => cache.bypass(error),
+            }
+        }
+        let job = self.boot_reads.as_ref().and_then(|reads| reads.take(index));
+        let chunk = if let Some(job) = job
+            && let Ok(Ok(chunk)) = job.await
+        {
+            chunk
+        } else {
+            Self::download(self.store.as_ref(), &self.key(index), &self.downloads).await?
+        };
+        self.remember(index, &chunk).await;
+        Ok(chunk)
+    }
+
+    async fn download(
+        store: &dyn ObjectStore,
+        key: &Path,
+        downloads: &Semaphore,
+    ) -> io::Result<Chunk> {
+        let _permit = downloads.acquire().await.expect("permanent semaphore");
+        let result = match store.get(key).await {
+            Ok(result) => result,
+            Err(object_store::Error::NotFound { .. }) => return Ok(Chunk::Hole),
+            Err(e) => return Err(e.into()),
+        };
+        if result.meta.size != CHUNK as u64 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let version = UpdateVersion {
+            e_tag: result.meta.e_tag.clone(),
+            version: result.meta.version.clone(),
+        };
+        let bytes = result.bytes().await?;
+        if bytes.len() != CHUNK {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(Chunk::Data(bytes, version))
+    }
+
+    async fn read_chunk(&self, index: u64, start: usize, dst: &mut [u8]) -> io::Result<()> {
+        let end = start + dst.len();
+        // An independent read-only provider can coexist with an external writer.
+        if !self.writable {
+            let _permit = self.downloads.acquire().await.expect("permanent semaphore");
+            match self
+                .store
+                .get_range(&self.key(index), start as u64..end as u64)
+                .await
+            {
+                Ok(bytes) if bytes.len() == dst.len() => dst.copy_from_slice(&bytes),
+                Ok(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Err(object_store::Error::NotFound { .. }) => dst.fill(0),
+                Err(e) => return Err(e.into()),
+            }
+            return Ok(());
+        }
+        let mut slot = self.cache[index as usize % CACHE_SLOTS].lock().await;
+        if slot.as_ref().map(|(key, _)| *key) != Some(index) {
+            *slot = Some((index, self.fetch(index).await?));
+        }
+        match &slot.as_ref().unwrap().1 {
+            Chunk::Hole => dst.fill(0),
+            Chunk::Data(bytes, _) => dst.copy_from_slice(&bytes[start..end]),
+        }
+        Ok(())
+    }
+
+    async fn write_chunk(&self, index: u64, start: usize, src: &[u8]) -> io::Result<()> {
+        self.write_patches(index, &[(start, src)]).await
+    }
+
+    async fn write_patches(&self, index: u64, edits: &[(usize, &[u8])]) -> io::Result<()> {
+        let mut slot = self.cache[index as usize % CACHE_SLOTS].lock().await;
+        // Invalidate before submitting a PUT, including on cancellation or ambiguous failure.
+        let previous = slot.take().filter(|(key, _)| *key == index);
+        let full = edits.iter().rposition(|(_, data)| data.len() == CHUNK);
+        let (mut data, mode, begin) = if let Some(i) = full {
+            (edits[i].1.to_vec(), PutMode::Overwrite, i + 1)
+        } else {
+            let old = match previous {
+                Some((_, chunk)) => chunk,
+                None => self.fetch(index).await?,
+            };
+            let (data, mode) = match old {
+                Chunk::Hole => (vec![0; CHUNK], PutMode::Create),
+                Chunk::Data(bytes, version) if version.e_tag.is_some() => {
+                    (bytes.to_vec(), PutMode::Update(version))
+                }
+                Chunk::Data(_, _) => return Err(io::ErrorKind::InvalidData.into()),
+            };
+            (data, mode, 0)
+        };
+        for &(start, src) in &edits[begin..] {
+            data[start..start + src.len()].copy_from_slice(src);
+        }
+        // Under the chunk lock: a speculative GET issued before this PUT must
+        // never populate the cache later, even after an ambiguous write failure.
+        if let Some(job) = self.boot_reads.as_ref().and_then(|reads| reads.take(index)) {
+            job.abort();
+        }
+        let bytes = Bytes::from(data);
+        if let Some(cache) = self.persistent.as_ref().filter(|c| c.enabled())
+            && let Err(error) = cache.forget(index).await
+        {
+            cache.bypass(error);
+        }
+        let result = self
+            .store
+            .put_opts(&self.key(index), bytes.clone().into(), mode.into())
+            .await?;
+        if result.e_tag.is_some() {
+            let chunk = Chunk::Data(bytes, result.into());
+            self.remember(index, &chunk).await;
+            *slot = Some((index, chunk));
+        }
+        Ok(())
     }
 }
 
@@ -129,23 +320,23 @@ impl Backend for S3Backend {
 
     async fn read(&self, mut offset: u64, mut buf: Vec<u8>) -> io::Result<Vec<u8>> {
         self.check_range(offset, buf.len())?;
-        let mut dst = buf.as_mut_slice();
-        while !dst.is_empty() {
+        let mut remaining = buf.as_mut_slice();
+        let mut pending = FuturesUnordered::new();
+        while !remaining.is_empty() {
             let start = (offset % CHUNK as u64) as usize;
-            let n = dst.len().min(CHUNK - start);
-            match self
-                .store
-                .get_range(&self.key(offset), start as u64..(start + n) as u64)
-                .await
-            {
-                Ok(bytes) if bytes.len() == n => dst[..n].copy_from_slice(&bytes),
-                Ok(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
-                Err(object_store::Error::NotFound { .. }) => dst[..n].fill(0),
-                Err(e) => return Err(e.into()),
+            let n = remaining.len().min(CHUNK - start);
+            let (dst, rest) = remaining.split_at_mut(n);
+            pending.push(self.read_chunk(offset / CHUNK as u64, start, dst));
+            if pending.len() == FETCH_WINDOW {
+                pending.next().await.unwrap()?;
             }
             offset += n as u64;
-            dst = &mut dst[n..];
+            remaining = rest;
         }
+        while let Some(result) = pending.next().await {
+            result?;
+        }
+        drop(pending);
         Ok(buf)
     }
 
@@ -158,34 +349,8 @@ impl Backend for S3Backend {
         while !src.is_empty() {
             let start = (offset % CHUNK as u64) as usize;
             let n = src.len().min(CHUNK - start);
-            let key = self.key(offset);
-            if n == CHUNK {
-                self.store.put(&key, src[..n].to_vec().into()).await?;
-            } else {
-                let (mut chunk, mode) = match self.store.get(&key).await {
-                    Ok(result) => {
-                        if result.meta.size != CHUNK as u64 || result.meta.e_tag.is_none() {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "invalid stored chunk",
-                            ));
-                        }
-                        let version = UpdateVersion {
-                            e_tag: result.meta.e_tag.clone(),
-                            version: result.meta.version.clone(),
-                        };
-                        let data = result.bytes().await?;
-                        if data.len() != CHUNK {
-                            return Err(io::ErrorKind::UnexpectedEof.into());
-                        }
-                        (data.to_vec(), PutMode::Update(version))
-                    }
-                    Err(object_store::Error::NotFound { .. }) => (vec![0; CHUNK], PutMode::Create),
-                    Err(e) => return Err(e.into()),
-                };
-                chunk[start..start + n].copy_from_slice(&src[..n]);
-                self.store.put_opts(&key, chunk.into(), mode.into()).await?;
-            }
+            self.write_chunk(offset / CHUNK as u64, start, &src[..n])
+                .await?;
             offset += n as u64;
             src = &src[n..];
         }
@@ -202,6 +367,57 @@ impl Backend for S3Backend {
 mod tests {
     use super::*;
     use object_store::memory::InMemory;
+
+    #[tokio::test]
+    async fn cold_prefetch_respects_capacity_and_never_reuses_pre_write_bytes() {
+        let store = Arc::new(InMemory::new());
+        let prefix = Path::from("cold");
+        let eviction = CACHE_SLOTS as u64 * CHUNK as u64;
+        let seed = S3Backend::open_store(
+            store.clone(),
+            prefix.clone(),
+            true,
+            Some(eviction + CHUNK as u64),
+        )
+        .await
+        .unwrap();
+        for index in [0, 3, 7] {
+            seed.write(index * CHUNK as u64, vec![1; CHUNK])
+                .await
+                .unwrap();
+        }
+        drop(seed);
+        let dir = tempfile::tempdir().unwrap();
+        let disk = S3Backend::open_store(store.clone(), prefix.clone(), true, None)
+            .await
+            .unwrap()
+            .with_read_cache(dir.path(), CHUNK as u64)
+            .await
+            .unwrap();
+        assert_eq!(disk.boot_reads.as_ref().unwrap().queued(), 1);
+        // Overwrite the prefetched chunk, then evict both RAM and SSD slots.
+        disk.write(0, vec![2; CHUNK]).await.unwrap();
+        disk.write(eviction, vec![3; CHUNK]).await.unwrap();
+        assert_eq!(disk.boot_reads.as_ref().unwrap().queued(), 0);
+        assert_eq!(disk.read(0, vec![0; 5]).await.unwrap(), [2; 5]);
+        drop(disk);
+        let retained = S3Backend::open_store(store.clone(), prefix.clone(), true, None)
+            .await
+            .unwrap()
+            .with_read_cache(dir.path(), CHUNK as u64)
+            .await
+            .unwrap();
+        assert!(retained.boot_reads.is_none());
+        let empty = tempfile::tempdir().unwrap();
+        let disabled = S3Backend::open_store(store, prefix, true, None)
+            .await
+            .unwrap()
+            .with_read_cache_options(empty.path(), CHUNK as u64, false)
+            .await
+            .unwrap();
+        assert!(disabled.boot_reads.is_none());
+        assert_eq!(disabled.read(0, vec![0; 5]).await.unwrap(), [2; 5]);
+    }
 
     #[tokio::test]
     async fn sparse_volume_reopens_without_losing_untouched_bytes() {

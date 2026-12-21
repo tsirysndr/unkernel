@@ -40,6 +40,10 @@ async fn main() -> io::Result<()> {
     #[cfg(feature = "s3")]
     if let Some(disk) = args.export.s3().await? {
         eprintln!("Serving ukdisk://{}", listener.local_addr()?);
+        if let Some(dir) = &args.export.s3_journal {
+            let buffered = unkernel_remote_disk::JournalBackend::open(disk, dir).await?;
+            return serve(listener, buffered).await;
+        }
         return serve(listener, disk).await;
     }
     let disk = args.export.file()?;

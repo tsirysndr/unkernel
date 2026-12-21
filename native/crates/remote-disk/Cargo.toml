@@ -8,6 +8,9 @@ license = "GPL-2.0-or-later"
 publish = false
 
 [dependencies]
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"], optional = true }
+crc32fast = { version = "1", optional = true }
+bytes = { version = "1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 clap.workspace = true
 getrandom = { workspace = true, optional = true }
@@ -19,7 +22,7 @@ tempfile = { workspace = true, optional = true }
 
 [features]
 mount = ["dep:fuser","dep:libc","dep:tempfile"]
-s3 = ["dep:object_store", "dep:getrandom"]
+s3 = ["dep:object_store", "dep:getrandom", "dep:bytes", "dep:sqlx", "dep:crc32fast"]
 webtransport = ["dep:wtransport"]
 
 [dependencies.wtransport]
@@ -44,3 +47,7 @@ fuser = { version = "0.15", optional = true, default-features = false, features 
 
 [target.'cfg(target_os = "macos")'.dependencies]
 fuser = { version = "0.15", optional = true, features = ["abi-7-31"] }
+
+[[example]]
+name = "s3-benchmark"
+required-features = ["s3"]

@@ -67,6 +67,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let endpoint = Endpoint::server(config)?;
             #[cfg(feature = "s3")]
             if let Some(disk) = export.s3().await? {
+                if let Some(dir) = &export.s3_journal {
+                    let buffered = unkernel_remote_disk::JournalBackend::open(disk, dir).await?;
+                    webtransport::serve(endpoint, buffered, &token).await?;
+                    return Ok(());
+                }
                 webtransport::serve(endpoint, disk, &token).await?;
                 return Ok(());
             }

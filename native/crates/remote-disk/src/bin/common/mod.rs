@@ -10,6 +10,22 @@ pub struct Export {
     image: PathBuf,
     #[arg(long)]
     write: bool,
+    /// Persistent SSD cache directory for clean S3 chunks (one per writable volume).
+    #[cfg(feature = "s3")]
+    #[arg(long, requires = "write")]
+    s3_cache: Option<PathBuf>,
+    /// Disable speculative downloads when the S3 read cache is empty.
+    #[cfg(feature = "s3")]
+    #[arg(long, requires = "s3_cache")]
+    no_s3_prefetch: bool,
+    /// Maximum cached payload, in bytes, MiB, or GiB (default: 512MiB).
+    #[cfg(feature = "s3")]
+    #[arg(long,requires="s3_cache",value_parser=parse_size)]
+    s3_cache_size: Option<u64>,
+    /// Persistent local write-back journal directory for this S3 volume. Flush waits for upload.
+    #[cfg(feature = "s3")]
+    #[arg(long, requires = "write")]
+    pub s3_journal: Option<PathBuf>,
     /// Create a blank S3 volume using UKDISK_DEFAULT_SIZE (default: 500GiB).
     #[arg(long, requires = "write", conflicts_with = "create_size")]
     create: bool,
@@ -56,10 +72,21 @@ impl Export {
     #[cfg(feature = "s3")]
     pub async fn s3(&self) -> io::Result<Option<unkernel_remote_disk::S3Backend>> {
         match self.image.to_str().filter(|s| s.starts_with("s3://")) {
-            Some(uri) => Ok(Some(
-                unkernel_remote_disk::S3Backend::open(uri, self.write, self.creation_size()?)
-                    .await?,
-            )),
+            Some(uri) => {
+                let disk =
+                    unkernel_remote_disk::S3Backend::open(uri, self.write, self.creation_size()?)
+                        .await?;
+                Ok(Some(if let Some(path) = &self.s3_cache {
+                    disk.with_read_cache_options(
+                        path,
+                        self.s3_cache_size.unwrap_or(512 << 20),
+                        !self.no_s3_prefetch,
+                    )
+                    .await?
+                } else {
+                    disk
+                }))
+            }
             None => Ok(None),
         }
     }
@@ -75,6 +102,12 @@ impl Export {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "creation requires an S3 volume",
+            ));
+        }
+        #[cfg(feature = "s3")]
+        if self.s3_journal.is_some() || self.s3_cache.is_some() {
+            return Err(io::Error::other(
+                "S3 cache and journal options require an S3 volume",
             ));
         }
         FileBackend::open(&self.image, self.write)

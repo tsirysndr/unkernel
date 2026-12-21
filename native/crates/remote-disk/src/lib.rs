@@ -9,7 +9,7 @@ mod server;
 pub use backend::{Backend, FileBackend};
 pub use client::Client;
 #[cfg(feature = "s3")]
-pub use s3::S3Backend;
+pub use s3::{JournalBackend, S3Backend};
 pub use server::{serve, serve_attachment};
 
 use std::io;
