@@ -18,6 +18,9 @@ flowchart LR
     Session --> Backend["Backend"]
     Backend --> File["FileBackend: positional I/O, sync_data"]
     Backend --> S3["Optional S3Backend: sparse chunk objects in S3 or R2"]
+    Backend --> Journal["Optional durable local journal"]
+    Journal -->|Tokio uploader| S3
+    S3 --> Cache["Optional bounded SSD read cache"]
     Backend --> Custom["Application backend"]
 ```
 
@@ -69,15 +72,67 @@ WebTransport provider accepts the same volume URI and flags when built with
 `--features s3,webtransport`. Only the provider needs bucket credentials.
 
 A 32-byte `volume` object records the format, capacity and chunk namespace.
-Missing 64 KiB chunks read as zero. Reads use HTTP byte ranges. A complete
-aligned chunk write takes one PUT; a partial write reads the old chunk and
-conditionally replaces it. Writes acknowledge completed PUTs, so flush has
-no buffered objects to upload. A multi-chunk write can partially complete on
-an error. Run one writable provider per prefix: the writer lease is local to
-the provider. The endpoint must support conditional PUT for race-safe creation
-and updates. Grant object read/write access to the volume prefix and the
-bucket-level listing permission needed for missing keys to return 404. For a
-consistent backup, quiesce the writer and copy the entire prefix.
+Missing 64 KiB chunks read as zero. Writable providers cache up to 16 MiB of
+clean chunks and holes in memory. Reads spanning chunks can fetch eight objects
+concurrently. Read-only providers use uncached range requests so they can see a
+writer’s published updates.
+
+For a writable provider, pass `--s3-cache /var/cache/ukdisk/dev` to keep clean
+chunks across guest and provider restarts. `--s3-cache-size 512MiB` sets the
+cached payload limit (the default is 512 MiB per configured directory).
+The cache grows on demand and SQLite needs additional space for its pages and
+transactions. Each 64 KiB chunk maps to a fixed slot. A collision evicts the
+previous occupant. Missing objects are cached only in RAM.
+
+When the SSD cache opens empty, the provider looks for up to 32 allocated
+64 KiB chunks at the beginning of the object listing and starts downloading
+them in the background, with up to 16 concurrent GETs. Discovery has a
+two-second budget. Downloads overlap guest boot and use separate permits from
+ordinary reads. A read that needs a selected chunk joins its download; a write
+invalidates the corresponding speculative result. Only demanded chunks enter
+the SSD cache. Each cold open may read up to 2 MiB speculatively, bounded also by
+the configured cache size. Use `--no-s3-prefetch` to skip this work on a metered
+connection or for workloads that start far from the beginning of the disk.
+
+On open, the provider lists objects under the volume's chunk prefix and compares
+the saved ETags and available versions before accepting cached bytes. Changed
+or deleted chunks are evicted. Listing adds startup latency and can take
+multiple requests for large volumes. A checksum is checked when reading local
+payloads. An I/O error in an active cache causes the provider to bypass it.
+Use a separate private directory per volume. The cache can be discarded when
+the provider is stopped. The write-back journal holds pending writes and must
+be preserved. Both options can be used together.
+
+By default, writes wait for each object PUT. To enable background uploads on
+either TCP or WebTransport, add a persistent journal directory to the server:
+
+```sh
+unkernel-remote-disk s3://my-bucket/volumes/dev --write --s3-journal /var/lib/ukdisk/journals/dev
+```
+
+The provider commits each write to a local SQLite WAL before acknowledging it.
+Reads include pending writes immediately. A Tokio task groups up to 64 patches
+by chunk, preserves their write order, and uploads up to eight chunks at once.
+Partial updates conditionally replace the previous chunk. After all uploads in
+a batch succeed, the task retires those journal entries. Failed uploads retry
+with backoff. At 4,096 pending patches (at most 256 MiB of payload), the server
+rejects additional writes that would exceed the limit. Reserve additional space
+for SQLite and its WAL.
+
+A successful **flush** means all preceding writes reached object storage. Until
+then, losing the journal disk can lose acknowledged writes. After a process
+restart, reopen the same prefix with the same journal directory to resume
+uploads. Flush before moving the volume to another host or switching modes.
+Keep the journal on persistent local storage and run one writable provider per
+volume. The journal lock protects processes using that directory on the same
+host. The endpoint must support conditional PUT and permit object reads and
+writes plus the listing permission required to return 404 for missing keys.
+Quiesce and flush the writer before copying the prefix for backup.
+
+This arrangement follows the local-cache, background-upload, explicit-flush
+design of [Fly.io's Sprites Block Device](https://fly.io/blog/sprites-block-device/).
+The existing UKS3VOL1 manifest and chunk names remain compatible with
+write-through providers.
 
 ## WebTransport
 

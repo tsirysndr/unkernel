@@ -3,6 +3,106 @@
 
 # Remote disk benchmarks
 
+## Cold boot with parallel R2 reads
+
+Measured December 21, 2026 on an Apple M4. A disposable Linux Unkernel guest
+copied the 1,116,408-byte BusyBox ELF to an 8 MiB ext4 volume and flushed it
+to real Cloudflare R2. Each timed run started a fresh UKDisk provider and a
+fresh guest, mounted the volume, and executed `/mnt/busybox true` 21 times.
+Each cold run also started with a new, empty provider SSD cache. Three runs
+per mode used the same provider binary, volume and network route, alternating
+the order. Demand-only runs set `--no-s3-prefetch`.
+
+| Mode | Provider start to first program exit, median (s) | First exec, median (ms) | First exec range (ms) |
+| --- | ---: | ---: | ---: |
+| Cold, demand reads | 3.770 | 2324.16 | 2254.82–3851.76 |
+| Cold, parallel prefetch | 1.627 | 461.94 | 329.56–510.34 |
+| Retained SSD cache (one run) | 1.144 | 2.45 | 2.45–2.45 |
+
+Parallel prefetch cut the median time from provider start to first program exit
+by 57%. This interval includes connecting to R2, opening the volume,
+launching the guest and mounting ext4. The exec-only interval starts at the
+guest’s console marker immediately before fork/exec, after some prefetching
+has already happened. A retained-cache run follows the three cold pairs.
+All executions succeeded and the test removed its R2 objects. The benchmark
+program occupied early chunks of this small volume. Workloads reading later
+parts of a large volume may see less benefit.
+
+## Executing a program inside Linux from an R2 disk
+
+Measured December 21, 2026 on an Apple M4 with a native Wasmtime Unkernel Linux
+guest (one vCPU, JIT enabled) and the UKDisk provider on the same host. The
+provider used real Cloudflare R2. The guest mounted an 8 MiB ext4 volume,
+copied a 1,116,408-byte static AArch64 BusyBox executable onto it, synced it,
+and unmounted it. The provider flushed the journal before subsequent boots.
+
+Each row used a freshly booted guest and executed `/mnt/busybox true` 21
+times. The R2 rows also used a newly started provider. The SSD cache was empty
+for the first measured boot and retained for the next two. The local baseline
+used a local ext4 image with the same executable. All launches exited zero.
+
+| Disk at guest boot | First exec (ms) | Next 20 p50 (ms) | Next 20 p95 (ms) | SSD chunk hits / misses during guest run |
+| --- | ---: | ---: | ---: | ---: |
+| R2, empty SSD cache | 3838.173 | 0.812 | 1.604 | 0 / 15 |
+| R2, retained SSD cache | 2.516 | 0.211 | 0.246 | 15 / 0 |
+| R2, retained SSD cache, second restart | 2.124 | 0.205 | 0.227 | 15 / 0 |
+| Local raw file, warm host page cache | 2.861 | 0.211 | 0.252 | — |
+
+These are host wall-clock intervals between guest console markers surrounding
+fork, exec and wait. They exclude provider startup, guest boot and mounting.
+Startup through provider announcement took 0.75 seconds on each retained-cache
+run, including checking remote metadata. Separate guest timings put the cold
+mount at 539 ms and the two retained-cache mounts below 1 ms. Repeated launches
+also benefit from the Linux page cache. The fresh-guest, fresh-provider first
+launch isolates the benefit of retaining the clean SSD cache. The SSD file can
+also benefit from the host OS page cache across process restarts. This measured
+a small executable on one host and route. The disposable R2 objects were removed
+after the test.
+
+## Small writes and reads against Cloudflare R2
+
+Measured December 21, 2026 on an Apple M4. The release benchmark called the
+Rust backend directly. Each phase issued 32 operations at queue depth one,
+accessing 4 KiB in each of 32 distinct 64 KiB chunks in a repeatable shuffled
+order. Both R2 modes started with an empty provider cache and a populated
+2 MiB volume. The warm pass revisited the same offsets. The local baseline
+used a recently written file on the Mac and benefited from the OS page cache.
+These timings exclude the guest filesystem and UKDisk network transport.
+
+| Backend | Operation | p50 ms | p95 ms | IOPS |
+| --- | --- | ---: | ---: | ---: |
+| local file | first read | 0.012 | 0.026 | 50255.4 |
+| local file | warm read | 0.011 | 0.018 | 79593.5 |
+| local file | write | 0.012 | 0.017 | 75822.2 |
+| S3 write-through | first read | 480.881 | 567.817 | 2.0 |
+| S3 write-through | warm read | 0.004 | 0.010 | 182123.4 |
+| S3 write-through | write | 717.095 | 1337.694 | 1.2 |
+| S3 journal | first read | 484.514 | 534.236 | 2.0 |
+| S3 journal | warm read | 0.003 | 0.007 | 293917.7 |
+| S3 journal | write | 5.099 | 8.942 | 180.5 |
+
+| Backend | Final flush (ms) | Write IOPS including final flush |
+| --- | ---: | ---: |
+| local file | 9.873 | 3108.3 |
+| S3 write-through | 0.000 | 1.2 |
+| S3 journal | 5542.866 | 5.6 |
+
+The write-through backend waits for each PUT. The journaled backend acknowledges
+a local SQLite commit and uploads in the background. The final flush measures
+the remaining time for all 32 writes to reach R2. Each flush figure is a single
+observation. A separate, uncached reader checked all 2 MiB, including untouched
+bytes. This short run measures burst behavior and cache hits. Sustained throughput
+on working sets larger than the cache requires a separate workload.
+
+To reproduce, configure S3 credentials and an endpoint and supply a benchmark
+prefix where the account can create, list and delete objects. The example
+creates a random child prefix and cleans it up on completion.
+
+```sh
+cargo run --release --locked -p unkernel-remote-disk --features s3 \
+  --example s3-benchmark -- s3://my-bucket/benchmarks
+```
+
 ## Cross-worker dashboard attachments
 
 Measured December 19, 2026 from the Ubuntu XPS worker adapter to a disposable 1 GiB sparse disk on the Intel MacBook Pro. The legacy HTTP and binary WebSocket paths went through a temporary gateway on Vultr. The direct path used a binary WebSocket over the workers’ encrypted Tailscale network. All three paths used the same disk and validated the bytes read back.
