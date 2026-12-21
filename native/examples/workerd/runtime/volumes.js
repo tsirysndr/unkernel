@@ -7,6 +7,7 @@ import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, statfsSync, s
 import { open } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
 
@@ -27,6 +28,19 @@ async function checkFormatMarker(path, row) {
 			throw Error("short volume header");
 		if (!header.equals(marker)) return;
 		if ((await file.stat()).size !== row.size) throw Error("volume size changed");
+		// A sparse disk can be tens of GiB. Holes read as zero; check every
+		// allocated byte. Fall back to a full scan if extent queries are unavailable.
+		if (process.platform === "linux") {
+			const helper = fileURLToPath(new URL("./check-volume-extents.py", import.meta.url));
+			const proc = spawn("python3", ["-I", helper, String(marker.length), String(row.size)],
+				{stdio:["ignore", "ignore", "ignore", file.fd]});
+			const result = await new Promise(resolve => {
+				proc.once("error", () => resolve(null));
+				proc.once("exit", resolve);
+			});
+			if (result === 0) return;
+			if (result === 1) throw Error("marked volume contains existing data");
+		}
 		const buffer = Buffer.alloc(2 * 1024 * 1024);
 		const zero = Buffer.alloc(buffer.length);
 		for (let offset = header.length; offset < row.size;) {
