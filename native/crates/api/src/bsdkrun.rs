@@ -368,7 +368,11 @@ impl Runtime {
     }
 
     async fn find(&self) -> Result<Option<Vm>> {
-        let out = self.command().args(["ps", "-a", "--json"]).output().await?;
+        let out = self.command()
+            .env("TOKIO_WORKER_THREADS", "1")
+            .args(["ps", "-a", "--json"])
+            .output()
+            .await?;
         ensure!(out.status.success(), "bsdkrun ps failed");
         let machines: Vec<Vm> = serde_json::from_slice(&out.stdout)?;
         Ok(machines
@@ -673,11 +677,22 @@ pub(crate) async fn run(state: PathBuf, args: Vec<String>) -> Result<u8> {
 async fn supervise(runtime: &Runtime, ready: &Path, guest: &str) -> Result<()> {
     let mut logs = None;
     let mut ready_this_boot = false;
+    let mut poll_failures = 0u32;
     loop {
         if guest != "openbsd-vm" {
-            let Some(vm) = runtime.find().await?.filter(|vm| vm.running) else {
-                return Ok(());
+            let vm = match runtime.find().await {
+                Ok(Some(vm)) if vm.running => vm,
+                Ok(_) => return Ok(()),
+                Err(error) => {
+                    poll_failures = poll_failures.saturating_add(1);
+                    if poll_failures.is_power_of_two() {
+                        eprintln!("VM status unavailable ({poll_failures} consecutive polls): {error}");
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
             };
+            poll_failures = 0;
             if logs.is_none() {
                 use std::os::fd::AsFd;
                 logs = Some(
