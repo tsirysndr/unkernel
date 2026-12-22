@@ -91,6 +91,12 @@ if [ "$fs" = ffs ]; then
     [ ! -L /data ] && [ ! -L "$target" ] || exit 1
     mkdir -p "$target"
     if [ -n "$mounted" ]; then [ "$pending" = mount ] && [ "$mounted" = "$part" ]; exit $?; fi
+    # A guest or provider that stopped without unmounting leaves FFS
+    # unclean, and the kernel refuses a read-write mount. Preen it as the
+    # boot scripts do; anything preen cannot fix still needs inspection.
+    if [ "$pending" = mount ]; then
+        fsck_ffs -p "/dev/r${name}a" || { echo "FFS needs manual fsck: /dev/r${name}a" >&2; exit 1; }
+    fi
     if [ "$target" = /usr ]; then
         mount "$target"
         exit $?
