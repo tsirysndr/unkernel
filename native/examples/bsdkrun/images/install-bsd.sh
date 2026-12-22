@@ -4,20 +4,30 @@
 set -eu
 export PATH=/usr/local/bin:/usr/local/sbin:/usr/pkg/bin:/usr/pkg/sbin:/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL=C
-install_netbsd_banner() {
+configure_bsd_neofetch() {
+    # Virtual hardware may omit product strings. NetBSD also lacks /proc/meminfo.
+    sed -e '/model=$(sysctl -n hw.vendor hw.product)/a\
+            [[ -n $model ]] || model="$(hostname) (bsdkrun VM)"
+' -e '/mem_free=.*MemFree:.*\/proc\/meminfo/c\
+                    mem_free=$(LC_ALL=C vmstat -s | awk '\''/bytes per page$/ { size=$1 } /pages free$/ { free_pages=$1 } END { if (size && free_pages != "") print int(size * free_pages / 1048576) }'\'')\
+                    [[ -n $mem_free ]] || return
+' "$1" > "$2"
+}
+install_bsd_banner() {
     mkdir -p /usr/local/libexec
     cat >/usr/local/libexec/unkernel-login-banner <<'BANNER'
 #!/bin/sh
 # Recompose neofetch's two columns using printable rows. SSH may resize the
 # PTY during login, so never move the cursor back over previously printed art.
-neofetch --disable packages | awk '
+neofetch | awk '
 BEGIN { esc=sprintf("%c",27); splitmark=esc "\\[[0-9]+A" esc "\\[[0-9]+D"; sgr=esc "\\[[0-9;]*m" }
 {
     line=$0
     if (match(line,splitmark)) { info=1; line=substr(line,RSTART+RLENGTH) }
     gsub(esc "\\[\\??[0-9;]*[ABCDEFGHhlK]", "", line)
     plain=line; gsub(sgr,"",plain); sub(/[[:space:]]+$/,"",plain)
-    if (!length(plain)) next
+    # Palette swatches are spaces painted with ANSI background colors.
+    if (!length(plain) && !(info && line ~ (esc "\\[4([0-7]|8;[0-9;]+)m"))) next
     if (info) { text[++nt]=line }
     else { art[++na]=line; width[na]=length(plain); if(width[na]>widest) widest=width[na] }
 }
@@ -134,7 +144,8 @@ if [ "$os" = NetBSD ] && [ -n "$uv" ]; then
 fi
 fetch https://raw.githubusercontent.com/dylanaraps/neofetch/7.1.0/neofetch neofetch \
     3dc33493e54029fb1528251552093a9f9a2894fcf94f9c3a6f809136a42348c7
-install -m 755 "$tmp/neofetch" /usr/local/bin/neofetch
+configure_bsd_neofetch "$tmp/neofetch" "$tmp/neofetch.bsd"
+install -m 755 "$tmp/neofetch.bsd" /usr/local/bin/neofetch
 rev=58a3dcc0d718ec0fa1c0d5a2fddd640a1ad7a5b7
 fetch "https://codeload.github.com/gpakosz/.tmux/tar.gz/$rev" tmux.tar.gz \
     5189baec2b8ba2cea62008faf959b1ea20fd394b09a277e0c78d61a8d092390c
@@ -168,7 +179,7 @@ case $- in
             if [ -x /usr/local/libexec/unkernel-login-banner ]; then
                 /usr/local/libexec/unkernel-login-banner
             else
-                neofetch --disable packages
+                neofetch
             fi
         fi
         ;;
@@ -192,6 +203,6 @@ hook='. /usr/local/share/unkernel-bsd-prompt.sh'
 if ! grep -Fqx "$hook" /root/.bashrc 2>/dev/null; then
     printf '\n%s\n' "$hook" >> /root/.bashrc
 fi
-if [ "$os" = NetBSD ]; then install_netbsd_banner; fi
+install_bsd_banner
 mkdir -p /etc/profile.d
 touch /etc/profile.d/unkernel-neofetch.sh
