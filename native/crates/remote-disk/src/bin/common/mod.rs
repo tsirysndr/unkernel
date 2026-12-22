@@ -6,7 +6,7 @@ use unkernel_remote_disk::FileBackend;
 
 #[derive(clap::Args)]
 pub struct Export {
-    /// Raw image path or s3://bucket/volume-prefix.
+    /// Raw image path, s3://bucket/volume-prefix, or postgres://user:password@host/database#volume.
     image: PathBuf,
     #[arg(long)]
     write: bool,
@@ -26,12 +26,27 @@ pub struct Export {
     #[cfg(feature = "s3")]
     #[arg(long, requires = "write")]
     pub s3_journal: Option<PathBuf>,
-    /// Create a blank S3 volume using UKDISK_DEFAULT_SIZE (default: 500GiB).
+    /// Commit each write to PostgreSQL before acknowledging it, instead of at flush.
+    #[cfg(feature = "postgres")]
+    #[arg(long, requires = "write")]
+    pg_write_through: bool,
+    /// Clean block cache for a PostgreSQL volume, in bytes, MiB, or GiB (default: 128MiB).
+    #[cfg(feature = "postgres")]
+    #[arg(long, value_parser = parse_size)]
+    pg_cache_size: Option<u64>,
+    /// PostgreSQL connections for reads (default: 8). The writer uses one more.
+    #[cfg(feature = "postgres")]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=256))]
+    pg_connections: Option<u32>,
+    /// Create a blank S3 or PostgreSQL volume using UKDISK_DEFAULT_SIZE (default: 500GiB).
     #[arg(long, requires = "write", conflicts_with = "create_size")]
     create: bool,
-    /// Create a blank S3 volume of this size (bytes, MiB, or GiB).
+    /// Create a blank S3 or PostgreSQL volume of this size (bytes, MiB, or GiB).
     #[arg(long, requires = "write", value_parser = parse_size)]
     create_size: Option<u64>,
+    /// Create an S3 or PostgreSQL volume from a raw image and copy it in before serving.
+    #[arg(long, requires = "write", conflicts_with_all = ["create", "create_size"])]
+    import: Option<PathBuf>,
 }
 
 fn parse_size(value: &str) -> Result<u64, String> {
@@ -51,8 +66,18 @@ fn parse_size(value: &str) -> Result<u64, String> {
 }
 
 impl Export {
-    #[cfg(feature = "s3")]
+    #[cfg(any(feature = "s3", feature = "postgres"))]
     fn creation_size(&self) -> io::Result<Option<u64>> {
+        if let Some(image) = &self.import {
+            let size = std::fs::metadata(image)?.len();
+            if size == 0 || size % 512 != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the imported image needs a positive, sector-aligned size",
+                ));
+            }
+            return Ok(Some(size));
+        }
         if !self.create {
             return Ok(self.create_size);
         }
@@ -69,6 +94,40 @@ impl Export {
         })
     }
 
+    /// Copy the image behind `--import` into a newly created volume, 1 MiB at a
+    /// time, skipping zero chunks, and make it durable before serving.
+    #[cfg(any(feature = "s3", feature = "postgres"))]
+    async fn populate(&self, disk: &impl unkernel_remote_disk::Backend) -> io::Result<()> {
+        use std::io::Read;
+        let Some(image) = &self.import else {
+            return Ok(());
+        };
+        let mut file = std::fs::File::open(image)?;
+        let mut offset = 0;
+        let mut buf = vec![0; 1 << 20];
+        loop {
+            let mut filled = 0;
+            while filled < buf.len() {
+                match file.read(&mut buf[filled..])? {
+                    0 => break,
+                    n => filled += n,
+                }
+            }
+            if filled == 0 {
+                break;
+            }
+            if buf[..filled].iter().any(|&b| b != 0) {
+                buf.truncate(filled);
+                buf = disk.write(offset, buf).await?;
+                buf.resize(1 << 20, 0);
+            }
+            offset += filled as u64;
+        }
+        disk.flush().await?;
+        eprintln!("Imported {offset} bytes from {}", image.display());
+        Ok(())
+    }
+
     #[cfg(feature = "s3")]
     pub async fn s3(&self) -> io::Result<Option<unkernel_remote_disk::S3Backend>> {
         match self.image.to_str().filter(|s| s.starts_with("s3://")) {
@@ -76,7 +135,7 @@ impl Export {
                 let disk =
                     unkernel_remote_disk::S3Backend::open(uri, self.write, self.creation_size()?)
                         .await?;
-                Ok(Some(if let Some(path) = &self.s3_cache {
+                let disk = if let Some(path) = &self.s3_cache {
                     disk.with_read_cache_options(
                         path,
                         self.s3_cache_size.unwrap_or(512 << 20),
@@ -85,10 +144,45 @@ impl Export {
                     .await?
                 } else {
                     disk
-                }))
+                };
+                self.populate(&disk).await?;
+                Ok(Some(disk))
             }
             None => Ok(None),
         }
+    }
+
+    fn is_postgres(&self) -> bool {
+        self.image
+            .to_str()
+            .is_some_and(|s| s.starts_with("postgres://") || s.starts_with("postgresql://"))
+    }
+
+    #[cfg(feature = "postgres")]
+    pub async fn postgres(&self) -> io::Result<Option<unkernel_remote_disk::PgBackend>> {
+        if !self.is_postgres() {
+            return Ok(None);
+        }
+        let uri = self.image.to_str().unwrap();
+        let mut options = unkernel_remote_disk::PgOptions {
+            write_through: self.pg_write_through,
+            ..Default::default()
+        };
+        if let Some(bytes) = self.pg_cache_size {
+            options.cache_bytes = bytes;
+        }
+        if let Some(connections) = self.pg_connections {
+            options.connections = connections;
+        }
+        let disk = unkernel_remote_disk::PgBackend::open_with(
+            uri,
+            self.write,
+            self.creation_size()?,
+            options,
+        )
+        .await?;
+        self.populate(&disk).await?;
+        Ok(Some(disk))
     }
 
     pub fn file(&self) -> io::Result<FileBackend> {
@@ -98,16 +192,28 @@ impl Export {
                 "rebuild the provider with --features s3",
             ));
         }
-        if self.create || self.create_size.is_some() {
+        if self.is_postgres() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "rebuild the provider with --features postgres",
+            ));
+        }
+        if self.create || self.create_size.is_some() || self.import.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "creation requires an S3 volume",
+                "creation requires an S3 or PostgreSQL volume",
             ));
         }
         #[cfg(feature = "s3")]
         if self.s3_journal.is_some() || self.s3_cache.is_some() {
             return Err(io::Error::other(
                 "S3 cache and journal options require an S3 volume",
+            ));
+        }
+        #[cfg(feature = "postgres")]
+        if self.pg_write_through || self.pg_cache_size.is_some() || self.pg_connections.is_some() {
+            return Err(io::Error::other(
+                "PostgreSQL options require a PostgreSQL volume",
             ));
         }
         FileBackend::open(&self.image, self.write)

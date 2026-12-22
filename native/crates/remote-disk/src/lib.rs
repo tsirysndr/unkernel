@@ -3,11 +3,15 @@
 
 mod backend;
 mod client;
+#[cfg(feature = "postgres")]
+mod pg;
 #[cfg(feature = "s3")]
 mod s3;
 mod server;
 pub use backend::{Backend, FileBackend};
 pub use client::Client;
+#[cfg(feature = "postgres")]
+pub use pg::{PgBackend, PgOptions};
 #[cfg(feature = "s3")]
 pub use s3::{JournalBackend, S3Backend};
 pub use server::{serve, serve_attachment};

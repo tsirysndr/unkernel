@@ -65,6 +65,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .with_identity(identity)
                 .build();
             let endpoint = Endpoint::server(config)?;
+            #[cfg(feature = "postgres")]
+            if let Some(disk) = export.postgres().await? {
+                webtransport::serve(endpoint, disk, &token).await?;
+                return Ok(());
+            }
             #[cfg(feature = "s3")]
             if let Some(disk) = export.s3().await? {
                 if let Some(dir) = &export.s3_journal {

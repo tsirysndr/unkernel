@@ -23,6 +23,7 @@ tempfile = { workspace = true, optional = true }
 [features]
 mount = ["dep:fuser","dep:libc","dep:tempfile"]
 s3 = ["dep:object_store", "dep:getrandom", "dep:bytes", "dep:sqlx", "dep:crc32fast"]
+postgres = ["dep:sqlx", "sqlx/postgres", "sqlx/tls-rustls-ring-webpki", "dep:bytes"]
 webtransport = ["dep:wtransport"]
 
 [dependencies.wtransport]
@@ -35,6 +36,7 @@ path = "src/bin/wt.rs"
 required-features = ["webtransport"]
 
 [dev-dependencies]
+getrandom.workspace = true
 tempfile.workspace = true
 
 [[bin]]

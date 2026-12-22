@@ -191,7 +191,7 @@ a release are unpacked once and retain writes. `UNKERNEL_CACHE_DIR` selects
 the cache and `UNKERNEL_RELEASE_URL` selects the release directory.
 XNU requires a local macOS root disk and its sidecars.
 
-Use `ukdisk://HOST:PORT` for a native remote block device. The Tokio provider serves a raw image or custom backend and also supports authenticated WebTransport through Quinn. [Attach examples and protocol](crates/remote-disk/ARCHITECTURE.md) · [Benchmarks](crates/remote-disk/BENCHMARKS.md).
+Use `ukdisk://HOST:PORT` for a native remote block device. The Tokio provider serves a raw image, an S3 or R2 volume, a PostgreSQL volume or a custom backend, and also supports authenticated WebTransport through Quinn. [Attach examples and protocol](crates/remote-disk/ARCHITECTURE.md) · [Benchmarks](crates/remote-disk/BENCHMARKS.md).
 
 ## Live checkpoints
 

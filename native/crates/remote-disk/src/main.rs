@@ -37,6 +37,11 @@ async fn main() -> io::Result<()> {
         println!("{}", listener.local_addr()?.port());
         return unkernel_remote_disk::serve_attachment(listener, disk, token.as_bytes()).await;
     }
+    #[cfg(feature = "postgres")]
+    if let Some(disk) = args.export.postgres().await? {
+        eprintln!("Serving ukdisk://{}", listener.local_addr()?);
+        return serve(listener, disk).await;
+    }
     #[cfg(feature = "s3")]
     if let Some(disk) = args.export.s3().await? {
         eprintln!("Serving ukdisk://{}", listener.local_addr()?);

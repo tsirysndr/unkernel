@@ -21,6 +21,8 @@ flowchart LR
     Backend --> Journal["Optional durable local journal"]
     Journal -->|Tokio uploader| S3
     S3 --> Cache["Optional bounded SSD read cache"]
+    Backend --> PG["Optional PgBackend: one row per 4 KiB block"]
+    PG -->|one transaction per epoch, durable at flush| Postgres["PostgreSQL"]
     Backend --> Custom["Application backend"]
 ```
 
@@ -133,6 +135,72 @@ This arrangement follows the local-cache, background-upload, explicit-flush
 design of [Fly.io's Sprites Block Device](https://fly.io/blog/sprites-block-device/).
 The existing UKS3VOL1 manifest and chunk names remain compatible with
 write-through providers.
+
+## PostgreSQL volumes
+
+Build the provider with `cargo build --release -p unkernel-remote-disk --features postgres`.
+A volume is named by the fragment of an ordinary connection URL, so one
+database holds many volumes:
+
+```sh
+# First launch: create a blank 500 GiB volume (UKDISK_DEFAULT_SIZE or --create-size).
+target/release/unkernel-remote-disk 'postgres://user:password@db.example.org/disks#dev' --write --create
+# Or create a volume from an existing raw image, then serve it.
+target/release/unkernel-remote-disk 'postgres://user@127.0.0.1/disks#alpine' --write --import vendor/build/distro/alpine.erofs
+# Subsequent launches open the volume. Omit --write for a reader.
+target/release/unkernel-remote-disk 'postgres://user@127.0.0.1/disks#alpine'
+```
+
+Attach `ukdisk://127.0.0.1:10809` as usual. `--import` also works for S3
+volumes. The connection URL accepts the usual libpq parameters
+(`?sslmode=require`); TLS uses the webpki roots. The role needs `CREATE` on
+the schema the first time, and `SELECT` on `ukdisk_volumes` and the block
+table for reading.
+
+`ukdisk_volumes` records each volume's name, size, block size, format and a
+generation counter. Each volume has its own table, `ukdisk_blocks_<id>`, with
+one row per written 4 KiB block: `idx bigint PRIMARY KEY, data bytea`. Zero
+blocks have no row, so a fresh or trimmed volume costs nothing. The index
+key is the bare block number, so the B-tree stays small and a sequential
+read is one range scan. Blocks are stored inline in their heap page
+(`STORAGE MAIN`): a block read is one index probe and one heap page, never
+a TOAST lookup, and a block write is one row version. Compressible blocks
+are compressed (lz4 where the server has it) and pack several to a page;
+an incompressible block takes a whole 8 KiB page, so a volume of already
+compressed data occupies about twice its size, against 1.4 times when
+stored out of line. The fill factor leaves room for HOT updates, and the
+table vacuums early because overwrites create dead rows quickly.
+
+Reads consult the pending writes, then a direct-mapped cache of clean blocks
+(`--pg-cache-size`, 128 MiB by default), then the pool (`--pg-connections`,
+8 by default). A request spanning many blocks runs up to eight queries of 32
+blocks concurrently, each a `BETWEEN` range scan when the missing blocks are
+contiguous and an `= ANY` probe otherwise. Readers cache too: every commit
+sends `NOTIFY` on the volume's channel, and a reader drops its cache when it
+hears one, or stops caching if it loses the channel.
+
+Writes are acknowledged from memory, so the guest sees local-disk latency.
+The committer moves each epoch of dirty blocks to the database in one
+transaction, sorted by block, as upserts of 256 rows (skipping rows whose
+bytes did not change) and deletes for zero blocks. An epoch closes one
+second after its first write, when 32 MiB are dirty, or when the guest
+flushes. A flush commits with the server's `synchronous_commit`, while
+epochs that close on their own commit with it off. The WAL flushes in order,
+so the flush commit also makes every earlier commit durable, and a flush
+with nothing new to commit returns at once. Consequently, the volume only
+ever moves between states a real disk could have shown: the state at the
+last flush, or that plus a prefix of the writes since. Losing the provider
+loses at most the writes since the last flush, as a disk's volatile cache
+would. `--pg-write-through` commits each write request durably before
+acknowledging it; concurrent requests share one commit. Writes wait once
+64 MiB are pending, and fail if the database stays unreachable for 10 s,
+as does a flush. A failed commit is retried with backoff, reconnecting if
+needed, and the epoch stays visible to reads meanwhile.
+
+One writer per volume: the committer's connection holds a session advisory
+lock (`UKDI`, volume id) for its lifetime, so a second `--write` provider
+is refused, on any host. Readers need no lock. Transactions give readers a
+consistent view of each commit.
 
 ## WebTransport
 
