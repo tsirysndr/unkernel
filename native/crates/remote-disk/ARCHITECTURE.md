@@ -217,7 +217,9 @@ with nothing new to commit returns at once. Consequently, the volume only
 ever moves between states a real disk could have shown: the state at the
 last flush, or that plus a prefix of the writes since. Losing the provider
 loses at most the writes since the last flush, as a disk's volatile cache
-would. `--pg-write-through` commits each write request durably before
+would. Stopping it is not losing it: on SIGTERM or SIGINT every provider stops
+accepting requests, ends its sessions and flushes before it exits, and an
+attachment-mode provider flushes when its guest detaches. `--pg-write-through` commits each write request durably before
 acknowledging it; concurrent requests share one commit. Writes wait once
 64 MiB are pending, and fail if the database stays unreachable for 10 s,
 as does a flush. A failed commit is retried with backoff, reconnecting if
