@@ -202,6 +202,10 @@ lock (`UKDI`, volume id) for its lifetime, so a second `--write` provider
 is refused, on any host. Readers need no lock. Transactions give readers a
 consistent view of each commit.
 
+`--attachment` accepts PostgreSQL and S3 volumes as well as raw images, so a
+worker's disk manager can serve a dashboard disk from a database
+([self-hosted workerd](../../examples/workerd/README.md#dashboard-managed-disk-servers)).
+
 ## WebTransport
 
 Build the optional bridge and provider with `cargo build --release -p unkernel-remote-disk --features webtransport --bins`. Set `UKDISK_TOKEN` to the same randomly generated secret on both hosts, using at least 32 printable ASCII characters. The provider needs a TLS certificate and private key for its hostname. The bridge verifies the certificate using the system trust store. For a private CA, set `UKDISK_CA_PEM` on the bridge to its root certificate file. This scopes trust for that bridge to the chosen CA.

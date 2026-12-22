@@ -183,7 +183,7 @@ pub(crate) async fn session(
 /// The deadline also reaps an unused listener if the worker dies during boot.
 pub async fn serve_attachment(
     listener: TcpListener,
-    backend: FileBackend,
+    backend: impl Backend,
     token: &[u8],
 ) -> io::Result<()> {
     let stream = timeout(Duration::from_secs(30), async {

@@ -12,7 +12,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 crc32fast = { version = "1", optional = true }
 bytes = { version = "1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
-clap.workspace = true
+clap = { workspace = true, features = ["env"] }
 getrandom = { workspace = true, optional = true }
 object_store = { version = "0.12", default-features = false, features = ["aws", "tls-webpki-roots"], optional = true }
 tokio = { workspace = true, features = ["net", "io-util", "rt-multi-thread"] }

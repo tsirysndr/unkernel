@@ -33,8 +33,19 @@ async fn main() -> io::Result<()> {
                 "attachment requires loopback and a 64-digit hex capability",
             ));
         }
+        let port = listener.local_addr()?.port();
+        #[cfg(feature = "postgres")]
+        if let Some(disk) = args.export.postgres().await? {
+            println!("{port}");
+            return unkernel_remote_disk::serve_attachment(listener, disk, token.as_bytes()).await;
+        }
+        #[cfg(feature = "s3")]
+        if let Some(disk) = args.export.s3().await? {
+            println!("{port}");
+            return unkernel_remote_disk::serve_attachment(listener, disk, token.as_bytes()).await;
+        }
         let disk = args.export.file()?;
-        println!("{}", listener.local_addr()?.port());
+        println!("{port}");
         return unkernel_remote_disk::serve_attachment(listener, disk, token.as_bytes()).await;
     }
     #[cfg(feature = "postgres")]

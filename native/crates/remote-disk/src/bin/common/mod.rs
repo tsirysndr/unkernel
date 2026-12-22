@@ -7,6 +7,8 @@ use unkernel_remote_disk::FileBackend;
 #[derive(clap::Args)]
 pub struct Export {
     /// Raw image path, s3://bucket/volume-prefix, or postgres://user:password@host/database#volume.
+    /// UKDISK_VOLUME supplies it instead, keeping a password out of the command line.
+    #[arg(env = "UKDISK_VOLUME", hide_env_values = true)]
     image: PathBuf,
     #[arg(long)]
     write: bool,
