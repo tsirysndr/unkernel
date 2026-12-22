@@ -119,10 +119,14 @@ API, add `"backing": "postgres://user:password@host/database"` to the
 short lease, and every later attachment starts the provider in attachment
 mode on that URL, so the sandbox's writes go to the database (the provider's
 [PostgreSQL volumes](../../crates/remote-disk/ARCHITECTURE.md#postgresql-volumes)).
-Such a disk does not count against the worker's local space, its marker is
-trusted without the local blank-disk scan, and deleting it removes the
-manager's record while the rows stay in the database for the administrator.
-The URL, with its password, is stored in the manager's database.
+Such a disk does not count against the worker's local space beyond its SSD
+cache, its marker is trusted without the local blank-disk scan, and deleting
+it removes the manager's record and cache while the rows stay in the database
+for the administrator. The URL, with its password, is stored in the manager's
+database. Each attachment keeps the disk's clean blocks in `cache/<disk-id>`
+beside the manager's database, so a restarted sandbox reads them locally;
+`UNKERNEL_VOLUME_PG_CACHE_SIZE` sets its limit (256 MiB by default, `0`
+turns it off).
 
 The Linux guest needs util-linux (including `wipefs`, `blkid`, `findmnt`,
 and `sfdisk`), plus `btrfs-progs` or OpenZFS tools and the corresponding

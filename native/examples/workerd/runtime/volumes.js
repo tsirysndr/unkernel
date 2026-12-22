@@ -3,7 +3,7 @@
 import { serveLease } from "./volume-stream.js";
 import { connectVolume, listenVolume, peerCall } from "./volume-peer.js";
 import { Database } from "bun:sqlite";
-import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, rmSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -88,6 +88,12 @@ export function volumeManager(directory, executable) {
 		}
 	}).immediate();
 	const source = row => row.backing ? row.backing + "#" + row.id : image(row.id);
+	// A database volume keeps its clean blocks on the local SSD across
+	// attachments, revalidated against the volume's generation on open.
+	const cacheSize = process.env.UNKERNEL_VOLUME_PG_CACHE_SIZE || "256MiB";
+	const blockCache = key => join(directory, "cache", key);
+	const cacheArgs = row => row.backing && cacheSize !== "0"
+		? ["--pg-cache-dir", blockCache(row.id), "--pg-cache-dir-size", cacheSize] : [];
 	// Start the writer for one volume in attachment mode and learn its port.
 	// The volume goes in through the environment: a database URL carries a password.
 	async function startProvider(volume, token, extra = []) {
@@ -230,7 +236,7 @@ export function volumeManager(directory, executable) {
 				db.query("UPDATE volumes SET lease=NULL WHERE id=? AND lease=?").run(row.id,token);
 				return fail(409,"could not verify blank volume; automatic formatting refused");
 			}
-			const provider = await startProvider(source(row), token);
+			const provider = await startProvider(source(row), token, cacheArgs(row));
 			if (!provider) return fail(503,"provider failed to start");
 			const {child, exited} = provider;
 			processes.set(token,{exited, child});
@@ -328,6 +334,7 @@ export function volumeManager(directory, executable) {
 					return fail(409,"volume changed");
 				// A database volume's rows stay in PostgreSQL for the administrator.
 				if (!row.backing) unlinkSync(image(disk));
+				else rmSync(blockCache(disk), {recursive: true, force: true});
 				return empty();
 			}).immediate();
 		}
