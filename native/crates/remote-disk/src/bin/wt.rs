@@ -30,6 +30,7 @@ struct Args {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // parsed once
 enum Command {
     Serve {
         addr: SocketAddr,

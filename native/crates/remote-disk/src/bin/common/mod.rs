@@ -36,10 +36,21 @@ pub struct Export {
     #[cfg(feature = "postgres")]
     #[arg(long, value_parser = parse_size)]
     pg_cache_size: Option<u64>,
-    /// PostgreSQL connections for reads (default: 8). The writer uses one more.
+    /// PostgreSQL connections for reads (default: 16). The writer uses one more.
     #[cfg(feature = "postgres")]
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=256))]
     pg_connections: Option<u32>,
+    /// Persistent SSD cache directory for clean PostgreSQL blocks (one per provider).
+    #[cfg(feature = "postgres")]
+    #[arg(long)]
+    pg_cache_dir: Option<PathBuf>,
+    /// Maximum cached payload in that directory, in bytes, MiB, or GiB (default: 1GiB).
+    #[cfg(feature = "postgres")]
+    #[arg(long, requires = "pg_cache_dir", value_parser = parse_size)]
+    pg_cache_dir_size: Option<u64>,
+    /// Do not fetch ahead of sequential reads from S3 or PostgreSQL.
+    #[arg(long)]
+    no_readahead: bool,
     /// Create a blank S3 or PostgreSQL volume using UKDISK_DEFAULT_SIZE (default: 500GiB).
     #[arg(long, requires = "write", conflicts_with = "create_size")]
     create: bool,
@@ -137,6 +148,11 @@ impl Export {
                 let disk =
                     unkernel_remote_disk::S3Backend::open(uri, self.write, self.creation_size()?)
                         .await?;
+                let disk = if self.no_readahead {
+                    disk.without_readahead()
+                } else {
+                    disk
+                };
                 let disk = if let Some(path) = &self.s3_cache {
                     disk.with_read_cache_options(
                         path,
@@ -176,6 +192,10 @@ impl Export {
         if let Some(connections) = self.pg_connections {
             options.connections = connections;
         }
+        if let Some(dir) = &self.pg_cache_dir {
+            options.disk_cache = Some((dir.clone(), self.pg_cache_dir_size.unwrap_or(1 << 30)));
+        }
+        options.readahead = !self.no_readahead;
         let disk = unkernel_remote_disk::PgBackend::open_with(
             uri,
             self.write,
@@ -213,7 +233,11 @@ impl Export {
             ));
         }
         #[cfg(feature = "postgres")]
-        if self.pg_write_through || self.pg_cache_size.is_some() || self.pg_connections.is_some() {
+        if self.pg_write_through
+            || self.pg_cache_size.is_some()
+            || self.pg_connections.is_some()
+            || self.pg_cache_dir.is_some()
+        {
             return Err(io::Error::other(
                 "PostgreSQL options require a PostgreSQL volume",
             ));

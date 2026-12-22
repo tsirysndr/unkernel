@@ -21,8 +21,8 @@ use std::{
 };
 use tokio::sync::{RwLock, mpsc, watch};
 
-const RECORD_LIMIT: i64 = 4096;
-const BATCH: i64 = 64;
+const RECORD_LIMIT: i64 = 8192;
+const BATCH: i64 = 256;
 type Patch = (i64, i64, i64, Vec<u8>); // sequence, chunk, start, payload
 
 /// A single-writer S3 volume with a persistent local redo journal.
@@ -57,9 +57,12 @@ impl JournalBackend {
         let options = SqliteConnectOptions::new()
             .filename(dir.join("journal.sqlite"))
             .create_if_missing(true)
-            .pragma("fullfsync", "ON")
+            // A write is acknowledged once the journal has it; the flush is the
+            // durability barrier and waits for the uploads. WAL with NORMAL
+            // syncing survives a process crash, so each write skips the fsync
+            // that only a power loss before the next checkpoint would miss.
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Full);
+            .synchronous(SqliteSynchronous::Normal);
         let db = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(options)
@@ -70,7 +73,7 @@ impl JournalBackend {
             CREATE TABLE IF NOT EXISTS pending (seq INTEGER PRIMARY KEY AUTOINCREMENT, chunk INTEGER NOT NULL, start INTEGER NOT NULL, data BLOB NOT NULL);
             CREATE INDEX IF NOT EXISTS by_chunk ON pending(chunk,seq);")
             .execute(&mut *init).await.map_err(io::Error::other)?;
-        let namespace = remote.chunks.as_ref();
+        let namespace = remote.fetcher.chunks.as_ref();
         sqlx::query("INSERT OR IGNORE INTO volume VALUES (1,?)")
             .bind(namespace)
             .execute(&mut *init)
@@ -162,7 +165,7 @@ async fn upload_batch(remote: &S3Backend, db: &SqlitePool) -> io::Result<bool> {
                 .collect();
             remote.write_patches(index, &slices).await
         })
-        .buffer_unordered(8);
+        .buffer_unordered(32);
     // Let every submitted PUT finish before retrying this batch.
     let mut first_error = None;
     while let Some(result) = uploads.next().await {
@@ -308,7 +311,7 @@ mod tests {
                 .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let disk = JournalBackend::open(remote, dir.path()).await.unwrap();
-        let guard = disk.remote.cache[0].lock().await;
+        let guard = disk.remote.fetcher.cache[0].lock().await;
         disk.write(3, vec![1; 32]).await.unwrap();
         disk.write(4, vec![2; 2]).await.unwrap();
         assert_eq!(disk.read(3, vec![0; 4]).await.unwrap(), [1, 2, 2, 1]);

@@ -74,10 +74,17 @@ WebTransport provider accepts the same volume URI and flags when built with
 `--features s3,webtransport`. Only the provider needs bucket credentials.
 
 A 32-byte `volume` object records the format, capacity and chunk namespace.
-Missing 64 KiB chunks read as zero. Writable providers cache up to 16 MiB of
-clean chunks and holes in memory. Reads spanning chunks can fetch eight objects
+Missing 64 KiB chunks read as zero. Writable providers cache up to 64 MiB of
+clean chunks and holes in memory. Reads spanning chunks can fetch 16 objects
 concurrently. Read-only providers use uncached range requests so they can see a
 writer’s published updates.
+
+A writable provider reads ahead of sequential reads: the window starts at four
+chunks (256 KiB) after the read and doubles to 64 chunks (4 MiB) while reads
+stay sequential; a jump resets it. Up to eight speculative GETs run besides the
+demand window, each under its chunk's lock, so a demand read of a chunk being
+fetched ahead waits for it and a write cannot be overtaken by it.
+`--no-readahead` turns it off.
 
 For a writable provider, pass `--s3-cache /var/cache/ukdisk/dev` to keep clean
 chunks across guest and provider restarts. `--s3-cache-size 512MiB` sets the
@@ -112,17 +119,19 @@ either TCP or WebTransport, add a persistent journal directory to the server:
 unkernel-remote-disk s3://my-bucket/volumes/dev --write --s3-journal /var/lib/ukdisk/journals/dev
 ```
 
-The provider commits each write to a local SQLite WAL before acknowledging it.
-Reads include pending writes immediately. A Tokio task groups up to 64 patches
-by chunk, preserves their write order, and uploads up to eight chunks at once.
-Partial updates conditionally replace the previous chunk. After all uploads in
-a batch succeed, the task retires those journal entries. Failed uploads retry
-with backoff. At 4,096 pending patches (at most 256 MiB of payload), the server
-rejects additional writes that would exceed the limit. Reserve additional space
-for SQLite and its WAL.
+The provider commits each write to a local SQLite WAL before acknowledging it,
+with normal syncing: the commit survives a crash of the process, and the WAL is
+synced at checkpoints rather than on every write. Reads include pending writes
+immediately. A Tokio task groups up to 256 patches by chunk, preserves their
+write order, and uploads up to 32 chunks at once. Partial updates conditionally
+replace the previous chunk. After all uploads in a batch succeed, the task
+retires those journal entries. Failed uploads retry with backoff. At 8,192
+pending patches (at most 512 MiB of payload), the server rejects additional
+writes that would exceed the limit. Reserve additional space for SQLite and its
+WAL.
 
 A successful **flush** means all preceding writes reached object storage. Until
-then, losing the journal disk can lose acknowledged writes. After a process
+then, losing the journal disk, or power, can lose acknowledged writes. After a process
 restart, reopen the same prefix with the same journal directory to resume
 uploads. Flush before moving the volume to another host or switching modes.
 Keep the journal on persistent local storage and run one writable provider per
@@ -172,16 +181,33 @@ stored out of line. The fill factor leaves room for HOT updates, and the
 table vacuums early because overwrites create dead rows quickly.
 
 Reads consult the pending writes, then a direct-mapped cache of clean blocks
-(`--pg-cache-size`, 128 MiB by default), then the pool (`--pg-connections`,
-8 by default). A request spanning many blocks runs up to eight queries of 32
-blocks concurrently, each a `BETWEEN` range scan when the missing blocks are
-contiguous and an `= ANY` probe otherwise. Readers cache too: every commit
+(`--pg-cache-size`, 128 MiB by default), then the SSD cache if one is set, then
+the pool (`--pg-connections`, 16 by default). A request spanning many blocks
+runs up to eight queries of 64 blocks concurrently, each a `BETWEEN` range scan
+when the missing blocks are contiguous and an `= ANY` probe otherwise.
+
+Sequential reads fetch ahead in the background: the window starts at 64 blocks
+(256 KiB) after the read and doubles to 2,048 blocks (8 MiB) while reads stay
+sequential; a jump resets it. A read of a block that a readahead task is
+fetching waits for that task instead of querying again. `--no-readahead` turns
+it off.
+
+`--pg-cache-dir DIR` keeps clean blocks on the local SSD across restarts
+(`--pg-cache-dir-size`, 1 GiB by default): a SQLite table direct-mapped by
+block index, each block checksummed, holes stored as empty rows. The cache
+records the volume's generation, which every commit bumps. A provider that
+reopens the directory keeps the blocks only if the volume is still at the
+recorded generation, so a commit by any other provider in between empties it.
+The committer passes its own blocks and each new generation through the same
+ordered queue as fetched blocks, and a fetch that raced a commit is not saved.
+A reader with an SSD cache empties it on every notification. One provider
+uses a directory at a time. Readers cache too: every commit
 sends `NOTIFY` on the volume's channel, and a reader drops its cache when it
 hears one, or stops caching if it loses the channel.
 
 Writes are acknowledged from memory, so the guest sees local-disk latency.
 The committer moves each epoch of dirty blocks to the database in one
-transaction, sorted by block, as upserts of 256 rows (skipping rows whose
+transaction, sorted by block, as upserts of 512 rows (skipping rows whose
 bytes did not change) and deletes for zero blocks. An epoch closes one
 second after its first write, when 32 MiB are dirty, or when the guest
 flushes. A flush commits with the server's `synchronous_commit`, while
