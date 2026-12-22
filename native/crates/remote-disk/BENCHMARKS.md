@@ -83,6 +83,24 @@ is where PostgreSQL spends its time (inserting them with `psql` alone took
 An unchanged overwrite skips the row updates. A file written and synced in
 one boot had the expected checksum after a second boot from the same volumes.
 
+### A sandbox disk on a remote PostgreSQL over Wi-Fi
+
+Measured December 22, 2026 on a Debian 13 bsdkrun sandbox (4 vCPUs) on the
+Ubuntu XPS, with a 20 GiB btrfs dashboard disk whose volume lives in
+PostgreSQL 17 on a 2012 Intel MacBook Pro (Core i7-3520M, SATA SSD). The
+provider ran on the XPS beside the VM; both machines were on Wi-Fi, 8 ms
+apart, and `ssh` streamed 11.6 MiB/s from the XPS to the Mac. Timings are
+BusyBox `time` inside the guest for `dd` of 1 GiB followed by `sync`.
+
+| Data written | Time | Rate | Where the time goes |
+| --- | ---: | ---: | --- |
+| 1 GiB of zeros | 2.7 s | | zero blocks become holes: nothing crosses the network |
+| 1 GiB of random bytes | 139 s | 7.4 MiB/s | the Wi-Fi link; the Mac alone inserted 16 MiB of random blocks in 388 ms (durable commit) and 234 ms (asynchronous commit) |
+
+The link is the limit here, not the database: the guest reached about two
+thirds of the measured Wi-Fi throughput, the rest being protocol overhead
+and the pauses while the provider waits for a commit at its pending limit.
+
 To reproduce, point the example at a database the role can create tables in.
 It creates a volume under a random name and drops it on completion.
 
