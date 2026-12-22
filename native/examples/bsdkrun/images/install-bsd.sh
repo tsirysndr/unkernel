@@ -116,24 +116,26 @@ fetch() {
     fi
 }
 install -d /usr/local/bin /usr/local/share/oh-my-tmux
-if [ "$os" = NetBSD ]; then
-    guest_dir=$(dirname "$crush_installer")/..
-    rev=d663277e5cb37259f49f69fa7455cc21946f4d39
-    fetch "https://codeload.github.com/wallentx/bash-autosuggestions/tar.gz/$rev" suggestions.tar.gz \
-        89e503bbeccbb21601fba10690bc6acc53beb6659341343a06dfc2193c25c821
-    tar -xzf "$tmp/suggestions.tar.gz" -C "$tmp"
-    (cd "$tmp/bash-autosuggestions-$rev" && patch -p1) < "$guest_dir/tools/bash-autosuggestions-redisplay.patch"
-    src=$tmp/bash-autosuggestions-$rev
-    cc -O2 -fPIC -shared -I/usr/pkg/include -I/usr/pkg/include/bash \
-        -I/usr/pkg/include/bash/include -I/usr/pkg/include/bash/builtins \
-        "$src/src/bash_autosuggestions.c" -o "$src/bash-autosuggestions.so"
-    dir=/usr/local/lib/bash-autosuggestions
-    install -d "$dir"
-    install -m 755 "$src/bash-autosuggestions.so" "$dir/"
-    install -m 644 "$src/bash-autosuggestions.bash" "$dir/"
-    install -m 644 "$guest_dir/lib/console-autosuggestions.sh" "$dir/init.sh"
-    bash -c 'enable -f "$1/bash-autosuggestions.so" bash_autosuggestions' bash "$dir"
-fi
+case "$os" in
+    FreeBSD) include=/usr/local/include ;;
+    NetBSD) include=/usr/pkg/include ;;
+esac
+guest_dir=$(dirname "$crush_installer")/..
+rev=d663277e5cb37259f49f69fa7455cc21946f4d39
+fetch "https://codeload.github.com/wallentx/bash-autosuggestions/tar.gz/$rev" suggestions.tar.gz \
+    89e503bbeccbb21601fba10690bc6acc53beb6659341343a06dfc2193c25c821
+tar -xzf "$tmp/suggestions.tar.gz" -C "$tmp"
+(cd "$tmp/bash-autosuggestions-$rev" && patch -p1) < "$guest_dir/tools/bash-autosuggestions-redisplay.patch"
+src=$tmp/bash-autosuggestions-$rev
+cc -O2 -fPIC -shared -I"$include" -I"$include"/bash \
+    -I"$include"/bash/include -I"$include"/bash/builtins \
+    "$src/src/bash_autosuggestions.c" -o "$src/bash-autosuggestions.so"
+dir=/usr/local/lib/bash-autosuggestions
+install -d "$dir"
+install -m 755 "$src/bash-autosuggestions.so" "$dir/"
+install -m 644 "$src/bash-autosuggestions.bash" "$dir/"
+install -m 644 "$guest_dir/lib/console-autosuggestions.sh" "$dir/init.sh"
+bash -c 'enable -f "$1/bash-autosuggestions.so" bash_autosuggestions' bash "$dir"
 if [ "$os" = NetBSD ] && [ -n "$uv" ]; then
     python=${uv#py3}
     python=3.${python%-uv}
