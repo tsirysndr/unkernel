@@ -4,6 +4,32 @@
 set -eu
 export PATH=/usr/local/bin:/usr/local/sbin:/usr/pkg/bin:/usr/pkg/sbin:/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL=C
+install_netbsd_banner() {
+    mkdir -p /usr/local/libexec
+    cat >/usr/local/libexec/unkernel-login-banner <<'BANNER'
+#!/bin/sh
+# Recompose neofetch's two columns using printable rows. SSH may resize the
+# PTY during login, so never move the cursor back over previously printed art.
+neofetch --disable packages | awk '
+BEGIN { esc=sprintf("%c",27); splitmark=esc "\\[[0-9]+A" esc "\\[[0-9]+D"; sgr=esc "\\[[0-9;]*m" }
+{
+    line=$0
+    if (match(line,splitmark)) { info=1; line=substr(line,RSTART+RLENGTH) }
+    gsub(esc "\\[\\??[0-9;]*[ABCDEFGHhlK]", "", line)
+    plain=line; gsub(sgr,"",plain); sub(/[[:space:]]+$/,"",plain)
+    if (!length(plain)) next
+    if (info) { text[++nt]=line }
+    else { art[++na]=line; width[na]=length(plain); if(width[na]>widest) widest=width[na] }
+}
+END {
+    for(i=1;i<=na || i<=nt;i++) {
+        if (i>nt) { print art[i] esc "[0m"; continue }
+        printf "%s%s[0m%*s%s%s[0m\n", art[i],esc,widest-width[i]+2,"",text[i],esc
+    }
+}'
+BANNER
+    chmod 755 /usr/local/libexec/unkernel-login-banner
+}
 crush_installer=${1:-$(dirname "$0")/../../../../guest/bsd/install-crush.sh}
 pi_installer=${2:-$(dirname "$crush_installer")/install-pi.sh}
 test -r "$crush_installer"
@@ -38,6 +64,7 @@ case "$os" in
         pkgin -y update
         available=$(pkgin avail | awk '{n=$1; sub(/-[0-9][^-]*$/, "", n); print n}')
         tools="$tools git-base perl"
+        tools="$tools bash-completion"
         pi_packages=nodejs
         install_packages() { pkgin -y install "$@"; }
         clean_packages() { pkgin -y clean; }
@@ -119,19 +146,31 @@ case $- in
         command -v atuin >/dev/null && eval "$(atuin init bash)"
         command -v eza >/dev/null && alias ls='eza -l'
         . /usr/local/share/unkernel-bsd-prompt.sh
-        [ ! -t 1 ] || neofetch --disable packages
+        if [ -t 1 ]; then
+            if [ -x /usr/local/libexec/unkernel-login-banner ]; then
+                /usr/local/libexec/unkernel-login-banner
+            else
+                neofetch --disable packages
+            fi
+        fi
         ;;
 esac
 SH
 cat >/usr/local/share/unkernel-bsd-prompt.sh <<'PROMPT'
 export LANG="${LANG:-C.UTF-8}"
 case $- in
-    *i*) PS1='\[\e[38;2;123;110;248m\]\u@sandbox\[\e[0m\]:\w\$ ' ;;
+    *i*)
+        if [ -z "${BASH_COMPLETION_VERSINFO+x}" ] && [ -r /usr/pkg/share/bash-completion/bash_completion ]; then
+            if [ "${LANG-}" = C.UTF-8 ] && [ -z "${LC_ALL-}${LC_COLLATE-}" ]; then export LC_COLLATE=C; fi
+            . /usr/pkg/share/bash-completion/bash_completion
+        fi
+        PS1='\[\e[38;2;123;110;248m\]\u@sandbox\[\e[0m\]:\w\$ ' ;;
 esac
 PROMPT
 hook='. /usr/local/share/unkernel-bsd-prompt.sh'
 if ! grep -Fqx "$hook" /root/.bashrc 2>/dev/null; then
     printf '\n%s\n' "$hook" >> /root/.bashrc
 fi
+if [ "$os" = NetBSD ]; then install_netbsd_banner; fi
 mkdir -p /etc/profile.d
 touch /etc/profile.d/unkernel-neofetch.sh
