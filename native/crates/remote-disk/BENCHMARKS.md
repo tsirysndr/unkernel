@@ -3,6 +3,94 @@
 
 # Remote disk benchmarks
 
+## PostgreSQL volumes
+
+Measured December 22, 2026 on an Apple M4 (macOS 15.6, Rust 1.100.0,
+release build) against PostgreSQL 18.6 from Homebrew on the same host over
+loopback TCP, with its default configuration (`synchronous_commit` on,
+`fsync` on, `wal_sync_method` `open_datasync`, 128 MB of shared buffers).
+The benchmark called the Rust backends directly on a 32 MiB volume
+populated with 1 MiB writes. Each backend was opened fresh, so its first
+reads missed the provider cache. Queue depth one issued 64 operations on
+distinct 4 KiB blocks in a repeatable shuffled order; depth eight issued 256
+operations on other blocks with eight in flight. The local baseline was a
+recently written file with a warm host page cache. Each figure is one run.
+
+| Backend                  | Operation                        | p50 ms | p95 ms |      IOPS |
+| ------------------------ | -------------------------------- | -----: | -----: | --------: |
+| local file               | 4 KiB first read, depth 1        |  0.007 |  0.009 |   102,196 |
+| local file               | 4 KiB warm read, depth 1         |  0.006 |  0.008 |   155,987 |
+| local file               | 4 KiB write, depth 1             |  0.006 |  0.008 |   135,247 |
+| local file               | 4 KiB read, depth 8              |  0.030 |  0.080 |   144,892 |
+| local file               | 4 KiB write, depth 8, with flush |  0.030 |  0.086 |    22,674 |
+| PostgreSQL write-back    | 4 KiB first read, depth 1        |  0.082 |  0.114 |    10,279 |
+| PostgreSQL write-back    | 4 KiB warm read, depth 1         |  0.001 |  0.001 | 1,001,299 |
+| PostgreSQL write-back    | 4 KiB write, depth 1             |  0.000 |  0.002 | 1,613,432 |
+| PostgreSQL write-back    | 4 KiB read, depth 8              |  0.275 |  0.414 |    22,614 |
+| PostgreSQL write-back    | 4 KiB write, depth 8, with flush |  0.000 |  0.002 |   109,443 |
+| PostgreSQL write-through | 4 KiB first read, depth 1        |  0.089 |  0.122 |    10,152 |
+| PostgreSQL write-through | 4 KiB warm read, depth 1         |  0.001 |  0.001 | 1,021,956 |
+| PostgreSQL write-through | 4 KiB write, depth 1             |  0.127 |  0.322 |     5,340 |
+| PostgreSQL write-through | 4 KiB read, depth 8              |  0.150 |  0.264 |    34,895 |
+| PostgreSQL write-through | 4 KiB write, depth 8             |  0.255 |  0.383 |    28,407 |
+
+| Backend                  | Final flush after 64 writes (ms) | Write IOPS with flush | 1 MiB sequential read (MiB/s) | 1 MiB sequential write with flush (MiB/s) |
+| ------------------------ | -------------------------------: | --------------------: | ----------------------------: | ----------------------------------------: |
+| local file               |                           16.632 |                 3,742 |                         7,794 |                                     2,167 |
+| PostgreSQL write-back    |                            2.054 |                30,575 |                         1,527 |                                       616 |
+| PostgreSQL write-through |                            0.000 |                 5,340 |                         2,179 |                                       748 |
+
+A write-back write costs a memory copy; the flush that follows 64 of them
+is one transaction and one WAL flush. Write-through pays a durable commit
+per request, and at depth eight the committer merges concurrent requests
+into one commit, which is why its throughput rises with depth. A cached
+read costs about a microsecond; an uncached one costs a round trip to
+PostgreSQL, 80 to 90 µs here. Populating the volume ran at 649 MiB/s.
+An independent, uncached reader verified all 32 MiB afterwards.
+
+The same run with the created table altered to store blocks out of line
+(`UKDISK_BENCH_STORAGE=extended`, TOAST) gave 3,892 write-through IOPS at
+depth 1 (p50 0.220 ms), 27,826 at depth 8, 9,393 first-read IOPS and a
+628 MiB/s sequential write, so inline storage was 37% faster for durable
+small writes and equal elsewhere. Inside PostgreSQL alone, inserting or
+overwriting 16 MiB of random blocks took 165 to 220 ms whichever way the
+blocks were stored, and point reads from shared buffers were equal; the
+layouts differ in disk use (incompressible data takes 2.0 times its size
+inline and 1.4 times out of line) and in page reads per block once the
+volume outgrows the server's cache, where inline storage needs the fewest.
+
+### A Linux guest on PostgreSQL volumes
+
+Measured the same day with the native Wasmtime runner (one vCPU, interpreter).
+Alpine's 44 MB erofs root image was imported into one volume (84 MB in
+PostgreSQL, since erofs data is already compressed) and served read-only;
+the 4 GiB sparse data disk template went into a second, writable volume
+(144 kB) and carried the overlay root. The local baseline used the same
+images as files. Boot time is the guest's uptime when the first scripted
+command ran at the shell prompt; the file timings are BusyBox `time` inside
+the guest for 64 MiB files in the user's home on the data disk.
+
+| Disk                              | Boot to shell (s) | Write 64 MiB fresh file (s) | `sync` after it (s) | Overwrite with identical bytes, then `sync` (s) |
+| --------------------------------- | ----------------: | --------------------------: | ------------------: | ----------------------------------------------: |
+| PostgreSQL, provider started cold |              3.13 |                             |                     |                                                 |
+| PostgreSQL, provider cache warm   |              2.97 |                       0.042 |               0.493 |                                   0.048 + 0.104 |
+| Local files                       |              2.95 |                       0.045 |               0.032 |                                   0.045 + 0.031 |
+
+Booting, and writing into the page cache, cost the same as local files. The
+difference is the sync of fresh data: committing 64 MiB of new random rows
+is where PostgreSQL spends its time (inserting them with `psql` alone took
+413 to 621 ms), with WAL and heap writes of about four times the payload.
+An unchanged overwrite skips the row updates. A file written and synced in
+one boot had the expected checksum after a second boot from the same volumes.
+
+To reproduce, point the example at a database the role can create tables in.
+It creates a volume under a random name and drops it on completion.
+
+```sh
+cargo run --release --locked -p unkernel-remote-disk --features postgres \
+  --example pg-benchmark -- postgres://user:password@127.0.0.1/disks
+```
+
 ## Cold boot with parallel R2 reads
 
 Measured December 21, 2026 on an Apple M4. A disposable Linux Unkernel guest

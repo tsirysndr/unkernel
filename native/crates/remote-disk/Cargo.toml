@@ -53,3 +53,7 @@ fuser = { version = "0.15", optional = true, features = ["abi-7-31"] }
 [[example]]
 name = "s3-benchmark"
 required-features = ["s3"]
+
+[[example]]
+name = "pg-benchmark"
+required-features = ["postgres"]
