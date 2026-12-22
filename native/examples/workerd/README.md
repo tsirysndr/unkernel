@@ -95,6 +95,12 @@ Detach disks while stopped. On workerd Linux the first managed disk is `/dev/wdc
 followed by the others in attachment order. Only format a newly
 created blank disk. An existing filesystem can be mounted again in another
 stopped disk-capable sandbox after detaching. The picker polls registered providers, including your enrolled private workers. Private servers are visible only to their enrolling SSH key. Local attachments use the UKDISK loopback socket.
+A remote disk's reads pass through a read cache in the compute node's memory,
+256 MiB per disk by default (`UNKERNEL_VOLUME_READ_CACHE_MIB`, `0` disables
+it): the sandbox is the disk's only writer, so a chunk fetched once is served
+from memory until the sandbox overwrites it, across its restarts, and
+sequential reads fetch up to 2 MiB ahead within the stream's request window.
+The cache is dropped when the disk is detached.
 
 For a tested kernel and guest image, configure the gateway environment with
 `UNKERNEL_VERIFIED_DISK_FORMATS='{"<compute-node-id>":{"<guest-profile>":["zfs","btrfs"]}}'`.

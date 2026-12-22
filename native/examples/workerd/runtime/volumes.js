@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Tsiry Sandratraina
 import { serveLease } from "./volume-stream.js";
 import { connectVolume, listenVolume, peerCall } from "./volume-peer.js";
+import { ReadCache } from "./volume-cache.js";
+import { CHUNK } from "./volume-stream.js";
 import { Database } from "bun:sqlite";
 import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, rmSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { open } from "node:fs/promises";
@@ -115,6 +117,16 @@ export function volumeManager(directory, executable) {
 	const nextPosition = instance => (disksFor(instance).at(-1)?.position ?? -1) + 1;
 	const connections=new Map();
 	const peers = new Map();
+	// A read cache per remote disk, kept across the guest's restarts and
+	// dropped when the disk leaves this instance. The guest is its only writer.
+	const cacheLimit = Number(process.env.UNKERNEL_VOLUME_READ_CACHE_MIB ?? 256) * 2**20;
+	const caches = new Map();
+	const cacheFor = (key, size) => {
+		if (!(cacheLimit > 0)) return undefined;
+		let cache = caches.get(key);
+		if (!cache || cache.size !== size) { cache = new ReadCache(size, CHUNK, cacheLimit); caches.set(key, cache); }
+		return cache;
+	};
 	async function manage(action, body, providerOnly=false) {
 		const {owner, instance, disk} = body;
 		if (!providerOnly && action!=="peer" && id(instance)) {
@@ -154,7 +166,7 @@ export function volumeManager(directory, executable) {
 						if(binding.state!=="attached") return fail(409,"attachment incomplete");
 						const opened=await peerCall(remote,{op:"open",stream:1});
 						let conn;
-						try {conn=await listenVolume(remote,opened);}
+						try {conn=await listenVolume(remote,opened,cacheFor(selected.node+"/"+selected.disk,opened.size));}
 						catch(error) {
 							// No endpoint was handed to the guest and no guest I/O was issued.
 							await peerCall(remote,{op:"release",lease:opened.lease});
@@ -168,6 +180,7 @@ export function volumeManager(directory, executable) {
 						await peerCall(remote,{op:"release",lease:conn.lease}); connections.delete(body.token);
 					} else if (action==="detach"||action==="retire") {
 						await peerCall(remote,{op:"detach"});
+						caches.delete(selected.node+"/"+selected.disk);
 						db.query("DELETE FROM remote_bindings WHERE instance=? AND node=? AND disk=?").run(instance,selected.node,selected.disk);
 					} else return fail(400,"invalid remote operation");
 					return empty();

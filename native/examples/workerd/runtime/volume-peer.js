@@ -87,7 +87,17 @@ export async function peerCall(remote, body) {
 	return res.json();
 }
 
-export async function listenVolume(remote,opened) {
+/** Requests the stream may carry at once; the provider closes it beyond this. */
+const WINDOW = 4;
+/** Chunks fetched ahead of a sequential reader at most: 2 MiB. */
+const READAHEAD_MAX = 8;
+
+/**
+ * Serve a guest's native disk connection from a remote provider's stream.
+ * `cache`, a ReadCache for this disk, turns repeated and sequential reads
+ * into memory hits and fetches ahead with the stream's spare request slots.
+ */
+export async function listenVolume(remote,opened,cache) {
 	const {size,lease}=opened;
 	if (!Number.isSafeInteger(size) || size<=0 || size%512 || !/^[a-f0-9]{64}$/.test(lease)) throw Error("invalid volume");
 	const binary=await openStream(remote,opened,peerCall);
@@ -115,6 +125,8 @@ export async function listenVolume(remote,opened) {
 			socket.setTimeout(0);
 			const greeting=Buffer.alloc(17);greeting.write("UKDISK01");greeting.writeBigUInt64BE(BigInt(size),9);socket.write(greeting);
 			let sent=Promise.resolve(),inFlight=0,failed=false;
+			const prefetching=new Set();
+			const fetch=(offset,length)=>binary.request("read",offset,length);
 			async function send(parts) {
 				if (!socket.write(Buffer.concat([Buffer.alloc(1),...parts]))) await once(socket,"drain");
 			}
@@ -125,9 +137,31 @@ export async function listenVolume(remote,opened) {
 				if (!op || !Number.isSafeInteger(start)||start>size-total||total>1048576||(op==="flush"&&(start||total))) throw Error("invalid frame");
 				const payload=op==="write"?await next(total):null;
 				if (op==="write" && !payload) throw Error("short write");
+				if(binary && op==="read" && cache) {
+					// Whole aligned chunks go through the cache: a hit costs no round
+					// trip, a miss fetches the chunk once for every reader of it.
+					// A read may span one chunk more than the window holds: the cache
+					// then fetches in window-sized slices, so reserve at most a window.
+					const count=cache.missing(start,total,WINDOW);
+					while(inFlight+count>WINDOW) await Promise.race([sent, ...prefetching]);
+					if(failed) throw Error("disk stream failed");
+					inFlight+=count;
+					const data=cache.read(start,total,fetch,WINDOW).finally(()=>{inFlight-=count;});
+					sent=Promise.all([sent,data]).then(([,bytes])=>send([bytes])).catch(()=>{
+						failed=true;socket.destroy();
+					});
+					// Fetch ahead with what the window has left; demand reads keep two slots.
+					for(const index of cache.readahead(start,total,READAHEAD_MAX)) {
+						if(inFlight>=WINDOW-2) break;
+						inFlight++;
+						const job=cache.fetch(index,fetch).catch(()=>{}).finally(()=>{inFlight--;prefetching.delete(job);});
+						prefetching.add(job);
+					}
+					continue;
+				}
 				if(binary && op==="read") {
 					const count=Math.ceil(total/CHUNK);
-					if(inFlight+count>4) await sent;
+					if(inFlight+count>WINDOW) await sent;
 					if(failed) throw Error("disk stream failed");
 					inFlight+=count;
 					const chunks=[];
@@ -136,13 +170,15 @@ export async function listenVolume(remote,opened) {
 					sent=Promise.all([sent,data]).then(([,parts])=>send(parts)).catch(()=>{
 						failed=true;socket.destroy();
 					}).finally(()=>{inFlight-=count;});
-					if (!count || inFlight===4) await sent;
+					if (!count || inFlight===WINDOW) await sent;
 					continue;
 				}
 				await sent;
+				while(prefetching.size) await Promise.race(prefetching);
 				if(failed) throw Error("disk stream failed");
 				if(binary){
 					await binary.request(op,start,total,payload);
+					if(op==="write" && cache) cache.patch(start,payload);
 					await send([]);
 					continue;
 				}
