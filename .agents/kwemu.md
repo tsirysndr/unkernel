@@ -78,7 +78,9 @@ block is shaped is the ISA's (a64/tier.md).
   A pc is in at most one way of its set. The fast path compares pc in
   each way, then `tgen` against the generation of either entry of pc's
   exec-TLB set.
-  The exec TLB is 2-way (256 sets), and every fill gets a fresh 64-bit
+  The exec TLB is 2-way (1024 sets; the sets filled since the last
+  `flushAll` are logged, so an address-space switch clears only those:
+  a64/performance.md, Exec TLB), and every fill gets a fresh 64-bit
   generation. Both the 2-way exec TLB and that hash are needed: a 1-way
   exec TLB or a `pc >> 16` hash made an ash loop vary between 3 and 5 s
   (riscv64 guest). Five hot blocks in one set still thrash (Numbers,
@@ -122,10 +124,12 @@ block is shaped is the ISA's (a64/tier.md).
   An interpreted self-loop that an interrupt ends still counts its passes
   towards the compile threshold (`loopDone`): under a stream of IPIs a hot
   loop otherwise never got compiled.
-- **Cache.** 32K block slots, 413K op slots (6.45 MiB of the 9 MiB
+- **Cache.** 32K block slots, 406K op slots (6.35 MiB of the 9 MiB
   `KW_CPU_SIZE`; the data TLBs past 1024 entries each, their fill log
-  and the reverse map take 35K, the JIT's transfer cache about 2K). The op
-  arena has a nursery (about 283K slots) where blocks are decoded and a
+  and the reverse map take 35K, the exec TLB past 256 sets and its fill
+  log 3K, the JIT's transfer cache about 2K, its FP levels 0.6K and its
+  page-window bookkeeping about 1.1K). The op
+  arena has a nursery (about 278K slots) where blocks are decoded and a
   tenured ring (128K, `ten_default`) where a block's ops are copied when
   it is compiled (after its module is emitted and fits, so members cut
   from an overflowing module evict nothing; the checked entries' op
@@ -171,14 +175,26 @@ not translated is never compiled.
 written back at a single exit. Loads and stores inline the data-TLB fast
 path on the same `tlb_r`/`tlb_w` arrays; a miss hands the op back before
 it executes, which covers faults, straddles and stores into code pages,
-so SMC detection is unchanged (an ISA may let a load across a page end
-run on through `Cpu.jitLoadSplit`, `tlbCheckSplit`; A64: vector loads). A self-loop becomes a wasm `loop` that
+so SMC detection is unchanged (an ISA may let a load run on after a miss
+or across a page end through `Cpu.jitLoadSplit`, `tlbCheckSplit`, which
+fills the TLB as the interpreter's load would; A64: vector loads).
+The miss arms, those of A64's page-window probes (`tlbProbe`) included,
+are marked unlikely in a `metadata.code.branch_hint` section
+(branch hinting, WebAssembly 3.0; `Emit.hintSection`, format v1 only), so
+that the engine lays them out of the hot path: V8 reads the section from
+13.7 on (Chrome 137, Node 25; Node 24 with
+`--experimental-wasm-branch-hinting`), and an engine that does not know it
+skips it. A module within about 2% of the emit buffer has no room for the
+section and goes without. A self-loop becomes a wasm `loop` that
 polls `*irqp` and checks `jl` at each back edge. The result is `(jl_left
 << 8) | code`: 0..63 = handed back before op k, 64..127 = done
-(terminator retired, or a stop), 128+k = side exit at op k. The code
-depends only on pc, the ops, cpu-relative offsets and block-table
-positions, never on host addresses or generations: a revalidated block
-keeps its code, a re-decoded one frees it. Modules use MVP instructions
+(terminator retired, or a stop; `code_retry`: enter the block again at
+once), 128+k = side exit at op k. The code
+depends only on pc, the ops, cpu-relative offsets, block-table
+positions and an ISA's compile-time choices that its code checks on
+entry (A64: the FP level, a64/jit.md), never on host addresses or
+generations: a revalidated block keeps its code, a re-decoded one frees
+it. Modules use MVP instructions
 plus memory64, and fixed-width SIMD only when the host offers it (and
 relaxed SIMD's fused multiply-adds only where the host found them fused),
 and wide arithmetic's `i64.mul_wide_s`/`i64.mul_wide_u` only where the
@@ -860,7 +876,13 @@ fewer module bytes, the transfer cache, the inline FP conversions, the
 larger data TLB. Branch hints added to the modules by a post-processor
 (V8's branch-hinting flag on, 4 paired rounds): compiled bytes -9% and
 -22%, tag stalls -23% and -12% (4 of 4), cycles +0.6% on perl-k2 and
--4.0% on perl-k4 (3 of 4, one noisy base round): not decided.
+-4.0% on perl-k4 (3 of 4, one noisy base round): not decided. Hints
+from the emitter on the data-TLB miss arms alone (2026-12-19, V8 13.6
+with its branch-hinting flag, 5 boots each, wall time): every miss arm
+out of line (31% of them without hints, in the kbench modules), MuJoCo's
+`mj_step` +7%, the FP rows of kbench -2 to -4%, two compiles -1%, the
+work-bench and Alpine sums within their spread; without the flag every
+row within its spread, for 1.9% more module bytes.
 
 **The data TLB** (2026-12-04, 16 rows, main-thread cycles). 16384
 entries per data TLB with the fill log and the reverse map, together
@@ -1032,7 +1054,7 @@ retry without a new reason.
 | Cross-page members only from the breadth-first search, no growth | `yes` 5.90 vs 5.49 s |
 | Compiling modules off the kernel's thread | at most 2.4% (shell) / 4.5% (npx) even if free (Host contract) |
 | A fixed JIT threshold of 2^19 | npx at parity with `--no-jit`, but a memory loop -18%, `md5sum` x 8 +60% |
-| Per-site data-TLB page cache in self-loop modules | slower: TLB loads are L1 hits, extra loop-carried locals cost more |
+| Per-site data-TLB page cache in self-loop modules | slower: TLB loads are L1 hits, extra loop-carried locals cost more (page windows, a64/jit.md Memory, drop the per-access compare instead) |
 | 32-member regions (2026-11-15, with a 32 KiB emit buffer) | fewer entries and exits, but apk 3.05 vs 2.88 s: bigger modules cost more per entry and recompile |
 | Grow threshold 1024 per KiB (2026-11-15) | a quarter to a third more compiles, time within noise |
 | Four AES T-tables instead of one plus `i32.rotl` | aes-256-cbc +3.6%, below the 4% bar for 6 KiB more `AesTab` |
@@ -1083,8 +1105,8 @@ The evidence is in Numbers (2026-12-02 to 12-04, one x64 host, V8).
    stands is not that (Rejected designs). Also open: growth that does
    not free and recompile the region (most later-run recompiles with
    guest ASLR off), code that survives a move to another address (most
-   of them with ASLR on), and branch hints from the emitter (fewer
-   bytes, cycles not decided).
+   of them with ASLR on), and branch hints on cold arms other than the
+   data-TLB misses.
 
    Known constraints: one wasm function per member with registers
    through memory cost the hop-heavy harness guests 23-30%;

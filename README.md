@@ -82,8 +82,9 @@ overlayfs, behaves as it does on a server, because it runs the same code.
   on WebCodecs, and [serial ports](#serial-ports), [Bluetooth](#bluetooth)
   and [USB devices](#usb-devices) from Web Serial, Web Bluetooth and WebUSB.
 - **aarch64 user space**: ARMv8.0-A with FP and AdvSIMD plus the AES,
-  PMULL, SHA1, SHA2, SHA512, SHA3, JSCVT, CRC32, LSE atomics and dot
-  product (SDOT/UDOT) extensions, so distribution binaries and
+  PMULL, SHA1, SHA2, SHA512, SHA3, JSCVT, CRC32, LSE atomics, dot
+  product (SDOT/UDOT) and RCpc (LDAPR, LDAPUR/STLUR) extensions, so
+  distribution binaries and
   OpenSSL's hardware AES, GHASH and SHA paths run unchanged. aarch64 is a
   first-class port of
   every distribution, so their full, current package archives are
@@ -1032,9 +1033,10 @@ or `skipLibCheck`.
 
 ## 🛠️ Building from source
 
-You need Linux (x86-64 or arm64), Zig 0.16, Node 24, clang 21+ with the
-wasm target, and the usual build tools. `./setup.sh --check` lists what's
-missing. The first build takes about 12 minutes, most of it spent on a
+You need Linux (x86-64 or arm64), Node 24, clang 21+ with the wasm
+target, and the usual build tools; Zig 0.16 is fetched into `vendor/`
+when the host has none. `./setup.sh --check` lists what's missing and
+the command that installs it. The first build takes about 12 minutes, most of it spent on a
 patched `wasm-ld`, and uses 5 GiB of disk.
 
 ```sh

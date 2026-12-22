@@ -11,6 +11,7 @@ mm-add-drop_caches-for-callers-in-the-kernel.patch
 fs-hook-for-an-OpenZFS-tree-built-in-as-fs-zfs.patch
 bpf-add-BPF_CGDEV_ONLY-a-bpf-2-for-cgroup-device-fil.patch
 9p-add-metatimeout-a-time-limit-for-cached-dentries-.patch
+9p-do-not-wait-for-the-server-when-memory-reclaim-dr.patch
 kthread-add-park-points-for-architectures-that-canno.patch
 signal-let-a-task-in-the-cgroup-freezer-s-trap-leave.patch
 random-let-arch-wasm-reseed-when-it-resumes-a-snapsh.patch
@@ -20,6 +21,7 @@ kthread-workqueue-restart-points-for-ARCH_TASKS_STAY.patch
 smp-let-an-arch-wait-for-a-csd-and-wake-its-waiter.patch
 sched-let-an-arch-poll-its-pending-interrupts-in-con.patch
 sched-fair-kw_fork_local-keep-a-fork-child-on-its-pa.patch
+sched-deadline-set-up-the-servers-of-a-CPU-brought-u.patch
 net-let-NET_DEVMEM-be-turned-off.patch
 netfilter-conntrack-let-the-default-hash-size-be-con.patch
 net-dummy-let-the-number-of-default-devices-be-confi.patch
