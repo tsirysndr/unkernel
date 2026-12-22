@@ -288,6 +288,26 @@ The S3 journal acknowledges a 4 KiB write in 0.26 ms (2,570 IOPS), against
 takes 3.4 ms instead of 13 ms. The PostgreSQL backend's 1 MiB sequential reads
 reach 2.4 GiB/s with 64-block queries, against 1.5 GiB/s with 32.
 
+### Deployed, over a WAN
+
+Measured December 22, 2026 on the deployed providers: the provider on a
+1-vCPU Vultr VM, the database (PostgreSQL 17) on an Intel MacBook Pro over
+Tailscale, 51 to 77 ms round trip. A client on the provider's host reads
+4 KiB at a time sequentially from regions not read before. The volume is
+sparse and these regions are holes, so each fetch carries no payload: the
+numbers measure round trips, not bandwidth.
+
+| Provider | Per read | Throughput |
+| --- | ---: | ---: |
+| Readahead off | 167 ms | 6 IOPS, 0.02 MiB/s |
+| Readahead on | 1.22 ms | 822 IOPS, 3.2 MiB/s |
+| Readahead on, filling the SSD cache | 1.48 ms | 674 IOPS, 2.6 MiB/s |
+| Restarted, from the SSD cache | 0.04 ms | 27,497 IOPS, 107 MiB/s |
+
+Without readahead every read waits for a round trip, one at a time. With it,
+the provider asks for up to 8 MiB ahead and a read mostly finds its block in
+memory. After a restart, the SSD cache answers without the network.
+
 Reproduce with the cold sequential phases at the end of each example:
 
 ```sh
