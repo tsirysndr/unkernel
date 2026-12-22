@@ -266,3 +266,32 @@ cargo run --release -p unkernel-remote-disk --features webtransport --example be
 ```
 
 The [benchmark source](examples/benchmark.rs) uses the same client and file backend as a native guest attachment.
+
+## Readahead and SSD caches
+
+Measured December 22, 2026 on an Apple M4 (macOS 15.6) against a local
+PostgreSQL 18 and a single-node Garage 2.6, both on loopback, one run each.
+A freshly opened provider reads 4 KiB at a time sequentially, as a guest
+reading a file does: 8 MiB of a PostgreSQL volume and 2 MiB of an S3 volume.
+
+| Backend | No readahead | Readahead | Readahead, filling the SSD cache | From the SSD cache |
+| --- | ---: | ---: | ---: | ---: |
+| PostgreSQL | 75 MiB/s | 409 MiB/s | 474 MiB/s | 1,046 MiB/s |
+| S3 on Garage | 192 MiB/s | 661 MiB/s | 34 MiB/s | 1,265 MiB/s |
+
+Filling the S3 cache awaits a SQLite write of each 64 KiB chunk under its lock,
+about 2 ms here and negligible next to a remote bucket's GET. Before the S3
+chunk cache moved to WAL with normal syncing, reads from it ran at 112 MiB/s.
+
+The S3 journal acknowledges a 4 KiB write in 0.26 ms (2,570 IOPS), against
+6.2 ms (136 IOPS) when each write was a full fsync; a flush after 32 writes
+takes 3.4 ms instead of 13 ms. The PostgreSQL backend's 1 MiB sequential reads
+reach 2.4 GiB/s with 64-block queries, against 1.5 GiB/s with 32.
+
+Reproduce with the cold sequential phases at the end of each example:
+
+```sh
+cargo run --release --features postgres --example pg-benchmark -- postgres://user@localhost/db
+AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_REGION=garage AWS_ENDPOINT=http://127.0.0.1:3900 AWS_ALLOW_HTTP=true \
+  cargo run --release --features s3 --example s3-benchmark -- s3://bucket/benchmarks
+```
