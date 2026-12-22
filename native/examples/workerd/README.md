@@ -111,6 +111,19 @@ existing user-created filesystems keep their previous behavior. If formatting
 is interrupted after the marker is consumed, inspect the disk before recovery.
 **Copy mount command** retries the mount from a guest shell. BSD workerd guests run the mount hook through the login terminal with noninteractive sudo.
 
+A disk server built with `--features postgres` can also keep a dashboard disk
+in a PostgreSQL database instead of a local sparse file. Through the worker
+API, add `"backing": "postgres://user:password@host/database"` to the
+`create` or `create-formatted` request: the provider creates the volume
+`<backing>#<disk-id>`, the manager writes the formatting marker through a
+short lease, and every later attachment starts the provider in attachment
+mode on that URL, so the sandbox's writes go to the database (the provider's
+[PostgreSQL volumes](../../crates/remote-disk/ARCHITECTURE.md#postgresql-volumes)).
+Such a disk does not count against the worker's local space, its marker is
+trusted without the local blank-disk scan, and deleting it removes the
+manager's record while the rows stay in the database for the administrator.
+The URL, with its password, is stored in the manager's database.
+
 The Linux guest needs util-linux (including `wipefs`, `blkid`, `findmnt`,
 and `sfdisk`), plus `btrfs-progs` or OpenZFS tools and the corresponding
 kernel driver. Run `UNKERNEL_TEST_VOLUME_FS=zfs UNKERNEL_TEST_VOLUME_GUEST=alpine

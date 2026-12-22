@@ -81,7 +81,28 @@ export function volumeManager(directory, executable) {
 				db.exec(`ALTER TABLE ${table} ADD COLUMN filesystem TEXT NOT NULL DEFAULT 'raw'`);
 			}
 		}
+		// A volume stored in a PostgreSQL database instead of a local raw file:
+		// the connection URL, which the provider opens as <backing>#<volume id>.
+		if (!db.query("PRAGMA table_info(volumes)").all().some(c => c.name === "backing")) {
+			db.exec("ALTER TABLE volumes ADD COLUMN backing TEXT");
+		}
 	}).immediate();
+	const source = row => row.backing ? row.backing + "#" + row.id : image(row.id);
+	// Start the writer for one volume in attachment mode and learn its port.
+	// The volume goes in through the environment: a database URL carries a password.
+	async function startProvider(volume, token, extra = []) {
+		const child = spawn(executable,["--write",...extra,"--attachment","--listen","127.0.0.1:0"],
+			{env:{UKDISK_VOLUME:volume,UKDISK_ATTACHMENT_TOKEN:token,TOKIO_WORKER_THREADS:"2"},stdio:["ignore","pipe","inherit"]});
+		const exited = new Promise(resolve => {
+			child.once("error", () => resolve(false));
+			child.once("exit", code => resolve(code === 0));
+		});
+		const lines = createInterface({input:child.stdout});
+		const port = await Promise.race([new Promise(resolve => lines.once("line",resolve)),exited.then(() => null)]);
+		lines.close();
+		if (!port || !/^\d+$/.test(port)) return null;
+		return {child, exited, uri:"ukdisk://127.0.0.1:"+port};
+	}
 	const assignments = db.query(`SELECT id AS disk,'' AS node,position,filesystem FROM volumes WHERE instance=$instance
 		UNION ALL SELECT disk,node,position,filesystem FROM remote_bindings WHERE instance=$instance ORDER BY position,node,disk`);
 	const disksFor = instance => assignments.all({$instance:instance});
@@ -195,31 +216,26 @@ export function volumeManager(directory, executable) {
 		}
 		if (action === "open") {
 			if (!id(instance)) return fail(400, "invalid instance");
-			const row = db.query("SELECT id,lease,filesystem,size FROM volumes WHERE instance=? AND (? IS NULL OR id=?)").get(instance,disk ?? null,disk ?? null);
+			const row = db.query("SELECT id,lease,filesystem,size,backing FROM volumes WHERE instance=? AND (? IS NULL OR id=?)").get(instance,disk ?? null,disk ?? null);
 			if (!row) return disk ? fail(409,"disk assignment changed") : empty();
 			const token = randomBytes(32).toString("hex");
 			if (!db.query("UPDATE volumes SET lease=? WHERE id=? AND instance=? AND lease IS NULL").run(token,row.id,instance).changes)
 				return fail(409,"volume requires recovery");
-			try {
+			// A database volume is written only through this manager's leases, so
+			// its marker, written at creation, is trusted as is.
+			if (!row.backing) try {
 				await checkFormatMarker(image(row.id), row);
 			} catch {
 				// No writer has been started or given this lease.
 				db.query("UPDATE volumes SET lease=NULL WHERE id=? AND lease=?").run(row.id,token);
 				return fail(409,"could not verify blank volume; automatic formatting refused");
 			}
-			const child = spawn(executable,[image(row.id),"--write","--attachment","--listen","127.0.0.1:0"],
-				{env:{UKDISK_ATTACHMENT_TOKEN:token,TOKIO_WORKER_THREADS:"2"},stdio:["ignore","pipe","inherit"]});
-			const exited = new Promise(resolve => {
-				child.once("error", () => resolve(false));
-				child.once("exit", code => resolve(code === 0));
-			});
-			const lines = createInterface({input:child.stdout});
-			const port = await Promise.race([new Promise(resolve => lines.once("line",resolve)),exited.then(() => null)]);
-			lines.close();
-			if (!port || !/^\d+$/.test(port)) return fail(503,"provider failed to start");
+			const provider = await startProvider(source(row), token);
+			if (!provider) return fail(503,"provider failed to start");
+			const {child, exited} = provider;
 			processes.set(token,{exited, child});
 			void exited.then(() => { const process = processes.get(token); if (process) process.finished = true; });
-			return Response.json({uri:"ukdisk://127.0.0.1:"+port,token});
+			return Response.json({uri:provider.uri,token});
 		}
 		if (action === "release") {
 			const handle = processes.get(body.token);
@@ -238,6 +254,7 @@ export function volumeManager(directory, executable) {
 		if (action === "list") {
 			const disks = db.query("SELECT * FROM volumes WHERE owner=? ORDER BY name,id").all(owner).map(row => ({
 				id:row.id,name:row.name,size:row.size,instance:row.instance,filesystem:row.filesystem,
+				...(row.backing ? {backend:"postgres"} : {}),
 				state:row.lease ? (processes.has(row.lease) && !processes.get(row.lease).finished ? "in use" : "recovery required") : row.instance ? "attached" : "available"
 			}));
 			return Response.json(body.include_formats ? {disks, formats:["btrfs","zfs","ufs","ffs"]} : disks);
@@ -248,15 +265,42 @@ export function volumeManager(directory, executable) {
 			if (!(action === "create" ? ["raw"] : ["btrfs","zfs","ufs","ffs"]).includes(filesystem)) return fail(422,"unknown filesystem");
 			if (typeof body.name !== "string" || !body.name.trim() || body.name.length > 80 || !Number.isInteger(body.gib) || body.gib < 1 || body.gib > 32)
 				return fail(422,"choose a name and a size from 1 to 32 GiB");
+			const backing = body.backing ?? null;
+			if (backing !== null && (typeof backing !== "string" || !/^postgres(ql)?:\/\/[^#]+$/.test(backing)))
+				return fail(422,"backing must be a postgres:// URL without a fragment");
+			const size = body.gib * 2**30;
+			const existing = db.query("SELECT owner,name,size,filesystem,backing FROM volumes WHERE id=?").get(disk);
+			if (existing) return existing.owner === owner && existing.name === body.name.trim() && existing.size === size && existing.filesystem === filesystem && existing.backing === backing ? empty() : fail(409,"creation request changed");
+			if (db.query("SELECT count(*) AS n FROM volumes WHERE owner=?").get(owner).n >= 8) return fail(429,"disk limit reached");
+			if (backing !== null) {
+				// The provider creates the volume in the database; the marker that
+				// selects the guest's formatting path goes in through a short lease.
+				const token = randomBytes(32).toString("hex");
+				const provider = await startProvider(backing + "#" + disk, token, ["--create-size", String(size)]);
+				if (!provider) return fail(503,"could not create the database volume");
+				try {
+					const peer = await connectVolume(provider.uri, token);
+					try {
+						if (peer.size !== size) throw Error("volume size mismatch");
+						if (filesystem !== "raw") {
+							const marker = Buffer.from(`UNKERNEL-EMPTY-V1 ${filesystem} ${disk}`);
+							await peer.binary("write",0,marker.length,marker);
+						}
+						await peer.binary("flush",0,0);
+					} finally { peer.close(); }
+					if (!await provider.exited) throw Error("provider failed");
+				} catch {
+					provider.child.kill();
+					return fail(503,"could not initialize the database volume");
+				}
+				db.query("INSERT INTO volumes(id,owner,name,size,filesystem,backing) VALUES(?,?,?,?,?,?)").run(disk,owner,body.name.trim(),size,filesystem,backing);
+				return empty();
+			}
 			return db.transaction(() => {
-				const existing = db.query("SELECT owner,name,size,filesystem FROM volumes WHERE id=?").get(disk);
-				if (existing) return existing.owner === owner && existing.name === body.name.trim() && existing.size === body.gib * 2**30 && existing.filesystem === filesystem ? empty() : fail(409,"creation request changed");
-				if (db.query("SELECT count(*) AS n FROM volumes WHERE owner=?").get(owner).n >= 8) return fail(429,"disk limit reached");
-				const size = body.gib * 2**30;
 				// Account for unwritten portions of existing sparse files too.
 				const fs = statfsSync(directory);
 				let available = fs.bavail * fs.bsize - 2**30;
-				for (const existing of db.query("SELECT id,size FROM volumes").all())
+				for (const existing of db.query("SELECT id,size FROM volumes WHERE backing IS NULL").all())
 					available -= Math.max(0, existing.size - statSync(image(existing.id)).blocks * 512);
 				if (size > available) return fail(507,"insufficient space on the disk worker");
 				const fd = openSync(image(disk),"wx",0o600);
@@ -282,7 +326,8 @@ export function volumeManager(directory, executable) {
 			return db.transaction(() => {
 				if (!db.query("DELETE FROM volumes WHERE id=? AND owner=? AND instance IS NULL AND lease IS NULL").run(disk,owner).changes)
 					return fail(409,"volume changed");
-				unlinkSync(image(disk));
+				// A database volume's rows stay in PostgreSQL for the administrator.
+				if (!row.backing) unlinkSync(image(disk));
 				return empty();
 			}).immediate();
 		}
